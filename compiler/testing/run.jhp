@@ -1,3 +1,140 @@
+// The entry only names public declarations from the scanned suite. Pass
+// selectors and arguments separately from source. Compile the whole
+// selection once, then start a fresh process for each selected case.
+fn test_entry(a: *Arena, first: *TestGroup) -> *u8 {
+    let code = buffer(a)
+    // Import only selected groups. In particular a display fixture can
+    // depend on a sibling checkout without affecting the ordinary tests.
+    var group = first
+    while group != null {
+        if group.selected > 0 && !group.source.omega {
+            append_string(code, "import ")
+            quote_string(code, group.file)
+            append_string(code, " as suite_")
+            append_string(code, group.name)
+            push(code, 10)
+        }
+        group = group.next
+    }
+    append_string(code, `import std.arena { release }
+import std.task { Context, context, getenv }
+import std.internal.entry { invoke }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    let id = getenv(ctx, "JIHOOP_TEST_ID")
+`)
+    var g = first
+    while g != null {
+        var test = g.cases
+        while test != null {
+            if test.selected && !g.source.omega {
+                append_string(code, "    if id == ")
+                quote_string(code, test.id)
+                append_string(code, " { return ")
+                project_invoke(code, test.item, join(a, "suite_", g.name), true)
+                append_string(code, " }\n")
+            }
+            test = test.next
+        }
+        g = g.next
+    }
+    append_string(code, "    2\n}\n")
+    as_c_string(code)
+}
+
+// A test may need a path below the project for a host with a single WASI
+// preopen. The parent chooses the name and checks the directory identity
+// recorded by std.testing.project_dir. Never follow a replaced directory.
+fn clean_test_project(a: *Arena, env: **u8, tmp: *u8, path: *u8) -> bool {
+    let marker = file_at(a, tmp, ".jihoop-project-dir")
+    if os_file_info(marker, false).status == -2 { return true }
+    let info = os_file_info(path, false)
+    if info.status == -2 { return true }
+    if info.status != 0 || info.kind != OS_DIRECTORY { return false }
+    let saved = binary_file.read(a, marker, 64)
+    let expected = join(a, int_string(a, info.device), join(a, "/", int_string(a, info.inode)))
+    if saved == null || saved.len != length(expected) || !equal(as_c_string(saved), expected) {
+        return false
+    }
+    os_rmdir(path) == 0 || remove_stage(a, env, path)
+}
+
+fn run_test_case(a: *Arena, env: **u8, tmp: *u8, cmd: *host_process.Command,
+    test: *TestCase, measure: bool) -> TestOutcome {
+    var outcome = zeroed(TestOutcome)
+    outcome.duration_ns = -1
+    print("RUN   ")
+    println(test.id)
+    if os_mkdir(tmp) != 0 {
+        outcome.state = TestSetupError
+        return outcome
+    }
+    let prefix = join(a, ".jihoop-test-", int_string(a, os_id()))
+    let name = join(a, prefix, join(a, "-", host_path.base(tmp)))
+    let path = file_at(a, cmd.cwd, name)
+    let available = os_file_info(path, false).status == -2
+    let local = if available { name } else { "" }
+    var vars = environment.with_value(a, env, "JIHOOP_TEST_ID", test.id)
+    vars = environment.with_value(a, vars, "JIHOOP_TEST_LOCAL", local)
+    cmd.env = environment.with_value(a, vars, "JIHOOP_TEST_TMP", tmp)
+    let start = if measure { os_clock_ns(true) } else { -1 }
+    let status = host_process.run(a, cmd)
+    if start >= 0 {
+        let end = os_clock_ns(true)
+        if end >= start { outcome.duration_ns = end - start }
+    }
+    let removed = !available || clean_test_project(a, env, tmp, path)
+    let clean = (os_rmdir(tmp) == 0 || remove_stage(a, env, tmp)) && removed
+    outcome.cleanup_failed = !clean
+    if status.timed_out { outcome.state = TestTimeout }
+    else if status.error != 0 || !status.started {
+        outcome.state = TestProcessError
+        outcome.detail = status.error
+    } else if status.signal != 0 {
+        outcome.state = TestSignal
+        outcome.detail = status.signal
+    } else if status.code != 0 {
+        outcome.state = TestFailed
+        outcome.detail = status.code
+    } else if !clean { outcome.state = TestCleanupError }
+    else { outcome.state = TestPassed }
+    outcome
+}
+
+fn show_test_outcome(g: *TestGroup, test: *TestCase, result: *TestOutcome) {
+    if result.state == TestPassed {
+        print("PASS  ")
+        println(test.id)
+        return
+    }
+    put(2, "FAIL  ")
+    put(2, test.id)
+    put(2, "  (")
+    test_location(2, g, test)
+    if result.state == TestTimeout { put(2, ", timed out") }
+    else if result.state == TestSetupError { put(2, ", cannot create temporary test directory") }
+    else if result.state == TestProcessError {
+        put(2, ", process error "); put_int(2, result.detail)
+    } else if result.state == TestSignal {
+        put(2, ", signal "); put_int(2, result.detail)
+    } else if result.state == TestFailed {
+        put(2, ", exit "); put_int(2, result.detail)
+    }
+    if result.cleanup_failed { put(2, ", could not clean temporary directory") }
+    put(2, ")\n")
+}
+
+fn finish_test_run(path: *u8, report: *Buffer, counts: *TestCounts, clean: bool) -> i64 {
+    print_int(counts.passed); print(" passed, "); print_int(counts.failed); print(" failed")
+    if counts.not_run != 0 { print(", "); print_int(counts.not_run); print(" not run") }
+    println("")
+    if report != null { finish_test_report(report, path, counts, clean) }
+    if counts.failed != 0 || !clean { return 1 }
+    0
+}
+
 fn test_process(a: *Arena, cmd: *host_process.Command, measure: bool) -> TestOutcome {
     var outcome = zeroed(TestOutcome)
     outcome.duration_ns = -1
@@ -33,52 +170,51 @@ fn check_test_module(a: *Arena, env: **u8, root: *u8, g: *TestGroup, opts: *Test
     test_process(a, &cmd, opts.report != null)
 }
 
-fn show_test_outcome(g: *TestGroup, test: *TestCase, result: *TestOutcome) {
-    if result.state == TestPassed {
-        print("PASS  ")
-        println(test.id)
-        return
-    }
-    put(2, "FAIL  ")
-    put(2, test.id)
-    put(2, "  (")
-    test_location(2, g, test)
-    if result.state == TestTimeout { put(2, ", timed out") }
-    else if result.state == TestProcessError {
-        put(2, ", process error "); put_int(2, result.detail)
-    } else if result.state == TestSignal {
-        put(2, ", signal "); put_int(2, result.detail)
-    } else if result.state == TestFailed {
-        put(2, ", exit "); put_int(2, result.detail)
-    }
-    put(2, ")\n")
-}
-
-fn finish_test_run(path: *u8, report: *Buffer, counts: *TestCounts) -> i64 {
-    print_int(counts.passed); print(" passed, "); print_int(counts.failed); print(" failed")
-    if counts.not_run != 0 { print(", "); print_int(counts.not_run); print(" not run") }
-    println("")
-    if report != null { finish_test_report(report, path, counts, true) }
-    if counts.failed != 0 { return 1 }
-    0
-}
-
 fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *TestSelection) -> i64 {
     let scope = project_child_env(a, job_env(a, env), root, opts.offline, HOST_TARGET, opts.optimize)
-    if opts.check_only {
-        var group = first
-        while group != null {
-            if group.selected > 0 {
-                let result = check_test_module(a, scope, root, group, opts)
+    var native = false
+    var selected = first
+    while selected != null {
+        if selected.selected > 0 {
+            if !selected.source.omega { native = true }
+            else if opts.check_only {
+                let result = check_test_module(a, scope, root, selected, opts)
                 if result.state != TestPassed { return 1 }
             }
-            group = group.next
+        }
+        selected = selected.next
+    }
+    if opts.check_only {
+        if native {
+            project_compile(a, env, root, test_entry(a, first), opts.offline, opts.optimize, true);
         }
         return 0
     }
     let report = start_test_report(a, opts)
     var counts = zeroed(TestCounts)
     counts.not_run = opts.total
+    if opts.total == 0 { return finish_test_run(opts.report, report, &counts, true) }
+    var exe = zeroed(RunImage)
+    var vars = scope
+    var work: *u8 = null
+    var cmd = zeroed(host_process.Command)
+    if native {
+        let image = project_image(a, env, root, test_entry(a, first), opts.offline, opts.optimize)
+        exe = prepare_run_image(a, image, env)
+        work = file_at(a, exe.dir, "work")
+        if os_mkdir(work) != 0 {
+            cleanup_run_image(exe)
+            fatal("cannot create shared test directory")
+        }
+        vars = environment.with_value(a, scope, "JIHOOP_TEST_WORK", work)
+        var count = 0
+        while opts.args[count] != null { count += 1 }
+        let args = program_arguments(a, exe.path, opts.args, count)
+        cmd = host_process.command(args, vars)
+        cmd.cwd = root
+        cmd.program = exe.path
+        cmd.timeout_ms = opts.timeout_ms
+    }
     var g = first
     var stop = false
     while g != null && !stop {
@@ -89,20 +225,26 @@ fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *T
             if test.selected {
                 let mem = arena()
                 let serial = counts.passed + counts.failed + 1
-                print("RUN   ")
-                println(test.id)
-                if !checked {
-                    result = check_test_module(mem, scope, root, g, opts)
-                    checked = true
+                if g.source.omega {
+                    print("RUN   ")
+                    println(test.id)
+                    if !checked {
+                        result = check_test_module(mem, scope, root, g, opts)
+                        checked = true
+                    } else {
+                        // Charge the shared kernel check to the first selected case.
+                        result.duration_ns = -1
+                    }
                 } else {
-                    // Charge a shared module check to the first selected case.
-                    result.duration_ns = -1
+                    let tmp = file_at(mem, exe.dir, int_string(mem, serial))
+                    result = run_test_case(mem, vars, tmp, &cmd, test, report != null)
                 }
                 show_test_outcome(g, test, &result)
                 counts.not_run -= 1
                 if result.state == TestPassed { counts.passed += 1 }
                 else {
                     counts.failed += 1
+                    // Finish the failing case and shared cleanup before returning.
                     stop = opts.fail_fast
                 }
                 if report != null {
@@ -116,5 +258,8 @@ fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *T
         }
         g = g.next
     }
-    finish_test_run(opts.report, report, &counts)
+    if !native { return finish_test_run(opts.report, report, &counts, true) }
+    let removed = os_rmdir(work) == 0 || remove_stage(a, env, work)
+    let clean = cleanup_run_image(exe) && removed
+    finish_test_run(opts.report, report, &counts, clean)
 }

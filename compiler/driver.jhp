@@ -9,6 +9,7 @@ include "omega/arithmetic.jhp"
 include "omega/native.jhp"
 include "omega/extract.jhp"
 include "omega/program.jhp"
+include "certified.jhp"
 include "editor.jhp"
 include "namespaces.jhp"
 include "signatures.jhp"
@@ -119,6 +120,7 @@ include "static/flow.jhp"
 include "static/prove.jhp"
 include "static/calls.jhp"
 include "safety.jhp"
+include "failures.jhp"
 include "text.jhp"
 include "equality.jhp"
 include "vectors.jhp"
@@ -238,12 +240,20 @@ fn execute(a: *Arena, image: *Buffer, argc: i64, argv: **u8, opt: *Options) {
 struct Options {
     omega: bool
     test_proofs: bool
-    service_list: *u8
-    static_safety: bool
+    certified: bool
     dump: bool
+    executable: bool
+    service_list: *u8
+    proof_required: bool
+    static_safety: bool
+    // The source CLI also accepts C header imports. Resolve its default
+    // after loading headers, leaving an explicit --static-safety stricter.
+    default_static_safety: bool
+    runtime_errors: bool
     diagnostics_json: bool
     guidance: i64
-    executable: bool
+    evaluation: *EvalRequest
+    pcc: bool
     inductive: bool
     core_output: *u8
     before_core: *Buffer
@@ -298,9 +308,6 @@ fn build_flag(opt: *Options, argc: i64, argv: **u8, pos: i64) -> i64 {
         opt.target = target_id(argv[i])
         if opt.target == 0 { fatal("unknown target") }
         i = i + 1
-    } else if equal(arg, "--services") && opt.service_list == null && i < argc {
-        opt.service_list = argv[i]
-        i += 1
     } else if equal(arg, "-o") && opt.output == null && i < argc {
         opt.output = argv[i]
         i = i + 1
@@ -309,7 +316,8 @@ fn build_flag(opt: *Options, argc: i64, argv: **u8, pos: i64) -> i64 {
 }
 
 fn check_target(opt: *Options) {
-    if opt.service_list != null && opt.target != JIHOOX { fatal("--services needs --target jihoox") }
+    if opt.pcc && !linux_target(opt.target) && opt.target != WASM32 { fatal("--pcc requires a Linux or WASI target") }
+    if opt.runtime_errors && opt.target == UEFI { fatal("--runtime-errors requires hosted standard error output") }
     if opt.march > 0 && (!opt.optimize || opt.target != X86_64) {
         fatal("-march=x86-64-v3/v4 requires -O3 and an x86_64 target")
     }
@@ -357,17 +365,15 @@ fn prepare_input(a: *Arena, opt: *Options, env: **u8, watch: *Watcher) -> bool {
 
 fn source_compiler(a: *Arena, src: *Input, opt: *Options, checking: bool) -> *Compiler {
     let c = compiler(a, src)
-    // Every driver, including scripts, task/test entries and installed
-    // commands, must establish the same obligation before publication.
     opt.executable = !checking && !opt.dump
     if opt.service_list != null {
         c.services = jihoox.service_mask(str(string_bytes.from_c(opt.service_list)))
         if c.services < 0 { fatal("invalid Jihoox services, use all, none or a list of console,files,clock,threads,tasks") }
-        if !opt.omega && c.services != 0 && c.services != jihoox.CONSOLE {
-            fatal("checked JX64 commands support only --services none or --services console")
-        }
     }
+    if src.omega && opt.service_list == null { c.services = 0 }
+    if src.certified && opt.service_list == null { c.services = 0 }
     c.cubical = &opt.cubical
+    // The same -O0 instruction stream must work with or without -g.
     // A Wasm stack proof during check needs the same named slots that
     // emit-core and build reserve. Other checks need no debug layout.
     let checking_stack = opt.static_safety && opt.target == WASM32
@@ -383,12 +389,9 @@ fn source_compiler(a: *Arena, src: *Input, opt: *Options, checking: bool) -> *Co
 }
 
 fn compile(a: *Arena, opt: *Options, check_only: bool) -> *Compiler {
-    // Every source entry, including task, prompt and editor entries,
-    // belongs to Ω. Only omega_native creates a private backend input.
-    opt.omega = true
     let pr = opt.project
     prepare_imports(pr)
-    let src = input(a, opt, false)
+    let src = input(a, opt, false, false)
     if opt.prior != null && same_program(src, opt.prior.src) {
         if opt.cubical.stats { work_summary(null) }
         replay_goals(opt.prior, &opt.cubical)
@@ -403,6 +406,23 @@ fn compile(a: *Arena, opt: *Options, check_only: bool) -> *Compiler {
 }
 
 fn finish_compile(c: *Compiler, opt: *Options, imports: *Item, check_only: bool) -> *Compiler {
+    if c.src.omega {
+        if opt.proof_required || opt.pcc || opt.certified {
+            fatal("Aleph checks the source term but does not certify the native image")
+        }
+        if opt.core_output != null || opt.bv_output != null || opt.vc_output != null || opt.proof_output != null {
+            fatal("Aleph programs support cubical proof and goal export only")
+        }
+        if opt.runtime_errors || opt.debug {
+            fatal("use a systems entry for --runtime-errors or -g")
+        }
+        declare(c, imports, true, true)
+        if opt.editor_fragment != null && skip_editor_project(c.src, opt.editor_fragment) { return c }
+        return omega_program(c, opt, check_only)
+    }
+    // Only pure Jihoop enters this path. The C frontend, object writer
+    // and standalone Core replay keep their existing check semantics.
+    c.static_safety = opt.static_safety || opt.default_static_safety
     c.static_stack = opt.static_safety
     // A declaration-only proof checks a theorem under its premises.
     // Proof exports preserve the premises in their certificates. A plain
@@ -410,15 +430,18 @@ fn finish_compile(c: *Compiler, opt: *Options, imports: *Item, check_only: bool)
     let certificate = opt.vc_output != null || opt.bv_output != null ||
         opt.cube_output != null || opt.proof_output != null
     let editor = opt.project != null && opt.project.overlay != null
-    c.checking_contracts = check_only && !opt.static_safety && (!opt.library || certificate || editor)
-    declare(c, imports, true, true)
+    c.checking_contracts = check_only && opt.default_static_safety && (!opt.library || certificate || editor)
+    c.evaluation = opt.evaluation
+    if opt.runtime_errors { c.src.failure_site = possible_failure(c.src) }
+    let snippet = opt.evaluation != null && opt.evaluation.allow_declarations
+    declare(c, imports, check_only, opt.library || snippet)
     if opt.editor_fragment != null && skip_editor_project(c.src, opt.editor_fragment) { return c }
-    omega_program(c, opt, check_only)
+    finish_declarations(c, opt)
 }
 
 fn finish_declarations(c: *Compiler, opt: *Options) -> *Compiler {
     lower(c)
-    if c.entry != null && c.target != UEFI { main_arity(c, c.entry) }
+    if c.src.certified && c.entry != null && c.target != UEFI { certified_arity(c, c.entry) }
     verify_implementations(c)
     audit_theorems(c, &opt.cubical)
     // reach lowers local array transfers into target-specific addresses.
@@ -433,8 +456,6 @@ fn finish_declarations(c: *Compiler, opt: *Options) -> *Compiler {
     }
     if opt.bv_output != null {
         check_destination(c, opt.bv_output)
-        // Firmware embeds dependencies first and the entry last. Pin
-        // exactly those same bodies for independent image comparison.
         let root = if c.target == UEFI && !opt.library { c.entry } else { null }
         opt.bv_graph = bit_functions(c.mem, c, root)
         opt.bv_result = bit_graph_data(c.mem, opt.bv_graph)
@@ -444,20 +465,21 @@ fn finish_declarations(c: *Compiler, opt: *Options) -> *Compiler {
         opt.vc_graph = vc_functions(c.mem, c, null)
         opt.vc_result = vc_graph_artifact(c.mem, c, opt.vc_graph, opt.optimize || opt.vc_core)
     }
-    finish_static_safety(c)
+    if c.static_safety { finish_static_safety(c) }
     if opt.cubical.stats { work_summary(c.kernel) }
     if c.entry == null && !(opt.optimize && (opt.bv_graph != null || opt.vc_graph != null)) { return c }
     return prepare_code(c, opt)
 }
 
 fn prepare_code(c: *Compiler, opt: *Options) -> *Compiler {
+    if c.src.failures != null { explain_failures(c) }
     reach(c)
     c.optimize = opt.optimize
     c.cpu = opt.march
     if opt.march == -1 { c.cpu = native_cpu(c.mem) }
-    let certificate = opt.executable || (opt.dump && opt.optimize)
+    let certificate = opt.pcc || (opt.certified && (opt.executable || (opt.dump && opt.optimize)))
     let firmware = certificate && c.target == UEFI
-    if opt.executable && !firmware && !linux_target(c.target) && c.target != WASM32 && c.target != JIHOOX {
+    if certificate && opt.executable && !firmware && !linux_target(c.target) && c.target != WASM32 && c.target != JIHOOX {
         fatal("no checked executable format for this target")
     }
     if firmware {
@@ -480,14 +502,14 @@ fn prepare_code(c: *Compiler, opt: *Options) -> *Compiler {
                 id += 1
             }
         }
-        optimize_core(c)
+        optimize_core(c, opt.before_core == null && c.src.failures == null)
         if opt.bv_graph != null { opt.bv_result = bit_translation(c.mem, opt.bv_graph, opt.bv_result) }
         if opt.vc_graph != null {
             opt.vc_result = vc_translation(c.mem, c, opt.vc_graph, opt.vc_result, opt.vc_core)
         }
     }
     if opt.before_core != null { opt.after_core = pcc_snapshot(c, opt.before_core.data[0] == 255) }
-    audit_static_safety(c)
+    if c.static_safety { audit_static_safety(c) }
     if c.static_stack && c.target == WASM32 && c.entry != null { check_wasm_stack(c) }
     if firmware {
         if opt.executable {
@@ -517,6 +539,11 @@ fn prepare_code(c: *Compiler, opt: *Options) -> *Compiler {
 }
 
 fn generate(c: *Compiler) -> *Buffer {
-    if c.omega_source == null || c.omega_image == null { fatal("missing Omega executable") }
-    c.omega_image
+    if c.checked_image != null { return c.checked_image }
+    if c.src.certified || c.src.omega { fatal("missing checked executable") }
+    if c.target == WASM32 { return wasm_image(c) }
+    if !elf_object(c) { entry_first(c) }
+    if c.object != null { object_literals(c) }
+    if arm_target(c.target) { return arm_image(c) }
+    return native(c)
 }

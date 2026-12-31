@@ -1,82 +1,409 @@
+include "certified_output.jhp"
+
 // Bare print, println and format are fallbacks. An explicit declaration or import
 // has its usual type, and there is no new reserved name in source modules.
 fn output_name_token(t: *Token) -> bool {
     spelled(t, "print") || spelled(t, "println") || spelled(t, "format")
 }
 
-// A final literal materializes a fresh address which display consumes
-// immediately. Keep the exact counted bytes, never the pointer. Reject
-// other producers rather than inferring a length from an arbitrary word.
-fn display_literal(c: *Compiler, v: *Value) -> *Token {
-    let last = c.body.last
-    if v.quoted == null || last == null || last.kind != OP_STRING || last.token != v.quoted ||
-        last.dst != v.pos || last.x != v.quoted.size || v.ty != pointer(c, c.byte_ty) { return null }
-    last.kind = OP_IMM
-    last.x = 0
-    v.quoted
+struct OutputSite { name: *Token, next: *OutputSite }
+
+// Remember only possible unqualified calls. Do not require an installed
+// library when building the compiler, a freestanding program or a client
+// using its own print functions.
+fn note_output(m: *Module, s: *Source, a: *Arena, t: *Token) {
+    let prev = m.tail
+    if prev != null && (spelled(prev, ".") || spelled(prev, "fn")) { return }
+    if (prev == null || !spelled(prev, "|>")) && !spelled(peek_token(a, s), "(") { return }
+    append_output_site(m, a, t)
 }
 
-// A trace contains counted bytes and typed scalar reads only. Freeze each
-// argument before evaluating the next one, as for an ordinary direct call.
+fn append_output_site(m: *Module, a: *Arena, t: *Token) {
+    let site = alloc_one(OutputSite, a)
+    site.name = t
+    if m.last_output == null { m.output_sites = site } else { m.last_output.next = site }
+    m.last_output = site
+}
+
+fn unbound_output(first: *OutputSite) -> *OutputSite {
+    var site = first
+    while site != null && visible_name(site.name) != null { site = site.next }
+    return site
+}
+
+// Only discard calls covered throughout the body by a parameter or a
+// leading local alias such as "let println = write". A call in its own
+// initializer, a nested function or a more complex binding stays eligible.
+fn output_shadow(f: *Function, name: *Token) -> bool {
+    if find_field(f.args, name.text) != null || find_field(f.callbacks, name.text) != null { return true }
+    let first = f.start.next
+    if !spelled(f.start, "{") || (!spelled(first, "let") && !spelled(first, "var")) ||
+        !spelled(first.next, name.text) || !spelled(first.next.next, "=") { return false }
+    let init = first.next.next.next
+    // A newline alone does not finish a call. Its '(' can follow on
+    // the next line, with a genuine output call inside the initializer.
+    return init != name && init.kind == TK_NAME && !keyword(init) && init.next != null &&
+        (spelled(init.next, ";") || (!same_line(init, init.next) && spelled(init.next, name.text)))
+}
+
+// Use the collected scopes and function boundaries. Walk bodies only
+// where a known binding might cover the next unresolved call.
+fn filter_output_sites(m: *Module, items: *Item) {
+    var site = unbound_output(m.output_sites)
+    var item = items
+    while item != null && site != null {
+        if item.symbol != null && item.symbol.func != null {
+            let f = item.symbol.func
+            if f.start != null && output_shadow(f, site.name) {
+                var t = f.start.next
+                while t != null && t != f.finish && !spelled(t, "fn") {
+                    if t == site.name {
+                        site = unbound_output(site.next)
+                        if site == null || !output_shadow(f, site.name) { break }
+                    }
+                    t = t.next
+                }
+            }
+        }
+        item = item.next
+    }
+    m.output_sites = site
+}
+
+fn load_output(src: *Input, site: *Token) -> *Module {
+    // A local print can still shadow the fallback. Diagnose an actual
+    // unbound call at its source instead of loading hosted I/O on UEFI.
+    if src.target == UEFI { return null }
+    src.output_site = site
+    // The builder re-exports the printer. A plain print must not import an
+    // allocator or cause formatting calls in unused modules to be emitted.
+    let builder = site.kind == TK_NAME && spelled(site, "format")
+    src.output = load_helper(src, site, if builder { "@std/internal/format.jhp" } else { "@std/internal/output.jhp" })
+    return src.output
+}
+
+fn load_helper(src: *Input, site: *Token, name: *u8) -> *Module {
+    let path = import_path(src.mem, site, name)
+    var owner: *Package = null
+    let file = select_source(src, package_path(src.project, &owner, path))
+    // A local binding can still shadow an output name. An interactive
+    // check can still use a machine trap. Defer missing-library errors.
+    if os_file_info(file, true).status == -2 && (src.project.overlay == null ||
+        overlay_file(src.project, file) == null) { return null }
+    return load(src, owner, file, path, null, 1)
+}
+
+// All file names are in scope now. Declare any additional dependencies
+// before layout and verification so these functions go through the usual
+// checks, reachability analysis and optimizer as well.
+fn declare_helpers(c: *Compiler) {
+    let src = c.src
+    if src.failure_site != null { load_failures(c) }
+    if src.output == null {
+        var m = src.modules
+        var site: *Token = null
+        if c.evaluation != null && !c.evaluation.type_only { site = c.evaluation.name }
+        while m != null {
+            var call = cached_origin(m).output_sites
+            if call != null && site == null { site = call.name }
+            while call != null {
+                if spelled(call.name, "format") && visible_name(call.name) == null { break }
+                call = call.next
+            }
+            if call != null { site = call.name; break }
+            m = m.next
+        }
+        if site != null {
+            // A late dependency cannot share old type identities unless the
+            // incremental session has already selected those builtins.
+            if c.reused == 0 { src.previous = null }
+            load_output(src, site);
+        }
+    }
+    if src.output == null && src.failures == null { return }
+    let client = c.items
+    let last = c.last_func
+    let imports = declare_imports(c)
+    // Match the function order of an explicit import, including in Core
+    // certificates. Unreachable formatters will drop out as usual.
+    if last != null && last.next != null {
+        c.last_func.next = c.funcs
+        c.funcs = last.next
+        last.next = null
+        c.last_func = last
+    }
+    c.items = client
+    if imports != null {
+        var tail = imports
+        while tail.next != null { tail = tail.next }
+        tail.next = client
+        c.items = imports
+    }
+}
+
+fn output_text(c: *Compiler, site: *Token, text: *u8) -> *Value {
+    string_value(c, import_path(c.mem, site, text), null)
+}
+
+// Freeze the value before inspecting it, including each element of a view.
+// Only a literal just placed in this slot is known to be non-null. Dynamic
+// text pointers must never send a null address to the string length loop.
 fn output_argument(c: *Compiler, site: *Token, input: *Value) -> *Arg {
-    let literal = display_literal(c, input)
-    if literal == null { return argument(c, site, input) }
-    let arg = alloc_one(Arg, c.mem)
-    arg.t = literal
+    if c.src.certified { return display_argument(c, site, input) }
+    // Preserve the compact io.println call for an ordinary literal.
+    // An embedded zero needs the known count. Immutable aliases can
+    // use it too, without a null test or a scan at runtime.
+    if input.quoted != null && (input.named_text || input.quoted.size != length(input.quoted.text)) {
+        return argument(c, site, quoted_view(c, input))
+    }
+    let arg = argument(c, site, input)
+    let x = arg.v
+    if x.ty == c.null_ty {
+        arg.v = output_text(c, site, "null")
+    } else if x.ty == pointer(c, c.byte_ty) {
+        let last = c.body.last
+        if last != null && last.kind == OP_STRING && last.dst == x.pos { return arg }
+        let done = label(c)
+        arg.v = output_text(c, site, "null")
+        branch(c, OP_FALSE, x.pos, done)
+        copy_slots(c, arg.v.pos, x.pos, 1)
+        add_ins(c, done)
+    }
     return arg
 }
 
-fn display_text(c: *Compiler, site: *Token, text: *Token) {
-    if text.size > 4096 { error(site, "expected a literal of at most 4096 bytes") }
-    for j in 0..text.size { emit(c, OP_DISPLAY, 0, text.text[j] as i64, 0).token = site }
+fn output_one(c: *Compiler, site: *Token, name: *u8, x: *Value, path: *OutputPath) {
+    let helper = if path == null { name }
+    else { join(c.mem, if path.saving { "save_" } else { "buffer_" }, name) }
+    let b = binding(c.src.output, helper)
+    if b == null || !b.public || b.global == null || b.global.func == null {
+        report(site, "standard library is missing ", helper)
+    }
+    let f = b.global.func
+    var args = argument(c, site, x)
+    var count = words(x.ty)
+    if x.ty == c.str_ty {
+        // Keep the address private. Only the output helper receives it
+        // together with the exact byte count.
+        args.v = value(c, pointer(c, c.byte_ty), x.pos)
+        args.next = argument(c, site, value(c, c.int_ty, x.pos + 1))
+    }
+    if path != null {
+        let head = argument(c, site, path.chunk)
+        head.next = args
+        args = head
+        count += 1
+    }
+    var actual = args
+    var param = f.args
+    while actual != null && param != null && actual.v.ty == param.ty {
+        actual = actual.next
+        param = param.next
+    }
+    if is_template(f) || actual != null || param != null || function_result(c, f, site) != c.unit {
+        report(site, "unexpected standard library signature for ", helper)
+    }
+    emit_core_call(c, site, f, args, f.args, c.unit, count, OP_CALL, false);
 }
 
-// Lower the exhaustive match on a finite tag to ordinary Core branches.
-// Both graphs must agree on the exact bytes, including the selected name.
-fn display_tag(c: *Compiler, site: *Token, x: *Value) {
+// Output arguments are fully evaluated before formatting. Once the
+// outermost value has been flushed, another display in the same frame
+// can reuse its storage. Recompute the address in each control-flow
+// path and initialize the cursor before the library reads the chunk.
+fn output_chunk(c: *Compiler, site: *Token) -> *Value {
+    if c.body.output_buffer == null {
+        let b = binding(c.src.output, "Chunk")
+        if b == null || !b.public || b.global == null || b.global.ty == null || b.global.ty.kind != TY_RECORD {
+            error(site, "standard library is missing the output buffer")
+        }
+        let ty = b.global.ty
+        layout(c, ty, site, 0)
+        let buffer = value(c, ty, slots(c, words(ty)))
+        buffer.mode = LOCAL
+        c.body.output_buffer = buffer
+    }
+    let buffer = c.body.output_buffer
+    let chunk = value(c, pointer(c, buffer.ty), address(c, buffer, site))
+    output_one(c, site, "reset", chunk, null)
+    chunk
+}
+
+// A finite sum is represented by its tag. Select the constructor spelling
+// with the same branches as a hand-written match, no runtime type table.
+fn output_enum(c: *Compiler, site: *Token, x: *Value) -> *Value {
+    let pos = slots(c, 1)
+    let end = label(c)
+    var field = x.ty.fields
+    while field != null {
+        let next = label(c)
+        if field.next != null {
+            let test = binary(c, OP_EQ, x.pos, immediate(c, field.index))
+            branch(c, OP_FALSE, test, next)
+        }
+        copy_slots(c, pos, output_text(c, site, field.name.text).pos, 1)
+        if field.next != null {
+            branch(c, OP_JUMP, 0, end)
+            add_ins(c, next)
+        }
+        field = field.next
+    }
+    add_ins(c, end)
+    return value(c, pointer(c, c.byte_ty), pos)
+}
+
+// A slice can make its element type recursive. Check the active type
+// path during compilation instead of traversing arbitrary graphs at runtime.
+struct OutputPath { ty: *Ty, parent: *OutputPath, chunk: *Value, saving: bool }
+
+fn output_error(t: *Token, ty: *Ty, outer: *OutputPath, reason: *u8) {
+    message_prefix(t, 0, "cannot print this value. ", reason)
+    put(2, "cannot print ")
+    put_type(2, ty)
+    if outer != null && outer.ty != null {
+        put(2, " inside ")
+        put_type(2, outer.ty)
+    }
+    put(2, ". ")
+    put(2, reason)
+    put(2, "\n")
+    finish_error(t)
+}
+
+fn check_output_path(t: *Token, ty: *Ty, outer: *OutputPath) {
+    var prior = outer
+    var depth = 0
+    while prior != null && prior.ty != null {
+        if prior.ty == ty { output_error(t, ty, outer, "Choose a field to print from this recursive type") }
+        depth += 1
+        if depth >= 64 { error(t, "too many nested values to print") }
+        prior = prior.parent
+    }
+}
+
+fn output_part(c: *Compiler, t: *Token, path: *OutputPath, text: *u8) {
+    output_one(c, t, "print", output_text(c, t, text), path)
+}
+
+// Read only the selected constructor, including for invalid tags in
+// unchecked memory. A different arm could contain a pointer or a slice.
+fn output_sum(c: *Compiler, t: *Token, x: *Value, path: *OutputPath) {
     let done = label(c)
     var arm = x.ty.fields
     while arm != null {
-        if arm.payload != null { error(site, "verified output requires constructors without payloads") }
         let next = label(c)
-        branch(c, OP_FALSE, binary(c, OP_EQ, x.pos, immediate(c, arm.index)), next)
-        display_text(c, site, arm.name)
+        let test = binary(c, OP_EQ, x.pos, immediate(c, arm.index))
+        branch(c, OP_FALSE, test, next)
+        var p = arm.payload
+        if p == null { output_part(c, t, path, arm.name.text) }
+        else {
+            output_part(c, t, path, join(c.mem, arm.name.text, "("))
+            while p != null {
+                output_value(c, output_argument(c, t, field_place(c, x, p)), false, path)
+                p = p.next
+                if p != null { output_part(c, t, path, ", ") }
+            }
+            output_part(c, t, path, ")")
+        }
         branch(c, OP_JUMP, 0, done)
         add_ins(c, next)
         arm = arm.next
     }
+    output_part(c, t, path, "<invalid tag>")
     add_ins(c, done)
 }
 
-fn output_value(c: *Compiler, arg: *Arg) {
+// Private fields are never printed, even in the declaring module. Do not
+// read their storage, materialize their names or require printable types.
+fn output_record(c: *Compiler, t: *Token, x: *Value, path: *OutputPath) {
+    let ty = x.ty
+    if ty.overlap { output_error(t, ty, path.parent, "Choose the active field of the union") }
+    if ty.c_record != null { output_error(t, ty, path.parent, "Choose a field of the C record") }
+    let name = if ty.family == null { ty.name } else { ty.family.name }
+    if ty.fields == null { output_part(c, t, path, join(c.mem, name, " {}")); return }
+    output_part(c, t, path, join(c.mem, name, " { "))
+    var f = ty.fields
+    var any = false
+    var hidden = false
+    while f != null {
+        if f.hidden { hidden = true }
+        else {
+            let label = join(c.mem, f.name.text, ": ")
+            output_part(c, t, path, if any { join(c.mem, ", ", label) } else { label })
+            output_value(c, output_argument(c, t, field_place(c, x, f)), false, path)
+            any = true
+        }
+        f = f.next
+    }
+    if hidden { output_part(c, t, path, if any { ", ... }" } else { "... }" }) }
+    else { output_part(c, t, path, " }") }
+}
+
+// Generate one checked loop per dimension, independent of array length.
+// The argument snapshot owns fixed values, while views keep their normal
+// pointer-and-length semantics. There is no allocation in the program.
+fn output_collection(c: *Compiler, t: *Token, x: *Value, path: *OutputPath) {
+    output_part(c, t, path, "[")
+    let counter = alloc_one(ForCounter, c.mem)
+    let items = collection_counter(c, counter, x)
+    let l = start_iteration(c, counter)
+    let first = label(c)
+    branch(c, OP_FALSE, binary(c, OP_NE, counter.slot, immediate(c, 0)), first)
+    output_part(c, t, path, ", ")
+    add_ins(c, first)
+    let element = iteration_value(c, items, t, value(c, c.int_ty, counter.slot))
+    output_value(c, output_argument(c, t, element), false, path)
+    next_iteration(c, l)
+    add_ins(c, l.after)
+    output_part(c, t, path, "]")
+}
+
+fn output_value(c: *Compiler, arg: *Arg, newline: bool, outer: *OutputPath) {
     let t = arg.t
     let x = arg.v
-    if x == null {
-        if t.kind != TK_TEXT && t.kind != TK_STR { error(t, "expected a string literal") }
-        display_text(c, t, t)
-    } else if x.ty == c.int_ty || x.ty == c.bool_ty {
-        emit(c, OP_DISPLAY, 0, x.pos, if x.ty == c.bool_ty { 2 } else { 1 }).token = t
-    } else if x.ty.kind == TY_SUM && x.ty.size == 8 && x.ty.fields != null {
-        display_tag(c, t, x)
-    } else if int_array(c, x.ty) && x.ty.count <= LIN_VARS {
-        // A snapshot of a fixed array is a sequence of adjacent i64 slots.
-        emit(c, OP_DISPLAY, 0, '[', 0).token = t
-        for j in 0..x.ty.count {
-            if j != 0 {
-                emit(c, OP_DISPLAY, 0, ',', 0).token = t
-                emit(c, OP_DISPLAY, 0, ' ', 0).token = t
-            }
-            emit(c, OP_DISPLAY, 0, x.pos + j, 1).token = t
+    let ty = x.ty
+    if ty == c.str_ty {
+        output_one(c, t, "print_str", x, outer)
+        if newline { output_part(c, t, outer, "\n") }
+        return
+    }
+    if ty == pointer(c, c.byte_ty) || (ty.kind == TY_SUM && ty.size == 8) {
+        var text = x
+        if ty.kind == TY_SUM { text = output_enum(c, t, x) }
+        output_one(c, t, if newline { "println" } else { "print" }, text, outer)
+        return
+    }
+    if fixed_sequence(ty) || slice_kind(ty) || ty.kind == TY_RECORD || ty.kind == TY_SUM {
+        check_output_path(t, ty, outer)
+        let chunk = if outer == null { output_chunk(c, t) } else { outer.chunk }
+        var path = OutputPath { ty: ty, parent: outer, chunk: chunk, saving: outer != null && outer.saving }
+        if ty.kind == TY_RECORD { output_record(c, t, x, &path) }
+        else if ty.kind == TY_SUM { output_sum(c, t, x, &path) }
+        else { output_collection(c, t, x, &path) }
+        if outer == null {
+            if newline { output_part(c, t, &path, "\n") }
+            output_one(c, t, "flush", chunk, null)
         }
-        emit(c, OP_DISPLAY, 0, ']', 0).token = t
-    } else if x.ty == c.unit {
+        return
+    }
+    else if ty == c.unit {
         error_guided(t, advice.UNIT_OUTPUT, "cannot print (). This expression returns no value. Check for a trailing semicolon")
-    } else { error(t, "verified output requires an i64, bool, finite tag, fixed i64 array or string literal") }
+    }
+    else if ty == c.bool_ty { output_one(c, t, "print_bool", x, outer) }
+    else if ty == c.single_ty { output_one(c, t, "print_f32", x, outer) }
+    else if ty == c.double_ty { output_one(c, t, "print_f64", x, outer) }
+    else if wide_unsigned(ty) { output_one(c, t, "print_u64", x, outer) }
+    else if numeric(ty) { output_one(c, t, "print_int", cast_value(c, t, x, c.int_ty), outer) }
+    else { output_error(t, ty, outer, "Choose a printable field or convert the value to text") }
+    if newline { output_part(c, t, outer, "\n") }
 }
 
 fn require_output(c: *Compiler, name: *Token) {
-    if c.target == UEFI { error(name, "hosted output is unavailable on UEFI") }
-    if spelled(name, "format") { error(name, "format needs a proof of the output buffer") }
+    if c.src.certified { require_display(c, name); return }
+    if c.src.output == null {
+        if c.target == UEFI { error(name, "hosted output is unavailable on UEFI. Use libjihoop.uefi.write with the firmware console") }
+        if spelled(name, "format") { error(name, "format needs the standard library. Install jihoop with lib/ or set JIHOOP_LIB") }
+        error(name, "print and println need the standard library. Install jihoop with lib/ or set JIHOOP_LIB")
+    }
 }
 
 // One group per comma-separated argument. Each can contribute a mix
@@ -90,8 +417,9 @@ fn output_pieces(c: *Compiler) -> *Arg {
     while c.tok.kind != TK_FORMAT_END {
         let t = c.tok
         if t.kind == TK_TEXT {
-            *link = alloc_one(Arg, c.mem)
-            (*link).t = take(c)
+            let piece = string_value(c, take(c), null)
+            piece.quoted = t
+            *link = output_argument(c, t, piece)
         } else {
             if !eat(c, "{") { error_guided(first, advice.EXPRESSION, "expected an expression in formatted output") }
             let site = c.tok
@@ -104,13 +432,38 @@ fn output_pieces(c: *Compiler) -> *Arg {
     args
 }
 
+// A fresh buffer belongs to the caller's arena. Keep its pointer inside
+// the generated code. Only finish_text can expose the counted result.
+fn text_call(c: *Compiler, name: *Token, arg: *Arg, finish: bool) -> *Value {
+    let helper = if finish { "finish_text" } else { "start_text" }
+    let b = binding(c.src.output, helper)
+    if b == null || !b.public || b.global == null || b.global.func == null {
+        report(name, "standard library is missing ", helper)
+    }
+    let f = b.global.func
+    if is_template(f) || f.args == null || f.args.next != null || f.args.ty.kind != TY_PTR {
+        report(name, "unexpected standard library signature for ", helper)
+    }
+    let result = function_result(c, f, name)
+    if (finish && result != c.str_ty) || (!finish && result.kind != TY_PTR) {
+        report(name, "unexpected standard library signature for ", helper)
+    }
+    if !finish && arg.v.ty != f.args.ty {
+        error(arg.t, "format needs an arena as its first argument. Import std.arena and pass the result of arena()")
+    }
+    emit_core_call(c, name, f, arg, f.args, result, 1, OP_CALL, false)
+}
+
 fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
     if name.src.index != null { index_output(name, piped != null) }
     require_output(c, name)
     let newline = spelled(name, "println")
+    let saving = spelled(name, "format")
+    var mem: *Arg = null
     var groups: *OutputGroup = null
     var link = &groups
-    if piped != null {
+    if piped != null && saving { mem = argument(c, name, piped) }
+    else if piped != null {
         groups = alloc_one(OutputGroup, c.mem)
         groups.first = output_argument(c, name, piped)
         link = &groups.next
@@ -118,6 +471,14 @@ fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
     // Snapshot every argument before emitting any output from this call.
     if piped == null || (!new_line(c) && spelled(c.tok, "(")) {
         expect(c, "(")
+        if saving && mem == null {
+            let first = c.tok
+            if spelled(first, ")") || first.kind == TK_FORMAT {
+                error(first, "format needs an arena before the text. Try format(mem, value)")
+            }
+            mem = argument(c, first, typed_expr(c, null))
+            separator(c, ")")
+        }
         while !eat(c, ")") {
             let t = c.tok
             let group = alloc_one(OutputGroup, c.mem)
@@ -128,15 +489,35 @@ fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
             separator(c, ")")
         }
     }
+    if c.src.certified {
+        while groups != null {
+            var word = groups.first
+            while word != null {
+                display_value(c, word)
+                word = word.next
+            }
+            groups = groups.next
+            if groups != null { emit(c, OP_DISPLAY, 0, ' ', 0).token = name }
+        }
+        if newline { emit(c, OP_DISPLAY, 0, 10, 0).token = name }
+        return value(c, c.unit, 0)
+    }
+    var sink: *OutputPath = null
+    if saving {
+        sink = alloc_one(OutputPath, c.mem)
+        sink.saving = true
+        sink.chunk = text_call(c, name, mem, false)
+    }
+    if groups == null && newline { output_one(c, name, "print", output_text(c, name, "\n"), null) }
     while groups != null {
         var arg = groups.first
         while arg != null {
-            output_value(c, arg)
+            output_value(c, arg, newline && groups.next == null && arg.next == null, sink)
             arg = arg.next
         }
         groups = groups.next
-        if groups != null { emit(c, OP_DISPLAY, 0, ' ', 0).token = name }
+        if groups != null { output_part(c, name, sink, " ") }
     }
-    if newline { emit(c, OP_DISPLAY, 0, 10, 0).token = name }
+    if saving { return text_call(c, name, argument(c, name, sink.chunk), true) }
     return value(c, c.unit, 0)
 }

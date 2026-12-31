@@ -140,7 +140,7 @@ fn implicit_entry(c: *Compiler, m: *Module, entry: *EntryStatements) {
     let first = entry.first
     if c.target == UEFI { error(first, "put UEFI entry statements inside fn efi_main") }
     if binding(m, "main") != null || binding(m, "_start") != null {
-        error(first, "move these statements inside main and remove any custom startup")
+        error(first, "move these statements inside the existing main or _start function")
     }
     let a = c.mem
     // A final declaration can already refer to the EOF as its end.
@@ -153,24 +153,106 @@ fn implicit_entry(c: *Compiler, m: *Module, entry: *EntryStatements) {
     // Never index a synthetic name as if the user had typed it.
     name.size = 0
     c.tok = entry_token(a, first, TK_NAME, "fn", name)
+    if c.evaluation != null { c.evaluation.name = name }
 }
 
-// Proof-carrying images enter the exact Core function checked below.
-// The image validator checks the platform's startup instructions.
+// Only libjihoop needs to know how a native loader supplies arguments.
 fn main_arity(c: *Compiler, main_fn: *Function) -> i64 {
     if is_template(main_fn) { error(main_fn.name, "main cannot have comptime parameters") }
-    // Recheck the entry after lowering has inferred any omitted type.
-    if main_fn.result != null && main_fn.result != c.unit && main_fn.result != c.int_ty {
-        error(main_fn.name, "a verified main must return i64 or no value")
+    if main_fn.result == null {
+        error(main_fn.name, "use top-level statements, fn main() { ... } or fn main() -> i64 = ...")
     }
-    if main_fn.args == null { return 0 }
-    if main_fn.args.ty == c.int_ty && main_fn.args.next == null { return 1 }
-    error(main_fn.name, "a verified entry requires main() or main(argc: i64)")
-    0
+    if main_fn.result != c.unit && main_fn.result != c.int_ty && main_fn.result != c.never {
+        error(main_fn.name, "main must return i64 or no value, or have type never")
+    }
+    let args = main_fn.args
+    if args == null { return 0 }
+    if args.ty == c.int_ty {
+        if args.next == null { return 1 }
+        if args.next.ty == pointer(c, pointer(c, c.byte_ty)) && args.next.next == null { return 2 }
+    }
+    if c.target == JIHOOX {
+        if args.ty == slice_type(c, c.str_ty, false) && args.next == null { return 1 }
+        error(main_fn.name, "Jihoox main takes (), (args: []str), (argc: i64) or (argc: i64, argv: **u8)")
+    }
+    error(main_fn.name, "main takes (), (argc: i64) or (argc: i64, argv: **u8)")
+    return 0
 }
 
-// The checked PE entry returns EFI_STATUS directly. Both inputs are
-// opaque machine words and the emitted template never dereferences them.
+fn launch_field(ty: *Ty, name: *u8, expected: *Ty, offset: i64) -> bool {
+    let field = find_field(ty.fields, name)
+    field != null && field.ty == expected && field.offset == offset
+}
+
+// The entry stub supplies SP as a single pointer. Check its pointee even
+// when _start never reads it, including the compiler's built-in adapter.
+fn launch_parameter(c: *Compiler, arg: *Field, site: *Token) -> bool {
+    if arg == null { return true }
+    if arg.next != null || arg.ty.kind != TY_PTR { return false }
+    let ty = arg.ty.base
+    if ty.kind != TY_RECORD { return false }
+    layout(c, ty, site, 0)
+    let word = binding(c.builtins, "u32").global.ty
+    let words = slice_type(c, c.str_ty, false)
+    ty.size == size_of(jihoox.Launch) && ty.count == 6 &&
+        launch_field(ty, "magic", word, offset_of(jihoox.Launch, magic)) &&
+        launch_field(ty, "version", word, offset_of(jihoox.Launch, version)) &&
+        launch_field(ty, "services", c.int_ty, offset_of(jihoox.Launch, services)) &&
+        launch_field(ty, "program", c.str_ty, offset_of(jihoox.Launch, program)) &&
+        launch_field(ty, "args", words, offset_of(jihoox.Launch, args)) &&
+        launch_field(ty, "environment", words, offset_of(jihoox.Launch, environment))
+}
+
+fn runtime_number(c: *Compiler, name: *u8, n: i64) {
+    let t = entry_token(c.mem, c.tok, TK_NAME, name, null)
+    t.size = 0
+    integer_binding(c, t, c.int_ty, n, false)
+}
+
+// Use the ordinary parser and lowering pipeline. These definitions have
+// no file dependency at install time, and reachability drops unused ones.
+fn link_runtime(c: *Compiler, text: *u8, main_fn: *Global) {
+    let s = alloc_one(Source, c.mem)
+    s.path = "<libjihoop>"
+    s.builtin = true
+    // Only the selected main crosses into startup code. A library may
+    // export its own _start without taking over the process entry point.
+    s.scope = alloc_one(Module, c.mem)
+    s.scope.source = s
+    s.scope.names = name_table(c.mem)
+    c.runtime = s.scope
+    if main_fn != null {
+        bind_name(c, s.scope, "main", main_fn.token, main_fn, null, false)
+    }
+    s.line = 1
+    s.data = text
+    s.len = length(text)
+    var link = &c.tok
+    while true {
+        let t = lex(c.mem, s)
+        *link = t
+        if t.kind == TK_EOF { break }
+        link = &t.next
+    }
+    if c.target == JIHOOX {
+        runtime_number(c, "JX_EXIT_GROUP", jihoox.NR_EXIT_GROUP)
+        runtime_number(c, "JX_CLONE", jihoox.NR_CLONE)
+        runtime_number(c, "JX_MAGIC", jihoox.LAUNCH_MAGIC as i64)
+        runtime_number(c, "JX_VERSION", jihoox.LAUNCH_VERSION as i64)
+        runtime_number(c, "JX_WORDS", jihoox.LAUNCH_WORDS)
+        runtime_number(c, "JX_SLOTS", 2 * jihoox.LAUNCH_WORDS + 2)
+    }
+    let items = c.items
+    c.items = null
+    collect(c)
+    signatures(c)
+    var last = c.items
+    while last.next != null { last = last.next }
+    last.next = items
+}
+
+// The firmware calls EFI_IMAGE_ENTRY_POINT directly. Reuse the foreign
+// callback adapter in both directions, including its nonvolatile registers.
 fn select_uefi_entry(c: *Compiler, optional: bool) {
     let entry = root_symbol(c, "efi_main")
     if entry == null && optional { return }
@@ -181,27 +263,110 @@ fn select_uefi_entry(c: *Compiler, optional: bool) {
         f.result != binding(c.builtins, "u64").global.ty {
         error(entry.token, "expected fn efi_main(image: *u8, system: *u8) -> u64 (system can be any pointer)")
     }
+    if c.src.certified { c.entry = f; return }
+    let sig = callable(c, f.args, f.result, true, f.name)
+    callback_entry(c, f, sig, f.name)
     c.entry = f
 }
 
 fn select_entry(c: *Compiler, optional: bool) {
-    if c.omega_runtime != null { omega_entry(c); return }
-    let start = root_symbol(c, "_start")
-    if start != null { error(start.token, "custom startup has no executable proof") }
+    if c.src.omega { return }
+    if c.src.certified {
+        select_certified_entry(c, optional)
+        return
+    }
+    let main_symbol = root_symbol(c, "main")
+    var start = root_symbol(c, "_start")
+    var main_fn: *Function = null
+    if main_symbol != null { main_fn = main_symbol.func }
+    if c.target == WASM32 {
+        if start != null && start.func != null { error(start.token, "custom _start is unavailable on wasm32") }
+        if main_fn == null && !optional { error(c.src.root.head, "missing main function") }
+        if main_fn != null { main_arity(c, main_fn) }
+        c.entry = main_fn
+        return
+    }
     if c.target == UEFI {
-        // A source def is checked by aleph_firmware. Its generated
-        // adapter is the only function that receives firmware pointers.
-        if c.src.omega { return }
+        if start != null { error(start.token, "custom _start requires a Linux target or Jihoox. Use efi_main on UEFI") }
         select_uefi_entry(c, optional)
         return
     }
-    let g = root_symbol(c, "main")
-    if g == null || g.func == null {
-        if !optional { error(c.src.root.head, "missing main function") }
+    if desktop_target(c.target) {
+        if start != null { error(start.token, "custom _start requires a Linux target or Jihoox") }
+        if main_fn == null && !optional { error(c.src.root.head, "missing main function") }
+        let windows = c.target == WINDOWS
+        var text = desktop.terminate(windows)
+        if main_fn != null {
+            let arity = main_arity(c, main_fn)
+            let status = main_fn.result == c.int_ty
+            let diverges = main_fn.result == c.never
+            if !windows && arity < 2 {
+                text = join(c.mem, text, desktop.macos_direct(arity, status, diverges))
+            } else if arity == 0 {
+                // The argument-free entry is independent of the loader ABI.
+                text = join(c.mem, text, libjihoop_start(0, status, diverges))
+            } else {
+                let startup = if arity == 1 { desktop.windows_count_start() }
+                else if windows { desktop.windows_start(true) } else { desktop.macos_start() }
+                text = join(c.mem, text, join(c.mem, startup, desktop.invoke(arity, status, diverges)))
+            }
+        }
+        link_runtime(c, text, main_symbol)
+        // Both system loaders call an ordinary function. The Linux entry
+        // flag would capture SP and omit the normal return-address frame.
+        if main_fn != null { c.entry = binding(c.runtime, "_start").global.func }
         return
     }
-    main_arity(c, g.func)
-    c.entry = g.func
+    var runtime = if c.target == AARCH64 { libjihoop_aarch64() } else {
+        let calls = if c.target == JIHOOX { libjihoop_jx() } else { libjihoop_x86_64() }
+        join(c.mem, calls, libjihoop_syscall_x86_64())
+    }
+    if c.object != null && c.object.library {
+        // An external C driver owns startup and the process entry point.
+        link_runtime(c, runtime, null)
+        return
+    }
+    if start != null {
+        let f = start.func
+        let valid = f != null && !is_template(f) && (f.result == c.unit || f.result == c.never)
+        if c.target == JIHOOX {
+            if !valid || !launch_parameter(c, f.args, start.token) {
+                error(start.token, "expected fn _start() or fn _start(launch: *Launch) without a result on Jihoox. Import Launch from libjihoop.jihoox")
+            }
+            c.entry_kind = jx.CUSTOM
+        } else if !valid || (f.args != null && (f.args.next != null || f.args.ty != pointer(c, c.int_ty))) {
+            error(start.token, "expected fn _start() or fn _start(stack: *i64) without a result")
+        }
+    } else if main_fn != null {
+        let arity = main_arity(c, main_fn)
+        let status = main_fn.result == c.int_ty
+        let diverges = main_fn.result == c.never
+        if c.target == JIHOOX && arity != 0 {
+            let typed = main_fn.args.ty.kind == TY_SLICE
+            c.entry_kind = if typed { jx.ARGS } else if arity == 1 { jx.COUNT } else { jx.ARGV }
+            let startup = if typed { jx_arguments(status, diverges) }
+            else { join(c.mem, jx_compat(arity), desktop.invoke(arity, status, diverges)) }
+            runtime = join(c.mem, runtime, join(c.mem, jx_launch(), startup))
+        } else {
+            runtime = join(c.mem, runtime, libjihoop_start(arity, status, diverges))
+        }
+    } else if !optional {
+        error(c.src.root.head, "missing main function or _start")
+    }
+    link_runtime(c, runtime, main_symbol)
+    if start == null && main_fn != null {
+        start = binding(c.runtime, "_start").global
+        if c.target == JIHOOX && !launch_parameter(c, start.func.args, start.token) {
+            error(start.token, "internal Jihoox startup does not match libjihoop.jihoox.Launch")
+        }
+        if binding(c.src.root, "_start") == null {
+            bind_name(c, c.src.root, "_start", start.token, start, null, false)
+        }
+    }
+    if start != null {
+        c.entry = start.func
+        c.entry.startup = true
+    }
 }
 
 // The native entry is the beginning of the text segment. Move the selected

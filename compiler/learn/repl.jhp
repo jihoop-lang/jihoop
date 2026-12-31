@@ -20,20 +20,25 @@ const SESSION_BYTES = 1048576
 const SUBMISSION_BYTES = 65536
 
 fn repl_help(ko: bool) {
-    println("def square (n : Nat) : Nat = n * n")
-    println("mapList square [1, 2, 3]")
-    println("theorem result : square 6 ≡ 36 by refl")
     if ko {
-        println("정의, import, 증명을 기억합니다. 단독 let은 def로 저장합니다.")
-        println("IO 동작은 실행하지 않습니다. :type readLine으로 타입을 확인하세요.")
-        println(":type EXPR  타입 보기    :show 저장한 코드    :undo 마지막 선언 취소")
+        println("6 * 7처럼 식을 입력해 보세요. 마지막 값이 나옵니다.")
+        println("fn square(n) = n * n")
+        println("[for n in 1..4 => square(n)]")
+        println("함수, import, 증명, 상수는 기억합니다. 한 줄짜리 let은 const로 저장합니다.")
+        println("실행 중에 바뀌는 값은 { var n = 1; n += 1; n }처럼 묶으세요.")
+        println(":doc NAME  사용법 보기    :doc sum    :doc JH1002")
+        println(":type EXPR  실행 없이 타입 보기    :show 저장한 코드    :undo 마지막 선언 취소")
         println(":save FILE.jhp  새 파일에 선언 저장    :load FILE.jhp  선언을 검사하고 추가")
         println(":begin 여러 줄 입력    :end 제출    :cancel 입력 취소    :reset 비우기    :quit 종료")
         println("Tab 이름 완성·함수 인자 보기    Ctrl+R 기록 검색    오른쪽 방향키 제안 받기")
     } else {
-        println("Definitions, imports and proofs stay. A standalone let becomes a def.")
-        println("IO actions are never run. Use :type readLine to inspect an action.")
-        println(":type EXPR  inspect a type    :show saved code    :undo last declaration")
+        println("Enter an expression like 6 * 7 to see its last value.")
+        println("fn square(n) = n * n")
+        println("[for n in 1..4 => square(n)]")
+        println("Functions, imports, proofs and constants stay. A single let becomes a const.")
+        println("Keep runtime state inside one block, like { var n = 1; n += 1; n }.")
+        println(":doc NAME  look up a name or help code    :doc sum    :doc JH1002")
+        println(":type EXPR  inspect without running    :show saved code    :undo last declaration")
         println(":save FILE.jhp  write a new file    :load FILE.jhp  check and add declarations")
         println(":begin several lines    :end submit    :cancel input    :reset clear    :quit exit")
         println("Tab complete names or show parameters    Ctrl+R search history    Right accept suggestion")
@@ -42,53 +47,28 @@ fn repl_help(ko: bool) {
 
 struct Prepared { source: *u8, addition: *u8 }
 
-// Scan each line once. A top-level let without a matching in can be
-// saved. Ignore names in strings, nested groups and comments.
-fn omega_scan(state: *prompt.Lines, text: str, bindings: *i64) {
-    var i = 0
-    while i >= 0 && i < text.len {
-        let span = prompt.next(state, text, i)
-        if span.end <= i || span.end > text.len { fatal("invalid prompt span") }
-        if span.kind == prompt.Word && !prompt.more(state) {
-            let word = text[i..span.end]
-            if word == "let" { *bindings += 1 }
-            else if word == "in" { *bindings -= 1 }
-        }
-        i = span.end
-    }
-}
-
 // The host uses NUL-terminated strings for compiler input. Keep the
 // declaration separate from the prefix used to check the submission.
 fn session_code(a: *Arena, session: *Session, text: str, single: bool) -> Prepared {
     let saved = str(view(session.source))
     let offset = prompt.prefix(saved)
-    let dst = alloc_slice(u8, a, offset + text.len + 1)
-    let n = prompt.prepare(dst, saved, text, false)
-    if offset < 0 || n < offset || n >= dst.len { fatal("invalid prompt source length") }
-    if single && prompt.binding(text) {
-        copy_into(dst[offset..], "def");
-    }
+    // Two extra bytes for let -> const and one byte for the terminator.
+    let dst = alloc_slice(u8, a, offset + text.len + 3)
+    let n = prompt.prepare(dst, saved, text, single)
+    if n < 0 || n >= dst.len { fatal("invalid prompt source length") }
     dst[n] = 0
     Prepared { source: dst.data, addition: dst.data + offset }
 }
 
 type Submission = Declarations | Expression | Rejected
 
-fn classify(a: *Arena, session: *Session, code: Prepared) -> Submission {
+fn classify(a: *Arena, session: *Session, source: *u8) -> Submission {
     let lang = if session.ko { "--ko" } else { "--en" }
     var checking = [session.compiler, "repl", "--check", lang, null]
     var declaration = true
-    let checked = submit(a, &checking[0], session.env, code.source, session.ko, &declaration)
+    let checked = submit(a, &checking[0], session.env, source, session.ko, &declaration)
     if !declaration { return Expression }
     if checked == null { return Rejected }
-    // The prompt separator never reaches :save. Check the actual module
-    // too, since indentation can change how adjacent declarations parse.
-    let source = buffer(a)
-    append(source, session.source.data, session.source.len)
-    append_string(source, code.addition)
-    var merged = [session.compiler, "check", "--lib", "--offline", lang, "-", null]
-    if submit(a, &merged[0], session.env, as_c_string(source), session.ko, null) == null { return Rejected }
     Declarations
 }
 
@@ -109,19 +89,6 @@ fn remember(session: *Session, code: *u8, loaded: bool) {
     if lf != 0 { push(saved, 10) }
     if loaded { println(if session.ko { "선언을 불러왔어요." } else { "Loaded declarations." }) }
     else { println(if session.ko { "저장했어요." } else { "Saved." }) }
-}
-
-// A language marker belongs to a file. Drop it before appending that
-// file to declarations from the current session.
-fn omega_file_body(code: *u8) -> *u8 {
-    var start = code
-    while ascii_space(start[0]) { start += 1 }
-    if has_prefix(start, "omega") { start += length("omega") }
-    else if has_prefix(start, "Ω") { start += length("Ω") }
-    else { return code }
-    while start[0] == ' ' || start[0] == '\t' || start[0] == '\r' { start += 1 }
-    if start[0] == '\n' { return start + 1 }
-    code
 }
 
 fn repl_file(a: *Arena, session: *Session, arg: *u8, load: bool) {
@@ -149,17 +116,16 @@ fn repl_file(a: *Arena, session: *Session, arg: *u8, load: bool) {
             else { "Cannot read source. Use a file up to 1 MiB without NUL bytes." })
         return
     }
-    let code = omega_file_body(data.data)
     var i = 0
-    while ascii_space(code[i]) { i += 1 }
-    if code[i] == 0 {
+    while i < data.len && ascii_space(data.data[i]) { i += 1 }
+    if i == data.len {
         println(if ko { "빈 파일이에요." } else { "The file is empty." })
         return
     }
     // A file never falls through to eval, even when it mixes declarations
     // and a runnable statement. Check against the live session as a unit.
-    let kind = classify(a, session, session_code(a, session, str(from_c(code)), false))
-    if kind == Declarations { remember(session, code, true) }
+    let kind = classify(a, session, session_code(a, session, str(view(data)), false).source)
+    if kind == Declarations { remember(session, data.data, true) }
     else if kind == Expression {
         println(if ko { ":load는 선언만 받습니다. 파일을 실행하려면 jihoop run을 쓰세요." }
             else { ":load accepts declarations only. Use jihoop run to execute a file." })
@@ -187,6 +153,14 @@ fn repl_command(a: *Arena, session: *Session, line: *u8) {
         session.count = 0
         session.source.len = 0
         println(if ko { "처음부터 다시 시작합니다." } else { "Session cleared." })
+    } else if equal(line, ":doc") || (has_prefix(line, ":doc") && ascii_space(line[4])) {
+        var name = line + 4
+        while ascii_space(name[0]) { name += 1 }
+        if name[0] == 0 { name = "std" }
+        var args = [session.compiler, "doc", name, null, null]
+        if ko { args[2] = "--ko"; args[3] = name }
+        let out = submit(a, &args[0], session.env, "", ko, null)
+        if out != null { write_all(1, out.data, out.len); }
     } else if equal(line, ":type") {
         println(if ko { "예시  :type [1, 2]" } else { "Try  :type [1, 2]" })
     } else {
@@ -198,14 +172,25 @@ fn repl_submit(a: *Arena, session: *Session, text: str, type_only: bool, single:
     let ko = session.ko
     var code = text
     while code.len > 0 && ascii_space(code[0]) { code = code[1..] }
+    if !type_only && single && code.len > 3 && code[..3] == "var" && ascii_space(code[3]) {
+        println(if ko { "var는 한 번만 실행하는 블록 안에 넣으세요.  { var n = 1; n += 1; n }" }
+            else { "Keep var in one block. Try  { var n = 1; n += 1; n }" })
+        return
+    }
     let prepared = session_code(a, session, code, !type_only && single)
     let source = prepared.source
     let exe = session.compiler
     let lang = if ko { "--ko" } else { "--en" }
     if !type_only {
-        let kind = classify(a, session, prepared)
+        let kind = classify(a, session, source)
         if kind == Declarations { remember(session, prepared.addition, false); return }
-        if kind == Rejected { return }
+        if kind == Rejected {
+            if single && prompt.binding(code) {
+                println(if ko { "여기서 let은 const로 저장해요. 실행이 필요하면 { let x = ...; x }처럼 묶으세요." }
+                    else { "A single let is saved as const. For runtime values use { let x = ...; x }." })
+            }
+            return
+        }
     }
     var args = [exe, "eval", lang, "-", null, null]
     if type_only { args[3] = "--type"; args[4] = "-" }
@@ -220,7 +205,6 @@ fn repl_read(a: *Arena, session: *Session) -> bool {
     let ko = session.ko
     let input = buffer(a)
     var lines = zeroed(prompt.Lines)
-    var bindings = 0
     var group = false
     var type_only = false
     while true {
@@ -253,13 +237,12 @@ fn repl_read(a: *Arena, session: *Session) -> bool {
         }
         append(input, line, text.len)
         push(input, 10)
-        omega_scan(&lines, text, &bindings)
+        prompt.scan(&lines, text)
         if !group && !prompt.more(&lines) { break }
     }
     if prompt.has_code(&lines) {
         input.len -= 1
-        let single = !group && !prompt.compound(&lines) && bindings > 0
-        repl_submit(a, session, str(view(input)), type_only, single)
+        repl_submit(a, session, str(view(input)), type_only, !group && !prompt.compound(&lines))
     }
     true
 }
@@ -273,8 +256,8 @@ fn interactive_repl(a: *Arena, env: **u8, ko: bool, lib: *u8) -> i64 {
     session.source = buffer(a)
     session.ends = alloc_array(i64, a, SESSION_ITEMS)
     session.editor = line_editor(a, env, lib)
-    println(if ko { "Jihoop Ω  6 * 7 또는 :type readLine을 입력해 보세요.  :help 도움말  :quit 종료" }
-        else { "Jihoop Ω  Try 6 * 7 or :type readLine.  :help for commands  :quit to exit" })
+    println(if ko { "지후프에 오신 걸 환영해요. 6 * 7을 입력해 보세요.  :help 도움말  :quit 종료" }
+        else { "Welcome to Jihoop. Try 6 * 7.  :help for commands  :quit to exit" })
     let tmp = arena()
     while repl_read(tmp, &session) { reset_arena(tmp) }
     release(tmp)

@@ -293,20 +293,19 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
     var output = c.int_ty
     var k = OP_CALL
     if f == null {
-        if c.omega_runtime == null { error(name, "a raw host call has no compile-time proof") }
-        if c.target == JIHOOX && spelled(name, "syscall") {
-            // Only the installed platform layer of the private extraction
-            // unit can issue a JX call. No user expression reaches here.
-            if count == 0 || count > 7 { error(name, "invalid Jihoox platform call") }
-            f = binding(c.omega_runtime, "__jihoop_syscall6").global.func
-            count = 7
-        } else {
-            if c.target != WASM32 { error(name, "unsupported runtime host call") }
+        if c.target == WASM32 {
             let id = host_builtin(name.text)
-            if id == 0 { error(name, "unknown WASI host call") }
+            if id == 0 { error(name, "syscall is unavailable on wasm32") }
             if count != host_arity(id) { report(name, "wrong number of arguments to ", name.text) }
             if id == WASI_EXIT { output = c.never }
             k = OP_HOST
+        } else {
+            // Source compatibility with syscall(number, ...). The actual
+            // calling convention belongs to libjihoop's asm block.
+            if !syscall_target(c.target) { error(name, "syscall requires a Linux target or Jihoox") }
+            if count == 0 || count > 7 { error(name, "syscall expects a number and up to six arguments") }
+            f = binding(c.runtime, "__jihoop_syscall6").global.func
+            count = 7
         }
     } else {
         if formal != null || callback != null {
@@ -387,7 +386,7 @@ fn prepare_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, para
     }
     if captured { pass_captures(c, name, f.captures, pos) }
     if k == OP_CALL && needs_callback_body(c, f) { return expand_callback(c, name, f, base, total) }
-    if f != null && f.extracted != null {
+    if f != null && f.extracted != null && (f.extracted.checked_word || proof_scope(c, name)) {
         let width = words(output)
         let result = expand_runtime_def(c, name, f.extracted, base, width)
         let copy = instruction(c, OP_COPY, slots(c, width), result, width)
@@ -657,6 +656,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
             return string_value(c, g.init, null)
         }
         if g.value == null && g.literal == null { resolve(c, null, g) }
+        check_constant_use(c, t, g)
         if g.literal != null {
             if g.ty.kind == TY_ARRAY || byte_view(c, g.ty) { return named_text_array(c, g) }
             let inferred = g.definition != null && !spelled(g.definition.signature, ":")
@@ -1109,14 +1109,14 @@ fn unary(c: *Compiler, indices: i64) -> *Value {
         return value(c, x.ty, narrow_word(c, x.ty, bits))
     }
     if x.is_literal {
-        if x.ty == c.int_ty && x.number == -9223372036854775808 {
-            error(t, "i64 overflow in constant negation")
+        if x.ty == c.int_ty && x.number == -9223372036854775808 && track_constant(c, t) {
+            constant_issue(c, t, "i64 overflow in constant negation")
         }
         if x.literals != null { return number_literal(c, t, -x.number) }
         return literal(c, -x.number)
     }
     let bits = binary(c, OP_SUB, immediate(c, 0), x.pos)
-    if c.body.func == null && x.ty == c.int_ty {
+    if c.body.func == null && x.ty == c.int_ty && track_constant(c, t) {
         c.body.last.checked_constant = true
         c.body.last.token = t
     }
@@ -1160,22 +1160,17 @@ fn postfix(c: *Compiler, input_value: *Value) -> *Value {
 
 fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
     let from = v.ty
-    // A cast can leave no instruction behind. Reject it before the
-    // literal initializer or a callback can discard the type change.
     if (ty.kind == TY_PTR || from.kind == TY_PTR) && ty != from {
-        if c.body.func == null { error(t, "pointer operations are unavailable in verified constant expressions") }
-        if c.omega_runtime == null { error(t, "pointer casts are unavailable in symbolic verification") }
         c.body.raw_memory = true
-        // A pointer already has target width. Re-masking it on wasm32
-        // would discard the nullness facts established on this path.
-        if ty.kind == TY_PTR && (from.kind == TY_PTR || from.kind == TY_NULL) { return value(c, ty, v.pos) }
-        if ty.kind == TY_PTR && from == c.int_ty {
-            return value(c, ty, pointer_slot(c, v.pos))
+        if c.body.func != null && c.body.func.contract_item != null {
+            error(t, "pointer casts are unavailable in symbolic verification")
         }
-        if from.kind == TY_PTR && (ty == c.int_ty || ty.kind == TY_CFN) { return value(c, ty, v.pos) }
     }
     if from == ty { v.literals = null; v.quoted = null; v.text_choice = false; v.read_only = null; return v }
-    if from.kind == TY_NULL && (ty.kind == TY_CFN || ty.kind == TY_FN) {
+    if ty.kind == TY_CFN && (from.kind == TY_PTR || from.kind == TY_NULL) {
+        return value(c, ty, v.pos)
+    }
+    if (from.kind == TY_CFN && ty.kind == TY_PTR) || (from.kind == TY_NULL && ty.kind == TY_FN) {
         return value(c, ty, v.pos)
     }
     if (ty.kind == TY_FLOAT && (numeric(from) || from.kind == TY_FLOAT)) ||
@@ -1187,6 +1182,10 @@ fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
     if numeric(ty) && (numeric(from) || from == c.bool_ty) {
         return value(c, ty, narrow_word(c, ty, v.pos))
     }
+    if ty.kind == TY_PTR && (from == c.int_ty || from.kind == TY_PTR || from.kind == TY_NULL) {
+        return value(c, ty, pointer_slot(c, v.pos))
+    }
+    if ty == c.int_ty && from.kind == TY_PTR { return value(c, ty, v.pos) }
     error(t, "invalid scalar cast")
     return null
 }

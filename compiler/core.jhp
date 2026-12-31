@@ -553,7 +553,7 @@ fn pointer_slot(c: *Compiler, pos: i64) -> i64 {
 
 fn offset_ptr(c: *Compiler, ptr: *Value, index: *Value, subtract: bool, t: *Token) -> *Value {
     c.body.raw_memory = true
-    if c.body.func != null && c.omega_runtime == null {
+    if c.body.func != null && c.body.func.contract_item != null {
         error(t, "raw pointer arithmetic is unavailable in symbolic verification. Use an index or a subslice")
     }
     pointer_step(c, ptr, index, if subtract { OP_SUB } else { OP_ADD }, false, t)
@@ -630,7 +630,7 @@ fn combine(c: *Compiler, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
     // Compile-time folding erases the operation before symbolic replay.
     // Keep the source distinction between signed and modular arithmetic.
     if c.body.func == null && ty == c.int_ty && (k == OP_ADD || k == OP_SUB || k == OP_MUL) {
-        c.body.last.checked_constant = true
+        c.body.last.checked_constant = track_constant(c, op)
     }
     if k >= OP_EQ && k <= OP_GE {
         ty = c.bool_ty
@@ -679,6 +679,14 @@ fn lower_fields(c: *Compiler, body: *Body) {
 
 // A thread entry is a direct call on the child's new stack.
 fn reach(c: *Compiler) {
+    walk_functions(c, false)
+}
+
+// The bounds pass needs the original frames, before lowering dynamic
+// transfers to pointers. Include concrete declarations in the input even
+// when checking a library with no entry. Imported modules contribute only
+// functions referenced from these roots or through a stored address.
+fn walk_functions(c: *Compiler, checking_bounds: bool) {
     var work = c.entry
     if work != null { work.live = true }
     var ref = c.static_functions
@@ -690,10 +698,13 @@ fn reach(c: *Compiler) {
         }
         ref = ref.next
     }
-    if c.object != null {
+    if c.object != null || checking_bounds {
         var f = c.funcs
         while f != null {
-            if f.export_symbol != null && !f.live {
+            let local = checking_bounds && f.code != null && f.name != null && f.name.src != null &&
+                (f.name.src.scope == cached_origin(c.src.root) ||
+                (c.foreign_peer != null && f.name.src.scope == c.foreign_peer))
+            if (f.export_symbol != null || local) && !f.live {
                 f.pending = work
                 f.live = true
                 work = f
@@ -702,8 +713,17 @@ fn reach(c: *Compiler) {
         }
     }
     while work != null {
+        // A header prototype can remain unresolved during check. Linking
+        // still requires the normal definition on the final reach pass.
+        if checking_bounds && work.code == null && work.c_declaration {
+            let decl = work
+            work = work.pending
+            decl.pending = null
+            decl.live = false
+            continue
+        }
         if work.code == null { report(work.name, "undefined C function ", work.name.text) }
-        if work.code.partial_fields { lower_fields(c, work.code) }
+        if !checking_bounds && work.code.partial_fields { lower_fields(c, work.code) }
         var i = work.code.first
         work = work.pending
         while i != null {

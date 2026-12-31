@@ -72,6 +72,7 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
     var group: *HitGroup = null
     var public_group = false
     var entry = zeroed(EntryStatements)
+    let evaluating = c.evaluation != null && m == c.src.root
     while c.tok.kind != TK_EOF || entry.first != null {
         if c.tok.kind == TK_EOF {
             if group != null { error_guided(c.tok, advice.DELIMITER, "unclosed mutual block") }
@@ -109,10 +110,10 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
             continue
         }
         if !top_level(c.tok, null) || spelled(c.tok, "pub") {
-            if !c.src.catalog_only && (depth != 0 || m != c.src.root) {
+            if m.proof_required && (!c.src.certified || depth != 0 || m != c.src.root) {
                 error(c.tok, "a verified module accepts declarations only. Put statements in a named function")
             }
-            if depth != 0 || public || (entry.first == null && !starts_statement(c.tok)) {
+            if depth != 0 || public || (!evaluating && entry.first == null && !starts_statement(c.tok)) {
                 if m == c.src.root && depth == 0 && !public && c.tok.src == m.source &&
                     (c.tok.kind == TK_NUM || c.tok.kind == TK_FLOAT || c.tok.kind == TK_STR ||
                     spelled(c.tok, "true") || spelled(c.tok, "false") || spelled(c.tok, "[") || spelled(c.tok, "(")) {
@@ -133,7 +134,7 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
         item.keyword = take(c)
         let name = identifier(c)
         if spelled(item.keyword, "module") {
-            link = collect_module(c, item, name, public, depth, link)
+            link = collect_module(c, item, name, public, verified || m.proof_required, depth, link)
             if name.src.index != null {
                 index_item(item, name, c.tok)
                 index_alias(name, name.text, item.space)
@@ -186,7 +187,7 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
                 }
                 if expression || spelled(c.tok, "{") { header = false }
                 if depth == 0 && group == null && open == null &&
-                    follows_declaration(item, c.prev, c.tok, expression, entry.first != null) { break }
+                    follows_declaration(item, c.prev, c.tok, expression, entry.first != null || evaluating) { break }
                 if (group != null || depth > 0) && spelled(c.tok, "}") { break }
                 // A function can still have a return type named mutual.
                 if spelled(c.tok, "mutual") && spelled(c.tok.next, "{") &&
@@ -227,9 +228,9 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
         if braces != 0 { report_guided(name, advice.DELIMITER, "unclosed brace in ", name.text) }
         if open != null { error_guided(open, advice.DELIMITER, "unclosed delimiter") }
         item.end = c.tok
-        // Only the compiler's own runtime translation unit is built outside
-        // the source verifier. Every user function gets an obligation.
-        if spelled(item.keyword, "fn") && item.contract == null && c.omega_runtime == null {
+        // The scope supplies an obligation only when the function has
+        // no specification of its own. Every path uses the same verifier.
+        if m.proof_required && spelled(item.keyword, "fn") && item.contract == null {
             item.contract = alloc_one(Contract, c.mem)
             item.contract.direct = true
             item.contract.by_scope = true
@@ -415,7 +416,8 @@ fn signatures(c: *Compiler) {
                 spelled(f.name, "main") && scope_of(f.name) == c.src.root {
                 item.contract.implicit_unit = true
                 f.result = c.unit
-            } else if spelled(c.tok, "=") || item.contract == null || item.contract.by_scope {
+            } else if spelled(c.tok, "=") || (item.contract != null && item.contract.by_scope) ||
+                (item.contract == null && !spelled(f.name, "main") && !spelled(f.name, "_start")) {
                 f.infer_result = true
             } else { f.result = c.unit }
             if f.refinements != null && item.contract == null {
@@ -425,7 +427,7 @@ fn signatures(c: *Compiler) {
             if item.contract != null {
                 if f.result == c.never {
                     if item.contract.by_scope { error(c.prev, "a function in a verified module must return") }
-                    error(c.prev, "result contracts require a returning function")
+                    error(c.prev, "result contracts require a returning function. Use fn with -> never and no contract")
                 }
                 if spelled(c.tok, "=") && !item.contract.by_scope && item.contract.sigma == null &&
                     !(f.refinements != null && (item.contract.direct || returns_fin(f))) {
@@ -560,7 +562,11 @@ fn declare_module(c: *Compiler, m: *Module) {
     c.tok = m.head
     c.items = null
     collect(c)
+    if c.evaluation != null && m == c.src.root && c.evaluation.name == null && !c.evaluation.allow_declarations {
+        error(m.tail, "enter an expression to evaluate. Use a semicolon after any declarations")
+    }
     signatures(c)
+    if m.output_sites != null { filter_output_sites(m, c.items) }
     check_implementations(c)
     if c.incremental { classify_module(m, c.items) }
 }
@@ -594,6 +600,7 @@ fn declare(c: *Compiler, imports: *Item, check_only: bool, library: bool) {
         tail.next = c.items
         c.items = imports
     }
+    if !c.src.omega && !c.src.certified { declare_helpers(c) }
     var has_contract = false
     var item = c.items
     while item != null {
