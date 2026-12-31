@@ -240,6 +240,13 @@ remain available to the caller. This leaves the expected Core unchanged.
 Use a matching `jproof` for new certificates. It also accepts earlier
 certificates that enumerate every combination.
 
+When disproving `(c && a) || (!c && b)`, a `split-if` line asks the
+checker to compare both occurrences of `c`, including every operand
+and array range. If they match, the checker considers `c && !a` and
+`!c && !b` separately. Both branches still need refutations. This
+avoids pairing failures from mutually exclusive branches of a callback.
+The same Core also accepts the longer derivation without `split-if`.
+
 For a procedure such as `fn idle() {}` in a [verified module](modules.md),
 the function header records zero result slots. When the procedure has no
 buffer, a separate `unit` line must follow the header. This makes an omitted
