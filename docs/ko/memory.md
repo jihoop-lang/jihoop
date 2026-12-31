@@ -68,6 +68,26 @@ verified fn get(a: [3]i64, i: i64) -> i64
 `old`는 함수 진입 시점의 값을 참조합니다. `requires` 앞의 `ghost`는 진입 시점의
 식에 이름을 붙입니다. 실행 코드에서는 이 이름을 쓸 수 없습니다.
 
+### 행 전체 읽기와 갱신
+
+고정 길이 `i64` 배열이나 `i64` 워드로 이루어진 레코드를 지역 배열의 원소로
+써도 같은 방식으로 첨자를 검사합니다. 아래 함수는 한 행을 바꾸고 다른 행을
+돌려줍니다. 돌려준 행의 두 값이 모두 원래대로 남아 있음을 증명합니다.
+
+```jihoop check
+verified fn keep(i: i64, x: i64) -> [2]i64
+    requires 0 <= i && i < 2
+    ensures result[0] == 1 - i && result[1] == 11
+{
+    var rows = [[0, 11], [1, 11]]
+    rows[i] = [i, x]
+    rows[1 - i]
+}
+```
+
+마지막 식을 `rows[i]`로 바꾸면 반례가 나옵니다. `[0, ..rows[i], 0]`처럼
+행을 펼칠 때도 같은 방법으로 읽기를 검증합니다.
+
 ## 정렬과 순열
 
 [examples/verified_sort.jhp](../../examples/verified_sort.jhp)

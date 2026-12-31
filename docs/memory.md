@@ -69,6 +69,26 @@ literals or [bound indices](symbolic.md#quantify-over-a-fixed-range).
 Use `old` to refer to entry values. A `ghost` declaration before the
 preconditions names an entry expression for use only in specifications.
 
+### Select and update whole rows
+
+The same index check applies to a local array of fixed `i64` rows or
+records made of signed words. This function replaces one row and returns
+the other. Both words of the returned row keep their original values.
+
+```jihoop check
+verified fn keep(i: i64, x: i64) -> [2]i64
+    requires 0 <= i && i < 2
+    ensures result[0] == 1 - i && result[1] == 11
+{
+    var rows = [[0, 11], [1, 11]]
+    rows[i] = [i, x]
+    rows[1 - i]
+}
+```
+
+Try returning `rows[i]` to see a counterexample. A spread such as
+`[0, ..rows[i], 0]` uses the same checked read.
+
 ## Sorting and permutations
 
 [examples/verified_sort.jhp](../examples/verified_sort.jhp)
