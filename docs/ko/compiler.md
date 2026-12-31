@@ -698,7 +698,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 블록에서는 `packet` 대신 `view`를 제안하고, `else` 블록에서는
 `packet`을 다시 제안합니다.
 `with head, body = splitAt(packet, 2)`의 성공 블록에서는 `head`와
-`body`를 모두 `&mut Bytes` 타입으로 제안합니다.
+`body`를 모두 제안합니다. 두 구간의 타입은 원본을 빌린 방식에 따라
+`&Bytes` 또는 `&mut Bytes`입니다.
 
 `const MOVES = ["turn", "slide"]`에서 `MOVES`에 마우스를 올리면 원래 식 옆에
 추론한 타입 `[2]str`도 표시됩니다. 문자열, 배열, 슬라이스, SIMD 벡터 뒤에

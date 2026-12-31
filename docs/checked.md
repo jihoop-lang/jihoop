@@ -74,7 +74,7 @@ effects can request additional services. See `jihoop doc JH1047`.
 | Effect | Operations it permits |
 | --- | --- |
 | `IO` | Console input and output, `getArgs()` and `exit(1u8)` |
-| `State` | Mutable words, `Bool`, exclusive borrows and byte access |
+| `State` | Mutable words, `Bool`, shared and exclusive borrows, byte access |
 | `Div` | `while` loops whose termination the kernel does not require you to prove |
 | `Alloc` | Scoped allocation with `with` and an `else` arm |
 | `Files` | `readFile` and `createFile` |
@@ -99,9 +99,11 @@ cannot accept the result of `+=` or `-=`.
 Use `return` only for a final result, where no statement follows it.
 
 Pass `&mut count` directly to a named action with all its arguments.
-The borrow ends when the call returns. Borrowing the same location twice
-in one call fails at the second argument. A buffer parameter uses
-`&mut Bytes`, as in [inspect.jihoop](../examples/checked/inspect.jihoop).
+The borrow ends when the call returns. An exclusive borrow prevents
+passing the same location twice in one call. For a read-only buffer,
+use `&Bytes` and pass `&buf` as in [inspect.jihoop](../examples/checked/inspect.jihoop).
+For a writer, use `&mut Bytes` and pass `&mut buf`.
+See [how to choose the borrow mode](buffers.md#choose-the-borrow-mode).
 
 ## Copy bytes out of a scope
 

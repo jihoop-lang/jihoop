@@ -35,7 +35,7 @@ fn main() -> i64 {
 
 ```sh
 jihoop run --offline --static-safety examples/checked_header.jhp
-jihoop test --offline checked_bridge checked_words
+jihoop test --offline checked_bridge checked_words checked_views
 ```
 
 컴파일러는 가져온 모듈을 검사하고 호출한 작업을 바로 Core로 변환합니다.
@@ -44,9 +44,10 @@ jihoop test --offline checked_bridge checked_words
 
 * 인자가 없어도 `()`를 붙여 직접 호출합니다. 선언한 효과는 `! State`나
   `! {}`여야 합니다. 작업은 시스템 코드의 콜백으로 전달할 수 없습니다.
-* `Bool`, 기계 정수와 함께 `&mut Bytes` 인자로 쓰기 가능한 `[var]u8`
-  슬라이스를 최대 하나 전달합니다. 읽기만 하는 순회에도 쓰기 가능한
-  저장 공간을 빌려줘야 합니다. 반환 타입은 기계 정수, `Bool`, `Unit` 중 하나입니다.
+* `Bool`, 기계 정수, 바이트 슬라이스를 전달할 수 있습니다. `&Bytes`에는
+  읽기 전용 `[]u8` 슬라이스를 넘기며 여러 인자에서 같은 공간을 읽어도 됩니다.
+  `&mut Bytes`에는 쓰기 가능한 `[var]u8` 슬라이스 하나만 넘기고 다른 버퍼를
+  함께 전달할 수 없습니다. 반환 타입은 기계 정수, `Bool`, `Unit` 중 하나입니다.
 * 지역 스칼라 변수, 불리언 분기, 유한한 범위와 바이트 반복문, `byteCount`,
   `window`, `splitAt`, `moveWithin`, `copyInto`와 바이트 및 정수 읽기·쓰기를
   사용할 수 있습니다. `let item = getU32BE(data, offset)`처럼 읽은 결과를
@@ -59,10 +60,32 @@ jihoop test --offline checked_bridge checked_words
   예제의 증명은 어떤 바이트에든 `upper`를 두 번 적용한 결과가 한 번 적용한
   결과와 같음을 보입니다. 생성된 기계어의 동작까지 증명하지는 않습니다.
 
+## 대여 방식 고르기
+
+```jihoop check --checked
+pub def version(image : &Bytes) : u32 ! State {
+    let word = getU32LE(image, 4)
+    valueOr(word, 0u32)
+}
+```
+
+검사 모드에서 `version(&image)`로 호출하면 버퍼를 읽기 전용으로 빌려줍니다.
+함수 안에서 바이트를 읽거나 개수를 세거나 순회할 수 있습니다. 창과 분할한
+두 구간도 읽기 전용입니다. 같은 호출에서 한 버퍼를 여러 인자로 함께 읽어도
+됩니다. 호출이 끝나면 대여도 끝납니다.
+
+바이트를 바꾸는 함수는 매개변수를 `data : &mut Bytes`로 선언하고
+`&mut data`로 호출합니다. 이때는 대여한 영역을 독점합니다. 한 부분을 읽으면서
+다른 부분에 쓰려면 버퍼를 먼저 나누고 검사 모드 함수에 `&src`와 `&mut dst`를
+함께 전달하세요. 어떤 방식으로 빌려도 호출이 끝난 뒤에 참조를 보관할 수 없습니다.
+
+시스템 코드에서는 `[]u8` 슬라이스를 `version(image)`로 넘기면 됩니다.
+`readonly fn`에서 호출할 수 있습니다. 메모리를 읽으므로 `pure fn`에서는 호출할 수 없습니다.
+
 ## 반복 범위 정하기
 
 ```jihoop check --checked
-def weighted(data : &mut Bytes) : u64 ! State {
+def weighted(data : &Bytes) : u64 ! State {
     var total : u64 = 0
     for i, byte in data { total += (i + 1) * (byte as u64) }
     total
@@ -83,7 +106,7 @@ def weighted(data : &mut Bytes) : u64 ! State {
 ## UTF-8 읽고 쓰기
 
 ```jihoop check --checked
-def firstInvalid(text : &mut Bytes) : u64 ! State {
+def firstInvalid(text : &Bytes) : u64 ! State {
     let end = byteCount(text)
     var first : u64 = end
     for offset, scalar, valid in utf8(text) {
@@ -123,7 +146,7 @@ def firstInvalid(text : &mut Bytes) : u64 ! State {
 만듭니다. 둘 다 `Alloc`이 필요하며 할당 실패는 두 번째 블록에서 처리합니다.
 
 ```jihoop check --checked
-def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
+def extract(data : &Bytes, lo hi : u64) : Option(String) ! State {
     with part = window(data, lo, hi) {
         let saved = copyBytes(part)
         some(saved)
@@ -133,9 +156,10 @@ def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
 
 `window`는 `lo <= hi <= byteCount(data)`일 때 `[lo, hi)` 범위를
 빌립니다. 빈 범위도 허용합니다. 범위를 검사하려면 `State`가 필요합니다.
-데이터는 복사하지 않으며 쓰기는 원본에 반영됩니다. 범위를 빌려준 동안에는
+데이터는 복사하지 않습니다. 쓰기 가능한 창에서 바꾼 내용은 원본에 반영됩니다.
+범위를 빌려준 동안에는
 원래 이름으로 읽는 것도 금지됩니다. 빌린 범위의 일부를 다시 빌려주거나
-`&mut part`로 전달할 수 있습니다. 독립적인 복사본은 반환할 수 있지만
+`&part`로 전달할 수 있습니다. 독립적인 복사본은 반환할 수 있지만
 빌린 범위는 성공 블록 밖으로 나갈 수 없습니다. 실패 블록과 전체 블록 뒤에서는
 원본을 사용할 수 있습니다.
 
