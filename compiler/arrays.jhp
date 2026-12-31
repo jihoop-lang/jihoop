@@ -513,24 +513,40 @@ struct ArrayRange {
 // at a negative number. Each step is -1, 0 or 1.
 struct ArrayEndpoint { first: i64, step: i64 }
 
-fn endpoint_input(slot: i64, first: i64, prior: []ArrayEndpoint, outer: *ArrayGenerator, result: *ArrayEndpoint) -> bool {
-    if outer != null && slot == outer.variable {
-        *result = ArrayEndpoint { first: outer.first, step: 1 }
-        return true
+// At most one earlier word is admissible. It is either the outer
+// induction variable of a numeric range or the exact length of the
+// immutable descriptor being sliced. Do not search for prior writes.
+struct EndpointSource { slot: i64, value: ArrayEndpoint, rows: i64 }
+
+fn endpoint_source(outer: *ArrayGenerator, view: *Value) -> EndpointSource {
+    var source = zeroed(EndpointSource)
+    source.slot = -1
+    if outer != null {
+        source.slot = outer.variable
+        source.value = ArrayEndpoint { first: outer.first, step: 1 }
+        source.rows = outer.count
+    } else if view != null && view.view_extent != null && view.view_extent.exact {
+        source.slot = view.pos + 1
+        source.value.first = view.view_extent.capacity
     }
+    source
+}
+
+fn endpoint_input(slot: i64, first: i64, prior: []ArrayEndpoint, source: EndpointSource, result: *ArrayEndpoint) -> bool {
+    if slot == source.slot { *result = source.value; return true }
     let n = slot - first
     if n < 0 || n >= prior.len { return false }
     *result = prior[n]
     true
 }
 
-fn endpoint_operation(site: *Token, op: *Ins, first: i64, prior: []ArrayEndpoint, outer: *ArrayGenerator,
+fn endpoint_operation(site: *Token, op: *Ins, first: i64, prior: []ArrayEndpoint, source: EndpointSource,
     result: *ArrayEndpoint) -> bool {
     if op.kind == OP_IMM { *result = ArrayEndpoint { first: op.x, step: 0 }; return true }
     var x = zeroed(ArrayEndpoint)
     var y = zeroed(ArrayEndpoint)
-    if !alu(op.kind) || !endpoint_input(op.x, first, prior, outer, &x) ||
-        !endpoint_input(op.y, first, prior, outer, &y) { return false }
+    if !alu(op.kind) || !endpoint_input(op.x, first, prior, source, &x) ||
+        !endpoint_input(op.y, first, prior, source, &y) { return false }
     if x.step == 0 && y.step == 0 {
         // A slice can still use runtime bounds. Leave any invalid
         // division to its ordinary check, even on an untaken path.
@@ -549,7 +565,7 @@ fn endpoint_operation(site: *Token, op: *Ins, first: i64, prior: []ArrayEndpoint
     var value = 0
     var last = 0
     if !exact_arithmetic(op.kind, x.first, y.first, &value) ||
-        !exact_arithmetic(OP_ADD, value, step * (outer.count - 1), &last) {
+        !exact_arithmetic(OP_ADD, value, step * (source.rows - 1), &last) {
         error(site, "i64 overflow in dependent array bound")
     }
     *result = ArrayEndpoint { first: value, step: step }
@@ -559,28 +575,25 @@ fn endpoint_operation(site: *Token, op: *Ins, first: i64, prior: []ArrayEndpoint
 // Numeric ranges require a known bound. For an optional slice bound
 // (no site), -1 means unknown and cannot be a valid array position.
 fn fixed_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *Ins, first: i64,
-    outer: *ArrayGenerator) -> ArrayEndpoint {
+    source: EndpointSource) -> ArrayEndpoint {
     // A fixed .len or a final immediate is known even if its receiver
     // has effects. Keep the original Core for evaluation and verification.
     if v.is_literal { return ArrayEndpoint { first: v.number, step: 0 } }
     if before != after && after != null && after.kind == OP_IMM && after.dst == v.pos && v.pos >= first {
         return ArrayEndpoint { first: after.x, step: 0 }
     }
-    if before == after && outer != null && v.pos == outer.variable {
-        return ArrayEndpoint { first: outer.first, step: 1 }
-    }
+    if before == after && v.pos == source.slot { return source.value }
     // For arithmetic, require a straight line of fresh, consecutive
-    // slots. Only the immutable outer index can come from an earlier
-    // expression. Never follow a branch or fold across a call or store.
-    // Without an outer index the first instruction must be a constant.
+    // slots. Never follow a branch or fold across a call or store.
+    // Without an earlier input the first instruction must be a constant.
     // Avoid allocating a value table for a call, load or copied local.
     var op = if before == null { c.body.first } else { before.next }
     if after != null && alu(after.kind) && after.dst == v.pos && v.pos >= first &&
-        op != null && op.dst == first && (op.kind == OP_IMM || outer != null) {
+        op != null && op.dst == first && (op.kind == OP_IMM || (source.slot >= 0 && alu(op.kind))) {
         let values = alloc_slice(ArrayEndpoint, c.mem, v.pos - first + 1)
         for n in 0..values.len {
             if op == null || op.dst != first + n { break }
-            if !endpoint_operation(site, op, first, values[..n], outer, &values[n]) { break }
+            if !endpoint_operation(site, op, first, values[..n], source, &values[n]) { break }
             if op == after { return values[n] }
             op = op.next
         }

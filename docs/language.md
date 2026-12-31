@@ -1007,7 +1007,7 @@ The output is `[1, 4, 9]` followed by `[2, 5, 10]`. Try starting at
 the second calculation. For an index, try
 `[for i, x in squares => x + i]`. It gives `[1, 5, 11]`.
 
-An array comprehension takes a fixed array, a direct view of one, a SIMD
+An array comprehension takes a fixed array, a bounded view of one, a SIMD
 vector or a nonempty range with compile-time bounds. You can combine
 integer literals, `const` names and fixed array lengths with `i64` arithmetic.
 For example, an array of four readings has three differences between
@@ -1031,35 +1031,42 @@ See [a checked reversal](../examples/learn/reverse.jhp).
 
 ### Read part of an array
 
-Slice the array directly in the `for` clause. This lets the compiler
-reserve space even when the number of elements depends on the input.
+Slice the array in the `for` clause or save the slice with `let`. Its
+backing array tells the compiler how much space to reserve even when
+the number of elements depends on the input.
 
 ```jihoop run
 let xs = [3, 7, 0, 9]
 let tail: [3]i64 = [for x in xs[1..] => x]
 let used = 3
-let kept = [for i, x in xs[..used] if x > 0 => [i, x]]
+let filled = xs[..used]
+let kept = [for i, x in filled if x > 0 => [i, x]]
 println(tail, kept)
 ```
 
 This prints `[7, 0, 9] [[0, 3], [1, 7]]`. Indices start at zero in the
 view. Jihoop evaluates the array and both endpoints once and checks
-the range as usual. A write to a later element is visible on its turn.
+the range as usual. A `let` fixes the view's start and length. If the
+array is mutable, a write to a later element is visible on its turn.
 
 Without a filter, a known positive width gives a fixed array. As with
 numeric ranges, the endpoints can combine literals, integer constants,
 specialized lengths and the array's `.len` with `i64` arithmetic. For
 example, `[for x in xs[1..xs.len - 1] => x]` gives the middle two
-elements here.
+elements here. A `let` copy keeps the same bound. You can slice it
+again and use its own `.len` in arithmetic when its length is exact.
 
 An empty range, a runtime endpoint or a filter gives a read-only slice
 of local storage. Use it inside the function. Verified functions
 require a fixed result.
 
-See [a partially filled buffer](../examples/bounded_slices.jhp) for
-the bounds check on `used`. For a slice stored in a local or passed as
-a slice parameter, use a `for` loop or a
-[slice operation](#count-and-combine-values).
+Each new slice must fit its parent's actual length. For example,
+check `filled.len >= 2` before using `filled[..2]` for a two-element
+result. See [a partially filled buffer](../examples/bounded_slices.jhp).
+
+A slice read from a `var`, a field, a function parameter, a call result,
+a captured binding or a runtime branch has no known capacity. Use a
+`for` loop or a [slice operation](#count-and-combine-values) there.
 
 ### Combine several inputs
 
@@ -1115,7 +1122,7 @@ println(pairs([7, 8, 9, 10]))
 ```
 
 With two `for` clauses, the second range can use the first range's value
-or the index of a fixed array, a direct view of one or a SIMD vector.
+or the index of a fixed array, a bounded view of one or a SIMD vector.
 Use `0..i` for earlier positions. You can add or subtract fixed values
 as in `i + 1..N`.
 Each endpoint and the row length may change by at most one per row,
