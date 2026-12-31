@@ -1207,6 +1207,26 @@ member updates only its bytes. Reading a different member interprets
 the shared bytes as the new type. There is no tag or validity check.
 Use a sum type and `match` if the program must track the active variant.
 
+Length parameters let a union give the same elements two different
+shapes. The rows in this example determine all three arguments of
+`Grid(2, 3, i64)`.
+
+```jihoop run
+union Grid(comptime H: i64, comptime W: i64, T) {
+    rows: [H][W]T
+    flat: [H * W]T
+}
+
+var grid = Grid { rows: [[1, 2, 3], [4, 5, 6]] }
+grid.flat[4] = 9
+println(grid.rows[1])
+```
+
+This prints `[4, 9, 6]`. Both fields start at the same byte. A literal
+using only `flat` needs the dimensions from the context or a qualifier
+such as `Grid(3, 2, i64) { flat: grid.flat }`. The product `H * W` alone
+cannot determine both lengths. See the [reshape example](../examples/reshape.jhp).
+
 ## Slices
 
 A slice borrows part of an array or another slice. Use `a[lo..hi]` for
@@ -2204,7 +2224,8 @@ struct type. Every field must agree with the final dimensions.
 
 Length arguments use checked signature expressions even inside a
 function. They range from 1 to 1,048,576, and the usual 1 MiB layout
-limit still applies. Functions, structs and sum types accept length parameters.
+limit still applies. Functions, structs, unions and sum types accept
+length parameters.
 The [matrix example](../examples/matrix.jhp) also shows how to swap
 dimensions in a result type.
 
