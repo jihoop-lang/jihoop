@@ -1,0 +1,153 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
+import std.text { replace }
+
+fn replay(ctx: *Context, source: str) {
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    check_candidate(ctx, source, 1, includes(diagnostic))
+}
+
+// Swap rows using the inferred width and recheck the relation one row at a time.
+pub fn test_swap(ctx: *Context) {
+    let source: str = `verified fn swap(comptime W: i64, rows: [2][W]i64) -> [2][W]i64
+    ensures result == [old(rows[1]), rows[0]]
+    ensures forall(i, 0, rows.len, result[i] == rows[1 - i])
+    ensures rows[0] == rows[1] || result != old(rows)
+= [rows[1], rows[0]]
+fn main() { println(swap([[1, 2, 3], [4, 5, 6]])[0]) }`
+    replay(ctx, source)
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "--certified", "-e", source],
+        0, exact("[4, 5, 6]\n"), exact(""))
+    reject(ctx, replace(ctx.mem, source, "1 - i", "i"), "counterexample: swap")
+    reject(ctx, replace(ctx.mem, source, "rows[0] == rows[1] || ", ""), "could not prove integer postcondition")
+}
+
+// Preserve nested literal types, old wrappers and disequality on either side.
+pub fn test_literals(ctx: *Context) {
+    let source: str = `verified fn flip(xs: [2][2]i64) -> [2][2]i64
+    requires xs == [[1, 2], [3, 4]]
+    ensures [[4, 3], [2, 1]] == result
+    ensures [xs[0].len, xs[1].len] == [2, 2]
+    ensures old([xs[0], xs[1]]) == xs
+    ensures old(xs) != result && result[0] != result[1]
+= [[xs[1][1], xs[1][0]], [xs[0][1], xs[0][0]]]
+fn main() { println(flip([[1, 2], [3, 4]])[1]) }`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "[2, 1]]", "[2, 0]]"), "result = [[4, 3], [2, 1]]")
+    reject(ctx, replace(ctx.mem, source, "result[0] != result[1]", "result[0] != result[0]"),
+        "could not prove integer postcondition")
+}
+
+// Records retain their nominal identity and field order as array elements.
+pub fn test_records(ctx: *Context) {
+    let source: str = `verified fn reverse(xs: [2]Point) -> [2]Point
+    ensures result == [xs[1], old(xs[0])]
+    ensures result[1].samples == old(xs[0].samples)
+    ensures result[0] == xs[1]
+= [xs[1], xs[0]]
+struct Point { code: i64, samples: [2]i64 }
+fn main(argc: i64) -> i64 {
+    let a = Point { code: 10, samples: [argc, 42] }
+    let b = Point { code: 20, samples: [77, 99] }
+    reverse([a, b])[1].samples[0]
+}`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "result[0] == xs[1]", "result[0] == xs[0]"),
+        "could not prove integer postcondition")
+    reject(ctx, `struct A { x: i64 }
+struct B { x: i64 }
+verified fn f(x: A, y: B) -> i64 ensures x == y = 0`, "expected A, found B")
+}
+
+// A borrowed record starts at its argument slot and continues after the other arguments.
+pub fn test_borrowed(ctx: *Context) {
+    let source: str = `struct Data { cells: [2][2]i64, tag: i64 }
+verified fn update(d: *Data, k: i64, row: [2]i64) -> i64
+    requires owns(d)
+    requires 0 <= k < 2
+    ensures forall(i, 0, 2, (i != k || d.cells[i] == row) && (i == k || d.cells[i] == old(d.cells[i])))
+    ensures d.tag == old(d.tag)
+{
+    let saved = d.cells[k][0]
+    d.cells[k] = row
+    saved
+}
+fn main(argc: i64) -> i64 {
+    var data = Data { cells: [[argc, 12], [19, 42]], tag: 0 }
+    update(&data, 0, [99, 101])
+}`
+    for target in ["x86_64", "wasm32"] {
+        let file = format(ctx.mem, f"{ctx.tmp}/update-{target}")
+        expect_command(ctx, [candidate(ctx), "build", "--offline", "--certified", "--target", target, ctx.opt,
+                "-o", file, "-e", source], 0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), file], 0, includes("checked executable"), exact(""))
+    }
+    reject(ctx, replace(ctx.mem, source, "d.cells[k] = row", "d.cells[1 - k] = row"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "old(d.cells[i])", "old(d.cells[1 - i])"), "could not prove integer postcondition")
+}
+
+// A composite comparison in an invariant has exactly the local word layout.
+pub fn test_invariant(ctx: *Context) {
+    let source: str = `verified fn flip(a: [2][2]i64) -> [2][2]i64
+    ensures result == [a[1], a[0]]
+{
+    let b = [a[1], a[0]]
+    for i in 0..1 invariant b == [a[1], a[0]] {}
+    b
+}`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "invariant b == [a[1], a[0]]", "invariant b == a"),
+        "invariant")
+}
+
+// Equal word counts do not imply equal shapes, including singleton dimensions.
+pub fn test_shape(ctx: *Context) {
+    let source: str = "verified fn f(x: [2][2]i64, y: [4]i64) -> i64 ensures x == y = 0"
+    reject(ctx, source, "arrays in a contract comparison must have the same length")
+    reject(ctx, replace(ctx.mem, source, "[4]i64", "[2][1][2]i64"), "expected [2][2]i64, found [2][1][2]i64")
+    reject(ctx, replace(ctx.mem, source, "x == y", "x == [[1], [2, 3]]"), "expected [1]i64, found [2]i64")
+    reject(ctx, replace(ctx.mem, source, "x == y", "x == [[1, 2], 3]"), "expected [2]i64, found i64")
+    reject(ctx, replace(ctx.mem, source, "x == y", "x[0] == x[2]"), "contract index must be a literal")
+    reject(ctx, replace(ctx.mem, source, "x == y", "x == old(result)"), "expected a fixed i64 array")
+    reject(ctx, replace(ctx.mem, source, "x == y", "x == [[], []]"), "empty array in contract")
+    var expression: str = "x"
+    for i in 0..100 { expression = format(ctx.mem, f"[{expression}]") }
+    reject(ctx, replace(ctx.mem, source, "x == y", format(ctx.mem, f"x == {expression}")), "integer contract too deep")
+}
+
+// Whole-value equality checks access to all fields, including nested ones.
+pub fn test_fields(ctx: *Context) {
+    let source: str = `module M { pub struct A { private x: i64 } }
+struct Box { data: [2]M.A }
+verified fn f(x: Box) -> i64 ensures x == x = 0`
+    reject(ctx, source, "compare private fields inside their declaring module")
+    reject(ctx, replace(ctx.mem, source, "x == x", "x.data == x.data"), "compare private fields inside their declaring module")
+    reject(ctx, `struct S { x: i64 }
+verified fn f(p: *S) -> i64 requires owns(p) ensures p == p = 0`, "expected an i64 value in contract")
+    replay(ctx, `module M {
+    pub struct A { private x: i64 }
+    pub verified fn same(x: A) -> A ensures result == old(x) = x
+}`)
+}
+
+// The checker should accept a compact source claim against independently written words.
+pub fn test_replay(ctx: *Context) {
+    let source: str = `verified fn flip(a: [2][2]i64) -> [2][2]i64
+    ensures result == [a[1], a[0]]
+= [a[1], a[0]]`
+    let explicit = replace(ctx.mem, source, "result == [a[1], a[0]]",
+        "result[0][0] == a[1][0] && result[0][1] == a[1][1] && result[1][0] == a[0][0] && result[1][1] == a[0][1]")
+    let core = format(ctx.mem, f"{ctx.tmp}/explicit.jvir")
+    for target in ["x86_64", "wasm32"] {
+        let proof = replay_candidate_vc(ctx, source, str(target))
+        expect_command(ctx, [candidate(ctx), "check", "--offline", "--target", target, "--vc-core", core, "-e", explicit],
+            0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+    }
+    let theorem = format(ctx.mem, f"{source}\ntheorem t(a: [4]Int64) -> flip(a)[0] == a[2] by contract")
+    replay_candidate_goals(ctx, theorem);
+    reject(ctx, replace(ctx.mem, theorem, "== a[2]", "== a[1]"), "no linear refutation")
+}

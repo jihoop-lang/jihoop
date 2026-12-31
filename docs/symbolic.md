@@ -988,12 +988,32 @@ outputs in the order you expect to see them. In a signed integer contract,
 equations. Change just the last index to `1`. The checker can show both
 the input and the actual result of the reversal.
 
-Both arrays must have the same length, from 1 through 32. Either side
-can be a fixed `i64` array or a list of integer expressions in brackets.
+Both operands must have the same type. Compare fixed arrays, signed
+records or projections such as `items[i].values`. A list in brackets
+can contain integer expressions, rows or records of the same type.
 `a != b` means at least one pair differs. You can use these comparisons
 in `requires`, `ensures` and `invariant`. In a postcondition, `old(a)`
 refers to the entire input at entry. To compare a range in a slice, use
 `forall` on its indices.
+
+Here the result contains both rows in reverse order. The caller supplies
+the row width.
+
+```jihoop run
+verified fn swap(comptime W: i64, rows: [2][W]i64) -> [2][W]i64
+    ensures result == [rows[1], rows[0]]
+= [rows[1], rows[0]]
+
+let swapped = swap([[1, 2, 3], [4, 5, 6]])
+println(swapped[0])
+```
+
+This prints `[4, 5, 6]`. To check one row at a time, write
+`ensures forall(i, 0, rows.len, result[i] == old(rows[1 - i]))`.
+Each dimension must match, so a `[2][3]i64` cannot equal a `[6]i64`.
+Records must have the same declaration and type arguments, and every
+field in the comparison must be visible. Each operand can contain
+up to 32 signed words in total.
 
 ## Quantify over a fixed range
 
