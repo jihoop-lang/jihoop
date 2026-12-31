@@ -35,7 +35,7 @@ fn main() -> i64 {
 
 ```sh
 jihoop run --offline --static-safety examples/checked_header.jhp
-jihoop test --offline checked_bridge
+jihoop test --offline checked_bridge checked_words
 ```
 
 The compiler checks the imported module, then lowers the selected
@@ -49,9 +49,14 @@ needed. The following limits apply to calls of actions.
   for an `&mut Bytes` parameter. Even a read-only traversal requires
   writable storage. Return a word, `Bool` or `Unit`.
 * Use local scalar variables, Boolean branches, finite range and byte
-  loops, `byteCount`, `putByte`, `window` and `splitAt`. A module can
-  also export other operations for use by checked callers. The compiler
-  diagnoses unsupported operations when a systems caller selects them.
+  loops, `byteCount`, `window`, `splitAt`, `moveWithin`, `copyInto` and
+  [byte and word operations](#decode-words). Bind a read directly to a
+  local, for example `let item = getU32BE(data, offset)`, then use
+  `valueOr(item, 0u32)` or match the result. The optional word stays
+  local. Its value survives later writes to the same bytes.
+* A module can export additional operations for checked callers.
+  The compiler diagnoses unsupported operations such as `validUtf8`
+  when a systems caller selects them.
 * Keep action calls outside verified systems functions and
   `--certified` builds. The proof in the example establishes that
   applying `upper` twice to a byte gives the same result as applying

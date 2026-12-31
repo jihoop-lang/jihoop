@@ -35,7 +35,7 @@ fn main() -> i64 {
 
 ```sh
 jihoop run --offline --static-safety examples/checked_header.jhp
-jihoop test --offline checked_bridge
+jihoop test --offline checked_bridge checked_words
 ```
 
 컴파일러는 가져온 모듈을 검사하고 호출한 작업을 바로 Core로 변환합니다.
@@ -48,9 +48,13 @@ jihoop test --offline checked_bridge
   슬라이스를 최대 하나 전달합니다. 읽기만 하는 순회에도 쓰기 가능한
   저장 공간을 빌려줘야 합니다. 반환 타입은 기계 정수, `Bool`, `Unit` 중 하나입니다.
 * 지역 스칼라 변수, 불리언 분기, 유한한 범위와 바이트 반복문, `byteCount`,
-  `putByte`, `window`, `splitAt`을 사용할 수 있습니다. 같은 모듈에 검사 모드
-  전용 연산을 쓰는 함수도 둘 수 있습니다. 시스템 코드에서 그런 함수를
-  호출하면 컴파일러가 지원하지 않는 연산을 보고합니다.
+  `window`, `splitAt`, `moveWithin`, `copyInto`와 바이트 및 정수 읽기·쓰기를
+  사용할 수 있습니다. `let item = getU32BE(data, offset)`처럼 읽은 결과를
+  지역 변수에 바로 담고 `valueOr(item, 0u32)`나 패턴 매칭으로 값을 꺼냅니다.
+  이 `Option` 값은 함수 안에서만 사용합니다. 같은 위치에 새 값을 써도
+  이미 읽은 값은 유지됩니다.
+* 같은 모듈에 `validUtf8`처럼 검사 모드 전용 연산을 쓰는 함수도 둘 수 있습니다.
+  시스템 코드에서 그런 함수를 호출하면 컴파일러가 지원하지 않는 연산을 보고합니다.
 * 검증 대상 시스템 함수와 `--certified` 빌드에서는 작업을 호출할 수 없습니다.
   예제의 증명은 어떤 바이트에든 `upper`를 두 번 적용한 결과가 한 번 적용한
   결과와 같음을 보입니다. 생성된 기계어의 동작까지 증명하지는 않습니다.
