@@ -1,9 +1,8 @@
 # 컴파일러와 명령줄
 
-이 작업 트리에서는 [모든 구현의 증명이 필수](safety.md)입니다. 아래에는
-0.29.0 배포판의 명령과 예제도 있습니다. `-g`, C 컴파일, 목적 파일,
-외부 라이브러리 링크와 지원하지 않는 타깃의 실행 파일은 검증 단계에서
-거부됩니다. `cc -E`와 `translate-c`는 텍스트만 출력합니다.
+Jihoop은 `.jhp` 파일로 시스템 코드를, `.jihoop` 파일로 [검사된 프로그램](checked.md)을
+받습니다. 시스템 코드에서는 필요한 보장에 따라 [검증 범위](safety.md)를
+선택하세요. 짧은 코드를 직접 입력해 검사된 문법을 쓰려면 `--checked`를 붙이세요.
 
 ## 드라이버
 
@@ -25,7 +24,10 @@
 | `out/jihoop search sum types` | 영문 문서에서 “sum types”가 든 페이지를 찾습니다. |
 | `out/jihoop check examples/tree.jhp` | 선언, 본문과 컴파일 타임 식을 검사합니다. |
 | `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
-| `out/jihoop check examples/verified_sort.jhp` | [모든 구현의 증명](safety.md)을 확인합니다. `--verified`를 생략해도 같습니다. |
+| `out/jihoop check --verified examples/verified_sort.jhp` | 입력 모듈과 `include`로 합친 파일의 모든 함수에 증명을 요구합니다. |
+| `out/jihoop check --certified examples/verified_sort.jhp` | 가져온 모듈까지 모든 구체적 구현을 검증합니다. |
+| `out/jihoop run --certified examples/pcc.jhp -- a b` | 소스를 검증하고 [실행 파일을 재검사](pcc.md)한 뒤 실행합니다. 종료 상태는 3입니다. |
+| `out/jihoop run examples/checked/buffers.jihoop` | 검사된 동작에서 [수명이 정해진 버퍼](buffers.md)를 사용합니다. |
 | `out/jihoop emit-core --static-safety examples/static_bounds.jhp` | [컴파일할 때 범위를 증명](safety.md#컴파일할-때-범위-증명하기)하고 배열 원소를 읽는 코드를 확인합니다. `check`, `build`, `run`에서도 같은 옵션을 쓸 수 있습니다. |
 | `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일을 검사합니다. |
 | `out/jihoop check --explain examples/verified_search.jhp` | [기호 증명과 실패한 분기](symbolic.md#증명-실패-이해하기)를 표준 오류로 출력합니다. |
@@ -48,8 +50,11 @@
 보여 줍니다. 마지막에 세미콜론을 붙이면 값을 표시하지 않습니다.
 `println(42)`처럼 `()`를 돌려주는 호출도 출력이 한 번만 나옵니다.
 `--type`을 붙이면 프로그램을 실행하지 않고 타입만 확인합니다. WASI에서도
-타입을 볼 수 있습니다. 두 모드 모두 식을 검증합니다. 예를 들어
-`eval '6 / 0'`과 `eval --type '6 / 0'`은 모두 컴파일 단계에서 실패합니다.
+타입을 볼 수 있습니다. 기본적으로 `eval '6 / 0'`은 실행 전에 실패하고
+`eval --type '6 / 0'`은 `i64`를 출력합니다. `--certified`를 추가하면
+두 모드 모두 부호 있는 정수 오버플로까지 검사합니다. 이 모드에서 식을
+실행할 때는 출력도 재검사합니다. `eval --checked`는 검사된 식을
+정규화하며 동작은 실행하지 않습니다.
 
 ```sh
 out/jihoop eval '6 * 7'
@@ -114,8 +119,8 @@ WASI 컴파일러에서는 표준 입력에 연결된 파일을 식별할 수 �
 
 `check --lib`는 단일 라이브러리나 프로젝트 진입점을 받습니다. 일반 함수 본문,
 상수와 증명을 검사합니다. 진입점을 선언했다면 시그니처가 유효해야 합니다.
-매개변수화된 증명 모듈의 멤버는 모두 검사합니다. 제네릭 런타임 함수마다
-인스턴스가 하나 이상 필요하며(`JH1046`) 각 본문을 따로 검사합니다.
+매개변수화된 증명 모듈의 멤버는 모두 검사합니다. 제네릭 함수의 각 인스턴스는
+따로 검사합니다. 증명이 필요한 제네릭에는 인스턴스가 하나 이상 필요합니다(`JH1046`).
 `check`만 써도 `main` 없는 증명 라이브러리를
 검사할 수 있습니다. `--lib`는 `check`에서만 사용할 수 있습니다.
 
@@ -206,16 +211,23 @@ jihoop check --diagnostics-json -e 'let = 0' > diagnostics.jsonl
 ## 실행하다가 오류가 났을 때
 
 컴파일과 실행은 별도 단계입니다. 먼저 `jihoop check --explain demo.jhp`로
-증명하지 못한 연산과 위치를 확인하세요. `jihoop check -e 'fn inc(n: i64) = n + 1'`은
+증명하지 못한 연산과 위치를 확인하세요. `jihoop check --certified -e 'fn inc(n: i64) = n + 1'`은
 최대 정수에서 덧셈이 넘칩니다. 더하기 전에 범위를 좁히거나 명시적인 계약에
 `requires n < 9223372036854775807`을 적고 모든 호출자가 조건을 만족함을
 보이세요.
 
-소스 검사가 성공해도 최적화나 실행 파일을 증명하지 못하면 빌드가 중단됩니다.
+`--certified`에서는 소스 검사가 성공해도 최적화나 실행 파일을 증명하지
+못하면 빌드가 중단됩니다.
 예를 들어 `fn main(argc: i64) { println(argc) }`은 인자 수에 따라 출력이
 달라지므로 고정 출력 증명을 만들 수 없습니다. 실패하면 기존 출력 파일은 그대로
-남습니다. `--runtime-checks`와 `--runtime-errors`를 지정해도 실행되지
-않습니다. `--static-safety`는 외부 호출 경계와 Wasm 스택에 추가 증명을 요구합니다.
+남습니다. `--static-safety`는 외부 호출 경계와 Wasm 스택에 추가 증명을 요구합니다.
+
+시스템 코드를 이식할 때 `--runtime-checks`를 쓰면 범위와 정수 나눗셈의
+안전성을 실행 중에 검사할 수 있습니다.
+`jihoop eval --runtime-checks 'let a = [7, 9]; let i = 2; a[i]'`로 인덱스와 길이를
+확인해 보세요. `run`과 `build`에 소스 위치가 필요하면 `--runtime-errors`를
+쓰세요. 두 옵션 모두 `--static-safety`나 `--certified`와 함께 쓸 수 없습니다.
+명시한 계약은 여전히 증명해야 합니다.
 
 ## 리눅스 실행 파일 디버깅
 

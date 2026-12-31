@@ -1,9 +1,8 @@
 # Compiler and command line
 
-[Proofs are mandatory](safety.md) in this checkout. The reference below
-also covers the 0.29.0 release. Debug information (`-g`), C compilation,
-object output, linking foreign code and unchecked target formats are
-currently rejected. `cc -E` and `translate-c` remain text tools.
+Jihoop accepts systems source in `.jhp` files and [checked programs](checked.md)
+in `.jihoop` files. For systems code, choose a [verification scope](safety.md)
+that matches the guarantees you need. Use `--checked` for checked snippets.
 
 ## Driver
 
@@ -25,7 +24,10 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
 | `out/jihoop check --lib lib/std/option.jhp` | Check a library without requiring a `main` function. |
-| `out/jihoop check examples/verified_sort.jhp` | [Check all implementations](safety.md). `--verified` is redundant. |
+| `out/jihoop check --verified examples/verified_sort.jhp` | Require a proof for the input module and its includes. |
+| `out/jihoop check --certified examples/verified_sort.jhp` | Check every concrete function across the entire import graph. |
+| `out/jihoop run --certified examples/pcc.jhp -- a b` | Verify the source and [replay the image](pcc.md) before execution. This example exits with status 3. |
+| `out/jihoop run examples/checked/buffers.jihoop` | Use a [scoped byte buffer](buffers.md) in a checked action. |
 | `out/jihoop emit-core --static-safety examples/static_bounds.jhp` | [Require bounds at compile time](safety.md#require-bounds-at-compile-time) and inspect the array access. The same flag works with `check`, `build` and `run`. |
 | `out/jihoop check examples/kernel.jhp` | Check a proof without a runtime entry point. |
 | `out/jihoop check --explain examples/verified_search.jhp` | Show [symbolic proofs and failing branches](symbolic.md#understand-a-failed-proof) on standard error. |
@@ -48,8 +50,11 @@ To try an expression, run `eval`. It displays the last value using the
 same rules as `println`. A trailing semicolon discards it. A call that
 returns `()`, such as `println(42)`, needs no extra output. Use `--type`
 to inspect the type without running the program, including on WASI.
-Both modes verify the expression. For example, both `eval '6 / 0'` and
-`eval --type '6 / 0'` fail during compilation.
+By default, `eval '6 / 0'` fails before execution and
+`eval --type '6 / 0'` prints `i64`. Add `--certified` to verify the
+expression in either mode, including signed overflow. Running a certified
+expression also replays its output. Use `eval --checked` to normalize
+a checked expression. Actions remain unevaluated.
 
 ```sh
 out/jihoop eval '6 * 7'
@@ -114,9 +119,9 @@ failures with status 1 and usage errors with status 2. A successful
 `check --lib` accepts a standalone library or the entry in a project.
 It checks ordinary function bodies, constants and proofs. A declared
 entry point still needs a valid signature. The checker visits every member
-of a parameterized proof module. Each generic runtime function needs at
-least one specialization (`JH1046`). Each specialization is checked
-individually. Plain `check` continues to accept proof libraries without
+of a parameterized proof module. Each specialization of a generic function
+is checked individually. Requiring a proof for a generic body also requires
+at least one specialization (`JH1046`). Plain `check` accepts proof libraries without
 `main`. The flag is exclusive to `check`.
 
 Source errors start with the file, line and one-based byte column.
@@ -209,17 +214,23 @@ and spans `length` bytes. A zero length marks a position such as EOF.
 ## Understand an error during a run
 
 Compilation happens before execution. Use `jihoop check --explain demo.jhp`
-to locate an unproved operation. For example, `jihoop check -e 'fn inc(n: i64) = n + 1'`
+to locate an unproved operation. For example, `jihoop check --certified -e 'fn inc(n: i64) = n + 1'`
 fails at the largest signed word. Guard the addition or write an explicit
 contract with `requires n < 9223372036854775807` and establish the bound at
 every call.
 
-After a successful source check, a build can still fail during optimization
+After a successful source check, a certified build can still fail during optimization
 or image replay. For instance, `fn main(argc: i64) { println(argc) }`
 cannot produce a fixed output trace. A failed proof leaves an existing
-output file untouched. `--runtime-checks` and `--runtime-errors` are rejected.
-Explicit `--static-safety` requests additional open-boundary and Wasm stack
-obligations.
+output file untouched. Explicit `--static-safety` requests additional
+open-boundary and Wasm stack obligations.
+
+When porting a systems program, `--runtime-checks` keeps checks that would
+otherwise need a static proof of bounds or safe division. Try
+`jihoop eval --runtime-checks 'let a = [7, 9]; let i = 2; a[i]'` to see the index
+and length at runtime. For source locations with `run` and `build`, use
+`--runtime-errors`. Neither option can be combined with `--static-safety`
+or `--certified`. An explicit source contract still has to hold.
 
 ## Debug a Linux executable
 

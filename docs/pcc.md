@@ -1,9 +1,15 @@
 # Proof-carrying commands
 
-[Source verification](safety.md) and executable checks are mandatory on
-`build` and `run`. The `--pcc` spelling is optional. Both snapshots have
-to agree on the entry signature, result and output. An unsupported proof
-stops compilation.
+Use `build --certified` or `run --certified` to [verify the complete
+systems source](safety.md) and validate the resulting executable.
+The Core snapshots must agree on the entry signature, result and output.
+An unsupported proof stops compilation before publication or execution.
+
+`build --pcc` requests standalone Core and image replay. For source
+contracts and checked signed arithmetic across imports, add `--certified`
+or use it alone. An ordinary native build carries no embedded proof.
+For [checked actions](checked.md), the compiler verifies the source term
+and trusts the native backend.
 
 A recipient can check an executable with `jproof` without running it or
 installing the compiler, source tree or an SMT solver. Build both tools
@@ -11,15 +17,15 @@ from the repository to try [the example](../examples/pcc.jhp).
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check -O0 --core-proof out/demo.jpc examples/pcc.jhp
+out/jihoop check --certified -O0 --core-proof out/demo.jpc examples/pcc.jhp
 out/jproof out/demo.jpc --show
-out/jihoop build -O3 examples/pcc.jhp -o out/demo
+out/jihoop build --certified -O3 examples/pcc.jhp -o out/demo
 out/jproof out/demo out/demo.jpc
 out/demo a b
 echo $?
 ```
 
-Keep an independent `check -O0 --core-proof` export from the trusted
+Keep an independent `check --certified -O0 --core-proof` export from the trusted
 source. Given the image and this reference, `jproof` replays both proofs
 and compares the exact pre-optimization Core. Another program with the
 same output and status fails this comparison. Use the same target and
@@ -91,9 +97,9 @@ and decreasing measures establish signed safety and termination.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
+out/jihoop check --certified -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
 out/jproof out/flow.jpc --show
-out/jihoop build -O3 --pcc examples/pcc_flow.jhp -o out/flow
+out/jihoop build --certified -O3 examples/pcc_flow.jhp -o out/flow
 out/jproof out/flow
 out/flow a b
 echo $?
@@ -168,7 +174,7 @@ is checked, so references cannot be stored through a pointer or returned.
 Heap effects are excluded. Separate cell proofs use `JCORE 1`.
 
 ```sh
-out/jihoop build -O3 --pcc examples/pcc_slice.jhp -o out/view
+out/jihoop build --certified -O3 examples/pcc_slice.jhp -o out/view
 out/jproof out/view --show
 out/view a b
 echo $?
@@ -195,9 +201,10 @@ services. [UEFI](targets.md#x86-64-uefi) uses a separate bit-vector proof.
 
 ## Full-word induction and source comparison
 
-> The examples below include the wrapping arithmetic of the 0.29.0 release.
-> `--inductive` still requires a source proof. Missing invariants, unchecked
-> recursion or possible signed overflow now prevent compilation.
+The examples below use standalone `--pcc --inductive` with wrapping word
+arithmetic. Replay proves the stated Core behavior modulo 2⁶⁴. The source
+loops have no invariants. Selecting `--certified` would require these
+invariants, termination arguments and proofs of signed arithmetic safety.
 
 Use `--inductive` for a counter that may cross many byte boundaries.
 [This example](../examples/pcc_induction.jhp) computes `3*n + 7` twice.

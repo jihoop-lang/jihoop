@@ -1,8 +1,13 @@
 # 증명을 내장한 실행 파일
 
-현재 `build`와 `run`은 [소스 검증](safety.md)과 실행 파일 검사를 모두
-요구합니다. `--pcc`는 생략할 수 있습니다. 최적화 전후에 진입점의 인자 수,
-계산 결과와 출력이 같아야 합니다. 검증할 수 없으면 컴파일이 중단됩니다.
+`build --certified`나 `run --certified`를 사용하면 [시스템 소스 전체](safety.md)와
+실행 파일을 모두 검증합니다. 최적화 전후에 진입점의 인자 수, 계산 결과와
+출력이 같아야 합니다. 지원하지 않는 증명은 파일을 쓰거나 실행하기 전에 거부합니다.
+
+`build --pcc`는 Core와 실행 파일의 독립적인 재검사를 요청합니다. 가져온
+모듈까지 소스 계약과 부호 있는 정수 연산을 검증하려면 `--certified`를 추가하거나
+단독으로 사용하세요. 일반 네이티브 빌드는 증명을 내장하지 않습니다.
+[검사된 동작](checked.md)은 소스 항을 검증하고 네이티브 백엔드를 신뢰합니다.
 
 실행 파일을 받은 사람은 `jproof`만으로 파일을 실행하지 않고 검사할 수 있습니다.
 컴파일러, 원본 소스와 외부 SMT가 없어도 됩니다. 저장소에서 두 도구를 함께
@@ -10,15 +15,15 @@
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check -O0 --core-proof out/demo.jpc examples/pcc.jhp
+out/jihoop check --certified -O0 --core-proof out/demo.jpc examples/pcc.jhp
 out/jproof out/demo.jpc --show
-out/jihoop build -O3 examples/pcc.jhp -o out/demo
+out/jihoop build --certified -O3 examples/pcc.jhp -o out/demo
 out/jproof out/demo out/demo.jpc
 out/demo a b
 echo $?
 ```
 
-신뢰하는 소스에서 `check -O0 --core-proof`로 기준 파일을 따로 만들어
+신뢰하는 소스에서 `check --certified -O0 --core-proof`로 기준 파일을 따로 만들어
 보관하세요. `jproof`에 실행 파일과 이 기준 파일을 주면 두 증명을 재검사하고
 최적화 전 Core가 바이트 단위로 같은지 비교합니다. 출력과 종료 상태만 같은
 다른 프로그램도 거부합니다. 같은 타깃과 증명 형식을 사용해야 합니다.
@@ -85,9 +90,9 @@ fn main(argc: i64) -> i64 {
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
+out/jihoop check --certified -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
 out/jproof out/flow.jpc --show
-out/jihoop build -O3 --pcc examples/pcc_flow.jhp -o out/flow
+out/jihoop build --certified -O3 examples/pcc_flow.jhp -o out/flow
 out/jproof out/flow
 out/flow a b
 echo $?
@@ -160,7 +165,7 @@ main부터 시작하는 함수 표로 구성됩니다. 함수마다 인자 수, 
 셀의 분리 증명은 별도의 `JCORE 1`을 씁니다.
 
 ```sh
-out/jihoop build -O3 --pcc examples/pcc_slice.jhp -o out/view
+out/jihoop build --certified -O3 examples/pcc_slice.jhp -o out/view
 out/jproof out/view --show
 out/view a b
 echo $?
@@ -185,9 +190,10 @@ WASI와 Jihoox에서 최대 4096바이트를 한 번 쓰도록 요청합니다. 
 
 ## 전체 워드 귀납법과 소스 대조
 
-> 아래 예제에는 0.29.0에서 지원하던 부호 있는 순환 연산도 나옵니다.
-> `--inductive`는 소스 증명을 생략하지 않습니다. 불변식이나 감소 증명이 없거나
-> 오버플로가 가능한 예제는 현재 컴파일할 수 없습니다.
+아래 예제는 독립적인 `--pcc --inductive`와 순환하는 워드 연산을 사용합니다.
+재검사는 2⁶⁴를 법으로 한 Core의 동작을 증명합니다. 소스 반복문에는 불변식을
+적지 않았습니다. `--certified`를 선택하면 이 불변식과 종료 증명, 부호 있는
+정수 연산의 안전성 증명이 필요합니다.
 
 반복 횟수가 255를 넘을 수 있다면 `--inductive`를 사용할 수 있습니다.
 [예제](../../examples/pcc_induction.jhp)는 `3*n + 7`을 두 방식으로 계산해

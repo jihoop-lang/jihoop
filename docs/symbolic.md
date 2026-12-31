@@ -5,6 +5,11 @@ symbolic check before optimization. The compiler follows each branch
 with constraints on the inputs. The check covers all signed 64-bit
 values that satisfy the preconditions. It needs no external solver.
 
+Mark a function with a contract to check that implementation. Use
+`--verified` to cover the input module or `--certified` to include all
+imports. The [safety guide](safety.md) explains which checks each command
+performs and when a build requires executable replay.
+
 Write `requires 0 <= n < 10` for `requires 0 <= n && n < 10`.
 Use `ensures 1 <= result <= 10` to bound the output. The same notation
 works in contracts over signed integers and unsigned words.
@@ -94,9 +99,9 @@ theorem keptByte(n: UInt8) -> Path(Bool, bv_model(keep[UInt8])(n) == n, true) { 
 println(keep(42), keep(true))
 ```
 
-A template without a concrete instance is rejected (`JH1046`). A call
-or proof selects an instance. Each instance needs its own proof.
-An unsupported signature or a failed
+A proof-required template without a concrete instance is rejected
+(`JH1046`). A call or proof selects an instance. Each instance needs
+its own proof. An unsupported signature or a failed
 precondition stops the build. In the logic, put the types and any named
 `comptime` callbacks in brackets, in declaration order. For example,
 `bv_model(keep[UInt8])` uses the eight-bit instance. A different callback
@@ -878,7 +883,7 @@ using the saved endpoints. The first case covers empty ranges with
 `start > stop`. Each `invariant` adds a claim. An explicit `decreases`
 replaces the measure. The checker verifies all these claims, including
 the increment on `continue`. You can also use a checked `unroll` bound.
-In an ordinary function with an implicit contract, a small literal range
+In a proof-required function with an implicit contract, a small literal range
 or fixed array can supply an automatic bound of up to 64 iterations.
 The verifier checks the bound. Explicit `invariant` and `unroll`
 annotations still take precedence.
