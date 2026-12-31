@@ -139,6 +139,23 @@ def main() : Unit ! {Alloc, State, IO} {
 경로는 1~4,095바이트이고 NUL을 포함할 수 없습니다. 파일 내용과
 `bytes(text)` 입력의 크기 제한은 각각 16 MiB입니다.
 
+## 원본에서 멈추기
+
+Linux에서 `-g`를 추가하면 중단점을 효과 블록의 문장에 걸 수 있습니다.
+GDB를 설치한 환경이라면 다음 명령으로 `increment`가 빌린 값을 갱신하는
+6행에서 멈춥니다.
+
+```sh
+out/jihoop build --offline -g examples/checked/counter.jihoop -o out/counter
+gdb -ex 'break counter.jihoop:6' -ex run out/counter
+```
+
+다른 파일에서 가져온 함수가 인라인되어도 해당 파일의 위치가 남습니다.
+Jihoox에서는 `-g --target jihoox`로 빌드하면 JX64 주소를 원본 파일의
+행과 바이트 열로 찾을 수 있습니다. 최적화가 없앤 문장에는 중단점을
+걸 수 없습니다. 검사 모드는 생성된 임시 변수를 숨기며, 순수 계산과
+`IO` 값으로 작성한 진입점은 문장마다 위치를 기록하지 않습니다.
+
 ## 증명 따로 검사하기
 
 [서비스 권한 예제](../../examples/checked/services.jihoop)는 자식이 부모에게

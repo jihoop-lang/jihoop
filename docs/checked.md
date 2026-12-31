@@ -137,6 +137,23 @@ path. Both preserve embedded zero bytes in the data. Paths must contain
 1–4,095 bytes and no NUL. File contents and the input to `bytes(text)`
 are limited to 16 MiB.
 
+## Break on a statement
+
+On Linux, build with `-g` to set breakpoints in an effect block. With GDB
+installed, these commands stop at line 6 where `increment` updates its
+borrowed word.
+
+```sh
+out/jihoop build --offline -g examples/checked/counter.jihoop -o out/counter
+gdb -ex 'break counter.jihoop:6' -ex run out/counter
+```
+
+Inlined actions from other files keep their source locations. For Jihoox,
+build with `-g --target jihoox` to map JX64 addresses to the original path,
+line and byte column. Statements removed by optimization have no breakpoint
+address. Checked builds hide generated temporaries. Pure computations and
+entry points written as `IO` values do not have per-statement locations.
+
 ## Check the proof separately
 
 [services.jihoop](../examples/checked/services.jihoop) proves that a child
