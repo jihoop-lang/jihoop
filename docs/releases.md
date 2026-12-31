@@ -1,5 +1,50 @@
 # Release notes
 
+## 0.31.0
+
+### Leave an argument open and pick a stride
+
+```jihoop run
+fn add(a: i64, b: i64) = a + b
+
+let plus40 = add(40, _)
+let readings = [11, 70, 13, 80, 18]
+let total = fold sum = 0 for x in readings by 2 => sum + x
+println(plus40(2), total)
+```
+
+This prints `42 42`. The first call saves `40` and leaves one argument for
+later. The fold adds the readings at indices 0, 2 and 4. A negative step
+on a collection starts at the last element and keeps the original indices.
+See [stepped ranges](../examples/stepped_ranges.jhp) and
+[folds over paired inputs](../examples/folds.jhp).
+
+### Match data where you use it
+
+Use `let … else` to handle a failed pattern, `^name` to match an existing
+value and `for let` to skip elements that do not match. Destructure tuples,
+records and [slices](../examples/slice_patterns.jhp) in place. A trailing
+`..base` fills the remaining record fields. Pass a tuple as arguments with
+`f(..pair)` or `pair |> f(.._)`. A `loop` can return a value with `break`,
+and [`try` and `catch`](../examples/try_catch.jhp) can handle a failed
+`?` locally. See the [language guide](language.md).
+
+In [checked code](checked.md), list comprehensions and folds can filter
+patterns, visit lists in pairs and nest generators. An unsigned operand
+in the update can determine the width of a fold that starts at `0`.
+
+### Carry shapes into proofs
+
+[Tuple definitions and theorems](../examples/proof_tuples.jhp) use the
+same numeric projections as executable code. Use `Fin` literals for
+bounded indices and `by contract` for [grid lookups](symbolic.md).
+[Verified folds](../examples/verified_folds.jhp) use loop invariants.
+
+**Upgrading from 0.30.0.** In a proof, if a verified function returns
+`[2][3]i64`, `f(xs)[0]` now selects the first row. Write `f(xs)[0][0]`
+for the first word. Use the matching `jproof` for new certificates. If
+replay of an older certificate fails, export it again from its source.
+
 ## 0.30.0
 
 ### Build Jihoop directly from a checkout
