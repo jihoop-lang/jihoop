@@ -215,10 +215,36 @@ def main() : Unit ! IO {
 ```
 
 리스트 패턴도 쓸 수 있습니다. `[for row in rows if let [a, b] = row => a + b]`는
-원소가 두 개인 행만 골라 각 행의 합을 구합니다. 패턴 조건이 들어간 식은
-검사를 마친 `foldList` 호출 하나로 변환됩니다.
+원소가 두 개인 행만 골라 각 행의 합을 구합니다. `for`가 하나인 식에
+패턴 조건을 넣으면 검사를 마친 `foldList` 호출 하나로 변환됩니다.
 [숫자 예제](../../examples/checked/numbers.jihoop)는 명령줄 인자에서
 양수를 골라 합계도 출력합니다.
+
+## 여러 리스트를 순회하며 값 모으기
+
+`[for row in rows for x in row => x]`로 여러 행을 하나의 리스트로
+펼칠 수 있습니다. 첫 행의 원소를 순서대로 모두 꺼낸 뒤 다음 행으로
+넘어갑니다. 각 `for`에서는 앞선 패턴이나 조건에서 꺼낸 이름을 쓸 수 있습니다.
+
+`for let`을 쓰면 패턴에 맞지 않는 원소를 건너뜁니다. 아래 예제는 각 행의
+첫 수를 기준으로 삼아 그보다 큰 측정값만 모읍니다. 빈 행은 건너뛰고
+`5`, `4`, `8`을 차례로 출력합니다.
+
+```jihoop run --checked
+def above(rows : List (List Nat)) : List Nat =
+    [for let [limit, ..readings] in rows
+        for n in readings if n > limit => n]
+
+theorem order : above [[3, 5, 1, 4], [], [6, 8, 6]] ≡ [5, 4, 8] by refl
+
+def main() : Unit ! IO {
+    for n in above([[3, 5, 1, 4], [], [6, 8, 6]]) { println(n) }
+}
+```
+
+각 입력은 `List` 타입의 순수한 식이어야 합니다. `for`를 여러 번 쓰면
+각 `for`는 검사를 마친 `foldList` 호출 하나로 변환됩니다. 안쪽 호출은
+바깥쪽 호출이 모아 둔 리스트 앞에 결과를 바로 붙입니다.
 
 ## 리스트의 각 원소에 작업 수행하기
 

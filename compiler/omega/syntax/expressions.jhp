@@ -63,9 +63,20 @@ fn om_infix(p: *OmReader, minimum: i64) -> *OmTokens {
     left
 }
 
+// A local function named for can still be applied to a let-in expression.
+// In particular, [for let x = value in x] has no generator.
+fn om_generator_start(t: *Token, end: *Token) -> bool {
+    if t == end || !begins_for(t) || t.next == end || t.next.next == end { return false }
+    let name = t.next.next
+    if !spelled(t.next, "let") { return spelled(name, "in") }
+    if name.kind != TK_NAME || name.next == end { return true }
+    let op = name.next
+    !spelled(op, "=") && !spelled(op, ":=") && (!spelled(op, ":") || om_pair(op, end, ":", ":"))
+}
+
 fn om_operand(p: *OmReader) -> bool {
     let t = p.tok
-    if p.before_guard && spelled(t, "if") { return false }
+    if p.before_guard && (spelled(t, "if") || om_generator_start(t, p.end)) { return false }
     if t.kind == TK_NAME {
         return !spelled(t, "then") && !spelled(t, "else") && !spelled(t, "with") &&
             !spelled(t, "in") && !spelled(t, "by") && !spelled(t, "as") &&
@@ -165,8 +176,8 @@ fn om_list(p: *OmReader, out: *OmTokens, open: *Token, spreads: bool) {
     om_emit(p, out, open.close)
 }
 
-// Keep generated calls distinct from source names, including a local
-// named mapList or filterList. Both callbacks bind the element only.
+// Locals named mapList, filterList or foldList cannot capture these
+// calls. For a fold, the body also binds the accumulated tail.
 fn om_list_call(p: *OmReader, site: *Token, op: *u8, name: *Token,
     body: *OmTokens, input: *OmTokens) -> *OmTokens {
     let out = om_output(p)
@@ -189,6 +200,14 @@ struct OmGuard {
     previous: *OmGuard
 }
 
+struct OmGenerator {
+    site: *Token
+    name: *Token
+    input: *OmTokens
+    guards: *OmGuard
+    previous: *OmGenerator
+}
+
 fn om_value_row(p: *OmReader, expression: *OmTokens) -> *OmRow {
     let row = alloc_one(OmRow, p.mem)
     row.source = row
@@ -198,13 +217,9 @@ fn om_value_row(p: *OmReader, expression: *OmTokens) -> *OmRow {
     row
 }
 
-// Each failed guard keeps the accumulated tail. Only the successful
-// path can use a pattern's bindings, including in the following guards.
 // A singleton append reduces to one checked cons without a source name.
-fn om_guarded_list(p: *OmReader, site: *Token, name: *Token, input: *OmTokens,
-    last: *OmGuard, result: *OmTokens) -> *OmTokens {
-    let rest = om_fresh(p, site)
-    var body = om_output(p)
+fn om_list_yield(p: *OmReader, site: *Token, rest: *Token, result: *OmTokens) -> *OmTokens {
+    let body = om_output(p)
     om_push(body, entry_token(p.mem, site, TK_NAME, "++", null))
     om_write(p, body, site, "(")
     om_write(p, body, result.head, "[")
@@ -213,12 +228,14 @@ fn om_guarded_list(p: *OmReader, site: *Token, name: *Token, input: *OmTokens,
     om_write(p, body, site, ",")
     om_emit(p, body, rest)
     om_write(p, body, site, ")")
-    // Each pattern copies the following guards into its success arm.
-    // Bound the whole chain before parsing the generated case tree.
-    var budget = OM_MATRIX_STEPS
-    var matrix = *p
-    matrix.matrix_steps = &budget
-    var guard = last
+    body
+}
+
+// Each failed guard keeps the accumulated tail. Only the successful
+// path can use the bindings in later guards, sources and the result.
+fn om_guarded_step(p: *OmReader, g: *OmGenerator, rest: *Token, next: *OmTokens) -> *OmTokens {
+    var body = next
+    var guard = g.guards
     while guard != null {
         let token = guard.site
         let choice = om_output(p)
@@ -240,64 +257,124 @@ fn om_guarded_list(p: *OmReader, site: *Token, name: *Token, input: *OmTokens,
             // no user-written else arm to diagnose as unreachable.
             no.used = true
             om_emit(p, no.expression, rest)
-            om_if_rows(&matrix, choice, token, guard.condition, yes, token, no)
+            om_if_rows(p, choice, token, guard.condition, yes, token, no)
         }
         body = choice
         guard = guard.previous
     }
+    let site = g.site
     let step = om_output(p)
     om_write(p, step, site, "fn")
     om_emit(p, step, rest)
     om_write(p, step, site, "=>")
     om_join(step, body)
-    let args = om_output(p)
-    om_write(p, args, site, "[")
-    om_write(p, args, site, "]")
-    om_write(p, args, site, ",")
-    om_join(args, input)
-    om_list_call(p, site, "$foldList", name, step, args)
+    step
+}
+
+// Build from the innermost generator outward. Seed each inner fold
+// with the enclosing tail so that each result needs just one cons.
+fn om_guarded_list(p: *OmReader, last: *OmGenerator, result: *OmTokens) -> *OmTokens {
+    var rest = om_fresh(p, last.site)
+    var body = om_list_yield(p, last.site, rest, result)
+    // A pattern copies the following generators into its success arm.
+    // Bound the entire chain before parsing the generated case tree.
+    var budget = OM_MATRIX_STEPS
+    var matrix = *p
+    matrix.matrix_steps = &budget
+    var g = last
+    while g != null {
+        let step = om_guarded_step(&matrix, g, rest, body)
+        let args = om_output(p)
+        if g.previous == null {
+            om_write(p, args, g.site, "[")
+            om_write(p, args, g.site, "]")
+        } else {
+            rest = om_fresh(p, g.previous.site)
+            om_emit(p, args, rest)
+        }
+        om_write(p, args, g.site, ",")
+        om_join(args, g.input)
+        body = om_list_call(p, g.site, "$foldList", g.name, step, args)
+        g = g.previous
+    }
+    body
+}
+
+fn om_for_pattern(p: *OmReader, pat: *OmPattern) {
+    pat.first = p.tok
+    pat.end = om_find(p.tok, p.end, "in")
+    if pat.end == p.end { error(pat.first, "expected in after the for let pattern") }
+    om_read_pattern(p, pat)
+    if pat.tag == null { error(pat.first, "expected a constructor pattern after for let") }
+    p.tok = pat.end
+}
+
+fn om_generator(p: *OmReader, previous: *OmGenerator) -> *OmGenerator {
+    let g = alloc_one(OmGenerator, p.mem)
+    g.site = om_take(p)
+    g.previous = previous
+    if om_eat(p, "let") {
+        // Match a fresh element as the first guard of this generator.
+        g.name = om_fresh(p, g.site)
+        g.guards = alloc_one(OmGuard, p.mem)
+        g.guards.site = g.site
+        om_for_pattern(p, &g.guards.pattern)
+        g.guards.condition = om_output(p)
+        om_emit(p, g.guards.condition, g.name)
+    } else { g.name = om_name(p) }
+    om_expect(p, "in");
+    if p.tok == p.end || om_at(p, "=>") || om_generator_start(p.tok, p.end) {
+        error(p.tok, "expected a list expression after in")
+    }
+    p.before_guard = true
+    g.input = om_infix(p, 0)
+    if p.tok != p.end && range_marker(p.tok) { error(p.tok, "a checked comprehension takes a List") }
+    om_shadow(p, g.name)
+    if g.guards != null { om_if_shadow(p, &g.guards.pattern) }
+    while om_at(p, "if") {
+        let last = g.guards
+        let guard = alloc_one(OmGuard, p.mem)
+        let token = om_take(p)
+        guard.site = token
+        guard.previous = last
+        if p.tok == p.end || om_at(p, "=>") || om_generator_start(p.tok, p.end) {
+            error(p.tok, "expected a condition after if")
+        }
+        let test = om_if_condition(p, &guard.pattern)
+        if guard.pattern.tag != null {
+            om_if_shadow(p, &guard.pattern)
+            guard.condition = test
+            g.guards = guard
+        } else {
+            if last == null || last.pattern.tag != null {
+                guard.condition = om_output(p)
+                g.guards = guard
+            } else { om_write(p, last.condition, token, "&&") }
+            om_write(p, g.guards.condition, token, "(")
+            om_join(g.guards.condition, test)
+            om_write(p, g.guards.condition, token, ")")
+        }
+    }
+    g
 }
 
 fn om_comprehension(p: *OmReader, open: *Token) -> *OmTokens {
-    let site = open.next
-    var q = om_reader(p, site.next, open.close)
-    let name = om_name(&q)
-    om_expect(&q, "in");
-    if q.tok == q.end || om_at(&q, "=>") { error(q.tok, "expected a list expression after in") }
-    q.before_guard = true
-    var input = om_infix(&q, 0)
-    if q.tok != q.end && range_marker(q.tok) { error(q.tok, "a checked comprehension takes a List") }
-    om_shadow(&q, name)
-    var last: *OmGuard = null
-    var patterns = false
-    while om_at(&q, "if") {
-        let guard = alloc_one(OmGuard, q.mem)
-        let token = om_take(&q)
-        guard.site = token
-        guard.previous = last
-        if q.tok == q.end || om_at(&q, "=>") { error(q.tok, "expected a condition after if") }
-        let test = om_if_condition(&q, &guard.pattern)
-        if guard.pattern.tag != null {
-            om_if_shadow(&q, &guard.pattern)
-            guard.condition = test
-            patterns = true
-            last = guard
-        } else {
-            if last == null || last.pattern.tag != null {
-                guard.condition = om_output(&q)
-                last = guard
-            } else { om_write(&q, last.condition, token, "&&") }
-            om_write(&q, last.condition, token, "(")
-            om_join(last.condition, test)
-            om_write(&q, last.condition, token, ")")
-        }
+    var q = om_reader(p, open.next, open.close)
+    var g = om_generator(&q, null)
+    while om_generator_start(q.tok, q.end) {
+        q = om_reader(&q, q.tok, q.end)
+        g = om_generator(&q, g)
     }
     let arrow = om_expect(&q, "=>")
     if q.tok == q.end { error(arrow, "expected a list element after =>") }
     let body = om_expr(&q, q.tok, q.end)
-    if patterns { return om_guarded_list(&q, site, name, input, last, body) }
-    if last != null { input = om_list_call(&q, last.site, "$filterList", name, last.condition, input) }
-    om_list_call(&q, site, "$mapList", name, body, input)
+    let last = g.guards
+    if g.previous != null || (last != null && (last.pattern.tag != null || last.previous != null)) {
+        return om_guarded_list(&q, g, body)
+    }
+    var input = g.input
+    if last != null { input = om_list_call(&q, last.site, "$filterList", g.name, last.condition, input) }
+    om_list_call(&q, g.site, "$mapList", g.name, body, input)
 }
 
 fn om_lambda(p: *OmReader, out: *OmTokens, site: *Token) {
@@ -474,7 +551,7 @@ fn om_atom(p: *OmReader) -> *OmTokens {
         om_join(out, om_expr(p, t.next.next.next, t.close))
         om_emit(p, out, t.close)
         p.tok = t.close.next
-    } else if spelled(t, "[") && begins_for(t.next) && spelled(t.next.next.next, "in") {
+    } else if spelled(t, "[") && om_generator_start(t.next, t.close) {
         om_join(out, om_comprehension(p, t))
         p.tok = t.close.next
     } else if spelled(t, "(") || spelled(t, "[") {

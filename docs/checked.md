@@ -214,10 +214,36 @@ def main() : Unit ! IO {
 ```
 
 List patterns work too. `[for row in rows if let [a, b] = row => a + b]`
-sums only the rows with two elements. A comprehension with a pattern
-guard uses one checked `foldList`. Try the
+sums only the rows with two elements. With one `for`, a pattern guard
+uses one checked `foldList`. Try the
 [numbers example](../examples/checked/numbers.jihoop) to read words
 from the command line and print their sum.
+
+## Combine lists in a comprehension
+
+Write `[for row in rows for x in row => x]` to flatten a list of lists.
+It takes every element of the first row in order before moving to the
+next row. Each `for` can use names from earlier patterns and guards.
+
+Use `for let` to skip elements that fail a pattern. Here the first
+number of each row sets a limit for the readings that follow it.
+The empty row is skipped. The program prints `5`, `4` and `8`.
+
+```jihoop run --checked
+def above(rows : List (List Nat)) : List Nat =
+    [for let [limit, ..readings] in rows
+        for n in readings if n > limit => n]
+
+theorem order : above [[3, 5, 1, 4], [], [6, 8, 6]] ≡ [5, 4, 8] by refl
+
+def main() : Unit ! IO {
+    for n in above([[3, 5, 1, 4], [], [6, 8, 6]]) { println(n) }
+}
+```
+
+Each source must be a pure `List` expression. In a comprehension with
+several `for` clauses, each clause uses one checked `foldList`. The
+inner fold prepends its results to the outer fold's accumulated list.
 
 ## Run an action for each list element
 
