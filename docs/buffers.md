@@ -57,6 +57,35 @@ pass it as `&mut part`, and return an independent copy. The window cannot
 escape the success arm. The parent is available in the failure arm
 and after the block.
 
+## Work on two disjoint ranges
+
+```jihoop
+def repeatPrefix(frame : &mut Bytes, n : u64) : Bool ! State {
+    with prefix, rest = splitAt(frame, n) {
+        copyInto(rest, prefix)
+    } else { false }
+}
+```
+
+`splitAt(frame, n)` lends `[0, n)` and `[n, byteCount(frame))` together.
+Both views refer to the same storage. Either view can be empty. If
+`n` exceeds the frame length, only the failure arm runs. While the
+views are live you can pass both to a function as `&mut prefix` and
+`&mut rest`, or lend a subrange of one while using the other. The
+checker prevents using `frame` during that time.
+
+* `copyInto(dst, src)` copies the entire source to the start of a
+  distinct buffer, leaving any remaining bytes untouched. For example,
+  `repeatPrefix(&mut frame, 2)` changes `abcdef` to `ababef`. If the
+  destination is too short, the call returns `false` without writing.
+* `moveWithin(buf, to, from, count)` allows overlap within one buffer.
+  On `abcdef`, moving four bytes from offset 0 to offset 2 gives
+  `ababcd`. Both ranges must fit, even when the count is zero. Either
+  offset may equal the buffer length for a zero-byte move.
+
+All three operations require only `State`. They check bounds before
+writing, use constant extra space and need no temporary buffer.
+
 ## Decode words
 
 Offsets count bytes and may be unaligned. Each operation requires

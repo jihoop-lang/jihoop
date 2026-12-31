@@ -122,6 +122,12 @@ rejects a reference that escapes.
 | `putByte(buf, i, x)` | `true` on a write, `false` for an invalid offset |
 | `sliceBytes(buf, start, end)` | `Option(String)` containing a copy of the half-open range `[start, end)`, or `none` for an invalid range |
 | `copyBytes(buf)` | An independent `String` containing every byte |
+| `copyInto(dst, src)` | Copies all of `src` to a distinct buffer. Returns `false` if it does not fit |
+| `moveWithin(buf, to, from, count)` | Copies inside one buffer, allowing overlap. Returns `false` if either range is invalid |
+
+Use `with head, body = splitAt(buf, n) { ... } else { ... }` to work on
+both sides of a boundary without copying. The [buffer guide](buffers.md)
+shows how to lend each side independently and handle invalid ranges.
 
 `readFile(path)` returns `Option(String)` for a regular file.
 `createFile(path, data)` returns `Bool` and refuses to replace an existing
