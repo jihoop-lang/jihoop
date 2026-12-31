@@ -1444,6 +1444,10 @@ only the outer tuple, so a nested tuple stays one element. You can combine
 several spreads or copy a single tuple with `(..pair)`. A destination
 such as `(u8, bool, i16)` guides literals in `(..(255, true), -9)`.
 
+In an integer contract, `ensures result == (..a, ..b)` checks the
+components of both tuples in order. You can also compare against
+their original values with `old((..a, ..b))`.
+
 ### Take a tuple apart
 
 Use `_` to ignore one element. A single unnamed `..` skips zero or more
