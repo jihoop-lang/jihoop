@@ -1,0 +1,173 @@
+// Guard the whole operation before any writes. Offsets with bit 63 set
+// arrive as negative native indices. Comparing the remaining length with
+// count avoids overflowing start + count, including on a zero-byte move.
+fn state_fits(c: *Compiler, view: *Value, start: i64, count: i64, failed: *Ins) {
+    branch(c, OP_FALSE, binary(c, OP_GE, start, immediate(c, 0)), failed)
+    let left = binary(c, OP_SUB, view.pos + 1, start)
+    branch(c, OP_FALSE, binary(c, OP_LE, count, left), failed)
+}
+
+fn state_order(c: *Compiler, args: *Term, width: i64) -> bool {
+    if width == 1 { return false }
+    let flag = args.b.a
+    if flag.kind != K_TAG { error(c.prev, "expected a fixed byte order") }
+    flag.n == 1
+}
+
+fn state_index(c: *Compiler, start: i64, delta: i64) -> *Value {
+    let index = if delta == 0 { start } else { binary(c, OP_ADD, start, immediate(c, delta)) }
+    value(c, c.int_ty, index)
+}
+
+fn state_shift(big: bool, width: i64, i: i64) -> i64 {
+    if big { (width - 1 - i) * 8 } else { i * 8 }
+}
+
+// Issue ordinary byte stores, so unaligned offsets have the same semantics
+// on all targets. Each subscript retains the systems safety checks.
+fn state_write(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64) -> i64 {
+    let args = state_args(c, t, if width == 1 { 5 } else { 6 }).b.b
+    let view = state_view(c, inputs, args.a)
+    let big = state_order(c, args, width)
+    let rest = if width == 1 { args.b } else { args.b.b }
+    let start = runtime_scalar(c, inputs, rest.a)
+    let word = runtime_scalar(c, inputs, rest.b.a)
+    let result = immediate(c, 0)
+    let done = label(c)
+    state_fits(c, view, start, immediate(c, width), done)
+    for i in 0..width {
+        let shift = state_shift(big, width, i)
+        let bits = if shift == 0 { word } else { binary(c, OP_USHR, word, immediate(c, shift)) }
+        let byte = if width == 1 { bits } else { narrow_word(c, c.byte_ty, bits) }
+        let dst = index_slice(c, view, c.prev, state_index(c, start, i))
+        store_value(c, c.prev, dst, value(c, c.byte_ty, byte))
+    }
+    emit(c, OP_IMM, result, 1, 0);
+    add_ins(c, done)
+    result
+}
+
+// Specialize the actual Option constructors at the checked result type.
+// The local read result stays a pair of Core slots. The kernel reduces
+// the user's own eliminator when the scalar code selects a branch.
+fn state_option(c: *Compiler, ty: *Term, flag: *Term, payload: *Term) -> *Term {
+    var q = zeroed(Logic)
+    q.compiler = c
+    q.k = c.kernel
+    let empty = omega_global(c, "none")
+    let full = omega_global(c, "some")
+    if empty.cell == null || full.cell == null || empty.higher.symbol != ty.symbol || full.higher.symbol != ty.symbol {
+        error(c.prev, "expected the checked Option constructors")
+    }
+    let none = at_parameters(q.k, check_higher(&q, empty), ty)
+    let some = at_parameters(q.k, check_higher(&q, full), ty)
+    let found = omega_argument(&q, c.prev, some, judgment(q.k, payload, ty.a.a))
+    require_same(q.k, c.prev, ty, none.ty, "expected the checked none result")
+    require_same(q.k, c.prev, ty, found.ty, "expected the checked some result")
+    boolean_case(&q, flag, found.val, none.val)
+}
+
+fn state_read(c: *Compiler, inputs: *FiniteInput, t: *Term, ty: *Term, cont: *Term) -> i64 {
+    var width = 0
+    if t.kind == K_CELL {
+        if t.symbol == aleph_global(c, "alephGetByte") { width = 1 }
+        if t.symbol == aleph_global(c, "alephGetU16") { width = 2 }
+        if t.symbol == aleph_global(c, "alephGetU32") { width = 4 }
+        if t.symbol == aleph_global(c, "alephGetU64") { width = 8 }
+    }
+    if width == 0 { error(c.prev, "systems calls require a direct buffer read for an optional word") }
+    let word = unsigned_type(c, width * 8)
+    if ty.a == null || ty.a.b != null || ty.a.a.kind != K_BITS_TYPE || ty.a.a.data != word {
+        error(c.prev, "expected an optional word matching the buffer read")
+    }
+    let args = state_args(c, t, if width == 1 { 4 } else { 5 }).b.b
+    let view = state_view(c, inputs, args.a)
+    let big = state_order(c, args, width)
+    let start = runtime_scalar(c, inputs, if width == 1 { args.b.a } else { args.b.b.a })
+    let ok = immediate(c, 0)
+    let bits = immediate(c, 0)
+    let done = label(c)
+    state_fits(c, view, start, immediate(c, width), done)
+    var result = 0
+    for i in 0..width {
+        let byte = iteration_value(c, view, c.prev, state_index(c, start, i))
+        let shift = state_shift(big, width, i)
+        let part = if shift == 0 { byte.pos } else { binary(c, OP_SHL, byte.pos, immediate(c, shift)) }
+        result = if i == 0 { part } else { binary(c, OP_OR, result, part) }
+    }
+    copy_slots(c, bits, result, 1)
+    emit(c, OP_IMM, ok, 1, 0);
+    add_ins(c, done)
+    let flag = k_var(c.kernel, cont.x.name, false)
+    let payload = k_var(c.kernel, cont.x.name, false)
+    let local = state_option(c, ty, flag, payload)
+    let inner = state_binding(c, state_binding(c, inputs, flag, ok, c.bool_ty), payload, bits, word)
+    state_emit(c, inner, k_sub(c.kernel, cont.a, cont.x, local))
+}
+
+// Narrow both views to exactly count bytes before entering a loop. This
+// gives every subscript the same checked length, even after a split.
+fn state_copy_part(c: *Compiler, view: *Value, offset: i64, count: i64, failed: *Ins) -> *Value {
+    let start = value(c, c.int_ty, offset)
+    let length = value(c, c.int_ty, view.pos + 1)
+    branch(c, OP_FALSE, binary(c, OP_GE, offset, immediate(c, 0)), failed)
+    branch(c, OP_FALSE, binary(c, OP_LE, offset, length.pos), failed)
+    check_endpoint(c, c.prev, start, length)
+    let left = value(c, c.int_ty, binary(c, OP_SUB, length.pos, offset))
+    branch(c, OP_FALSE, binary(c, OP_LE, count, left.pos), failed)
+    check_endpoint(c, c.prev, value(c, c.int_ty, count), left)
+    let data = value(c, pointer(c, c.byte_ty), view.pos)
+    pack_slice(c, pointer_step(c, data, start, OP_END, true, c.prev), count, true)
+}
+
+fn state_copy_loop(c: *Compiler, dst: *Value, src: *Value, reverse: bool) {
+    let count = src.pos + 1
+    let zero = immediate(c, 0)
+    let one = immediate(c, 1)
+    let i = slots(c, 1)
+    copy_slots(c, i, if reverse { count } else { zero }, 1)
+    let loop = begin_loop(c, null)
+    let test = if reverse { binary(c, OP_GT, i, zero) } else { binary(c, OP_LT, i, count) }
+    branch(c, OP_FALSE, test, loop.after)
+    if reverse {
+        branch(c, OP_FALSE, binary(c, OP_LE, i, count), loop.after)
+        emit(c, OP_SUB, i, i, one);
+    }
+    let at = value(c, c.int_ty, i)
+    let byte = iteration_value(c, src, c.prev, at)
+    let dest = index_slice_limit(c, dst, c.prev, at, count)
+    store_value(c, c.prev, dest, byte)
+    if !reverse { emit(c, OP_ADD, i, i, one); }
+    next_iteration(c, loop)
+    add_ins(c, loop.after)
+}
+
+// copyInto receives disjoint views by construction. For moveWithin,
+// traverse backwards when the destination starts inside the source.
+fn state_copy(c: *Compiler, inputs: *FiniteInput, args: *Term, moving: bool) -> i64 {
+    let data = state_view(c, inputs, args.a)
+    var src = if moving { data } else { state_view(c, inputs, args.b.a) }
+    let zero = immediate(c, 0)
+    let to = if moving { runtime_scalar(c, inputs, args.b.a) } else { zero }
+    let from = if moving { runtime_scalar(c, inputs, args.b.b.a) } else { zero }
+    let count = if moving { runtime_scalar(c, inputs, args.b.b.b.a) } else { src.pos + 1 }
+    let result = immediate(c, 0)
+    let done = label(c)
+    if moving {
+        branch(c, OP_FALSE, binary(c, OP_GE, count, zero), done)
+        src = state_copy_part(c, data, from, count, done)
+    }
+    let dst = state_copy_part(c, data, to, count, done)
+    emit(c, OP_IMM, result, 1, 0);
+    if moving {
+        let forward = label(c)
+        branch(c, OP_FALSE, binary(c, OP_NE, to, from), done)
+        branch(c, OP_FALSE, binary(c, OP_GT, to, from), forward)
+        state_copy_loop(c, dst, src, true)
+        branch(c, OP_JUMP, 0, done)
+        add_ins(c, forward)
+    }
+    state_copy_loop(c, dst, src, false)
+    add_ins(c, done)
+    result
+}
