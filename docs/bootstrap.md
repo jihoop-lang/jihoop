@@ -95,13 +95,16 @@ Pushing a tag of the form `vX.Y.Z` matching `bootstrap/VERSION` starts
 [release CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml).
 It runs the regular suite and cross-builds the optimized compiler and
 checker for macOS and Windows on Linux. Linux checks the Apple Silicon
-executables and their embedded page hashes. On Apple Silicon the release
-job runs the self-hosting build with an empty `PATH`. Both macOS and
-Windows rebuild the two tools and compare them byte for byte with the
-Linux cross-build.
+executables and their embedded page hashes. Windows rebuilds both tools
+and compares them byte for byte with the Linux cross-build.
 CI then reproduces both Linux seeds and packages the tagged commit.
 Packaging compares stages 2 and 3. After independent archive checks, CI
 publishes five compilers and `SHA256SUMS` in a GitHub Release.
+The independent [Apple Silicon check](https://github.com/jihoop-lang/jihoop/actions/workflows/macos.yml)
+runs only when started manually. It uses an empty `PATH` to rebuild both
+tools on macOS and compares them with the Linux cross-build. Regular
+tests and release publication have no dependency on macOS runner availability.
+
 Use the commands below to investigate a failure locally.
 
 ```sh
