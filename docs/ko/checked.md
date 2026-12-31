@@ -200,6 +200,38 @@ def main() : Unit ! IO {
 `let args = getArgs()`로 먼저 읽은 뒤 `args`를 입력으로 쓰면 됩니다.
 이 구문은 검사를 마친 `mapList`와 `filterList` 정의를 사용합니다.
 
+## 중간값에 이름 붙이기
+
+리스트 내포식에서 `let`을 쓰면 현재 원소로 계산한 값에 읽기 전용 이름을
+붙일 수 있습니다. 뒤따르는 `let`, `if`, `for` 절과 결과 식에서 이 이름을
+쓸 수 있습니다. 예를 들어 `[for x in xs let y = f(x) if y > 0 => y + y]`는
+조건과 결과 식에서 같은 `y`를 사용합니다.
+
+```jihoop run --checked
+data Line = line Nat Nat
+
+def totals(items : List Line) =
+    [for item in items
+        let line(count, price) = item
+        let total : Nat = count * price
+        if total >= 10 => total]
+
+def main() : Unit ! IO {
+    for total in totals([line(3,4), line(1,2), line(5,6)]) { println(total) }
+}
+```
+
+실행하면 `12`와 `30`이 출력됩니다. `Line`의 생성자는 `line` 하나이므로
+첫 번째 패턴은 모든 `Line` 값에 맞습니다. 두 번째 `let`은 `total`의 타입을
+직접 지정합니다. `let none = x`처럼 이름만 쓰면 `none`은 `x`의 값을 받는
+새 이름입니다. 패턴에 맞지 않는 원소를 건너뛰려면 `if let`이나 `for let`을
+쓰세요. 예를 들어 `if let none = x`는 값이 없는 원소만 남깁니다.
+
+내포식의 `let`은 접기 함수 안에서 일반적인 `let`과 같은 규칙을 따르며
+요청을 실행하지 않습니다. 예를 들어 `let action = readLine()`은
+`IO String` 값에 이름을 붙입니다. 문자열을 얻으려면 작업 블록에서
+한 줄을 읽으세요.
+
 ## 패턴에 맞는 값만 모으기
 
 리스트를 만들 때 `if let`으로 계산 결과에 패턴을 맞출 수 있습니다.

@@ -198,6 +198,37 @@ type with `nil(Nat)` or a typed binding. When reading arguments,
 bind `let args = getArgs()` before using `args` as the source.
 These comprehensions use the checked `mapList` and `filterList` definitions.
 
+## Name an intermediate value
+
+Within a comprehension, `let` gives a read-only name to a value for
+the current element. Later `let`, `if` and `for` clauses and the result
+can use the name. For example, `[for x in xs let y = f(x) if y > 0 => y + y]`
+uses the same `y` in the filter and the result.
+
+```jihoop run --checked
+data Line = line Nat Nat
+
+def totals(items : List Line) =
+    [for item in items
+        let line(count, price) = item
+        let total : Nat = count * price
+        if total >= 10 => total]
+
+def main() : Unit ! IO {
+    for total in totals([line(3,4), line(1,2), line(5,6)]) { println(total) }
+}
+```
+
+This prints `12` and `30`. The first binding covers every `Line` because
+`line` is its only constructor. The second gives `total` an explicit
+type. A bare name always binds the value, even in `let none = x`.
+For a pattern that can fail, use `if let` or `for let`. For example,
+`if let none = x` keeps only the missing values.
+
+These clauses use ordinary checked bindings inside the fold. They do
+not run requests. For example, `let action = readLine()` names an
+`IO String` value. Read the line in an action block to obtain the text.
+
 ## Keep values that match a pattern
 
 A comprehension can match the result of a computation with `if let`.
