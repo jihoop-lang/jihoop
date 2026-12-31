@@ -261,6 +261,25 @@ out/jproof out/jx.jvc out/jx.core
 이미지입니다. [이미지 검사](testing.md)와
 [Jihoox 테스트](../../tests/cases/jihoox.jhp)를 참고하세요.
 
+### JX64의 명령 주소에서 소스 찾기
+
+시스템 프로그램을 `-g`로 빌드한 뒤
+[`libjihoop.jx_debug`](../../lib/libjihoop/jx_debug.jhp)로 실행 파일의
+바이트를 읽으세요. 호스트와 게스트 모두 외부 디버거 없이 사용할 수 있습니다.
+
+```sh
+out/jihoop build --offline --target jihoox -g -O0 examples/tree.jhp -o out/tree.jx
+```
+
+`function(bytes, "main")`은 이름이 하나뿐인 함수의 시작 위치를 찾습니다.
+예제의 결과는 `examples/tree.jhp:14:4`입니다. 예외가 발생하면
+`lookup(bytes, rip)`에 콘솔의 RIP 값을 절대 주소로 넣으세요.
+최적화로 인라인된 코드는 호출자의 함수 이름과 피호출자의 소스 위치를
+함께 표시할 수 있습니다. `start == 0`은 찾지 못했다는 뜻입니다.
+어댑터에는 소스 위치가 없을 수 있고 0.29.0의 이미지는 열 번호가 0입니다.
+행과 UTF-8 바이트 열은 1부터 셉니다. 반환된 경로와 함수 이름은 원본
+바이트를 빌리며, 진단용 정보이므로 신뢰하기 전에 내용을 확인하세요.
+
 ## x86-64 UEFI
 
 ### 효과를 검사하는 펌웨어
