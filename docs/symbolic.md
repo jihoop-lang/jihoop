@@ -1094,7 +1094,7 @@ In a fixed-array subscript, combine integer literals, inferred lengths
 such as `N`, fixed array lengths such as `xs.len` and finite indices with
 `+`, `-`, `*`, `/`, `%` and parentheses. Each intermediate result must fit `i64`.
 For example, `xs[N - 1]` selects the last element of `xs: [N]i64`.
-For a runtime position, use `at_index(xs, position, value)`. A slice
+For a runtime `i64` position, use `at_index(xs, position, value)`. A slice
 quantifier still uses the bound index directly in a slice subscript.
 
 For a flat position `k` in a grid with `W` columns, write `a[k / W][k % W]`.
@@ -1128,9 +1128,29 @@ is 3. The [complete example](../examples/verified_flatten.jhp) uses
 
 You can mix fields and subscripts, as in `items[i].grid[j][k]`. Reading
 only the length, as in `items[i].grid[j].len`, still checks access to
-the field and both indices. Lengths can use a `Fin` parameter whose
-declared bound fits the corresponding dimension, as well as fixed
-indices and finite quantifier variables.
+the field and both indices.
+
+### Read a cell at a finite position
+
+In a precondition or postcondition, a `Fin` parameter can select an
+element or a whole row. The [grid example](../examples/dependent_grid.jhp)
+uses the same expression in the postcondition and the body.
+
+```jihoop run
+fn cell(comptime H: i64, comptime W: i64, rows: [H][W]i64,
+    i: Fin(rows.len), j: Fin(rows[i].len)) -> i64
+    ensures result == rows[i][j]
+= rows[i][j]
+
+println(cell([[1, 2], [3, 42]], 1, 1))
+```
+
+This prints `42`. Each index must be a single name whose declared
+bound fits that dimension. For instance, `Fin(rows[i].len + 1)` would
+allow a column past the end of the row. You can mix these names with
+fixed indices and finite quantifier variables in other dimensions.
+The same rule applies to a `Fin` result in a postcondition, as in
+`ensures xs[result] == key`. A result is unavailable in `old(...)`.
 
 Each array or record must fit in 32 adjacent `i64` words. The integer
 model uses one flat tuple in declaration and row order. For example,
