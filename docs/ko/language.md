@@ -812,21 +812,27 @@ println([for n in squares => n + 1])
 
 `=>` 앞에 `if`를 붙이면 조건을 통과한 값만 남습니다. 첫 번째 `for`는
 짝수만 제곱합니다. 두 번째 `for`는 `if let`으로 숫자 변환에 성공한
-값만 받아서 `"oops"`를 건너뜁니다.
+값을 받아 `if n > 0`으로 양수만 고릅니다.
 
 ```jihoop run
 import std.input { parse_int, Ok }
 import std.slice { sum }
 
 let even_squares = [for n in 1..=6 if n % 2 == 0 => n * n]
-let texts = ["14", "oops", "28"]
-let numbers = [for text in texts if let Ok(n) = parse_int(text) => n]
+let texts = ["14", "oops", "0", "-7", "28"]
+let numbers = [for text in texts if let Ok(n) = parse_int(text) if n > 0 => n]
 println(even_squares)
 println(numbers, sum(numbers))
 ```
 
 첫 줄에는 `[4, 16, 36]`, 다음 줄에는 `[14, 28] 42`가 나옵니다.
-`"oops"`를 `"8"`로 바꿔 보세요. 조건을 통과한 값이 하나도 없으면
+`if`와 `if let`을 원하는 순서로 여러 번 쓸 수 있습니다. 각 원소에 대해
+왼쪽부터 조건을 한 번씩 검사합니다. 조건을 통과하지 못하면 나머지
+조건과 결과식을 건너뜁니다. 예를 들어 `"oops"`는 숫자로 바꿀 수
+없으므로 `n > 0` 검사까지 가지 않습니다. `if let`으로 받은 이름은
+닫는 `]`까지 뒤따르는 조건과 결과식에서 쓸 수 있습니다.
+
+`n > 0`을 `n > 30`으로 바꿔 보세요. 조건을 통과한 값이 하나도 없으면
 결과는 비어 있고 `sum`은 0을 돌려줍니다.
 
 입력 크기는 여전히 컴파일할 때 정해집니다. 결과는 골라낸 개수만큼의

@@ -820,22 +820,28 @@ checker. See [a checked reversal](../examples/learn/reverse.jhp).
 ### Pick the values you want
 
 Put `if` before `=>` to keep only the values that pass a test. Here
-only even numbers reach `n * n`. The second line with `for` uses
-`if let` to keep successful conversions and skip `"oops"`.
+only even numbers reach `n * n`. The second comprehension uses `if let`
+to parse a number, then `if n > 0` to keep positive values.
 
 ```jihoop run
 import std.input { parse_int, Ok }
 import std.slice { sum }
 
 let even_squares = [for n in 1..=6 if n % 2 == 0 => n * n]
-let texts = ["14", "oops", "28"]
-let numbers = [for text in texts if let Ok(n) = parse_int(text) => n]
+let texts = ["14", "oops", "0", "-7", "28"]
+let numbers = [for text in texts if let Ok(n) = parse_int(text) if n > 0 => n]
 println(even_squares)
 println(numbers, sum(numbers))
 ```
 
 The first line prints `[4, 16, 36]`. The next prints `[14, 28] 42`.
-Try replacing `"oops"` with `"8"`. If nothing passes, the result is
+You can repeat `if` and `if let` in any order. Each test runs once
+when reached, from left to right. A failed test skips the remaining
+tests and the result expression for that item. Here `"oops"` never
+reaches `n > 0`. A name bound by `if let` is available to later tests
+and the result expression until the closing `]`.
+
+Try changing `n > 0` to `n > 30`. If nothing passes, the result is
 empty and `sum` returns zero.
 
 The input still has a fixed size. The result is a read-only slice
