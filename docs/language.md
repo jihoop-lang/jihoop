@@ -1171,6 +1171,11 @@ This prints `[8, 4, 5] [-4, 1]`. The first comprehension finishes before
 the second starts. The index `i` counts positions in `valid`, so the
 first change is `4 - 8`. Each comprehension reserves its own space.
 
+A single `for` without a filter preserves the input length. For example,
+after `let doubled = [for x in valid => 2 * x]`, you can read `valid[i]`
+inside `for i, y in doubled` and `doubled[i]` inside `for i, x in valid`.
+Adding a filter to `doubled` can shorten it, so check the index again.
+
 The result is a read-only slice (`[]i64` here) with the exact number
 of matches. Its elements stay in order, in space reserved in the
 current function. Use the slice there.
