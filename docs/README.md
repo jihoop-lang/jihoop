@@ -1,15 +1,8 @@
-# jihoop documentation
+# Jihoop documentation
 
-## This checkout
-
-- [Jihoop Aleph](aleph.md) uses `def` for functions, proofs and programs.
-  Run a counter, borrow bytes, check a path and build for Jihoox or UEFI.
-
-## Earlier Jihoop releases
-
-The rest of this index covers older syntax and tools, including the
-`learn`, `doc` and `search` commands. For Aleph, open the Markdown files
-directly in this checkout.
+- [Checked effects and proofs](checked.md) starts with a `.jihoop` program.
+- Use [borrowed buffers](buffers.md) for finite loops and [checked jobs](checked-jobs.md) for Jihoox services.
+- [Project builds](ecosystem.md) covers compatibility tests across maintained repositories.
 
 Start with `jihoop learn` for six short exercises in your terminal.
 In your browser, try [your first program and proof](start.md) with a traffic light.

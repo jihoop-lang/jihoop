@@ -1,4 +1,4 @@
-// Single translation unit runtime for the Aleph bootstrap example.
+// Single translation unit runtime for the Jihoop translator example.
 // The translator borrows immutable input spans and never writes through them.
 #ifndef ALEPH_BOOTSTRAP_RUNTIME_H
 #define ALEPH_BOOTSTRAP_RUNTIME_H
@@ -28,7 +28,7 @@ enum {
     E_bytes = 4, E_readFile = 32
 };
 #define NEED(mask) ((void)sizeof(struct { \
-    _Static_assert((effects & (mask)) == (mask), "missing Aleph effect"); \
+    _Static_assert((effects & (mask)) == (mask), "missing Jihoop effect"); \
     char checked; \
 }))
 #define CALL(f, ...) (NEED(E_##f), v_##f(__VA_ARGS__))

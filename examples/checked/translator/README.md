@@ -1,11 +1,11 @@
-# An Aleph translator that translates itself
+# A Jihoop translator that translates itself
 
-[Korean](README.ko.md) · [Aleph guide](../../../docs/aleph.md)
+[Korean](README.ko.md) · [Checked effects](../../../docs/checked.md)
 
-[translate.aleph](translate.aleph) emits C for the small part of Aleph it
+[translate.jihoop](translate.jihoop) emits C for the small part of Jihoop it
 uses. First build it with `out/jihoop`. Give that executable its own source,
 then use `cc` to build a standalone translator from the generated C. The
-standalone translator handles [sum.aleph](sum.aleph), a loop that adds
+standalone translator handles [sum.jihoop](sum.jihoop), a loop that adds
 1 through 9. The final program prints `45`.
 
 ## Run the experiment
@@ -19,17 +19,17 @@ on any error. Failed translation can leave partial C output.
 ```sh
 (
     set -eu
-    src=examples/aleph/bootstrap
-    work=$(mktemp -d out/aleph-boot.XXXXXXXX)
+    src=examples/checked/translator
+    work=$(mktemp -d out/translator.XXXXXXXX)
 
-    out/jihoop check --offline "$src/translate.aleph"
-    out/jihoop build --offline -O3 "$src/translate.aleph" -o "$work/native"
-    printf '%s\n' "$src/translate.aleph" | "$work/native" > "$work/translator.c"
-    cc -std=gnu11 -O2 -Iexamples/aleph/bootstrap "$work/translator.c" -o "$work/translator"
+    out/jihoop check --offline "$src/translate.jihoop"
+    out/jihoop build --offline -O3 "$src/translate.jihoop" -o "$work/native"
+    printf '%s\n' "$src/translate.jihoop" | "$work/native" > "$work/translator.c"
+    cc -std=gnu11 -O2 -Iexamples/checked/translator "$work/translator.c" -o "$work/translator"
 
-    out/jihoop check --offline "$src/sum.aleph"
-    printf '%s\n' "$src/sum.aleph" | "$work/translator" > "$work/sum.c"
-    cc -std=gnu11 -O2 -Iexamples/aleph/bootstrap "$work/sum.c" -o "$work/sum"
+    out/jihoop check --offline "$src/sum.jihoop"
+    printf '%s\n' "$src/sum.jihoop" | "$work/translator" > "$work/sum.c"
+    cc -std=gnu11 -O2 -Iexamples/checked/translator "$work/sum.c" -o "$work/sum"
     "$work/sum"
 )
 ```
@@ -44,5 +44,5 @@ static assertions to check that the caller allows each direct call's
 effects.
 
 The standalone translator has no cubical kernel. It cannot check proofs
-or guarantee that arbitrary Aleph programs translate correctly. The full
+or guarantee that arbitrary Jihoop programs translate correctly. The full
 Jihoop compiler still needs the bundled seed.

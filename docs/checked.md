@@ -1,7 +1,7 @@
-# Jihoop Aleph
+# Checked effects and proofs in Jihoop
 
 Use `def` to define a value, prove a property or describe an action.
-In [counter.aleph](../examples/aleph/counter.aleph), the result types
+In [counter.jihoop](../examples/checked/counter.jihoop), the result types
 tell you which is which.
 
 ```jihoop
@@ -35,15 +35,22 @@ with the bundled seed.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check --offline examples/aleph/counter.aleph
-out/jihoop run --offline examples/aleph/counter.aleph -- "two words" "" Aleph
-out/jihoop test --offline aleph
+out/jihoop check --offline examples/checked/counter.jihoop
+out/jihoop run --offline examples/checked/counter.jihoop -- "two words" "" Jihoop
+out/jihoop test --offline checked_sources checked_buffers checked_jobs
 ```
 
-The counter prints `42`, `two words`, a blank line and `Aleph`. The blank
+The counter prints `42`, `two words`, a blank line and `Jihoop`. The blank
 line comes from the empty argument. You can also run the file directly
-with `out/jihoop examples/aleph/counter.aleph Aleph`. The compiler accepts
-`.aleph`, `.omega` and `.jhp` with the same grammar.
+with `out/jihoop examples/checked/counter.jihoop Jihoop`. A `.jihoop` file always uses checked declarations. In a systems project,
+start a `.jhp` file with a line containing `checked` or pass `--checked`.
+Syntax and type errors stop compilation in the selected mode.
+
+Try `out/jihoop init --checked hello`. The new project contains the
+program, a pure manifest and a proof about the greeting. Change the text
+in `hello/src/main.jihoop` and run `out/jihoop -C hello test --offline` to
+see which claim no longer holds. With `out/jihoop repl --checked` you can
+inspect a request using `:type readLine` without reading any input.
 
 ## Read an effect annotation
 
@@ -60,6 +67,8 @@ describes an action, so you can use it as the result of a parameterless
 | `Div` | `while` loops whose termination the kernel does not require you to prove |
 | `Alloc` | Scoped allocation with `with` and an `else` arm |
 | `Files` | `readFile` and `createFile` |
+| `Clock` | Clock queries, waits and timeouts |
+| `Tasks` | Launching a child and capturing its output |
 | `Hardware` | UEFI revision queries and firmware console output |
 
 In an action block, `let line = readLine()` binds the result of a request.
@@ -74,12 +83,12 @@ Use `return` only for a final result, where no statement follows it.
 Pass `&mut count` directly to a named action with all its arguments.
 The borrow ends when the call returns. Borrowing the same location twice
 in one call fails at the second argument. A buffer parameter uses
-`&mut Bytes`, as in [inspect.aleph](../examples/aleph/inspect.aleph).
+`&mut Bytes`, as in [inspect.jihoop](../examples/checked/inspect.jihoop).
 
 ## Copy bytes out of a scope
 
-Save this program as `out/prefix.aleph` and run
-`out/jihoop out/prefix.aleph`. It prints `Ax` after the buffer has been
+Save this program as `out/prefix.jihoop` and run
+`out/jihoop out/prefix.jihoop`. It prints `Ax` after the buffer has been
 released.
 
 ```jihoop
@@ -122,15 +131,15 @@ are limited to 16 MiB.
 
 ## Check the proof separately
 
-[services.aleph](../examples/aleph/services.aleph) proves that a child
+[services.jihoop](../examples/checked/services.jihoop) proves that a child
 can only pass on Jihoox services its parent granted. It builds a path
 between two implementations of the permission check, then uses
 `transport` to reuse the proof for the second implementation.
 
 ```sh
-out/jihoop check --trust-summary examples/aleph/services.aleph
-out/jihoop check --cubical-proof out/services.jcube examples/aleph/services.aleph
-out/jihoop check --cubical-goals out/services.jgoals examples/aleph/services.aleph
+out/jihoop check --trust-summary examples/checked/services.jihoop
+out/jihoop check --cubical-proof out/services.jcube examples/checked/services.jihoop
+out/jihoop check --cubical-goals out/services.jgoals examples/checked/services.jihoop
 out/jproof out/services.jcube out/services.jgoals
 ```
 
@@ -141,15 +150,15 @@ For one proof, add `--theorem same` to both export commands.
 
 To register a proof test, use `pub def test_name` with a path as its
 result. The test command checks the whole selected file without running
-its actions. In [tests/aleph.aleph](../tests/aleph.aleph), `test_store`
+its actions. In [tests/checked/state.jihoop](../tests/checked/state.jihoop), `test_store`
 proves that `x.* += 1` and `x = x + 1` describe the same update.
 
 ## Build for Jihoox and UEFI
 
 ```sh
-out/jihoop build --offline -O3 --target jihoox examples/aleph/counter.aleph -o out/counter.jx
-out/jihoop run --offline examples/aleph/inspect.aleph -- out/counter.jx
-out/jihoop build --offline -O3 --target uefi examples/aleph/firmware.aleph -o out/BOOTX64.EFI
+out/jihoop build --offline -O3 --target jihoox examples/checked/counter.jihoop -o out/counter.jx
+out/jihoop run --offline examples/checked/inspect.jihoop -- out/counter.jx
+out/jihoop build --offline -O3 --target uefi examples/checked/firmware.jihoop -o out/BOOTX64.EFI
 ```
 
 The inspector runs on the host and reads the JX64 v1 header. A Jihoox
@@ -159,7 +168,7 @@ for Jihoox requests 3. Specifying `--services console` for the inspector
 fails because it reads a file. The Jihoox loader validates the complete
 image and checks its request against the parent grant.
 
-The [UEFI example](../examples/aleph/firmware.aleph) uses
+The [UEFI example](../examples/checked/firmware.jihoop) uses
 `def efi_main() : u64 ! Hardware`. It reads the system table revision,
 writes a fixed message on UEFI 2 or later and returns an EFI status.
 This x86-64 entry supports heap-free code with `Hardware`, `State` and
@@ -167,19 +176,16 @@ This x86-64 entry supports heap-free code with `Hardware`, `State` and
 
 ## What the checks cover
 
-The compiler translates action blocks into the private
-[`AlephAction` type](../lib/std/aleph/actions.jhp), indexed by the effect
-mask and result type. The cubical kernel checks witnesses that each
-operation is allowed and each callee's effects fit the caller's mask.
-Checking a description performs no application I/O.
+Finite loops require no `Div`. The [buffer guide](buffers.md) shows how
+to borrow a window without copying it and read a word. [Checked jobs](checked-jobs.md)
+covers service grants, child output and timeouts on Jihoox.
 
-The compiler enforces borrow scope and the runtime checks byte bounds.
-Executing a program trusts the compiler, its translation to native code,
-the runtime and the target platform. Replaying a path with `jproof` checks
-a source claim. It gives no certificate for the machine code. The full
-compiler still builds from the bundled seed. Jihoox commands and UEFI
-applications are supported, while the full Jihoox kernel port remains open.
+The cubical kernel checks that a caller allows every effect its callee
+requests. Checking a description performs no application I/O. The compiler
+enforces borrow scope and the runtime checks byte bounds. Replaying a path
+with `jproof` checks a source claim. Native execution also relies on the
+code generator, runtime and target platform.
 
-Try the [bootstrap experiment](../examples/aleph/bootstrap/README.md)
-to see an Aleph translator process its own source. It targets GNU C11 for
-a small subset and relies on `out/jihoop` for cubical checking.
+Jihoop builds [its own source](bootstrap.md) and the [Jihoox kernel](ecosystem.md)
+directly. The [translator example](../examples/checked/translator/README.md)
+is a separate experiment that emits GNU C11 for a small subset.

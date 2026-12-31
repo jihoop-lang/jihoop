@@ -1,11 +1,11 @@
-# 자기 소스를 번역하는 Aleph 번역기
+# 자기 소스를 번역하는 Jihoop 번역기
 
-[English](README.md) · [Aleph 가이드](../../../docs/ko/aleph.md)
+[English](README.md) · [효과 검사 가이드](../../../docs/ko/checked.md)
 
-[translate.aleph](translate.aleph)는 자기 구현에 필요한 Aleph 문법 일부를
+[translate.jihoop](translate.jihoop)는 자기 구현에 필요한 Jihoop 문법 일부를
 C로 변환합니다. 먼저 `out/jihoop`로 번역기를 빌드합니다. 이 번역기에
 자기 소스 파일의 경로를 입력한 뒤 출력된 C 코드를 `cc`로 빌드하면 독립 실행형
-번역기가 생깁니다. 이 실행 파일로 [sum.aleph](sum.aleph)를 번역합니다.
+번역기가 생깁니다. 이 실행 파일로 [sum.jihoop](sum.jihoop)를 번역합니다.
 마지막 프로그램은 1부터 9까지 더해 `45`를 출력합니다.
 
 ## 실험하기
@@ -20,17 +20,17 @@ Linux에서 저장소 루트로 이동하세요. `out/jihoop`가 없으면
 ```sh
 (
     set -eu
-    src=examples/aleph/bootstrap
-    work=$(mktemp -d out/aleph-boot.XXXXXXXX)
+    src=examples/checked/translator
+    work=$(mktemp -d out/translator.XXXXXXXX)
 
-    out/jihoop check --offline "$src/translate.aleph"
-    out/jihoop build --offline -O3 "$src/translate.aleph" -o "$work/native"
-    printf '%s\n' "$src/translate.aleph" | "$work/native" > "$work/translator.c"
-    cc -std=gnu11 -O2 -Iexamples/aleph/bootstrap "$work/translator.c" -o "$work/translator"
+    out/jihoop check --offline "$src/translate.jihoop"
+    out/jihoop build --offline -O3 "$src/translate.jihoop" -o "$work/native"
+    printf '%s\n' "$src/translate.jihoop" | "$work/native" > "$work/translator.c"
+    cc -std=gnu11 -O2 -Iexamples/checked/translator "$work/translator.c" -o "$work/translator"
 
-    out/jihoop check --offline "$src/sum.aleph"
-    printf '%s\n' "$src/sum.aleph" | "$work/translator" > "$work/sum.c"
-    cc -std=gnu11 -O2 -Iexamples/aleph/bootstrap "$work/sum.c" -o "$work/sum"
+    out/jihoop check --offline "$src/sum.jihoop"
+    printf '%s\n' "$src/sum.jihoop" | "$work/translator" > "$work/sum.c"
+    cc -std=gnu11 -O2 -Iexamples/checked/translator "$work/sum.c" -o "$work/sum"
     "$work/sum"
 )
 ```
@@ -45,5 +45,5 @@ Linux에서 저장소 루트로 이동하세요. `out/jihoop`가 없으면
 컴파일 시점에 검사합니다.
 
 독립 실행형 번역기에는 큐비컬 커널이 없습니다. 증명을 검사할 수 없으며
-임의의 Aleph 프로그램을 올바르게 번역한다고 보장하지 않습니다.
+임의의 Jihoop 프로그램을 올바르게 번역한다고 보장하지 않습니다.
 Jihoop 컴파일러 전체를 빌드하려면 아직 저장소에 포함된 시드가 필요합니다.

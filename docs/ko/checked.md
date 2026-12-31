@@ -1,7 +1,7 @@
-# Jihoop Aleph
+# Jihoop에서 효과와 증명 검사하기
 
-Aleph에서는 값과 증명, 실행할 작업을 모두 `def`로 정의합니다.
-[카운터 예제](../../examples/aleph/counter.aleph)의 결과 타입을 읽으면
+Jihoop의 검사 모드에서는 값과 증명, 실행할 작업을 모두 `def`로 정의합니다.
+[카운터 예제](../../examples/checked/counter.jihoop)의 결과 타입을 읽으면
 각 정의가 어떤 역할을 하는지 알 수 있습니다.
 
 ```jihoop
@@ -35,15 +35,22 @@ x86-64 또는 AArch64 Linux에서 저장소 루트로 이동한 뒤 저장소에
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check --offline examples/aleph/counter.aleph
-out/jihoop run --offline examples/aleph/counter.aleph -- "two words" "" Aleph
-out/jihoop test --offline aleph
+out/jihoop check --offline examples/checked/counter.jihoop
+out/jihoop run --offline examples/checked/counter.jihoop -- "two words" "" Jihoop
+out/jihoop test --offline checked_sources checked_buffers checked_jobs
 ```
 
-카운터는 `42`, `two words`, 빈 줄, `Aleph`를 차례로 출력합니다. 빈 줄은
-두 번째 인자로 전달한 빈 문자열입니다. `out/jihoop examples/aleph/counter.aleph Aleph`처럼
-파일을 직접 실행할 수도 있습니다. 컴파일러는 `.aleph`, `.omega`, `.jhp`에
-같은 문법을 적용합니다.
+카운터는 `42`, `two words`, 빈 줄, `Jihoop`를 차례로 출력합니다. 빈 줄은
+두 번째 인자로 전달한 빈 문자열입니다. `out/jihoop examples/checked/counter.jihoop Jihoop`처럼
+파일을 직접 실행할 수도 있습니다. `.jihoop` 파일은 언제나 검사 모드로 읽습니다.
+시스템 프로젝트의 `.jhp` 파일에는 첫 줄에 `checked`를 적거나 명령에
+`--checked`를 추가하세요. 문법이나 타입에 오류가 있으면 그 자리에서 멈춥니다.
+
+`out/jihoop init --checked hello`를 실행하면 프로그램, 순수한 프로젝트 선언,
+인사말의 내용과 출력 동작을 검사하는 증명이 생깁니다. `hello/src/main.jihoop`에서
+인사말을 바꾸고 `out/jihoop -C hello test --offline`으로 어떤 명제가 깨지는지
+확인해 보세요. `out/jihoop repl --checked`에서 `:type readLine`을 입력하면
+실제로 입력을 읽지 않고 타입을 살펴볼 수 있습니다.
 
 ## 효과 표기 읽기
 
@@ -61,6 +68,8 @@ out/jihoop test --offline aleph
 | `Div` | 종료 증명을 요구하지 않는 `while` 루프 |
 | `Alloc` | `with`와 `else`로 범위를 한정한 메모리 할당 |
 | `Files` | `readFile`과 `createFile` |
+| `Clock` | 시간 조회, 대기와 제한 시간 설정 |
+| `Tasks` | 자식 프로그램 실행과 출력 수집 |
 | `Hardware` | UEFI 버전 조회와 펌웨어 콘솔 출력 |
 
 효과가 있는 블록에서는 `let line = readLine()`으로 입력 결과에 이름을
@@ -76,12 +85,12 @@ out/jihoop test --offline aleph
 
 `&mut count`는 이름이 있는 함수의 인자로 직접 넘기고 한 번에 모든 인자를
 제공하세요. 호출이 끝나면 대여도 끝납니다. 같은 호출에서 한 변수를 두 번
-빌리면 두 번째 인자에 오류가 표시됩니다. [헤더 검사 예제](../../examples/aleph/inspect.aleph)처럼
+빌리면 두 번째 인자에 오류가 표시됩니다. [헤더 검사 예제](../../examples/checked/inspect.jihoop)처럼
 버퍼를 빌릴 때는 매개변수 타입을 `&mut Bytes`로 적습니다.
 
 ## 버퍼 밖으로 값 복사하기
 
-다음 프로그램을 `out/prefix.aleph`로 저장하고 `out/jihoop out/prefix.aleph`를
+다음 프로그램을 `out/prefix.jihoop`로 저장하고 `out/jihoop out/prefix.jihoop`를
 실행하세요. 프로그램은 버퍼를 해제한 뒤 `Ax`를 출력합니다.
 
 ```jihoop
@@ -124,14 +133,14 @@ def main() : Unit ! {Alloc, State, IO} {
 
 ## 증명 따로 검사하기
 
-[서비스 권한 예제](../../examples/aleph/services.aleph)는 자식이 부모에게
+[서비스 권한 예제](../../examples/checked/services.jihoop)는 자식이 부모에게
 받은 권한만 다시 넘길 수 있음을 증명합니다. 권한 검사 함수의 두 구현 사이에
 경로를 만든 뒤 `transport`로 첫 번째 구현의 증명을 두 번째 구현에 재사용합니다.
 
 ```sh
-out/jihoop check --trust-summary examples/aleph/services.aleph
-out/jihoop check --cubical-proof out/services.jcube examples/aleph/services.aleph
-out/jihoop check --cubical-goals out/services.jgoals examples/aleph/services.aleph
+out/jihoop check --trust-summary examples/checked/services.jihoop
+out/jihoop check --cubical-proof out/services.jcube examples/checked/services.jihoop
+out/jihoop check --cubical-goals out/services.jgoals examples/checked/services.jihoop
 out/jproof out/services.jcube out/services.jgoals
 ```
 
@@ -143,15 +152,15 @@ out/jproof out/services.jcube out/services.jgoals
 
 증명을 테스트로 등록하려면 `pub def test_name`의 결과 타입을 경로로
 지정하세요. 테스트 명령은 선택한 파일의 모든 증명을 검사하며 입출력 같은
-작업은 실행하지 않습니다. [테스트 예제](../../tests/aleph.aleph)의
+작업은 실행하지 않습니다. [테스트 예제](../../tests/checked/state.jihoop)의
 `test_store`는 `x.* += 1`과 `x = x + 1`이 같은 갱신을 나타낸다고 증명합니다.
 
 ## Jihoox와 UEFI용으로 빌드하기
 
 ```sh
-out/jihoop build --offline -O3 --target jihoox examples/aleph/counter.aleph -o out/counter.jx
-out/jihoop run --offline examples/aleph/inspect.aleph -- out/counter.jx
-out/jihoop build --offline -O3 --target uefi examples/aleph/firmware.aleph -o out/BOOTX64.EFI
+out/jihoop build --offline -O3 --target jihoox examples/checked/counter.jihoop -o out/counter.jx
+out/jihoop run --offline examples/checked/inspect.jihoop -- out/counter.jx
+out/jihoop build --offline -O3 --target uefi examples/checked/firmware.jihoop -o out/BOOTX64.EFI
 ```
 
 헤더 검사 프로그램은 호스트에서 JX64 v1 헤더를 읽습니다. Jihoox의 `main`은
@@ -161,7 +170,7 @@ out/jihoop build --offline -O3 --target uefi examples/aleph/firmware.aleph -o ou
 빌드에 실패합니다. Jihoox 로더는 전체 실행 파일을 검증하고 부모가 허용한
 권한에 요청한 권한이 포함되는지 확인합니다.
 
-[UEFI 예제](../../examples/aleph/firmware.aleph)의 진입점은
+[UEFI 예제](../../examples/checked/firmware.jihoop)의 진입점은
 `def efi_main() : u64 ! Hardware`입니다. 시스템 테이블에서 버전을 읽고
 UEFI 2 이상이면 정해진 문구를 쓴 뒤 EFI 상태 코드를 반환합니다. x86-64용
 진입점은 힙을 쓰지 않는 코드와 `Hardware`, `State`, `Div`를 지원합니다.
@@ -169,19 +178,15 @@ UEFI 2 이상이면 정해진 문구를 쓴 뒤 EFI 상태 코드를 반환합�
 
 ## 검사 범위
 
-컴파일러는 효과가 있는 블록을 효과 비트 마스크와 결과 타입으로 구분하는
-비공개 [`AlephAction` 타입](../../lib/std/aleph/actions.jhp)의 값으로
-변환합니다. 각 연산이 허용되며 호출한 함수의 효과가 호출하는 쪽의 목록에
-포함된다는 증명을 큐비컬 커널이 검사합니다. 검사 중에는 프로그램의
-입출력이 일어나지 않습니다.
+유한한 순회에는 `Div`가 필요 없습니다. [버퍼 가이드](buffers.md)에서 부분
+영역을 복사 없이 빌리고 정수를 읽는 방법을 다룹니다. [Jihoox의 자식 프로그램](checked-jobs.md)에서는
+서비스 권한을 제한하고 제한 시간 안에 결과를 받습니다.
 
-대여 범위는 컴파일러가 검사하고 바이트 접근 범위는 런타임이 검사합니다.
-실행할 때는 컴파일러, 네이티브 코드 변환 과정, 런타임과 대상 플랫폼을
-신뢰합니다. `jproof`로 경로를 다시 검사하면 소스의 명제를 확인할 수 있습니다.
-이 검사는 기계어의 정확성까지 보증하지 않습니다. 컴파일러 전체를 빌드하려면
-아직 저장소에 포함된 시드가 필요합니다. Jihoox 명령과 UEFI 앱을 빌드할
-수 있으며 Jihoox 커널 전체를 옮기는 작업은 남아 있습니다.
+큐비컬 커널은 호출하는 쪽에서 요청한 모든 효과를 허용하는지 검사합니다.
+검사 중에 프로그램의 입출력은 일어나지 않습니다. 컴파일러는 대여 범위를,
+런타임은 바이트 접근 범위를 검사합니다. `jproof`는 소스의 명제를 따로 검사합니다.
+실행 파일의 정확성은 코드 생성기와 런타임, 대상 플랫폼에도 달려 있습니다.
 
-[부트스트랩 실험](../../examples/aleph/bootstrap/README.ko.md)에서는
-Aleph 번역기가 자기 소스를 처리합니다. 이 번역기는 Aleph 문법의 일부를
-GNU C11로 변환하며 큐비컬 검사는 `out/jihoop`에 맡깁니다.
+Jihoop은 [자기 소스](bootstrap.md)와 [Jihoox 커널](ecosystem.md)을 직접 빌드합니다.
+[번역기 예제](../../examples/checked/translator/README.ko.md)는 일부 문법을
+GNU C11로 옮기는 별도 실험입니다.

@@ -1,14 +1,8 @@
-# jihoop 문서
+# Jihoop 문서
 
-## 현재 작업 트리
-
-- [Jihoop Aleph](aleph.md)에서 함수와 증명, 프로그램을 모두 `def`로 작성합니다.
-  카운터를 실행하고 버퍼를 빌려 쓰고 경로를 증명한 뒤 Jihoox와 UEFI용으로 빌드해 보세요.
-
-## 이전 Jihoop 배포판
-
-이후 목차에서는 이전 문법과 `learn`, `doc`, `search` 등 예전 도구를 다룹니다.
-Aleph를 사용할 때는 이 저장소의 마크다운 파일을 직접 여세요.
+- [효과와 증명](checked.md)에서 `.jihoop` 프로그램을 만들고 동작을 검사하세요.
+- [버퍼](buffers.md)에서 대여와 유한 순회를, [Jihoox 작업](checked-jobs.md)에서 서비스 권한을 다룹니다.
+- [프로젝트 빌드](ecosystem.md)에서 실제 저장소의 호환성 검사 방법을 확인할 수 있습니다.
 
 터미널에서 `jihoop learn --ko`를 실행하면 한 줄씩 고쳐 보는 실습이
 시작됩니다. 브라우저에서 바로 [첫 프로그램과 증명](start.md)을 열어

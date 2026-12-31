@@ -1,55 +1,63 @@
-# Jihoop Aleph
+# Jihoop 0.30.0
 
-[Korean](README.ko.md) · [Aleph guide](docs/aleph.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
+[Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
-Aleph uses **one declaration, `def`**, for functions, proofs and programs.
-A path states what to prove. An effect annotation states what an action may do.
+Write a short program, then prove a rule about it in the same file.
+Jihoop compiles to native code on Linux, macOS, Windows and [Jihoox](docs/targets.md#x86-64-jihoox), to
+[x86-64 UEFI applications](docs/targets.md#x86-64-uefi) and to WebAssembly for WASI.
+
+By default the compiler proves array and slice bounds, non-null
+constructors and safe integer division before your program runs.
+[See a working example](docs/safety.md#require-bounds-at-compile-time)
+and how to handle an input outside the valid range.
+
+Choose where to [require proofs](docs/safety.md) with a function contract,
+a `verified module`, a compiler flag or a [project declaration](docs/project.md).
+After building the compiler, try
+`out/jihoop check --verified --explain examples/manual_memory.jhp`.
+
+[From a callback to a reusable proof](docs/verified-workflows.md) starts with
+`xs |> count(fn x => x > limit)` and shows how to keep a caller's index
+valid when replacing a scan with binary search.
+
+Jihoop runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
+[tests](docs/testing.md) and [package management](docs/tools.md) with one
+compiler. [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install)
+or build it from this checkout. Try `jihoop init hello` followed by
+`jihoop -C hello ci --offline`.
+
+## Start a checked project
+
+In a `.jihoop` file, the result type tells you which effects a call can
+request. Remove `IO` and the compiler points to `println`.
 
 ```jihoop
-def flip(b : Bool) : Bool = !b
-def twice(b : Bool) : Path(Bool, flip(flip(b)), b) = by decide
-def main() : Unit ! IO { println(flip(false)) }
+def main() : Unit ! IO { println(6 * 7) }
 ```
-
-## Start here
-
-On x86-64 or AArch64 Linux, build the compiler and proof checker from the
-bundled seed. Run these commands from the repository root.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check --offline examples/aleph/counter.aleph
-out/jihoop run --offline examples/aleph/counter.aleph -- Aleph
-out/jihoop test --offline aleph
+out/jihoop init --checked hello
+out/jihoop -C hello ci --offline
+out/jihoop examples/checked/counter.jihoop Jihoop
 ```
 
-The [counter](examples/aleph/counter.aleph) prints `42` and `Aleph` on
-separate lines. The [Aleph guide](docs/aleph.md) shows how to borrow a
-buffer, replay a proof with `jproof`, inspect a Jihoox executable and build
-a UEFI application.
+The new project includes a proof of its greeting. The counter prints
+`42` and `Jihoop`. Use `.jhp` for systems programming, or put `checked`
+on its own line at the start of a `.jhp` file to check effects there too.
 
-In the [bootstrap experiment](examples/aleph/bootstrap/README.md), an Aleph
-translator emits C for its own source. The resulting executable translates
-a second program.
+[Effects and proofs](docs/checked.md) · [Buffers and finite loops](docs/buffers.md) ·
+[Checked jobs on Jihoox](docs/checked-jobs.md) · [Project builds](docs/ecosystem.md)
 
-This prototype checks source terms in the cubical kernel. Native execution
-still trusts the compiler and runtime. Building the full compiler requires
-the seed, and porting the Jihoox kernel to Aleph remains open.
-
-## Jihoop 0.29.0 reference
-
-> The remaining sections cover earlier Jihoop workflows. Some examples use
-> older syntax, tools and executable verification options. Use the
-> [Aleph guide](docs/aleph.md) for commands supported by this checkout.
+## Start here
 
 [Start in your browser](https://jihoop-lang.github.io/jihoop/#learn) · [Six challenges](https://jihoop-lang.github.io/jihoop/#challenges)
 
 On x86-64 or AArch64 Linux, run these commands from the checkout.
 The first builds the compiler offline. The second starts six interactive
 lessons. Use `:hint` for a clue and `:quit` to leave.
-Try `out/jihoop learn challenge 4` to fix a price from a counterexample
-and prove an array reversal. The first three challenges in the 0.29.0
-course use features the mandatory verifier cannot yet prove.
+Try `out/jihoop learn challenge` for six more, including fixing a
+price from a counterexample and proving an array reversal.
 
 ```sh
 ./bootstrap/stage1
@@ -66,12 +74,11 @@ Run `out/jihoop run examples/learn/first.jhp`. The first line defines
 `square`. The second calls it for each number in the range.
 
 ```jihoop
-fn square(n: i64) -> i64 requires -100 <= n <= 100 = n * n
+fn square(n) = n * n
 println([for n in 1..4 => square(n)])
 ```
 
-The range starts at 1 and stops before 4. Each value satisfies the
-precondition on `square`, so the multiplication is safe. You'll see `[1, 4, 9]`.
+The range starts at 1 and stops before 4. You'll see `[1, 4, 9]`.
 Change `4` to `6`. What are the last two values?
 
 ### Check a promise
@@ -120,9 +127,8 @@ On Linux and Jihoox, [libjihoop](lib/README.md) supplies a small `_start` that c
 [`asm` blocks](docs/language.md#inline-assembly). On Linux, try the
 [custom entry point](examples/native/start.jhp) with
 `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
-For a checked Jihoox command, use `fn main()` or `fn main(argc: i64)`.
-The 0.29.0 interface `fn main(args: []str)` receives the arguments after
-the program name. A [custom Jihoox entry](docs/targets.md#x86-64-jihoox) can read the
+On Jihoox, `fn main(args: []str)` receives the arguments after the program
+name. A [custom Jihoox entry](docs/targets.md#x86-64-jihoox) can read the
 full `Launch` record.
 
 ## Get the compiler
@@ -228,8 +234,8 @@ x86-64 Linux to AArch64 Linux. Run
 `out/jihoop build --target aarch64 examples/tree.jhp -o out/tree.arm64`
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
 Build a user program for Jihoox with
-`out/jihoop build --target jihoox examples/static_bounds.jhp -o out/status.jihoox`.
-Jihoop 0.29.0 produces JX64 executables. The `v0.28.0` source tag produces
+`out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`.
+Jihoop 0.30.0 produces JX64 executables. The `v0.28.0` source tag produces
 ELF for Jihoox. Build the matching compiler with `./bootstrap/stage1`
 and use the library from the same checkout.
 At the Jihoox prompt, try `kernel.inspect("/bin/jihoop").format` to
@@ -243,19 +249,15 @@ node scripts/wasi.cjs out/tree.wasm
 ```
 
 See [targets and cross-compilation](docs/targets.md) to run the compiler
-itself under WASI. The [checked UEFI example](examples/verified_uefi.jhp)
-returns a firmware status without accessing the console. Before booting
-in [QEMU with OVMF](docs/targets.md#x86-64-uefi), check the image against
-the original program.
+itself under WASI. To boot the [UEFI example](examples/native/uefi.jhp)
+in [QEMU with OVMF](docs/targets.md#x86-64-uefi), build its EFI application.
 
 ```sh
 mkdir -p out/uefi/esp/EFI/BOOT
-out/jihoop check --target uefi --bv-proof out/uefi/status.jbv examples/verified_uefi.jhp
-out/jihoop build --target x86_64-uefi -O3 examples/verified_uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
-out/jproof out/uefi/esp/EFI/BOOT/BOOTX64.EFI out/uefi/status.jbv
+out/jihoop build --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
 ```
 
-Run `out/jihoop check --watch examples/learn/switch.jhp` on Linux to
+Run `out/jihoop check --watch examples/modules/switch.jhp` on Linux to
 recheck edits and reuse verified dependencies. An editor can also start
 [an incremental session](docs/compiler.md#check-sessions) and request a
 check by sending a newline.
@@ -327,24 +329,21 @@ standard library.
 
 ```sh
 out/jihoop -C examples/packages run --offline
-out/jihoop -C examples/packages build --project --offline
+out/jihoop -C examples/packages build info
 export PATH="$PWD/out:$PATH"
 jihoop init hello
 cd hello
 jihoop run
 jihoop test --list
-jihoop build --project --offline
+jihoop ci --offline
 ```
 
-The example prints `42`. Its [dependency](examples/packages/arithmetic/double.jhp)
-specifies the range in which doubling a signed integer is safe. The compiler
-checks the argument and the function body. The new application prints
-`Hello, jihoop!`. Use `jihoop build --project` to compile the declared entry
-or `jihoop src/main.jhp` to run the file as a script.
-
-The generated [build and CI tasks](docs/tasks.md), `build info` and the
-[test harness](docs/testing.md) import unproved pointer code in `std.task`
-and currently fail verification.
+The example prints `42` and its `info` target reads the name and version
+from [project.jhp](examples/packages/project.jhp). The new application
+prints `Hello, jihoop!`. Its [CI job](docs/tasks.md) checks the entry,
+runs the [test](docs/testing.md) at two optimization levels and calls
+`build.jhp` to produce `out/hello`. Run `jihoop build --project` for
+a direct build. Use `jihoop src/main.jhp` to run the file as a script.
 
 Declare local directories with `path` and Git repositories with `git`
 in [project.jhp](docs/project.md).
@@ -417,7 +416,7 @@ To replay [verification conditions](docs/separation.md) independently,
 save the expected Core and check a certificate against it.
 
 ```sh
-./bootstrap/stage1
+out/jihoop build jproof --offline
 out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
 out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir
@@ -448,7 +447,7 @@ The kernel also checks [balanced insertion](proof/theorems/balance.jhp)
 and a [dispatch compiler model](proof/theorems/dispatch.jhp) by induction.
 
 ```sh
-./bootstrap/stage1
+out/jihoop build jproof --offline
 out/jihoop prove examples/separation.jsl -o out/example.jpc
 out/jproof out/example.jpc examples/separation.jsl
 ```
@@ -462,7 +461,7 @@ as two separate calls. From this checkout, run the example and check
 its four theorems against a separate list of goals.
 
 ```sh
-./bootstrap/stage1
+out/jihoop build jproof --offline
 out/jihoop run examples/verified_agreement.jhp
 out/jihoop check --cubical-proof out/sort.jcube examples/verified_agreement.jhp
 out/jihoop check --cubical-goals out/sort.jgoals examples/verified_agreement.jhp
@@ -551,7 +550,8 @@ See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 
 This is an experimental compiler. You manage memory explicitly. The compiler
 checks call preconditions and tracks known allocation bounds and lifetimes
-before optimization. It rejects raw pointer arithmetic and foreign calls. See [what the checks cover](docs/safety.md#know-what-was-proved).
+before optimization. Raw pointer arithmetic and foreign calls can hide
+aliases. See [what the checks cover](docs/safety.md#know-what-was-proved).
 
 Templates accept multiple type parameters and compile-time callbacks.
 Functions can infer parameter and result types at each call. Direct
