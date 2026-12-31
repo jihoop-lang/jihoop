@@ -1159,6 +1159,29 @@ Each endpoint and the row length may change by at most one per row,
 without overflow. A row can have length zero. Negative lengths and an
 empty overall range are rejected. Filters can still leave an empty slice.
 
+### Name an intermediate result
+
+Put `let` after a source to calculate a value once for each element.
+These time intervals give a fixed array of hours and minutes.
+
+```jihoop run
+let intervals = [[60, 135], [420, 462], [900, 1020]]
+let durations: [3][2]i64 = [for interval in intervals
+    let [start, stop] = interval
+    let minutes = stop - start
+    => [minutes / 60, minutes % 60]]
+println(durations)
+```
+
+This prints `[[1, 15], [0, 42], [2, 0]]`. Each name is read-only from
+the end of its initializer to the closing `]`. Later `for` sources,
+`let` clauses and tests can use it. For example, add `if minutes >= 60`
+before `=>` and remove the fixed type to get `[[1, 15], [2, 0]]`.
+
+A `let` keeps one result per input. Its pattern must always match.
+Use `if let` to skip a failed match. An earlier failed test also skips
+all later initializers for that item.
+
 ### Pick the values you want
 
 Put `if` before `=>` to keep only the values that pass a test. Here
@@ -1183,9 +1206,9 @@ tests and the result expression for that item. Here `"oops"` never
 reaches `n > 0`. A name bound by `if let` is available to later tests
 and the result expression until the closing `]`.
 
-You can use a simple binding on its own in a comprehension.
-`[for x in values if let y = x + 1 => y * y]` computes `x + 1` once per
-element. This form keeps every element and still returns a read-only slice.
+With a fixed input, `[for x in values let y = x + 1 => y * y]` gives a
+fixed array. Writing `if let y = x + 1` there keeps every element and
+still returns a read-only slice, like other filters.
 
 Try changing `n > 0` to `n > 30`. If nothing passes, the result is
 empty and `sum` returns zero.
