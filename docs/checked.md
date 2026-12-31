@@ -359,14 +359,16 @@ def main() : Unit ! IO {
 }
 ```
 
-In `match`, `if let` and `for let` (including comprehensions), a capture
-is available only where its pattern succeeds. For example,
+A capture is available only where its pattern succeeds. This applies to
+`match`, `if let`, `while let` and `for let`, including comprehensions.
+For example,
 `if let line @ some(s) = readLineOption() { println(s) }` reads one line.
 You can pass `line` on as an `Option String` in that branch.
 
 `row @ x :: xs` captures the entire list. In `(item @ some(x)) :: xs`,
 `item` is just the first option. A `match` can name a catch-all with
-`other @ _`. Both `if let` and `for let` need a constructor or list pattern.
+`other @ _`. Use a constructor or list pattern in `if let`, `while let`
+and `for let`.
 
 For structural recursion use equations or match a parameter directly
 without explicit `with (ih)` bindings. Only a direct recursive field such as
@@ -388,9 +390,9 @@ def main() : Unit ! IO {
 }
 ```
 
-Use alternatives in `match`, `if let`, `for let` or an equation with one
-pattern argument. Each alternative must bind the same names with the
-same types, including any `@` captures. Use `_` to ignore a field.
+Use alternatives in `match`, `if let`, `while let`, `for let` or an
+equation with one pattern argument. Each alternative must bind the same
+names with the same types, including any `@` captures. Use `_` to ignore a field.
 To match nested values, repeat the outer constructor, as in
 `some(measured(n)) | some(estimated(n))`.
 
@@ -519,6 +521,36 @@ also run a request once. Later conditions see its writes. In an expression
 with `then`, bind requests separately before testing their results.
 The [header inspector](../examples/checked/inspect.jihoop) checks a file's
 length, magic and version before reading its service mask.
+
+## Repeat while a pattern matches
+
+Use `while let` to read a new value before each iteration. The loop
+below counts the leading digits of `42px`. It stops at `p` and prints
+`42`. For a buffer containing only digits, `getByte` returns `none` at
+the end and the loop stops there.
+
+```jihoop run --checked
+def main() : Unit ! {Alloc, State, IO, Div} {
+    with buf = bytes("42px") {
+        var i : u64 = 0
+        while let some(c) = getByte(buf, i), c >= '0', c <= '9' {
+            i += 1
+        }
+        if let some(digits) = sliceBytes(buf, 0, i) { println(digits) }
+    } else { exit(1u8) }
+}
+```
+
+Each check starts with the first condition. As in `if`, you can mix
+pure Boolean tests and `let` patterns. Each request runs once when
+reached. A failed condition ends the loop immediately, skipping the
+remaining tests and the body. For example,
+`while let some(s) = readLineOption(), s != "" { println(s) }`
+consumes the first empty line and leaves later lines unread.
+
+Pattern names are immutable and local to later tests and the body.
+The body must return `Unit`. Include `Div` for the loop and the effects
+of all conditions and actions, even those that might be skipped.
 
 ## Copy bytes out of a scope
 

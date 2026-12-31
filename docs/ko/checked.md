@@ -363,8 +363,8 @@ def main() : Unit ! IO {
 }
 ```
 
-`match`, `if let`, `for let`과 리스트 내포식에서는 패턴이 맞은 경우에만
-그 이름을 쓸 수 있습니다. 예를 들어
+`match`, `if let`, `while let`, `for let`과 리스트 내포식에서는 패턴이
+맞은 경우에만 그 이름을 쓸 수 있습니다. 예를 들어
 `if let line @ some(s) = readLineOption() { println(s) }`은 한 줄만
 읽습니다. 이 분기에서 `line`을 `Option String` 값으로 다른 함수에
 넘길 수도 있습니다.
@@ -372,7 +372,8 @@ def main() : Unit ! IO {
 `row @ x :: xs`에서 `row`는 리스트 전체입니다.
 `(item @ some(x)) :: xs`에서 `item`은 첫 원소인 옵션입니다.
 `match`에서 나머지 모든 경우에 해당하는 값을 쓰려면 `other @ _`로
-이름을 붙입니다. `if let`과 `for let`에는 생성자나 리스트 패턴이 필요합니다.
+이름을 붙입니다. `if let`, `while let`, `for let`에는 생성자나 리스트 패턴이
+필요합니다.
 
 구조적 재귀를 정의할 때는 함수의 패턴별 등식을 쓰거나 `with (ih)` 없이
 매개변수에 직접 `match`를 적용합니다. 위의 `rest`처럼 생성자의 직접
@@ -395,7 +396,7 @@ def main() : Unit ! IO {
 }
 ```
 
-`match`, `if let`, `for let`과 패턴 인자가 하나인 함수 등식에서
+`match`, `if let`, `while let`, `for let`과 패턴 인자가 하나인 함수 등식에서
 사용할 수 있습니다. 각 패턴은 `@`로 붙인 이름까지 포함해 같은 이름을
 같은 타입으로 바인딩해야 합니다. 필요 없는 필드는 `_`로 무시합니다.
 중첩된 값을 비교하려면 `some(measured(n)) | some(estimated(n))`처럼
@@ -529,6 +530,36 @@ def main() : Unit ! {Alloc, State, IO} {
 값을 읽습니다. `then`을 쓰는 식에서는 요청 결과를 미리 받아 두세요.
 [헤더 검사 예제](../../examples/checked/inspect.jihoop)는 파일 길이와
 매직 넘버, 버전을 확인한 뒤에만 서비스 마스크를 읽습니다.
+
+## 패턴이 맞는 동안 반복하기
+
+`while let`을 쓰면 반복할 때마다 새 값을 읽고 패턴을 확인합니다.
+아래 코드는 `42px`의 앞부분에서 숫자가 몇 자리인지 셉니다. `p`에서
+반복을 멈추고 `42`를 출력합니다. 버퍼에 숫자만 있다면 끝에 이르렀을
+때 `getByte`가 `none`을 돌려주므로 반복이 끝납니다.
+
+```jihoop run --checked
+def main() : Unit ! {Alloc, State, IO, Div} {
+    with buf = bytes("42px") {
+        var i : u64 = 0
+        while let some(c) = getByte(buf, i), c >= '0', c <= '9' {
+            i += 1
+        }
+        if let some(digits) = sliceBytes(buf, 0, i) { println(digits) }
+    } else { exit(1u8) }
+}
+```
+
+매번 첫 조건부터 다시 검사합니다. `if`처럼 순수한 불리언 식과 `let` 패턴을
+섞어 쓸 수 있습니다. 각 요청은 해당 조건에 도달했을 때 한 번만 실행합니다.
+조건이 거짓이거나 패턴이 맞지 않으면 뒤의 조건과 본문을 건너뛰고 반복을
+끝냅니다. 예를 들어
+`while let some(s) = readLineOption(), s != "" { println(s) }`은
+첫 번째 빈 줄까지 읽고 그 뒤의 줄은 남겨 둡니다.
+
+패턴으로 바인딩한 이름은 뒤따르는 조건과 본문에서만 쓸 수 있고 값을
+바꿀 수 없습니다. 본문의 결과 타입은 `Unit`입니다. 반복에 필요한 `Div`와
+함께 실행하지 않을 수도 있는 조건과 본문의 효과까지 모두 선언하세요.
 
 ## 버퍼 밖으로 값 복사하기
 

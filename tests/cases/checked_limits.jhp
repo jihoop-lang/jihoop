@@ -55,6 +55,156 @@ pub fn test_word_operand_errors(ctx: *Context) {
     check_candidate(ctx, format(ctx.mem, f"def bad(x : u8) : u8 = x << ({count}1)"), 1, includes("chain too deep"))
 }
 
+// Each subject sees the latest mutable value, including writes
+// performed by the previous request in the same chain.
+pub fn test_while_state(ctx: *Context) {
+    run_both(ctx, `def poll(counter : &mut u8) : Option u8 ! State {
+    let old = counter
+    counter.* += 1
+    if old < 5 { some(old) } else { none(u8) }
+}
+def main() : Unit ! {State, IO, Div} {
+    var i : u8 = 0
+    while i < 9, let some(previous) = poll(&mut i), i == previous + 1,
+        let some(next) = poll(&mut i), i < 6 {
+        println(previous)
+        println(next)
+        println(i)
+    }
+    println(i)
+    while i < 9, i != 8 { i += 1 }
+    println(i)
+    while let some(x) = some(i), x > 6 { i -= 1 }
+    println(i)
+}`, "0\n1\n2\n2\n3\n4\n6\n8\n6\n")
+}
+
+// A let-in expression still supplies a Boolean. A match subject
+// has its own braces before the remaining conditions and loop body.
+pub fn test_while_boolean(ctx: *Context) {
+    run_both(ctx, `def main() : Unit ! {IO, State, Div} {
+    var i : u8 = 0
+    while let small = i < 2 in small { i += 1 }
+    while let n : u8 = i in n < 4, if i < 6 then true else false {
+        println(i)
+        i += 1
+    }
+    while let some(n) = match i < 6 { true => some(i), false => none(u8) },
+        n < 8 {
+        println(n)
+        i += 1
+    }
+    println(i)
+}`, "2\n3\n4\n5\n6\n")
+    check_candidate(ctx, "def f() : Unit ! Div { while let _ = false in false {} }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) = some(1), let good = n > 0 in good, n > 0 {} }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = {some(1)} {} }", 0, exact(""))
+}
+
+// The loop retains Div even when a test is known to fail. Every
+// condition and the body are checked before choosing a runtime path.
+pub fn test_while_effects(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! IO { while let some(text) = readLineOption() { println(text) } }",
+        1, includes(":1:23: error: missing Div effect"))
+    check_candidate(ctx, "def f() : Unit ! Div { while false, let some(text) = readLineOption() {} }",
+        1, includes(":1:37: error: missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) = none(Nat) { println(n) } }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1) { x } }",
+        1, includes("Nat != Unit"))
+    check_candidate(ctx, "def f() : Unit ! Div { while true, false { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = none(Nat) { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1), x {} }",
+        1, includes("Nat != Bool"))
+    check_candidate(ctx, "def f() : Unit ! {IO, Div} { while let some(x) = readLine() {} }",
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, "def f() : Unit ! {IO, Div} { while true, readLineOption() {} }",
+        1, includes("IO(Option(String)) != Bool"))
+    check_candidate(ctx, `def ready() : Bool ! IO { true }
+def f() : Unit ! {IO, Div} { while true, ready() {} }`, 1, includes("AlephAction(1u8, Bool) != Bool"))
+}
+
+// Pattern bindings are fresh, immutable and local to the rest of
+// the chain and body. They cannot be used in their own subject.
+pub fn test_while_scope(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1) {}; let v = x }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1), let some(x) = some(2) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f(x : Nat) : Unit ! Div { while let some(x) = some(1) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {State, Div} { while let some(x) = some(1u8) { x += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def f() : Unit ! Div { while x > 1, let some(x) = some(1) {} }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(x) {} }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) | none = some(1) {} }",
+        1, includes("alternatives must bind the same names"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) = none(Nat) {}; let n = 1 }", 0, exact(""))
+}
+
+// Diagnose missing subjects, guards and blocks at the source tokens.
+pub fn test_while_syntax(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = {} }",
+        1, includes(":1:44: error: expected an expression after ="))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1) }",
+        1, includes("expected a block after the while condition"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1), {} }",
+        1, includes(":1:53: error: expected a condition after the comma"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1) {} else {} }",
+        1, includes("unexpected token after control block"))
+    check_candidate(ctx, "def f() : Unit ! Div { while , false {} }",
+        1, includes("expected a condition after while"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let _ = none(Nat) {} }",
+        1, includes("expected a constructor pattern after while let"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let a @ _ = some(1) {} }",
+        1, includes("expected a constructor pattern after while let"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) = some(1), let some(y) = {} }",
+        1, includes(":1:67: error: expected an expression after ="))
+    let tests = repeat(ctx.mem, "true, ", 200)
+    check_candidate(ctx, format(ctx.mem, f"def f() : Unit ! Div {{ while {tests}false {{}} }}"),
+        1, includes("checked expression is too deeply nested"))
+}
+
+// A failed prefix leaves no request in the checked action. A test
+// after a request cannot silently remove that request.
+pub fn test_while_proof(ctx: *Context) {
+    replay_candidate_goals(ctx, `def stopped() : Unit ! {IO, Div} { while false {} }
+def skipped() : Unit ! {IO, Div} {
+    while false, let some(text) = readLineOption() { println(text) }
+}
+pub def skip : skipped ≡ stopped by refl
+def empty() : Unit ! {IO, Div} {
+    while let some(n) = none(Nat), let some(s) = readLineOption() { println(s) }
+}
+pub def failure : empty ≡ stopped by refl
+def report() : Unit ! {IO, Div} {
+    while let some(text) = readLineOption(), let some(n) = parseNat(text), n > 0 {
+        println(n)
+    }
+}
+def byPattern() : Unit ! {IO, Div} {
+    while let some(s) = readLineOption(), let some(x) = parseNat(s), let true = x > 0 {
+        println(x)
+    }
+}
+pub def predicate : report ≡ byPattern by refl
+def batch() : List String ! IO {
+    if let some(s) = readLineOption() { [s] } else { [] }
+}
+def first() : Unit ! {IO, Div} { while let [word, ..] = batch() { println(word) } }
+def consHead() : Unit ! {IO, Div} { while let cons(s, _) = batch() { println(s) } }
+pub def prefix : first ≡ consHead by refl`);
+    check_candidate(ctx, `def called() : Unit ! {IO, Div} {
+    while let some(s) = readLineOption(), false { println(s) }
+}
+def stopped() : Unit ! {IO, Div} { while false {} }
+pub def wrong : called ≡ stopped by refl`, 1, includes("refl endpoints differ"))
+}
+
 // A read borrow ends before the body writes the same buffer. The next
 // iteration observes the new index, but the source list stays unchanged.
 pub fn test_list_loop_state(ctx: *Context) {
