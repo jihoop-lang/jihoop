@@ -1,0 +1,230 @@
+import "../../testing/fixtures.jhp" *
+import std.text { repeat }
+
+fn executable(ctx: *Context, opt: str, source: str) -> str {
+    let file = format(ctx.mem, f"{ctx.tmp}/io{opt}")
+    expect_command(ctx, [candidate(ctx), "build", "--offline", opt, "--omega", "-e", source, "-o", file],
+        0, exact(""), exact(""))
+    file
+}
+
+// The executable name stays private and each request sees the original argument list.
+pub fn test_arguments(ctx: *Context) {
+    let program = executable(ctx, "-O3", `def main : IO Unit = do
+  words ← getArgs
+  forEach words println
+  again ← getArgs
+  printlnNat (lengthList again)
+  forEach (reverseList again) eprintln
+  exit 255
+  println "unreachable"`)
+    expect_command(ctx, [program, "x y", "", "안녕 Ω", "--"], 255,
+        exact("x y\n\n안녕 Ω\n--\n4\n"), exact("--\n안녕 Ω\n\nx y\n"))
+    expect_command(ctx, [program], 255, exact("0\n"), exact(""))
+}
+
+// Split CRLF across reads, retain a final bare CR and distinguish a blank line from EOF.
+pub fn test_input(ctx: *Context) {
+    let program = executable(ctx, "-O0", `def echo (x : Option String) : IO Unit =
+  match x {
+    none => println "end"
+    some s => println ("data=" ++ s)
+  }
+def main : IO Unit = do
+  a ← readLineOption
+  echo a
+  b ← readLineOption
+  echo b
+  c ← readLineOption
+  echo c
+  d ← readLineOption
+  echo d
+  last ← readLine
+  printlnNat (lengthString last)`)
+    let prefix = repeat(ctx.mem, "a", 4093)
+    let input = format(ctx.mem, f"{prefix}\0\xff\r\n\r\nΩ\r")
+    let wanted = format(ctx.mem, f"data={prefix}\0\xff\ndata=\ndata=Ω\r\nend\n0\n")
+    expect_input(ctx, [program], input, 0, exact(wanted), exact(""))
+}
+
+// Exercise every two-byte position of the suffix marker. The same input
+// survives sharing between packed prefixes and ordinary constructor nodes.
+pub fn test_prefixes(ctx: *Context) {
+    let program = executable(ctx, "-O3", `def main : IO Unit = do
+  x ← readLine
+  println ("0123456789abcdef0123456789abcdefA" ++ x)
+  println ("0123456789abcdef0123456789abcdefAB" ++ reverseBytes x)
+  println ("0123456789abcdef0123456789abcdefABC" ++ x)
+  println ("0123456789abcdef0123456789abcdefABCD" ++ reverseBytes x)
+  println x`)
+    let p: str = "0123456789abcdef0123456789abcdef"
+    let x: str = "A\0\xffZ"
+    let y: str = "Z\xff\0A"
+    let wanted = format(ctx.mem, f"{p}A{x}\n{p}AB{y}\n{p}ABC{x}\n{p}ABCD{y}\n{x}\n")
+    expect_input(ctx, [program], x, 0, exact(wanted), exact(""))
+    expect_input(ctx, [program], "\n", 0, exact(format(ctx.mem, f"{p}A\n{p}AB\n{p}ABC\n{p}ABCD\n\n")), exact(""))
+}
+
+// Capture successive buffered reads and replay all their results in request order.
+pub fn test_traversal(ctx: *Context) {
+    let program = executable(ctx, "-O3", `def requests : String → List UInt8
+  | emptyString => []
+  | stringByte x xs => x :: requests xs
+def main : IO Unit = do
+  line ← readLine
+  values ← traverseList (fn _ => readLine) (requests line)
+  printlnNat (lengthList values)
+  forEach values println`)
+    let requests = repeat(ctx.mem, "x", 4096)
+    let body = repeat(ctx.mem, "한글\n\nA\0Z\nΩ\n", 1024)
+    let input = format(ctx.mem, f"{requests}\n{body}")
+    expect_input(ctx, [program], input, 0, exact(format(ctx.mem, f"4096\n{body}")), exact(""))
+}
+
+// A generalized induction applies one continuation per byte across nested matches.
+const COMPARE: str = `def main : IO Unit = do
+  a ← readLine
+  b ← readLine
+  printlnNat (lengthString a)
+  printlnBool (eqString a b)
+  printlnBool (eqString (reverseBytes a) b)`
+
+// Both folds and calls in tail position must handle inputs deeper than the native stack.
+pub fn test_tail(ctx: *Context) {
+    let line = repeat(ctx.mem, "x", 65535)
+    let input = format(ctx.mem, f"{line}y\n{line}y\n")
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), COMPARE)
+        expect_input(ctx, [program], input, 0, exact("65536\ntrue\nfalse\n"), exact(""))
+    }
+}
+
+// Preserve nested constructor order around a recursive call, including under a case.
+pub fn test_wrapping(ctx: *Context) {
+    let source: str = `def count : String → Nat → Nat
+  | emptyString, n => n
+  | stringByte x xs, n =>
+    succ (if x == 0u8 then succ (count xs (succ n)) else count xs (succ n))
+def mark : String → String → String
+  | emptyString, acc => acc
+  | stringByte x xs, acc => stringByte x (stringByte 33u8 (mark xs (stringByte x acc)))
+def main : IO Unit = do
+  x ← readLine
+  printlnNat (count x 0)
+  print (mark x "")`
+    let input = repeat(ctx.mem, "a\0", 8192)
+    let marked = repeat(ctx.mem, "a!\0!", 8192)
+    let reversed = repeat(ctx.mem, "\0a", 8192)
+    let expected = format(ctx.mem, f"40960\n{marked}{reversed}")
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], input, 0, exact(expected), exact(""))
+    }
+}
+
+// Compact successor and byte prefixes can suspend their final field as well.
+pub fn test_runs(ctx: *Context) {
+    let program = executable(ctx, "-O3", `def total : String → Nat → Nat
+  | emptyString, n => n
+  | stringByte _ xs, n => 1000 + total xs (succ n)
+def mark : String → String → String
+  | emptyString, acc => acc
+  | stringByte x xs, acc => "0123456789abcdef0123456789abcdefA" ++ mark xs (stringByte x acc)
+def main : IO Unit = do
+  x ← readLine
+  printlnNat (total x 0)
+  print (mark x "")`)
+    let input = repeat(ctx.mem, "a\0", 512)
+    let markers = repeat(ctx.mem, "0123456789abcdef0123456789abcdefA", 1024)
+    let reversed = repeat(ctx.mem, "\0a", 512)
+    expect_input(ctx, [program], input, 0, exact(format(ctx.mem, f"1025024\n{markers}{reversed}")), exact(""))
+}
+
+// A non-tail computation that needs each returned value keeps its live caller.
+pub fn test_depth(ctx: *Context) {
+    let program = executable(ctx, "-O3", `def count : String → Nat → Nat
+  | emptyString, n => n
+  | stringByte _ xs, n => predNat (count xs (succ n))
+def main : IO Unit = do
+  x ← readLine
+  printlnNat (count x 7)`)
+    expect_input(ctx, [program], "abcd", 0, exact("7\n"), exact(""))
+    expect_input(ctx, [program], repeat(ctx.mem, "a", 8192), 1,
+        exact(""), includes("Omega non-tail call limit exceeded"))
+}
+
+// Dynamic words retain all 64 bits. A zero divisor fails before a machine trap.
+pub fn test_numbers(ctx: *Context) {
+    let program = executable(ctx, "-O3", `def quotient (x : Option UInt64) : IO Unit =
+  match x {
+    none => eprintln "invalid"
+    some n => do
+      printlnUInt n
+      printlnUInt (42u64 / n)
+  }
+def main : IO Unit = do
+  s ← readLine
+  quotient (parseUInt s)
+  printlnInt (-9223372036854775808)`)
+    expect_input(ctx, [program], "18446744073709551615", 0,
+        exact("18446744073709551615\n0\n-9223372036854775808\n"), exact(""))
+    expect_input(ctx, [program], "18446744073709551616", 0,
+        exact("-9223372036854775808\n"), exact("invalid\n"))
+    expect_input(ctx, [program], "0", 1, exact(""), includes("Omega division by zero"))
+}
+
+// The final division is reachable only if a scan has found no x.
+pub fn test_short_circuit(ctx: *Context) {
+    let src: str = `def scan (xs : String) (d : UInt64) : UInt64 =
+  match xs with
+  | emptyString ⇒ 42u64 / d
+  | stringByte x rest ⇒ if x == 120u8 then 7u64 else scan rest d
+def main : IO Unit = do
+  xs ← readLine
+  s ← readLine
+  match parseUInt s with
+  | some d ⇒ println (scan xs d)
+  | none ⇒ println "invalid"`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), src)
+        expect_input(ctx, [program], "abcx\n0\n", 0, exact("7\n"), exact(""))
+        expect_input(ctx, [program], "abc\n0\n", 1, exact(""), includes("Omega division by zero"))
+        expect_input(ctx, [program], "abc\n3\n", 0, exact("14\n"), exact(""))
+    }
+}
+
+// Neither a nested nonrecursive match nor an application of a conditional
+// function should force a discarded branch.
+pub fn test_demand(ctx: *Context) {
+    let src: str = `def scan (xs : String) (d : UInt64) : UInt64 =
+  match xs with
+  | emptyString ⇒ 42u64 / d
+  | stringByte _ ys ⇒ match ys with
+    | emptyString ⇒ 7u64
+    | stringByte _ _ ⇒ scan ys d
+def choose (b : Bool) (d : UInt64) : UInt64 =
+  let f : UInt64 → UInt64 → UInt64 = if b then (λ x y ⇒ x) else (λ x y ⇒ y) in
+  f 9u64 (42u64 / d)
+def main : IO Unit = do
+  xs ← readLine
+  s ← readLine
+  let d := valueOr (parseUInt s) 0u64
+  println (scan xs d)
+  println (choose (xs == "abc") d)`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), src)
+        expect_input(ctx, [program], "abc\n0\n", 0, exact("7\n9\n"), exact(""))
+        expect_input(ctx, [program], "\n2\n", 0, exact("21\n21\n"), exact(""))
+        expect_input(ctx, [program], "x\n3\n", 0, exact("7\n14\n"), exact(""))
+    }
+}
+
+// Each supported backend links the platform layer with native closures and stdin.
+pub fn test_targets(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/compare")
+    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+        expect_command(ctx, [candidate(ctx), "build", "--offline", "--target", str(target),
+                "--omega", "-e", COMPARE, "-o", file], 0, exact(""), exact(""))
+        expect_image(file, str(target))
+    }
+}

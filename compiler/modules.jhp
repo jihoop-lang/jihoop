@@ -6,6 +6,8 @@ struct SourceIdentity {
 }
 
 struct Source {
+    omega: bool
+    omega_expression: bool
     editor_open: bool
     path: *u8
     index: *facts.Output
@@ -33,6 +35,8 @@ struct Source {
 struct TokenForm { raw: *u8, separated: bool }
 
 struct Token {
+    // A recursive field in an Omega pattern can supply an induction result.
+    recursive_result: *Token
     src: *Source
     line: i64
     col: i64
@@ -51,6 +55,8 @@ struct Token {
 }
 
 struct Input {
+    omega: bool
+    omega_prelude: *Module
     target: i64
     diagnostics_json: bool
     mem: *Arena
@@ -79,6 +85,7 @@ fn spelled(t: *Token, word: *u8) -> bool {
 // A module has its own token stream and name table. Only include joins
 // streams. Imports are checked in dependency order, at most once per file.
 struct Module {
+    prelude: *Import
     audit: *Trust
     source: *Source
     c_header: bool
@@ -156,7 +163,7 @@ fn select_source(src: *Input, path: *u8) -> *u8 {
     while dot > 0 && path[dot] != '.' { dot -= 1 }
     let ext = path + dot
     // Dependencies pinned to 0.3.0 still need their own platform.ARCH.jp.
-    if !equal(ext, ".jhp") && !equal(ext, ".jp") { return path }
+    if !equal(ext, ".jhp") && !equal(ext, ".omega") && !equal(ext, ".jp") { return path }
     let prefix = substring(src.mem, path, dot + 1)
     let variant = join(src.mem, prefix, join(src.mem, arch_name(src.target), ext))
     var candidate: *u8 = null
@@ -390,6 +397,7 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
         prior = prior.next
     }
     let s = project_source(src.mem, src.project, path, site, id.size_hint)
+    s.omega = src.omega
     s.identity = id
     s.next = src.sources
     src.sources = s
@@ -407,11 +415,14 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
     var old: *Module = null
     if fragment == null { old = previous_module(src, s) }
     if old != null && old.parts == null && same_imports(src, owner, old, depth) {
+        s.omega = old.source.omega
+        m.prelude = old.prelude
         m.reused = old
         m.head = old.head
         m.imports = old.imports
     } else {
         scan_source(src, owner, s, site, fragment != null, depth)
+        if fragment == null && s.omega { omega_module(src, m, depth) }
         if old != null && old.parts != null && same_fragment_module(m, old) { m.reused = old }
     }
     s.active = false
@@ -444,6 +455,11 @@ fn scan_source(src: *Input, owner: *Package, s: *Source, site: *Token, fragment:
             break
         }
         if braces == 0 && t.kind == TK_NAME {
+            if !fragment && m.head == null && (spelled(t, "omega") || spelled(t, "Ω")) &&
+                !same_line(t, peek_token(src.mem, s)) {
+                s.omega = true
+                continue
+            }
             var modifier: *Token = null
             if spelled(t, "pub") {
                 if fragment { error(site, "cannot include a module with public declarations, use import") }
@@ -488,7 +504,24 @@ fn input(a: *Arena, opt: *Options, standalone: bool) -> *Input {
     src.project = opt.project
     let prior = opt.prior
     if prior != null && prior.target == opt.target { src.previous = prior.src.modules }
-    if !standalone { src.root = load(src, opt.project.root, opt.path, null, null, 0) }
+    if !standalone {
+        if opt.omega {
+            // Load the definitions that bootstrap syntax and literals once.
+            // Their own imports are explicit. All application modules then
+            // receive the same prelude, independent of filename or spelling.
+            let anchor = inline_source(a, opt.path, "import")
+            let site = import_path(a, lex(a, anchor), "@std/omega/prelude.jhp")
+            omega_prelude(src, site, 0);
+            src.omega = true
+        }
+        src.root = load(src, opt.project.root, opt.path, null, null, 0)
+        if src.root != src.last {
+            // Checking a prelude member directly. Its later dependents do
+            // not participate in the check and must not redeclare the root.
+            src.root.next = null
+            src.last = src.root
+        }
+    }
     return src
 }
 
@@ -523,6 +556,12 @@ fn visible_name(t: *Token) -> *Binding {
     while m != null {
         let b = binding(m, t.text)
         if b != null { return b }
+        // A prelude is the outermost lexical scope, never an automatic
+        // re-export. Explicit imports and declarations can shadow it.
+        if m.prelude != null {
+            let fallback = binding(m.prelude.target, t.text)
+            if fallback != null && fallback.public { return fallback }
+        }
         m = enclosing_module(m)
     }
     return null
@@ -643,6 +682,7 @@ fn bind_exports(c: *Compiler, m: *Module, target: *Module, site: *Token, picks: 
 fn bind_imports(c: *Compiler, m: *Module) {
     var imp = m.imports
     while imp != null {
+        if imp == m.prelude { imp = imp.next; continue }
         if imp.alias != null {
             bind_name(c, m, imp.alias.text, imp.alias, null, imp.target, imp.public)
             if index_name(imp.alias) { index_alias(imp.alias, imp.alias.text, imp.target) }
@@ -669,6 +709,10 @@ fn lookup(c: *Compiler, t: *Token) -> *Global {
     if b != null {
         if b.global != null { index_reference(t, b.global.token) }
         return b.global
+    }
+    if c.omega_runtime != null && runtime_name(t.text) {
+        let runtime = binding(c.omega_runtime, t.text)
+        if runtime != null { return runtime.global }
     }
     return null
 }

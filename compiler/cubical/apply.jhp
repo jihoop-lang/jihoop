@@ -441,6 +441,7 @@ fn input_body(s: *Syntax) -> *Syntax {
 }
 
 fn independent_input(t: *Syntax) -> bool {
+    if t.kind == S_STRING { return true }
     if t.kind == S_NAME { return !spelled(t.site, "refl") }
     if t.kind == S_WORD { return t.site.kind == TK_SIZED || t.site.kind == TK_WIDE }
     if t.kind == S_WORD_ARRAY || t.kind == S_WORD_INDEX || t.kind == S_RECORD_VALUE || t.kind == S_RECORD_FIELD {
@@ -667,7 +668,10 @@ fn hidden_value(q: *Logic, ty: *Term, hidden: *Syntax, inputs: *InferenceInput) 
     var delayed: *InferenceInput = null
     var domain: *Term = null
     while signature.kind == K_PI && arg != null {
-        if k_free(q.k, signature.b, ty.x) {
+        if arg.checked == null && signature.b.kind == K_PI {
+            arg.syntax = omega_callback(q, arg.syntax, signature.b)
+        }
+        if k_free(q.k, signature.b, ty.x) && !omega_pending_cell(q, arg.syntax) {
             let body = input_body(arg.syntax)
             if arg.checked != null || (body == arg.syntax && independent_input(body)) {
                 let actual = synthesize_input(q, arg)
@@ -723,6 +727,14 @@ fn applied_value(k: *Kernel, f: *PendingApplication) -> *Term {
 }
 
 fn apply_operand(k: *Kernel, f: *PendingApplication, value: *Term) {
+    if f.args != null && f.body.kind == K_ELIM && k.compiler != null && k.compiler.src.omega_prelude != null {
+        let subject = substitute_arguments(k, f.body.a, f.args)
+        let cases = substitute_arguments(k, f.body.b, f.args)
+        let motives = substitute_arguments(k, f.body.c, f.args)
+        f.body = applied_induction(k, subject, cases, motives, value)
+        f.args = null
+        return
+    }
     if f.args != null && (f.args.length >= ARGUMENT_BATCH || f.body.kind != K_LAM) { applied_value(k, f) }
     if f.body.kind == K_LAM {
         f.args = bind_operand(k, f.body.x, value, f.args)
@@ -730,7 +742,7 @@ fn apply_operand(k: *Kernel, f: *PendingApplication, value: *Term) {
     } else { f.body = k_app(k, f.body, value) }
 }
 
-fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -> *Judgment {
+fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment, wanted: *Term) -> *Judgment {
     let k = q.k
     var f = fn_val
     var param = defn.hidden
@@ -745,8 +757,16 @@ fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -
     var ty = f.ty
     pending.body = f.val
     while param != null {
-        let candidate = hidden_value(q, ty, param, &inputs)
+        var candidate: *Term = null
+        if s.site.src != null && s.site.src.omega {
+            candidate = omega_result_argument(q, ty, param, s.b, wanted)
+        }
+        if candidate == null { candidate = hidden_value(q, ty, param, &inputs) }
         if candidate == null {
+            if param == defn.hidden && s.site.src != null && s.site.src.omega &&
+                spelled(s.site, "bind") && omega_global(q.compiler, "bind").logic == defn {
+                error(s.b.site, "expected an IO action in do or bind")
+            }
             report(s.site, "cannot infer type argument, use brackets for ", param.name.text)
         }
         ty = k_sub(k, ty.a, ty.x, candidate)
@@ -818,6 +838,10 @@ fn check_application(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
         }
         let g = lookup(q.compiler, s.site)
         if g != null {
+            if s.a.a == null && omega_cell_site(s.site, g) {
+                let ctor = omega_constructor(q, g, s, wanted)
+                if ctor != null { return ctor }
+            }
             if s.c != null && s.a.a == null && g.definition != null && g.definition.contract != null && g.func != null {
                 let ref = specialized_program(q, g, s.c, s.site)
                 if s.b == null && ref.func.args != null { error(s.site, "missing cubical argument") }
@@ -848,7 +872,7 @@ fn check_application(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     }
     var f = check_expr(q, s.a, null)
     if defn != null && defn.hidden != null {
-        if s.c == null { return apply_implicit(q, s, defn, f) }
+        if s.c == null { return apply_implicit(q, s, defn, f, wanted) }
         var param = defn.hidden
         var supplied = s.c
         while param != null && supplied != null {

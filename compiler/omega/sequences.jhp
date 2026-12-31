@@ -1,0 +1,295 @@
+// Long runs of the prelude's point constructors have a single canonical
+// representation. The tail remains a real term, with its exact free variables.
+// Stop at the first non-literal byte, higher-dimensional cell or neutral.
+// This leaves the kernel's general recursion and depth bounds unchanged.
+const SEQUENCE_PREFIX = 16
+const SEQUENCE_FIRST = SEQUENCE_PREFIX + 1
+const MAX_OMEGA_NAT = 0x7fffffff00000000
+
+struct Octets {
+    data: *u8
+    size: i64
+    rest: *Octets
+}
+
+fn octet_span(k: *Kernel, data: *u8, size: i64, rest: *Octets) -> *Octets {
+    let part = alloc_one(Octets, k.mem)
+    part.data = data
+    part.size = size
+    part.rest = rest
+    part
+}
+
+fn sequence(k: *Kernel, g: *Global, family: *Term, end: *Term, n: i64, bytes: *Octets) -> *Term {
+    if n <= SEQUENCE_PREFIX || (bytes == null && n > MAX_OMEGA_NAT) || (bytes != null && n > SOURCE_LIMIT) {
+        error(k.site, "Omega literal exceeds the representation limit")
+    }
+    let t = make_term(k, if bytes == null { K_REPEAT } else { K_OCTETS }, null, family, end, null)
+    t.n = n
+    t.symbol = g
+    t.octets = bytes
+    t
+}
+
+// Check the field spine, including the recursive position. Only previously
+// checked constructor applications can introduce a compact sequence.
+fn compact_sequence(k: *Kernel, g: *Global, family: *Term, fields: *Term) -> *Term {
+    if family == null || family.kind != K_HIT || family.a != null || family.b != null || family.c != null ||
+        k.compiler == null || k.compiler.src.omega_prelude == null { return null }
+    let text = fields.kind == K_FIELD
+    let arg = if text { fields.b } else { fields }
+    if arg == null || arg.kind != K_REC_FIELD || arg.b != null || arg.c != null { return null }
+    let tail = arg.a
+    let tag = if text { K_OCTETS } else { K_REPEAT }
+    if tail.kind != tag && (tail.kind != K_CELL || tail.height < 2 * SEQUENCE_PREFIX) { return null }
+    let c = k.compiler
+    if !spelled(g.token, if text { "stringByte" } else { "succ" }) ||
+        g != omega_global(c, g.token.text) || family.symbol != omega_global(c, if text { "String" } else { "Nat" }) {
+        return null
+    }
+    if text && (fields.a.kind != K_BITS || fields.a.data != c.byte_ty) { return null }
+    if tail.kind == tag && tail.symbol == g {
+        var bytes: *Octets = null
+        if text {
+            let data = alloc_array(u8, k.mem, 1)
+            data[0] = fields.a.n as u8
+            bytes = octet_span(k, data, 1, tail.octets)
+        }
+        return sequence(k, g, family, tail.b, tail.n + 1, bytes)
+    }
+    // At the boundary collect the existing short spine in source order.
+    var it = tail
+    var size = 1
+    var data = zeroed([SEQUENCE_FIRST]u8)
+    if text { data[0] = fields.a.n as u8 }
+    while it.kind == K_CELL && it.symbol == g && size <= SEQUENCE_PREFIX {
+        var next = it.b
+        if text {
+            if next == null || next.a.kind != K_BITS || next.a.data != c.byte_ty { break }
+            data[size] = next.a.n as u8
+            next = next.b
+        }
+        if next == null || next.kind != K_REC_FIELD || next.c != null || next.b != null { return null }
+        it = next.a
+        size += 1
+    }
+    if size != SEQUENCE_FIRST { return null }
+    var bytes: *Octets = null
+    if text {
+        let buf = alloc_array(u8, k.mem, size)
+        for i in 0..size { buf[i] = data[i] }
+        bytes = octet_span(k, buf, size, null)
+    }
+    sequence(k, g, family, it, size, bytes)
+}
+
+fn sequence_terminated(t: *Term) -> bool { t.b.kind == K_CELL && t.b.b == null }
+
+// A substitution may expose more of the same constructor. Join the newly
+// visible prefix and retain the unexamined tail. Never mutate shared spans.
+fn sequence_join(k: *Kernel, t: *Term, tail: *Term) -> *Term {
+    let text = t.kind == K_OCTETS
+    var it = tail
+    var extra = 0
+    var suffix: *Octets = null
+    if it.kind == t.kind && it.symbol == t.symbol {
+        extra = it.n
+        suffix = it.octets
+        it = it.b
+    } else {
+        var values: *u8 = null
+        while it.kind == K_CELL && it.symbol == t.symbol {
+            spend(k)
+            var arg = it.b
+            if text {
+                if arg.a.kind != K_BITS { break }
+                if values == null { values = alloc_array(u8, k.mem, SEQUENCE_PREFIX) }
+                if extra >= SEQUENCE_PREFIX { error(k.site, "invalid string spine") }
+                values[extra] = arg.a.n as u8
+                arg = arg.b
+            }
+            it = arg.a
+            extra += 1
+        }
+        if values != null { suffix = octet_span(k, values, extra, null) }
+    }
+    var bytes = t.octets
+    if suffix != null {
+        let data = if bytes.rest == null { bytes.data } else { sequence_bytes(k, t) }
+        bytes = octet_span(k, data, t.n, suffix)
+    }
+    sequence(k, t.symbol, t.a, it, t.n + extra, bytes)
+}
+
+fn same_octets(k: *Kernel, l: *Term, r: *Term) -> bool {
+    var a = l.octets
+    var b = r.octets
+    var i = 0
+    var j = 0
+    while a != null && b != null {
+        if a == b && i == j { return true }
+        spend(k)
+        var n = a.size - i
+        if b.size - j < n { n = b.size - j }
+        if !equal_bytes(a.data + i, b.data + j, n) { return false }
+        i += n
+        j += n
+        if i == a.size { a = a.rest; i = 0 }
+        if j == b.size { b = b.rest; j = 0 }
+    }
+    a == null && b == null
+}
+
+fn sequence_bytes(k: *Kernel, t: *Term) -> *u8 {
+    let buf = alloc_array(u8, k.mem, t.n + 1)
+    var pos = 0
+    var bytes = t.octets
+    while bytes != null {
+        spend(k)
+        for i in 0..bytes.size { buf[pos + i] = bytes.data[i] }
+        pos += bytes.size
+        bytes = bytes.rest
+    }
+    buf[t.n] = 0
+    buf
+}
+
+// Drop one constructor. A small remainder becomes the ordinary kernel term
+// again, including the original recursive-field annotation.
+fn sequence_tail(k: *Kernel, t: *Term) -> *Term {
+    var rest = t.octets
+    if rest != null {
+        if rest.size == 1 { rest = rest.rest }
+        else { rest = octet_span(k, rest.data + 1, rest.size - 1, rest.rest) }
+    }
+    let n = t.n - 1
+    if n > SEQUENCE_PREFIX { return sequence(k, t.symbol, t.a, t.b, n, rest) }
+    var data = zeroed([SEQUENCE_PREFIX]u8)
+    var offset = 0
+    while rest != null {
+        for i in 0..rest.size {
+            let j = offset + i
+            if j < 0 || j >= SEQUENCE_PREFIX { error(k.site, "invalid compact string") }
+            data[j] = rest.data[i]
+        }
+        offset += rest.size
+        rest = rest.rest
+    }
+    var value = t.b
+    var i = n
+    while i > 0 {
+        i -= 1
+        var args = k_node(k, K_REC_FIELD, value, null, null)
+        if t.kind == K_OCTETS {
+            let byte = bits_value(k, k.compiler.byte_ty, data[i] as i64)
+            args = k_node(k, K_FIELD, byte, args, null)
+        }
+        value = k_named(k, K_CELL, t.symbol, t.a, args)
+    }
+    value
+}
+
+struct PendingMethod {
+    method: *Term
+    next: *PendingMethod
+}
+
+// The only recursive field comes last. Use exactly the methods selected by
+// hit_elim and force an induction hypothesis only when it occurs in the body.
+fn sequence_elim(k: *Kernel, v: *Term, cases: *Term, motives: *Term, vars: *PatternVar) -> *Term {
+    if vars == null {
+        let compact = compact_induction(k, v, cases, motives)
+        if compact != null { return compact }
+    }
+    var pending: *PendingMethod = null
+    var subject = v
+    var focus_at = motives
+    var result: *Term = null
+    while subject.kind == v.kind {
+        spend(k)
+        let slot = current_slot(focus_at)
+        var clause = cases
+        while clause != null && (clause.symbol != v.symbol || clause.c != slot) { clause = clause.b }
+        if clause == null { error(k.site, "missing method for a higher inductive constructor") }
+        var method = clause.a
+        if v.kind == K_OCTETS {
+            let x = bits_value(k, k.compiler.byte_ty, subject.octets.data[0] as i64)
+            method = method_apply(k, method, x)
+        }
+        let target = method.b
+        if method.kind != K_REC_METHOD { error(k.site, "invalid recursive sequence method") }
+        subject = sequence_tail(k, subject)
+        method = method_apply(k, method, subject)
+        if !k_free(k, method.a, method.x) {
+            result = method.a
+            break
+        }
+        let step = alloc_one(PendingMethod, k.mem)
+        step.method = method
+        step.next = pending
+        pending = step
+        focus_at = focus(k, focus_at, target)
+    }
+    if result == null { result = induction_step(k, subject, cases, focus_at, vars) }
+    while pending != null {
+        result = method_apply(k, pending.method, result)
+        pending = pending.next
+    }
+    result
+}
+
+// A generalized induction has a function as its result. Reduce the first
+// application before substituting the recursive hypothesis. If the body is
+// just ih(next), continue with that pair. This is ordinary beta reduction,
+// avoiding an intermediate chain of lambdas for eqString and accumulators.
+fn applied_induction(k: *Kernel, v: *Term, cases: *Term, motives: *Term, arg: *Term) -> *Term {
+    var x = v
+    var y = arg
+    var at = motives
+    while x.kind == K_REPEAT || x.kind == K_OCTETS || x.kind == K_CELL {
+        spend(k)
+        let slot = current_slot(at)
+        if slot != null { break }
+        var clause = cases
+        while clause != null && (clause.symbol != x.symbol || clause.c != slot) { clause = clause.b }
+        if clause == null { break }
+        var method = clause.a
+        var tail: *Term = null
+        if x.kind == K_CELL {
+            var field = x.b
+            while field != null && method.kind == K_METHOD && field.kind == K_FIELD {
+                method = method_apply(k, method, field.a)
+                field = field.b
+            }
+            if field == null || field.kind != K_REC_FIELD || field.b != null || field.c != null { break }
+            tail = field.a
+        } else {
+            if x.kind == K_OCTETS {
+                let byte = bits_value(k, k.compiler.byte_ty, x.octets.data[0] as i64)
+                method = method_apply(k, method, byte)
+            }
+            tail = sequence_tail(k, x)
+        }
+        if method.kind != K_REC_METHOD { break }
+        let next = focus(k, at, method.b)
+        let step = method_apply(k, method, tail)
+        if k_free(k, y, step.x) { break }
+        let body = k_app(k, step.a, y)
+        if !k_free(k, body, step.x) { return body }
+        // A case split on the other, unknown argument cannot reduce yet.
+        // Retain the checked application instead of expanding its entire
+        // continuation. Substitution re-enters this rule when y is known.
+        if (x.kind == K_OCTETS || x.kind == K_REPEAT) && y.free != null &&
+            (body.kind == K_ELIM || body.kind == K_CASE) && body.a.free != null &&
+            !k_free(k, body.a, step.x) {
+            return k_node(k, K_APP, k_node(k, K_ELIM, x, cases, at), y, null)
+        }
+        if body.kind != K_APP || body.a != step.x || k_free(k, body.b, step.x) {
+            return k_sub(k, body, step.x, induction_step(k, tail, cases, next, null))
+        }
+        x = tail
+        y = body.b
+        at = next
+    }
+    k_app(k, hit_elim(k, x, cases, at, null), y)
+}

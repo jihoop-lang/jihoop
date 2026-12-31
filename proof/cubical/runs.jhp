@@ -1,0 +1,431 @@
+// A run abbreviates a prefix of constructors. The head keeps the
+// numeric cell id, the family in a and the remaining term in b.
+// Byte runs may share a suffix after reduction or substitution.
+const SHORT_RUN = 16
+const FIRST_RUN = SHORT_RUN + 1
+const UNARY_LIMIT = 0x7fffffff00000000
+const OCTET_LIMIT = 0x1000000
+
+struct ConstructorRun {
+    count: i64
+    bytes: *u8
+    suffix: *ConstructorRun
+}
+
+// Signatures here are the results of check_signature. All binders of
+// the family must be absent and the constructor must belong to this
+// member of the block. Names play no role in this check.
+fn run_shape(k: *State, family: *Expr, id: i64, bytes: bool) -> bool {
+    let h = family.nominal.family
+    if h.params != 0 || h.levels != 0 || h.indices != 0 { return false }
+    let first = h.cells + id
+    if first.owner != h || first.fields != 1 + (bytes as i64) ||
+        first.recursive != (1 << (bytes as i64)) { return false }
+    var ty = first.signature
+    if bytes {
+        if ty.kind != PI || ty.b.kind != UINT || ty.b.index != 8 { return false }
+        ty = ty.a
+    }
+    ty.kind == PI && same(k, ty.b, family) && same(k, ty.a, family)
+}
+
+fn run_with_tail(k: *State, from: *Expr, tail: *Expr) -> *Expr {
+    let result = new_node(k, RUN, from.a, tail, null, null)
+    result.index = from.index
+    result.run = from.run
+    result
+}
+
+fn constructor_run(k: *State, family: *Expr, id: i64, end: *Expr,
+    count: i64, bytes: *u8, suffix: *ConstructorRun) -> *Expr {
+    let limit = if bytes == null { UNARY_LIMIT } else { OCTET_LIMIT }
+    if count <= SHORT_RUN || count > limit { fatal("invalid cubical run length") }
+    let value = new_node(k, RUN, family, end, null, null)
+    value.index = id
+    let run = alloc_one(ConstructorRun, k.mem)
+    run.count = count
+    run.bytes = bytes
+    run.suffix = suffix
+    value.run = run
+    value
+}
+
+fn read_run(r: *Reader, bytes: bool, closed: bool) -> *Expr {
+    let k = r.k
+    let h = family_id(r)
+    let id = number(r, h.root.count - 1)
+    let family = family_term(k, h, null, null, null)
+    if !run_shape(k, family, id, bytes) { fatal("invalid cubical run constructors") }
+    var tail: *Expr = null
+    if closed {
+        let end = number(r, h.root.count - 1)
+        let last = h.cells + end
+        if last.owner != h || last.fields != 0 || !same(k, last.signature, family) {
+            fatal("invalid cubical run constructors")
+        }
+        tail = indexed(k, CONSTRUCTOR, end, family, null, null)
+    }
+    let count = bounded_natural(r, if bytes { OCTET_LIMIT } else { UNARY_LIMIT })
+    if count <= SHORT_RUN { fatal("invalid cubical run length") }
+    var data: *u8 = null
+    if bytes {
+        // Every byte consumes at least a space and a digit.
+        if count > (r.size - r.pos) / 2 { fatal("truncated cubical octets") }
+        k.work += count / 32
+        step(k)
+        data = alloc_array(u8, k.mem, count)
+        for i in 0..count { data[i] = number(r, 255) as u8 }
+    }
+    if !closed { tail = read_expr(r) }
+    constructor_run(k, family, id, tail, count, data, null)
+}
+
+// Apply the same canonicalization to ordinary constructor applications,
+// including ones exposed by plugging a value into a checked method.
+fn pack_run(k: *State, family: *Expr, id: i64, args: *Expr) -> *Expr {
+    let h = family.nominal.family
+    if h.levels != 0 || h.params != 0 || h.indices != 0 { return null }
+    let bytes = args.b != null
+    let last = if bytes { args.b } else { args }
+    if last.b != null || last.c != null { return null }
+    let tail = last.a
+    if tail.kind != RUN && (tail.kind != CONSTRUCTOR || tail.height < 2 * SHORT_RUN) { return null }
+    if bytes && (args.a.kind != WORD || args.a.a.index != 8) { return null }
+    if tail.kind == RUN {
+        if tail.index != id || tail.a.nominal.family != h || (tail.run.bytes != null) != bytes { return null }
+        var data: *u8 = null
+        var suffix: *ConstructorRun = null
+        if bytes {
+            data = alloc_array(u8, k.mem, 1)
+            data[0] = args.a.index as u8
+            suffix = tail.run
+        }
+        return constructor_run(k, family, id, tail.b, tail.run.count + 1, data, suffix)
+    }
+    var fields = args
+    var small = zeroed([FIRST_RUN]u8)
+    for i in 0..small.len {
+        step(k)
+        if bytes {
+            if fields.a.kind != WORD || fields.a.a.index != 8 { return null }
+            small[i] = fields.a.index as u8
+            fields = fields.b
+        }
+        if fields == null || fields.b != null || fields.c != null { return null }
+        let next = fields.a
+        if i == SHORT_RUN {
+            if !run_shape(k, family, id, bytes) { return null }
+            var data: *u8 = null
+            if bytes {
+                data = alloc_array(u8, k.mem, small.len)
+                copy_array(u8, data, &small[0], small.len)
+            }
+            return constructor_run(k, family, id, next, small.len, data, null)
+        }
+        if next.kind != CONSTRUCTOR || next.a.nominal.family != h || next.index != id || next.b == null {
+            return null
+        }
+        fields = next.b
+    }
+    null
+}
+
+fn span_size(run: *ConstructorRun) -> i64 {
+    if run.suffix == null { return run.count }
+    run.count - run.suffix.count
+}
+
+fn copy_run(k: *State, data: *u8, run: *ConstructorRun) {
+    var p = run
+    var i = 0
+    while p != null {
+        let n = span_size(p)
+        k.work += n / 32
+        step(k)
+        copy_array(u8, data + i, p.bytes, n)
+        i += n
+        p = p.suffix
+    }
+}
+
+// A substitution can expose a short explicit spine or another run.
+// Only adjacent applications of this exact constructor coalesce. A
+// symbolic byte and all its following fields stay in the checked tail.
+fn normalized_run(k: *State, t: *Expr, tail: *Expr) -> *Expr {
+    let run = t.run
+    var extra = zeroed([SHORT_RUN]u8)
+    var n = 0
+    var rest = tail
+    for i in 0..extra.len {
+        if rest.kind != CONSTRUCTOR || rest.index != t.index ||
+            rest.a.nominal.family != t.a.nominal.family { break }
+        let fields = rest.b
+        if run.bytes != null {
+            if fields.a.kind != WORD { break }
+            extra[i] = fields.a.index as u8
+            rest = fields.b.a
+        } else { rest = fields.a }
+        n += 1
+    }
+    var more: *ConstructorRun = null
+    if rest.kind == RUN && rest.index == t.index && rest.a.nominal.family == t.a.nominal.family {
+        more = rest.run
+        rest = rest.b
+    }
+    if n == 0 && more == null {
+        if tail == t.b { return t }
+        return run_with_tail(k, t, tail)
+    }
+    let size = run.count + n
+    let remaining = if more == null { 0 } else { more.count }
+    let bound = if run.bytes == null { UNARY_LIMIT } else { OCTET_LIMIT }
+    if size > bound - remaining { fatal("invalid cubical run length") }
+    var data = run.bytes
+    if data != null && (run.suffix != null || n > 0) {
+        data = alloc_array(u8, k.mem, size)
+        copy_run(k, data, run)
+        copy_array(u8, data + run.count, &extra[0], n)
+    }
+    if data == null { more = null }
+    constructor_run(k, t.a, t.index, rest, size + remaining, data, more)
+}
+
+fn same_run(k: *State, x: *ConstructorRun, y: *ConstructorRun) -> bool {
+    if x.count != y.count { return false }
+    if x.bytes == null || y.bytes == null { return x.bytes == y.bytes }
+    var l = x
+    var r = y
+    var i = 0
+    var j = 0
+    while l != null && r != null {
+        if l == r && i == j { return true }
+        let a = span_size(l) - i
+        let b = span_size(r) - j
+        let n = if a < b { a } else { b }
+        k.work += n / 32
+        step(k)
+        if !equal_bytes(l.bytes + i, r.bytes + j, n) { return false }
+        if n == a { l = l.suffix; i = 0 } else { i += n }
+        if n == b { r = r.suffix; j = 0 } else { j += n }
+    }
+    l == null && r == null
+}
+
+fn run_word(k: *State, x: *Expr, index: i64) -> *Expr {
+    let byte = x.a.nominal.family.cells[x.index].signature.b
+    word_literal(k, byte, x.run.bytes[index] as i64)
+}
+
+fn run_tail(k: *State, x: *Expr) -> *Expr {
+    let run = x.run
+    if run.suffix != null && span_size(run) == 1 {
+        let tail = new_node(k, RUN, x.a, x.b, null, null)
+        tail.index = x.index
+        tail.run = run.suffix
+        return tail
+    }
+    if run.count > SHORT_RUN + 1 {
+        let data = if run.bytes == null { null } else { run.bytes + 1 }
+        return constructor_run(k, x.a, x.index, x.b, run.count - 1, data, run.suffix)
+    }
+    // The final short suffix has the ordinary checked representation.
+    var result = x.b
+    var i = SHORT_RUN
+    while i > 0 {
+        var args = node(k, FIELD, result, null, null, null)
+        if run.bytes != null { args = node(k, FIELD, run_word(k, x, i), args, null, null) }
+        result = indexed(k, CONSTRUCTOR, x.index, x.a, args, null)
+        i -= 1
+    }
+    result
+}
+
+// The last two binders must be the recursive field and its image in
+// the original slot. Under both binders v0 is the image, v1 the field.
+fn run_method(method: *Expr) -> *Expr {
+    if method.kind != METHOD || method.b == null || method.b.index != 0 ||
+        method.a.kind != METHOD || method.a.b != null { return null }
+    method.a.a
+}
+
+// Count applications of one checked unary constructor to exactly v0.
+// Only the closed family and the constructor id escape these binders.
+fn run_stride(k: *State, body: *Expr) -> i64 {
+    let image = variable(k, 0)
+    if body == image { return 0 }
+    if body.kind == RUN && body.run.bytes == null && body.b == image { return body.run.count }
+    if body.kind != CONSTRUCTOR || !run_shape(k, body.a, body.index, false) { return -1 }
+    var t = body
+    var count = 0
+    while t.kind == CONSTRUCTOR && t.index == body.index && same(k, t.a, body.a) {
+        step(k)
+        t = t.b.a
+        count += 1
+    }
+    if t == image { return count }
+    -1
+}
+
+// A predecessor is a separate fixed recursor on the image. Check both
+// clauses, including the returned constructor and the field (not its IH).
+fn predecessor_zero(k: *State, body: *Expr) -> *Expr {
+    if body.kind != INDUCTION || body.a != variable(k, 0) || body.c.kind != MOTIVE ||
+        body.c.b != null || body.c.c == null || body.b == null || body.b.b == null ||
+        body.b.b.b != null { return null }
+    var base = body.b
+    var next = body.b.b
+    if base.a.kind != CONSTRUCTOR { base = next; next = body.b }
+    let zero = base.a
+    if zero.kind != CONSTRUCTOR || zero.b != null || zero.index != base.index ||
+        zero.a.index != body.c.index || run_method(next.a) != variable(k, 1) { return null }
+    let h = zero.a.nominal.family
+    if h.count != 2 || h.root != h || h.next != null || !same(k, h.cells[base.index].signature, zero.a) ||
+        !run_shape(k, zero.a, next.index, false) { return null }
+    zero
+}
+
+fn drop_run(k: *State, zero: *Expr, value: *Expr, count: i64) -> *Expr {
+    let id = 1 - zero.index
+    var t = value
+    var n = count
+    if t.kind == RUN && t.index == id && same(k, t.a, zero.a) {
+        let diff = t.run.count - n
+        if diff > SHORT_RUN { return constructor_run(k, t.a, id, t.b, diff, null, null) }
+        if diff > 0 {
+            var rest = t.b
+            for i in 0..diff {
+                let arg = node(k, FIELD, rest, null, null, null)
+                rest = indexed(k, CONSTRUCTOR, id, t.a, arg, null)
+            }
+            return rest
+        }
+        n -= t.run.count
+        t = t.b
+    }
+    while n > 0 && t.kind == CONSTRUCTOR && t.index == id && same(k, t.a, zero.a) {
+        step(k)
+        t = t.b.a
+        n -= 1
+    }
+    if n == 0 || same(k, t, zero) { return t }
+    null
+}
+
+// A path endpoint can expose a large run after its methods have been
+// checked. Compose only these exact steps, then induct on the actual
+// suffix. Unrecognized methods retain the ordinary reduction rule.
+fn linear_run(k: *State, input: *Expr, methods: *Expr, motive: *Expr, depth: i64) -> *Expr {
+    if slot_of(motive) != 0 { return null }
+    var method = selected_method(k, input, methods, motive)
+    if input.run.bytes != null {
+        if method.kind != METHOD || method.b != null { return null }
+        method = method.a
+    }
+    let body = run_method(method)
+    if body == null { return null }
+    if input.run.bytes != null && body.kind == CONSTRUCTOR && body.index == input.index &&
+        same(k, body.a, input.a) && body.b.a == variable(k, 2) && body.b.b.a == variable(k, 0) {
+        return normalized_run(k, input, induct(k, input.b, methods, motive, null, depth))
+    }
+    if body.kind == ARITH && body.index == vc.ADD && body.a == variable(k, 0) &&
+        body.b.kind == INTEGER && body.b.index == 1 && body.b.a != null &&
+        body.b.a.index == 1 && body.b.a.a == null {
+        let tail = induct(k, input.b, methods, motive, null, depth)
+        if tail.kind == INTEGER {
+            let count = embedding(k, signed_word(k, input.run.count))
+            return integer_operation(k, vc.ADD, tail, count)
+        }
+        return null
+    }
+    let stride = run_stride(k, body)
+    if stride >= 0 {
+        let tail = induct(k, input.b, methods, motive, null, depth)
+        if stride == 0 { return tail }
+        let count = input.run.count
+        if count <= 0 || stride > UNARY_LIMIT / count { fatal("invalid cubical run length") }
+        let run = constructor_run(k, body.a, body.index, tail, stride * count, null, null)
+        return normalized_run(k, run, tail)
+    }
+    let zero = predecessor_zero(k, body)
+    if zero == null { return null }
+    let base = induct(k, input.b, methods, motive, null, depth)
+    drop_run(k, zero, base, input.run.count)
+}
+
+struct RunFrame {
+    body: *Expr
+    next: *RunFrame
+}
+
+// The only recursive argument is last. Substitute the actual fields
+// before inspecting the hypothesis binder. Pending substitutions count
+// against the ordinary allocation budget without using the host stack.
+fn induct_run(k: *State, input: *Expr, methods: *Expr, motive: *Expr,
+    hypotheses: *Hypotheses, depth: i64, first: *Expr) -> *Expr {
+    k.recursion += 1
+    if k.recursion > 512 { fatal("cubical reduction depth exceeded") }
+    if hypotheses == null && first == null {
+        let result = linear_run(k, input, methods, motive, depth)
+        if result != null { k.recursion -= 1; return result }
+    }
+    var frames: *RunFrame = null
+    var x = input
+    var selected = motive
+    var arg = first
+    var result: *Expr = null
+    while x.index == input.index && (x.kind == RUN || (arg != null && x.kind == CONSTRUCTOR)) {
+        step(k)
+        let subject = x
+        let original = selected
+        var method = selected_method(k, x, methods, selected)
+        if input.run.bytes != null {
+            if method.kind != METHOD || method.b != null { fatal("invalid cubical octet binder") }
+            let byte = if x.kind == RUN { run_word(k, x, 0) } else { x.b.a }
+            method = plug(k, method.a, byte)
+        }
+        if method.kind != METHOD || method.b == null { fatal("invalid cubical run method") }
+        selected = focus(k, selected, method.b.index)
+        if x.kind == RUN { x = run_tail(k, x) }
+        else { x = if input.run.bytes != null { x.b.b.a } else { x.b.a } }
+        let ih = plug(k, method.a, x)
+        if ih.kind != METHOD { fatal("missing induction hypothesis") }
+        var body = ih.a
+        if arg != null {
+            // Apply beneath the hypothesis binder. A tail call can pass
+            // its argument along only when that argument is independent
+            // of the hypothesis. Otherwise retain the full substitution.
+            body = apply(k, body, shift(k, arg, 1))
+            if subject.kind == RUN && arg.free != 0 && (body.free & 1) != 0 &&
+                (body.kind == INDUCTION || body.kind == CASE) && body.a.free != 0 && (body.a.free & 1) == 0 {
+                // The next split is blocked by the argument. Both operands
+                // were checked above; retain the application for substitution.
+                let fold = node(k, INDUCTION, subject, methods, original, null)
+                result = node(k, APPLY, fold, arg, null, null)
+                arg = null
+                break
+            }
+            if body.kind == APPLY && body.a.kind == VAR && body.a.index == 0 && (body.b.free & 1) == 0 {
+                arg = shift(k, body.b, -1)
+                continue
+            }
+            arg = null
+        }
+        if (body.free & 1) == 0 {
+            result = shift(k, body, -1)
+            break
+        }
+        charge_node(k)
+        let frame = alloc_one(RunFrame, k.mem)
+        frame.body = body
+        frame.next = frames
+        frames = frame
+    }
+    if result == null { result = induct(k, x, methods, selected, hypotheses, depth) }
+    if arg != null { result = apply(k, result, arg) }
+    while frames != null {
+        result = plug(k, frames.body, result)
+        frames = frames.next
+    }
+    k.recursion -= 1
+    result
+}

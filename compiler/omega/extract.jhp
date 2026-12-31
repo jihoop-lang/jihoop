@@ -1,0 +1,393 @@
+// Extract the normal form checked by the cubical kernel. Generated functions
+// take a closure environment and one argument. Only numbers, encoded bytes
+// and compiler-selected operators ever enter the trusted translation unit.
+include "transport.jhp"
+
+struct OmegaProgram {
+    source: *Compiler
+    k: *Kernel
+    site: *Token
+    functions: *OmegaFunction
+    last: *OmegaFunction
+    count: i64
+}
+
+struct OmegaFunction {
+    id: i64
+    term: *Term
+    methods: *Term
+    captures: *OmegaLocal
+    fields: i64
+    next: *OmegaFunction
+}
+
+struct OmegaLocal {
+    term: *Term
+    slot: i64
+    child: i64
+    next: *OmegaLocal
+}
+
+struct OmegaBlock {
+    program: *OmegaProgram
+    function: *OmegaFunction
+    code: *Buffer
+    mem: *Arena
+    locals: *OmegaLocal
+    values: *OmegaLocal
+    serial: i64
+}
+
+fn omega_line(b: *Buffer, s: str) {
+    string_bytes.append(b, s)
+    push(b, 10)
+}
+
+fn omega_slot(b: *OmegaBlock) -> i64 {
+    b.serial += 1
+    if b.serial > 65536 || b.code.len > SOURCE_LIMIT {
+        error(b.program.site, "Omega program exceeds the native extraction limit")
+    }
+    b.serial
+}
+
+fn omega_let(b: *OmegaBlock, rhs: str) -> i64 {
+    let dst = omega_slot(b)
+    append_string(b.code, "let v")
+    append_int(b.code, dst)
+    append_string(b.code, " = ")
+    omega_line(b.code, rhs)
+    dst
+}
+
+fn omega_local(a: *Arena, term: *Term, slot: i64, next: *OmegaLocal) -> *OmegaLocal {
+    let local = alloc_one(OmegaLocal, a)
+    local.term = term
+    local.slot = slot
+    local.next = next
+    local
+}
+
+fn omega_lookup(b: *OmegaBlock, t: *Term) -> i64 {
+    var local = b.locals
+    while local != null {
+        if local.term == t {
+            if local.child != 0 { return omega_demand(b, local) }
+            return local.slot
+        }
+        local = local.next
+    }
+    error(b.program.site, "unbound variable during Omega extraction")
+    0
+}
+
+fn omega_node(b: *OmegaBlock, id: i64, size: i64) -> i64 {
+    omega_let(b, format(b.mem, f"node(a, {id}, {size})"))
+}
+
+fn omega_set(b: *OmegaBlock, dst: i64, field: i64, value: i64) {
+    omega_line(b.code, format(b.mem, f"setField(v{dst}, {field}, v{value})"))
+}
+
+// An eliminator is a recursive function of its scrutinee. Sharing the
+// methods and the current induction slot identifies all recursive calls.
+// Captures are based on nominal kernel variables, never user spellings.
+fn omega_function(b: *OmegaBlock, t: *Term) -> *OmegaFunction {
+    let p = b.program
+    var it = p.functions
+    while it != null {
+        let u = it.term
+        if t == u || (t.kind == K_ELIM && u.kind == K_ELIM &&
+            t.b == u.b && current_slot(t.c) == current_slot(u.c)) { return it }
+        if t.kind == K_HTRANS && u.kind == K_HTRANS && t.c == u.c && omega_same_move(p.k, t.a, u.a) {
+            return it
+        }
+        it = it.next
+    }
+    p.count += 1
+    if p.count > 4096 { error(p.site, "too many distinct closures in Omega program") }
+    let f = alloc_one(OmegaFunction, b.mem)
+    f.id = p.count
+    f.term = t
+    if p.last == null { p.functions = f } else { p.last.next = f }
+    p.last = f
+    if t.kind == K_ELIM { f.methods = t.b }
+    if t.kind == K_HTRANS { f.methods = omega_transport_methods(p, t) }
+    let scope = if t.kind == K_LAM { t } else { f.methods }
+    var local = b.locals
+    while local != null {
+        if k_free(p.k, scope, local.term) {
+            f.captures = omega_local(b.mem, local.term, f.fields, f.captures)
+            f.fields += 1
+        }
+        local = local.next
+    }
+    f
+}
+
+fn omega_closure(b: *OmegaBlock, f: *OmegaFunction) -> i64 {
+    // Recursive calls use the same captured values.
+    if f == b.function { return 0 }
+    let closure = omega_node(b, f.id, f.fields)
+    var capture = f.captures
+    while capture != null {
+        omega_set(b, closure, capture.slot, omega_lookup(b, capture.term))
+        capture = capture.next
+    }
+    closure
+}
+
+fn omega_call(b: *OmegaBlock, f: *OmegaFunction, arg: i64) -> i64 {
+    let env = omega_closure(b, f)
+    omega_let(b, format(b.mem, f"resumeOmega(a, omega{f.id}(a, v{env}, v{arg}))"))
+}
+
+// A closed run of byte constructors has a compact counted representation.
+// Hex escapes keep quotes, line breaks, NUL and arbitrary byte values data.
+fn omega_bytes(b: *OmegaBlock, t: *Term) -> i64 {
+    let p = b.program
+    let end = omega_global(p.source, "emptyString")
+    let cons = omega_global(p.source, "stringByte")
+    var it = t
+    while it.kind == K_CELL && it.symbol == cons && it.b.a.kind == K_BITS {
+        it = it.b.b.a
+    }
+    if (it.kind != K_CELL || it.symbol != end) && it.kind != K_OCTETS { return -1 }
+    var tail = -1
+    if it.kind == K_OCTETS && !sequence_terminated(it) { tail = omega_value(b, it.b) }
+    omega_byte_literal(b, t, tail, false)
+}
+
+fn omega_byte_literal(b: *OmegaBlock, t: *Term, tail: i64, pending: bool) -> i64 {
+    let p = b.program
+    let cons = omega_global(p.source, "stringByte")
+    let dst = omega_slot(b)
+    let hex = "0123456789abcdef"
+    append_string(b.code, "let v")
+    append_int(b.code, dst)
+    if pending { append_string(b.code, " = pendingBytes(a, \"") }
+    else if tail < 0 { append_string(b.code, " = fromBytes(a, \"") }
+    else { append_string(b.code, " = prefixBytes(a, \"") }
+    var it = t
+    while it.kind == K_CELL && it.symbol == cons {
+        let x = it.b.a.n
+        append_string(b.code, "\\x")
+        push(b.code, hex[(x >> 4) & 15] as i64)
+        push(b.code, hex[x & 15] as i64)
+        it = it.b.b.a
+    }
+    if it.kind == K_OCTETS {
+        if it.n > (SOURCE_LIMIT - b.code.len) / 4 {
+            error(p.site, "Omega string exceeds the native extraction limit")
+        }
+        var part = it.octets
+        while part != null {
+            for i in 0..part.size {
+                let x = part.data[i] as i64
+                append_string(b.code, "\\x")
+                push(b.code, hex[x >> 4] as i64)
+                push(b.code, hex[x & 15] as i64)
+            }
+            part = part.rest
+        }
+    }
+    append_string(b.code, "\"")
+    if tail >= 0 {
+        append_string(b.code, ", v")
+        append_int(b.code, tail)
+    }
+    append_string(b.code, ")\n")
+    dst
+}
+
+fn omega_cell(b: *OmegaBlock, t: *Term) -> i64 {
+    let c = b.program.source
+    if t.free == null && t.symbol.higher.symbol == omega_global(c, "String") {
+        let value = omega_bytes(b, t)
+        if value >= 0 { return value }
+    }
+    if t.symbol.higher.symbol == omega_global(c, "Nat") {
+        let succ = omega_global(c, "succ")
+        var n = 0
+        var it = t
+        while it.kind == K_CELL && it.symbol == succ { n += 1; it = it.b.a }
+        if it.kind == K_CELL && it.symbol == omega_global(c, "zero") {
+            return omega_let(b, format(b.mem, f"nat(a, {n})"))
+        }
+        if n > 0 {
+            let tail = omega_value(b, it)
+            return omega_let(b, format(b.mem, f"successors(a, {n}, v{tail})"))
+        }
+    }
+    var size = 0
+    var arg = t.b
+    while arg != null { size += 1; arg = arg.b }
+    let dst = omega_node(b, t.symbol.cell.index, size)
+    var i = 0
+    arg = t.b
+    while arg != null {
+        let value = omega_value(b, arg.a)
+        omega_set(b, dst, i, value)
+        i += 1
+        arg = arg.b
+    }
+    dst
+}
+
+// A conditional function may ignore an argument. Keep its application
+// under the selected branch so that ordinary beta reduction still drops
+// unused arguments before code generation.
+fn omega_function_head(t: *Term) -> *Term {
+    var head = t
+    while head.kind == K_APP { head = head.a }
+    head
+}
+
+fn omega_in_branch(k: *Kernel, t: *Term, branch: *Term) -> *Term {
+    if t.kind != K_APP { return branch }
+    spend(k)
+    k_app(k, omega_in_branch(k, t.a, branch), t.b)
+}
+
+fn omega_case(b: *OmegaBlock, t: *Term, application: *Term) -> i64 {
+    let test = omega_value(b, t.a)
+    let result = omega_slot(b)
+    omega_line(b.code, format(b.mem, f"var v{result} = 0"))
+    var i = 0
+    var arm = t.b
+    let outer = b.values
+    while arm != null {
+        omega_line(b.code, format(b.mem, f"if v{test} == {i} {{"))
+        let slot = omega_value(b, omega_in_branch(b.program.k, application, arm.a))
+        omega_line(b.code, format(b.mem, f"v{result} = v{slot}"))
+        append_string(b.code, "}\n")
+        // Inside another branch the previous branch's locals are out of scope.
+        b.values = outer
+        i += 1
+        arm = arm.b
+    }
+    result
+}
+
+fn omega_integer(b: *OmegaBlock, t: *Term) -> i64 {
+    let k = b.program.k
+    if t.kind == K_INTEGER {
+        let word = embedded_operand(k, t)
+        if word != null { return omega_let(b, format(b.mem, f"mathWord(a.heap, {word.n})")) }
+        var digits = zeroed([MATH_DIGITS]u8)
+        let text = integer_decimal(t, &digits[0])
+        return omega_let(b, format(b.mem, f"mathDecimal(a.heap, \"{text}\")"))
+    }
+    if t.kind == K_EMBED {
+        let slot = omega_value(b, t.a)
+        return omega_let(b, format(b.mem, f"mathWord(a.heap, v{slot})"))
+    }
+    if t.n >= OP_EQ && t.n <= OP_GE {
+        // Comparisons of two exact embeddings need no heap allocation.
+        let x = embedded_operand(k, t.a)
+        let y = embedded_operand(k, t.b)
+        if x != null && y != null {
+            let left = omega_value(b, x)
+            let right = omega_value(b, y)
+            return omega_let(b, format(b.mem, f"(v{left} {integer_sign(t.n)} v{right}) as i64"))
+        }
+    }
+    let left = omega_value(b, t.a)
+    let right = omega_value(b, t.b)
+    if t.n == OP_MUL { return omega_let(b, format(b.mem, f"mathMultiply(a.heap, v{left}, v{right})")) }
+    if t.n == OP_ADD || t.n == OP_SUB {
+        let sign = if t.n == OP_ADD { 1 } else { -1 }
+        return omega_let(b, format(b.mem, f"mathAdd(a.heap, v{left}, v{right}, {sign})"))
+    }
+    omega_let(b, format(b.mem, f"(mathOrder(v{left}, v{right}) {integer_sign(t.n)} 0) as i64"))
+}
+
+fn omega_word(b: *OmegaBlock, t: *Term) -> i64 {
+    let left = omega_value(b, t.a)
+    let mask = bits_mask(t.data)
+    if t.n == OP_EXTRACT { return omega_let(b, format(b.mem, f"v{left} & {mask}")) }
+    let right = omega_value(b, t.b)
+    if t.n == OP_DIV || t.n == OP_MOD {
+        if t.b.kind == K_BITS && t.b.n == 0 { error(b.program.site, "unsigned division by zero in Omega program") }
+        if t.b.kind != K_BITS { omega_line(b.code, format(b.mem, f"if v{right} == 0 {{ zeroDivisor() }}")) }
+    }
+    let op = integer_sign(t.n)
+    let result = omega_let(b, format(b.mem, f"((v{left} as u64) {op} (v{right} as u64)) as i64"))
+    if t.n >= OP_EQ || mask == -1 { return result }
+    omega_let(b, format(b.mem, f"v{result} & {mask}"))
+}
+
+fn omega_term(b: *OmegaBlock, t: *Term) -> i64 {
+    let kind = t.kind
+    if kind == K_BITS || kind == K_WORD || kind == K_TAG {
+        return omega_let(b, format(b.mem, f"{t.n}"))
+    }
+    if kind == K_BITS_OP { return omega_word(b, t) }
+    if kind == K_INTEGER_OP || kind == K_INTEGER || kind == K_EMBED { return omega_integer(b, t) }
+    if kind == K_REPEAT {
+        if sequence_terminated(t) { return omega_let(b, format(b.mem, f"nat(a, {t.n})")) }
+        let rest = omega_value(b, t.b)
+        return omega_let(b, format(b.mem, f"successors(a, {t.n}, v{rest})"))
+    }
+    if kind == K_OCTETS { return omega_bytes(b, t) }
+    if kind == K_CELL { return omega_cell(b, t) }
+    let head = omega_function_head(t)
+    if head.kind == K_CASE { return omega_case(b, head, t) }
+    if kind == K_LAM { return omega_closure(b, omega_function(b, t)) }
+    if kind == K_ELIM {
+        if omega_local_match(b, t) { return omega_split(b, t, false, false, 0, 0) }
+        let x = omega_value(b, t.a)
+        return omega_call(b, omega_function(b, t), x)
+    }
+    // A homogeneous box without sides has no observation at runtime.
+    // For heterogeneous transport the fields must actually be converted.
+    if kind == K_HBOX && t.c == null { return omega_value(b, t.b) }
+    if kind == K_ICOE {
+        if omega_constant_index(b.program.k, t) { return omega_value(b, t.b) }
+        error(b.program.site, "Omega cannot erase a varying index transport")
+    }
+    if kind == K_HTRANS {
+        let x = omega_value(b, t.b)
+        return omega_call(b, omega_function(b, t), x)
+    }
+    if kind == K_APP {
+        let f = omega_value(b, t.a)
+        let x = omega_value(b, t.b)
+        return omega_let(b, format(b.mem, f"apply(a, v{f}, v{x})"))
+    }
+    if kind == K_PAIR {
+        let dst = omega_node(b, 0, 2)
+        omega_set(b, dst, 0, omega_value(b, t.a))
+        omega_set(b, dst, 1, omega_value(b, t.b))
+        return dst
+    }
+    if kind == K_FST || kind == K_SND {
+        let x = omega_value(b, t.a)
+        let field = if kind == K_FST { 0 } else { 1 }
+        return omega_let(b, format(b.mem, f"field(v{x}, {field})"))
+    }
+    // Types and evidence can occur in pairs or arguments. Any computation
+    // inspecting an unreduced path (at, transport, composition) is rejected
+    // below. Only residual values opaque to executable eliminations are erased.
+    if kind == K_LINE || kind == K_UNIV || kind == K_PI || kind == K_SIGMA || kind == K_HIT ||
+        kind == K_PATH || kind == K_WORD_TYPE || kind == K_MATH_TYPE ||
+        kind == K_BITS_TYPE || kind == K_DATA { return omega_let(b, "0") }
+    if kind == K_OPAQUE { report(b.program.site, "cannot execute opaque declaration ", t.symbol.name) }
+    error(b.program.site, "Omega cannot extract this residual cubical computation")
+    0
+}
+
+fn omega_value(b: *OmegaBlock, t: *Term) -> i64 {
+    spend(b.program.k)
+    if t.kind == K_VAR { return omega_lookup(b, t) }
+    var it = b.values
+    while it != null {
+        if it.term == t { return it.slot }
+        it = it.next
+    }
+    let slot = omega_term(b, t)
+    b.values = omega_local(b.mem, t, slot, b.values)
+    slot
+}
+
+include "fold.jhp"

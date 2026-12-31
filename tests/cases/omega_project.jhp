@@ -1,0 +1,193 @@
+import "../../testing/fixtures.jhp" *
+import std.build { mkdir }
+import std.text { contains }
+
+fn fresh(ctx: *Context) -> str {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    set_env(ctx, "PATH", "")
+    set_env(ctx, "JIHOOP", "/unrelated/compiler")
+    expect_command(ctx, [exe, "init", "hello"], 0, includes("/hello/project.jhp"), exact(""))
+    cd(ctx, "hello")
+    exe
+}
+
+// A fresh application has a checked greeting, with no generated task code.
+pub fn test_starter(ctx: *Context) {
+    let exe = fresh(ctx)
+    expect(!exists(ctx, "build.jhp") && !exists(ctx, "ci.jhp"))
+    expect_equal(read(ctx, "src/main.jhp"), "pub def main : IO Unit = println \"Hello, jihoop!\"\n")
+    expect_command(ctx, [exe, "fmt", "--check", "project.jhp", "src/main.jhp", "tests/main.jhp"],
+        0, exact(""), exact(""))
+    expect_command(ctx, [exe, "check", "--offline"], 0, exact(""), exact(""))
+    expect_command(ctx, [exe, "test", "--groups"], 0, exact("main (1)\n"), exact(""))
+    expect_command(ctx, [exe, "test", "--show", "main/greeting"], 0,
+        includes("pub theorem test_greeting : app.main ≡ println \"Hello, jihoop!\" by refl\n"), exact(""))
+    expect_command(ctx, [exe, "test", "--check", "--offline"], 0, exact(""), exact(""))
+    expect_command(ctx, [exe, "run", "--offline"], 0, exact("Hello, jihoop!\n"), exact(""))
+    expect_command(ctx, [exe, "ci", "--list"], 0, includes("ci  Check the project"), exact(""))
+    expect(!exists(ctx, "out/hello"))
+    mkdir(ctx, "작업 폴더")
+    let pass: str = "RUN   main/greeting\nPASS  main/greeting\n1 passed, 0 failed\n"
+    expect_command(ctx, [exe, "-C", "작업 폴더", "ci", "--offline"], 0,
+        exact(format(ctx.mem, f"{pass}{pass}")), exact(""))
+    expect_command(ctx, ["./out/hello"], 0, exact("Hello, jihoop!\n"), exact(""))
+    expect_command(ctx, [exe, "build", "--offline", "--target", "wasm32", "-O3"], 0, exact(""), exact(""))
+    expect_image("out/hello.wasm", "wasm32")
+}
+
+// Replay the generated theorem independently. A changed program breaks the same claim.
+pub fn test_contract(ctx: *Context) {
+    let exe = fresh(ctx)
+    expect_command(ctx, [exe, "check", "--offline", "--cubical-proof", "proof", "tests/main.jhp"],
+        0, exact(""), exact(""))
+    expect_command(ctx, [exe, "check", "--offline", "--cubical-goals", "goals", "tests/main.jhp"],
+        0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), "proof", "goals"], 0,
+        exact("checked cubical theorems: 1\nmatched expected cubical goals\n"), exact(""))
+    replace_file(ctx, "src/main.jhp", "pub def main : IO Unit = print \"Hello, jihoop!\"\n")
+    expect_command(ctx, [exe, "test", "--list"], 0, includes("main/greeting"), exact(""))
+    expect_command(ctx, [exe, "test", "--check"], 1, exact(""), includes("refl endpoints differ"))
+    expect_command(ctx, [exe, "ci", "--offline"], 1, exact("RUN   main/greeting\n0 passed, 1 failed\n"),
+        includes("FAIL  main/greeting"))
+    expect(!exists(ctx, "out/hello"))
+}
+
+// Named groups, fail-fast and JSON retries use the same IDs for theorem tests.
+pub fn test_selection(ctx: *Context) {
+    let exe = fresh(ctx)
+    replace_file(ctx, "tests/main.jhp", `omega
+pub import "broken.jhp" as broken
+pub import "laws.omega" as laws
+`)
+    write(ctx, "tests/broken.jhp", "omega\npub theorem test_invalid : true ≡ false by refl\n")
+    write(ctx, "tests/laws.omega", `// Natural addition.
+pub theorem test_add : 2 + 3 ≡ 5 by refl
+pub theorem test_id (x : Nat) : x ≡ x by refl
+`)
+    expect_command(ctx, [exe, "test", "--groups"], 0, exact("broken (1)\nlaws (2)\n"), exact(""))
+    expect_command(ctx, [exe, "test", "--list", "--filter", "addition"], 0,
+        exact("laws/add  Natural addition.  (tests/laws.omega:2)\n"), exact(""))
+    expect_command(ctx, [exe, "test", "--offline", "-O3", "laws", "laws/id"], 0,
+        exact("RUN   laws/add\nPASS  laws/add\nRUN   laws/id\nPASS  laws/id\n2 passed, 0 failed\n"), exact(""))
+    expect_command(ctx, [exe, "test", "laws/unknown"], 2, exact(""), includes("unknown test or group"))
+    expect_command(ctx, [exe, "test", "--fail-fast", "--report-json", "fail.json"], 1,
+        exact("RUN   broken/invalid\n0 passed, 1 failed, 2 not run\n"), includes("FAIL  broken/invalid"))
+    expect(contains(read(ctx, "fail.json"), "\"status\":\"failed\",\"exit_code\":1"))
+    replace_file(ctx, "tests/broken.jhp", "omega\npub theorem test_invalid : false ≡ false by refl\n")
+    expect_command(ctx, [exe, "test", "--failed-from", "fail.json"], 0,
+        exact("RUN   broken/invalid\nPASS  broken/invalid\n1 passed, 0 failed\n"), exact(""))
+}
+
+// Selection cannot hide an unproven claim in the same file or run a definition as a test.
+pub fn test_proof_required(ctx: *Context) {
+    let exe = fresh(ctx)
+    replace_file(ctx, "tests/main.jhp", `omega
+pub theorem test_true : true ≡ true by refl
+pub theorem test_missing : false ≡ false by ?
+`)
+    expect_command(ctx, [exe, "test", "main/true"], 1, includes("0 passed, 1 failed"),
+        includes("unsolved goal"))
+    replace_file(ctx, "tests/main.jhp", "omega\npub def test_skip : IO Unit = println \"oops\"\n")
+    expect_command(ctx, [exe, "test"], 1, exact(""), includes("an Omega test must be a public theorem"))
+    replace_file(ctx, "tests/main.jhp", "omega\ntheorem test_private : true ≡ true by refl\n")
+    expect_command(ctx, [exe, "test"], 2, exact(""), includes("no matching tests"))
+}
+
+// A typed action can consume program arguments or choose an exit code. --project bypasses it.
+pub fn test_tasks(ctx: *Context) {
+    let exe = fresh(ctx)
+    write(ctx, "build.jhp", `omega
+def hidden : IO Unit = println "private"
+// Print arguments in order.
+pub def build : IO Unit = do
+  args ← getArgs
+  forEach args println
+pub def mismatch : Nat = zero
+`)
+    write(ctx, "ci.jhp", `omega
+pub def ci : IO Unit = println "checked"
+pub def stop : IO Unit = exit 17u8
+`)
+    expect_command(ctx, [exe, "build", "--list"], 0,
+        exact("build  Print arguments in order.\nmismatch\n"), exact(""))
+    expect_command(ctx, [exe, "build", "--offline", "--", "한 글", "", "--list"], 0,
+        exact("한 글\n\n--list\n"), exact(""))
+    expect_command(ctx, [exe, "build", "hidden"], 2, exact(""), includes("no public action named hidden"))
+    expect_command(ctx, [exe, "build", "mismatch"], 1, exact(""), includes("Nat != IO(Unit)"))
+    expect_command(ctx, [exe, "ci", "--offline"], 0, exact("checked\n"), exact(""))
+    expect_command(ctx, [exe, "ci", "stop"], 17, exact(""), exact(""))
+    expect(!exists(ctx, "out/hello"))
+    expect_command(ctx, [exe, "build", "--project", "--offline"], 0, exact(""), exact(""))
+    expect_command(ctx, ["./out/hello"], 0, exact("Hello, jihoop!\n"), exact(""))
+}
+
+// Keep seed suites intact while selecting the Ω test and task entries.
+pub fn test_mixed(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "tests")
+    let suite: str = "pub fn test_legacy() {}"
+    write(ctx, "tests/main.jhp", suite)
+    write(ctx, "tests/main.omega", `pub import "laws.omega" as laws
+import "missing.jhp" as unknown
+pub theorem test_main : true ≡ true by refl
+`)
+    write(ctx, "tests/laws.omega", `theorem identity {A : Type} (x : A) : x ≡ x by refl
+pub theorem test_char : 'A' ≡ 'A' = identity 'A'
+pub theorem test_unit : () ≡ () = identity ()
+pub theorem test_more : true ≡ true by refl
+`)
+    write(ctx, "tests/optional.jhp", "pub fn test_old() {}")
+    write(ctx, "build.jhp", "pub fn custom() {}")
+    write(ctx, "build.omega", "pub def custom : IO Unit = println \"custom\"\n")
+    expect_command(ctx, [exe, "init"], 0, includes("Created "), exact(""))
+    expect_equal(read(ctx, "tests/main.jhp"), suite)
+    expect_equal(read(ctx, "build.jhp"), "pub fn custom() {}")
+    expect(!exists(ctx, "ci.jhp"))
+    expect_command(ctx, [exe, "build", "--list"], 0, exact("custom\n"), exact(""))
+    expect_command(ctx, [exe, "build", "custom", "--offline"], 0, exact("custom\n"), exact(""))
+    expect_command(ctx, [exe, "test", "--groups"], 0, exact("main (1)\nlaws (3)\n"), exact(""))
+    write(ctx, "tests/optional.omega", "pub theorem test_opt : false ≡ false by refl\n")
+    expect_command(ctx, [exe, "test", "--groups"], 0,
+        exact("main (1)\nlaws (3)\noptional (1)  [optional]\n"), exact(""))
+    expect_command(ctx, [exe, "test", "--show", "laws/unit", "laws/char"], 0,
+        exact(`laws/char  (tests/laws.omega:2)
+pub theorem test_char : 'A' ≡ 'A' = identity 'A'
+laws/unit  (tests/laws.omega:3)
+pub theorem test_unit : () ≡ () = identity ()
+`), exact(""))
+    expect_command(ctx, [exe, "test", "--offline", "--check", "laws"], 0, exact(""), exact(""))
+    expect_command(ctx, [exe, "test", "--offline", "laws", "optional"], 0, includes("4 passed, 0 failed"), exact(""))
+    expect_command(ctx, [exe, "test", "--offline", "--check", "main"], 1, exact(""), includes("missing.jhp"))
+}
+
+// Reject a legacy suite or plan during discovery, before resolving imports.
+pub fn test_legacy(ctx: *Context) {
+    let exe = fresh(ctx)
+    replace_file(ctx, "tests/main.jhp", "import \"missing.jhp\" as old\npub fn test_old() { old.run() }\n")
+    write(ctx, "build.jhp", "pub fn build() {}")
+    write(ctx, "ci.jhp", "pub fn ci() {}")
+    for cmd in ["test", "build", "ci"] {
+        expect_command(ctx, [exe, str(cmd), "--list"], 1, exact(""), includes("pure declaration"))
+        expect_command(ctx, [exe, str(cmd), "--offline"], 1, exact(""), includes("pure declaration"))
+    }
+    replace_file(ctx, "tests/main.jhp", "pub import \"old.jhp\" as old\n")
+    write(ctx, "tests/old.jhp", "pub fn test_legacy() {}")
+    expect_command(ctx, [exe, "test", "--groups"], 1, exact(""), includes("tests/old.jhp:1:5: error:"))
+    write(ctx, "ci.omega", "pub def ci : IO Unit = println \"checked\"\n")
+    expect_command(ctx, [exe, "ci"], 0, exact("checked\n"), exact(""))
+}
+
+// A .jhp entry has the same syntax and may use an optional theorem suite.
+pub fn test_optional(ctx: *Context) {
+    let exe = fresh(ctx)
+    replace_file(ctx, "tests/main.jhp", "pub theorem test_one : 1 ≡ 1 by refl\n")
+    write(ctx, "tests/optional.jhp", "pub theorem test_extra : false ≡ false by refl\n")
+    expect_command(ctx, [exe, "test", "--groups"], 0, exact("main (1)\noptional (1)  [optional]\n"), exact(""))
+    expect_command(ctx, [exe, "test", "--offline"], 0, exact("RUN   main/one\nPASS  main/one\n1 passed, 0 failed\n"), exact(""))
+    expect_command(ctx, [exe, "test", "--all"], 0, includes("2 passed, 0 failed"), exact(""))
+    write(ctx, "tests/optional.omega", "pub theorem test_override : 2 ≡ 2 by refl\n")
+    expect_command(ctx, [exe, "test", "--list", "optional"], 0,
+        exact("optional/override  [optional]  (tests/optional.omega:1)\n"), exact(""))
+}

@@ -1,0 +1,382 @@
+// Runtime for closed cubical programs with main : IO Unit. The generated
+// entry point owns one arena. Closures, data and continuations all share
+// that lifetime, so a read can resume code that captured an earlier input.
+import "../std/arena.jhp" as memory
+import "../std/bytes.jhp" { IntBuffer, format_int, length }
+import "../std/number.jhp" { NumberBuffer, format_u64 }
+import "../std/string.jhp" { from_c, view }
+import "../std/io.jhp" { fatal, write_all }
+import "platform.jhp" { os_read }
+pub import "omega_integer.jhp" { mathWord, mathDecimal, mathOrder, mathAdd, mathMultiply }
+import "omega_integer.jhp" { renderInteger }
+
+pub struct Arena {
+    heap: *memory.Arena
+    depth: i64
+    live: i64
+}
+
+pub fn start() -> *Arena {
+    let heap = memory.arena()
+    let a = memory.alloc_one(Arena, heap)
+    a.heap = heap
+    a
+}
+
+pub fn release(a: *Arena) { memory.release(a.heap) }
+
+// Dispatch transfers and explicit folds reuse the same level. For calls
+// that must return to a suspended function, bound both the number of host
+// frames and the number of live slots in wide generated functions.
+pub fn enterCall(a: *Arena, slots: i64) {
+    if a.depth >= 256 || (a.depth > 0 && a.live + slots > 16384) {
+        fatal("Omega non-tail call limit exceeded")
+    }
+    a.depth += 1
+    a.live += slots
+}
+
+pub fn leaveCall(a: *Arena, slots: i64) {
+    a.live -= slots
+    a.depth -= 1
+}
+
+pub fn impossible() -> never { fatal("invalid Omega constructor or closure") }
+pub fn zeroDivisor() -> never { fatal("Omega division by zero") }
+
+// Local indices of the constructors in std.omega.io.IO.
+const PURE = 0
+const WRITE_TEXT = 1
+const READ_TEXT = 2
+const WRITE_NAT = 3
+const WRITE_UINT = 4
+const READ_ARGS = 5
+const EXIT_STATUS = 6
+const WRITE_INT = 7
+const WRITE_ERROR = 8
+const READ_MAYBE = 9
+const WRITE_MATH = 10
+
+// Omit the executable name, keeping empty arguments and whitespace.
+pub fn userArgs(a: *Arena, argc: i64, argv: **u8) -> []str {
+    let words = memory.alloc_slice(str, a.heap, if argc > 0 { argc - 1 } else { 0 })
+    for i in 0..words.len { words[i] = str(from_c(argv[i + 1])) }
+    words
+}
+
+// Word-sized fields are in source order, excluding erased parameters.
+// An allocated node has an aligned positive address. Its first word
+// records the tag and arity for checked projection. Nullary constructors
+// need no heap storage. Two internal tags are reserved for pending runs.
+const MASK = 0xffffffff
+const BASE = -4294967296
+const EMPTY = -1
+const PENDING_NAT = 0xfffffffe
+const PENDING_BYTES = 0xffffffff
+
+fn newRecord(a: *Arena, id: i64, size: i64) -> i64 {
+    if size <= 0 || size >= 0x8000000 { fatal("invalid Omega node size") }
+    let p = memory.alloc_array(i64, a.heap, size + 1)
+    p[0] = (size << 32) | id
+    p as i64
+}
+
+pub fn node(a: *Arena, id: i64, size: i64) -> i64 {
+    if id < 0 || id >= PENDING_NAT { fatal("invalid Omega node tag") }
+    if size == 0 { return ~id }
+    newRecord(a, id, size)
+}
+
+// Positive Nat literals take one word even for a long chain of succ.
+// Both these and ordinary succ nodes expose the same tag and predecessor.
+fn naturalWord(n: i64) -> i64 {
+    if n < 0 || n > 0x7fffffff00000000 { fatal("invalid Omega Nat literal") }
+    if n == 0 { return EMPTY }
+    BASE - n
+}
+
+pub fn nat(a: *Arena, n: i64) -> i64 { naturalWord(n) }
+
+// Store an immutable run of stringByte constructors as two bytes per
+// element. The spare bit in the address distinguishes this representation
+// from a node. A marker outside UInt8 keeps zero bytes in the string.
+const STRING_END: u16 = 256
+const STRING_SUFFIX: u16 = 257
+
+pub fn fromBytes(a: *Arena, s: str) -> i64 {
+    prefixBytes(a, s, EMPTY)
+}
+
+// A prefix can end at any two-byte boundary. Store the continuation
+// word in four aligned pieces and leave its shared suffix untouched.
+fn finishBytes(p: *u16, size: i64, suffix: i64) {
+    if suffix == EMPTY { p[size] = STRING_END }
+    else {
+        p[size] = STRING_SUFFIX
+        for i in 0..4 { p[size + 1 + i] = (suffix >> (16 * i)) as u16 }
+    }
+}
+
+fn byteStorage(a: *Arena, s: str, linked: bool) -> *u16 {
+    let p = memory.alloc_array(u16, a.heap, s.len + (if linked { 5 } else { 1 }))
+    for i in 0..s.len { p[i] = s[i] as u16 }
+    p
+}
+
+pub fn prefixBytes(a: *Arena, s: str, suffix: i64) -> i64 {
+    if s.len == 0 { return suffix }
+    let p = byteStorage(a, s, suffix != EMPTY)
+    finishBytes(p, s.len, suffix)
+    (p as i64) | 1
+}
+
+pub fn tag(value: i64) -> i64 {
+    if value < BASE { return 1 }
+    if value < 0 { return ~value }
+    if value == 0 { fatal("missing Omega constructor") }
+    if (value & 1) != 0 { return 1 }
+    *(value as *i64) & MASK
+}
+
+fn record(value: i64) -> *i64 {
+    if value <= 0 || (value & 7) != 0 { fatal("invalid Omega node projection") }
+    value as *i64
+}
+
+fn slot(value: i64, i: i64) -> *i64 {
+    let p = record(value)
+    if i < 0 || i >= (p[0] >> 32) { fatal("Omega field out of bounds") }
+    p + i + 1
+}
+
+pub fn setField(value: i64, i: i64, x: i64) {
+    *slot(value, i) = x
+}
+
+// The final field of a fresh, unpublished constructor temporarily links
+// to its parent. Fill each pending field once, from the inside out.
+fn pendingSlot(value: i64) -> *i64 {
+    let p = record(value)
+    let count = p[0] >> 32
+    if count <= 0 { impossible() }
+    p + count
+}
+
+pub fn linkResult(outer: i64, parent: i64) {
+    *pendingSlot(outer) = parent
+}
+
+pub fn pendingNatural(a: *Arena, n: i64) -> i64 {
+    let frame = newRecord(a, PENDING_NAT, 2)
+    setField(frame, 0, n)
+    frame
+}
+
+pub fn pendingBytes(a: *Arena, s: str) -> i64 {
+    if s.len == 0 { impossible() }
+    let frame = newRecord(a, PENDING_BYTES, 3)
+    setField(frame, 0, (byteStorage(a, s, true) as i64) | 1)
+    setField(frame, 1, s.len)
+    frame
+}
+
+pub fn completeResult(pending: i64, result: i64) -> i64 {
+    var current = pending
+    var value = result
+    while current != 0 {
+        let place = pendingSlot(current)
+        let next = *place
+        let op = tag(current)
+        if op == PENDING_NAT { value = prependNatural(field(current, 0), value) }
+        else if op == PENDING_BYTES {
+            let prefix = field(current, 0)
+            finishBytes((prefix - 1) as *u16, field(current, 1), value)
+            value = prefix
+        } else {
+            *place = value
+            value = current
+        }
+        current = next
+    }
+    value
+}
+
+pub fn field(value: i64, i: i64) -> i64 {
+    if value < BASE && i == 0 {
+        return if value == BASE - 1 { EMPTY } else { value + 1 }
+    }
+    if value > 0 && (value & 1) != 0 {
+        let p = (value - 1) as *u16
+        if i == 0 { return p[0] as i64 }
+        if i == 1 {
+            if p[1] < STRING_END { return value + 2 }
+            if p[1] == STRING_END { return EMPTY }
+            if p[1] != STRING_SUFFIX { impossible() }
+            var suffix = 0
+            for j in 0..4 { suffix = suffix | ((p[2 + j] as i64) << (16 * j)) }
+            return suffix
+        }
+    }
+    *slot(value, i)
+}
+
+fn arguments(a: *Arena, args: []str) -> i64 {
+    var result = EMPTY
+    var end = args.len
+    while end > 0 {
+        end -= 1
+        let cell = node(a, 1, 2)
+        setField(cell, 0, fromBytes(a, args[end]))
+        setField(cell, 1, result)
+        result = cell
+    }
+    result
+}
+
+struct Reader {
+    bytes: [4096]u8
+    pos: i64
+    end: i64
+    eof: bool
+    line: *memory.Buffer
+}
+
+// Keep unread bytes between actions. A final nonempty line without LF
+// still counts as a line. Strip CR only when it is immediately before LF,
+// including the case where CR and LF arrived in separate reads.
+fn readLine(input: *Reader) -> bool {
+    let line = input.line
+    line.len = 0
+    while !input.eof {
+        if input.pos == input.end {
+            let n = os_read(0, &input.bytes[0], input.bytes.len)
+            if n == -4 { continue }
+            if n < 0 { fatal("Omega could not read stdin") }
+            if n == 0 { input.eof = true; break }
+            input.pos = 0
+            input.end = n
+        }
+        let from = input.pos
+        let end = input.end
+        if from < 0 || from >= end || end > input.bytes.len { fatal("invalid Omega input buffer") }
+        var i = from
+        while i < end && input.bytes[i] != 10 { i += 1 }
+        input.pos = i
+        memory.append(line, &input.bytes[from], i - from)
+        if i < end {
+            input.pos += 1
+            if line.len > 0 && line.data[line.len - 1] == 13 { line.len -= 1 }
+            return true
+        }
+    }
+    line.len > 0
+}
+
+fn readValue(a: *Arena, input: *Reader, optional: bool) -> i64 {
+    // At EOF both emptyString and none are the first nullary constructor.
+    if !readLine(input) { return EMPTY }
+    let value = fromBytes(a, str(view(input.line)))
+    if !optional { return value }
+    let some = node(a, 1, 1)
+    setField(some, 0, value)
+    some
+}
+
+fn write(fd: i64, p: *u8, n: i64) {
+    if !write_all(fd, p, n) { fatal("Omega output failed") }
+}
+
+fn writeText(fd: i64, text: i64) {
+    var data = zeroed([4096]u8)
+    var t = text
+    while tag(t) == 1 {
+        var count = 0
+        for i in 0..data.len {
+            if tag(t) != 1 { break }
+            let byte = field(t, 0)
+            // The Windows console decodes each write independently.
+            // Keep up to four bytes together at a UTF-8 character start.
+            if i > data.len - 4 && byte >= 0xc0 { break }
+            data[i] = byte as u8
+            t = field(t, 1)
+            count += 1
+        }
+        write(fd, &data[0], count)
+    }
+    if t != EMPTY { impossible() }
+}
+
+pub fn natural(value: i64) -> i64 {
+    var n = 0
+    var t = value
+    while t >= BASE && tag(t) == 1 {
+        n += 1
+        t = field(t, 0)
+    }
+    if t < BASE {
+        let rest = BASE - t
+        if n > 0x7fffffff00000000 - rest { fatal("Omega Nat limit exceeded") }
+        n += rest
+    } else if t != EMPTY { impossible() }
+    n
+}
+
+fn prependNatural(n: i64, tail: i64) -> i64 {
+    let base = natural(tail)
+    if base > 0x7fffffff00000000 - n { fatal("Omega Nat limit exceeded") }
+    naturalWord(n + base)
+}
+
+pub fn successors(a: *Arena, n: i64, tail: i64) -> i64 { prependNatural(n, tail) }
+
+pub fn addProduct(a: *Arena, initial: i64, x: i64, y: i64) -> i64 {
+    let base = natural(initial)
+    let count = natural(x)
+    let step = natural(y)
+    if step > 0 && count > (0x7fffffff00000000 - base) / step { fatal("Omega Nat limit exceeded") }
+    nat(a, base + count * step)
+}
+
+pub fn subtractNatural(a: *Arena, x: i64, y: i64) -> i64 {
+    let n = natural(x) - natural(y)
+    nat(a, if n < 0 { 0 } else { n })
+}
+
+fn writeNumber(op: i64, n: i64) {
+    var unsigned = zeroed(NumberBuffer)
+    var signed = zeroed(IntBuffer)
+    let text = if op == WRITE_UINT { format_u64(&unsigned, n as u64) }
+    else { format_int(&signed, if op == WRITE_NAT { natural(n) } else { n }) }
+    write(1, text, length(text))
+}
+
+// A request with a response resumes the native closure exactly once.
+pub fn runIO(a: *Arena, action: i64, args: []str, comptime apply: fn(*Arena, i64, i64) -> i64) -> i64 {
+    var input = zeroed(Reader)
+    input.line = memory.buffer(a.heap)
+    var argv = 0
+    var current = action
+    while true {
+        let op = tag(current)
+        if op == PURE { return 0 }
+        let x = field(current, 0)
+        if op == READ_TEXT || op == READ_MAYBE {
+            current = apply(a, x, readValue(a, &input, op == READ_MAYBE))
+            continue
+        }
+        if op == READ_ARGS {
+            if argv == 0 { argv = arguments(a, args) }
+            current = apply(a, x, argv)
+            continue
+        }
+        if op == EXIT_STATUS { return x & 255 }
+        if op == WRITE_TEXT || op == WRITE_ERROR { writeText(if op == WRITE_TEXT { 1 } else { 2 }, x) }
+        else if op == WRITE_NAT || op == WRITE_UINT || op == WRITE_INT { writeNumber(op, x) }
+        else if op == WRITE_MATH {
+            let text = renderInteger(a.heap, x)
+            write(1, text, length(text))
+        }
+        else { fatal("unknown Omega IO constructor") }
+        current = field(current, 1)
+    }
+}

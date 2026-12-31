@@ -1,0 +1,282 @@
+import "../../testing/fixtures.jhp" *
+import std.text { contains, count }
+
+fn value(ctx: *Context, expr: str, result: str) {
+    expect_command(ctx, [candidate(ctx), "eval", expr], 0,
+        exact(format(ctx.mem, f"{result}\n")), exact(""))
+}
+
+fn type_of(ctx: *Context, expr: str, result: str) {
+    expect_command(ctx, [candidate(ctx), "eval", "--type", expr], 0,
+        exact(format(ctx.mem, f"{result}\n")), exact(""))
+}
+
+// Ordinary and compact naturals use the same decimal display.
+pub fn test_values(ctx: *Context) {
+    value(ctx, "6 * 7", "42")
+    value(ctx, "8 - 12", "0")
+    value(ctx, "let n = 7 in if n < 8 then n * 6 else 0", "42")
+    value(ctx, "5000", "5000")
+    value(ctx, "let f = divNat 5000 in [f 0, f 1, f 37, f 6000]", "[0, 5000, 135, 0]")
+    value(ctx, "(3 * 4 == 12) && true", "true")
+    value(ctx, "()", "()")
+    value(ctx, "let f = λ (x : Nat) => x + 1 in f 41", "42")
+    type_of(ctx, "6 * 7", "Nat")
+    type_of(ctx, "1 == 2", "Bool")
+    type_of(ctx, "()", "Unit")
+}
+
+// Preserve the actual word width and signed and unsigned boundaries.
+pub fn test_numbers(ctx: *Context) {
+    value(ctx, "255u8 + 2u8", "1u8")
+    value(ctx, "2048u16 / 4", "512u16")
+    value(ctx, "18446744073709551615u64", "18446744073709551615u64")
+    value(ctx, "-9223372036854775808", "-9223372036854775808")
+    value(ctx, "if true then 1u64 else 1u64 / 0u64", "1u64")
+    type_of(ctx, "42u32", "UInt32")
+    type_of(ctx, "-1", "Int64")
+    type_of(ctx, "1u64 / 0u64", "UInt64")
+    expect_command(ctx, [candidate(ctx), "eval", "[1u64, 10u64 % 0u64]"],
+        1, exact(""), includes("unsigned division by zero"))
+}
+
+// UTF-8, raw bytes and controls round-trip as a single source string.
+pub fn test_strings(ctx: *Context) {
+    let short: str = `"한글 Ω\n\r\t\0\x01\\\"\xff"`
+    let long: str = `"0123456789012345678901234567890123456789 Ω\n\0\xfe"`
+    value(ctx, short, short)
+    value(ctx, long, long)
+    value(ctx, `"ab" ++ "Ω"`, `"abΩ"`)
+    value(ctx, `reverseBytes "Ω"`, `"\xa9\xce"`)
+    type_of(ctx, short, "String")
+}
+
+// Nested constructors and a polymorphic function retain their argument structure.
+pub fn test_types(ctx: *Context) {
+    value(ctx, "mapList succ [1, 2, 3]", "[2, 3, 4]")
+    value(ctx, "let xs : List Nat = [] in xs", "[]")
+    value(ctx, "[some 1, some 42]", "[some 1, some 42]")
+    value(ctx, "some (some 42)", "some (some 42)")
+    value(ctx, `parseUInt "18446744073709551616"`, "none")
+    value(ctx, "λ (n : Nat) => n + 1", "<function : Nat -> Nat>")
+    type_of(ctx, "some [true]", "Option (List Bool)")
+    type_of(ctx, "λ (A : Type) (x : A) => x", "(A : Type) -> A -> A")
+    type_of(ctx, "forEach", "(A : Type) -> List A -> (A -> IO Unit) -> IO Unit")
+    type_of(ctx, "List Nat", "Type")
+}
+
+// An action is a value. Even an ignored or nested exit must never run.
+pub fn test_actions(ctx: *Context) {
+    value(ctx, `println "not printed"`, "<action : IO Unit>")
+    value(ctx, "println (1u64 / 0u64)", "<action : IO Unit>")
+    value(ctx, "readLine", "<action : IO String>")
+    value(ctx, `[eprintln "silent", exit 23]`, "[<action : IO Unit>, <action : IO Unit>]")
+    type_of(ctx, "getArgs", "IO (List String)")
+    type_of(ctx, "readLineOption", "IO (Option String)")
+    expect_input(ctx, [candidate(ctx), "eval", "-"], `do
+  line ← readLine
+  println line
+  exit 17`, 0, exact("<action : IO Unit>\n"), exact(""))
+}
+
+// Use local imports without loading a project or accepting a broken proof.
+pub fn test_imports(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "project.jhp", "wrong project")
+    write(ctx, "double.omega", "pub def twice (n : Nat) : Nat = n + n\n")
+    let source: str = `import "double.omega" as math
+math.twice 21`
+    value(ctx, source, "42")
+    replace_file(ctx, "double.omega", `pub def twice (n : Nat) : Nat = n + n
+theorem wrong : true ≡ false by refl`)
+    expect_command(ctx, [candidate(ctx), "eval", source], 1, exact(""), includes("refl endpoints differ"))
+}
+
+// Point at the user's expression, including a multi-line standard input.
+pub fn test_diagnostics(ctx: *Context) {
+    let j = candidate(ctx)
+    expect_command(ctx, [j, "eval", "1 + false"], 1, exact(""), includes("<eval>:1:5: error:"))
+    expect_input(ctx, [j, "eval", "--type", "-"], "let n = 7\nmissing * n\n", 1,
+        exact(""), includes("<stdin>:2:1: error: unknown cubical name missing"))
+    expect_command(ctx, [j, "eval", ""], 1, exact(""), includes("enter an Ω expression"))
+    expect_command(ctx, [j, "eval", "1}"], 1, exact(""), includes("unexpected closing delimiter"))
+    expect_command(ctx, [j, "eval", `println "skip"; 42`], 1,
+        exact(""), includes("unexpected token after Ω expression"))
+}
+
+// Ω is the default. A redundant flag has no effect, and duplicate flags are rejected.
+pub fn test_flags(ctx: *Context) {
+    let j = candidate(ctx)
+    expect_command(ctx, [j, "eval", "--help"], 0, includes("Ω expression"), exact(""))
+    expect_command(ctx, [j, "eval", "--omega", "--type", "6 * 7"], 0, exact("Nat\n"), exact(""))
+    expect_command(ctx, [j, "eval", "--type", "6 * 7"], 0, exact("Nat\n"), exact(""))
+    expect_command(ctx, [j, "eval", "6 * 7"], 0, exact("42\n"), exact(""))
+    expect_command(ctx, [j, "eval", "--omega", "--omega", "6"], 2, exact(""), includes("usage: jihoop eval"))
+    expect_command(ctx, [j, "eval", "1", "2"], 2, exact(""), includes("usage: jihoop eval"))
+}
+
+// Classify checked declarations and expressions without executing either.
+pub fn test_prompt_check(ctx: *Context) {
+    let j = candidate(ctx)
+    let args = [j, "repl", "--check"]
+    expect_input(ctx, args, "", 0, exact(""), exact(""))
+    expect_input(ctx, args, "def n = 6\ntheorem t : n * 7 ≡ 42 by refl", 0, exact(""), exact(""))
+    expect_input(ctx, args, "def n = 6\n;\nn * 7", 3, exact(""), exact(""))
+    expect_input(ctx, args, "exit 23", 3, exact(""), exact(""))
+    expect_input(ctx, args, "theorem t : true ≡ false by refl", 1, exact(""), includes("refl endpoints differ"))
+    expect_input(ctx, [j, "repl", "--check", "--ko", "--omega"], "readLine", 3, exact(""), exact(""))
+    expect_input(ctx, [j, "repl", "--en", "--check"], "6 * 7", 3, exact(""), exact(""))
+    expect_command(ctx, [j, "repl", "--omega", "--omega"], 2, exact(""), includes("usage: jihoop repl"))
+    expect_command(ctx, [j, "repl", "--help"], 0, includes("Jihoop Ω"), exact(""))
+    expect_input(ctx, [j, "repl", "--ko"], ":help\n:quit\n",
+        0, includes("IO 동작은 실행하지 않습니다"), exact(""))
+    expect_input(ctx, [j, "repl", "--en"], "let n = 6\nn * 7\n:show\n:quit\n",
+        0, includes("jihoop> 42\njihoop> def n = 6\n"), exact(""))
+}
+
+// Parenthesize nested constructors and keep local bindings out of :show,
+// even when an earlier line of the expression ends in a comment.
+pub fn test_prompt_data(ctx: *Context) {
+    expect_input(ctx, [candidate(ctx), "repl", "--en"], `data Tree A = leaf A | branch (Tree A) (Tree A)
+let n = (6 // local
+) in n * 7
+let y = let x = 2 in x * 3
+branch (leaf 1) (leaf y)
+:type leaf y
+:show
+theorem shifted (x : Nat) : 42 + x ≡ 42 + x by refl
+:type shifted
+theorem prefix (s : String) : "hi" ++ s ≡ "hi" ++ s by refl
+:type prefix
+:quit
+`, 0, includes(`... 42
+jihoop> Saved.
+jihoop> branch (leaf 1) (leaf 6)
+jihoop> Tree Nat
+jihoop> data Tree A = leaf A | branch (Tree A) (Tree A)
+def y = let x = 2 in x * 3
+jihoop> Saved.
+jihoop> (x : Nat) -> Path(Nat, (42 + x), (42 + x))
+jihoop> Saved.
+jihoop> (s : String) -> Path(String, ("hi" ++ s), ("hi" ++ s))
+jihoop> `), exact(""))
+}
+
+// Only accepted definitions and proofs survive a submission.
+pub fn test_prompt_proofs(ctx: *Context) {
+    let r = feed(ctx, [candidate(ctx), "repl", "--en"], `def square (n : Nat) : Nat = n * n
+let n = 6 // kept
+let n = 7
+square false
+theorem result : square n ≡ 36 by ?
+theorem result : square n ≡ 37 by refl
+theorem result : square n ≡ 36 by refl
+:type square
+result
+mapList square [1, 2, n]
+:show
+:undo
+square n
+:reset
+:show
+:quit
+`)
+    expect_equal(r.code, 0)
+    expect(contains(r.stderr, "duplicate declaration of n"))
+    expect(contains(r.stderr, "cubical type mismatch"))
+    expect(contains(r.stderr, "unsolved goal") && contains(r.stderr, "refl endpoints differ"))
+    expect(contains(r.stdout, `jihoop> Nat -> Nat
+jihoop> <proof : Path(Nat, 36, 36)>
+jihoop> [1, 4, 36]
+jihoop> def square (n : Nat) : Nat = n * n
+def n = 6 // kept
+theorem result : square n ≡ 36 by refl
+jihoop> Removed the last declaration.
+jihoop> 36
+jihoop> Session cleared.
+jihoop> No saved declarations.`))
+}
+
+// Both a saved action and a multi-line do block are pure descriptions.
+pub fn test_prompt_actions(ctx: *Context) {
+    let r = feed(ctx, [candidate(ctx), "repl", "--en"], `let data = "in"
+data
+let n = 6 in n * 7
+def main : IO Unit = println data
+:type main
+main
+readLine
+:begin
+do
+  line ← readLine
+  eprintln "silent"
+  exit 23
+:end
+:show
+:quit
+`)
+    expect_equal(r.code, 0)
+    expect_equal(r.stderr, "")
+    expect(contains(r.stdout, "jihoop> \"in\"\njihoop> 42\n"))
+    expect(contains(r.stdout, "jihoop> IO Unit\njihoop> <action : IO Unit>\njihoop> <action : IO String>"))
+    expect_equal(count(r.stdout, "<action : IO Unit>"), 2)
+    expect(contains(r.stdout, "jihoop> def data = \"in\"\ndef main : IO Unit = println data\njihoop> "))
+    expect(!contains(r.stdout, "silent"))
+}
+
+// Save a reusable .jhp, then load it into a second session as one undo slot.
+pub fn test_prompt_files(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let j = candidate(ctx)
+    write(ctx, "math.omega", "pub def twice (n : Nat) : Nat = n + n\n")
+    write(ctx, "proof.jhp", "Ω\r\ntheorem right : math.twice n ≡ 42 by refl")
+    let r = feed(ctx, [j, "repl", "--en"], `import "math.omega" as math
+math.twice 21
+let n = 21
+import "missing.omega" as missing
+:load proof.jhp
+:save saved.jhp
+:quit
+`)
+    expect_equal(r.code, 0)
+    expect(contains(r.stderr, "missing.omega"))
+    expect(contains(r.stdout, "jihoop> 42\n"))
+    expect_equal(read(ctx, "saved.jhp"), `import "math.omega" as math
+def n = 21
+theorem right : math.twice n ≡ 42 by refl
+`)
+    expect_command(ctx, [j, "check", "--lib", "--offline", "saved.jhp"], 0, exact(""), exact(""))
+    expect_input(ctx, [j, "repl", "--en"], `let seed = 4
+:load saved.jhp
+math.twice n
+:undo
+:show
+:quit
+`, 0, includes(`jihoop> Loaded declarations.
+jihoop> 42
+jihoop> Removed the last declaration.
+jihoop> def seed = 4
+jihoop> `), exact(""))
+}
+
+// Layout matters when a file is joined to the existing source. A rejected
+// load must never poison the next expression or leak a partial definition.
+pub fn test_prompt_rollback(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "proof.omega", "def ghost = 5\ntheorem nope : ghost ≡ 4 by refl\n")
+    write(ctx, "expr.omega", "println \"silent\"\n")
+    write(ctx, "indent.omega", "  data Color = red | green\n")
+    let r = feed(ctx, [candidate(ctx), "repl", "--en"], `let start = 6
+:load proof.omega
+:load expr.omega
+:load indent.omega
+:show
+start * 7
+:quit
+`)
+    expect_equal(r.code, 0)
+    expect(contains(r.stderr, "refl endpoints differ"))
+    expect(contains(r.stdout, ":load accepts declarations only."))
+    expect(contains(r.stdout, "jihoop> def start = 6\njihoop> 42\n"))
+    expect(!contains(r.stdout, "silent"))
+}
