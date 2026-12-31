@@ -1,0 +1,215 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/mutation.jhp" { alter_copy, changed }
+import "../../testing/lsp.jhp" as l
+import std.text { join }
+
+const COUNT: str = `verified fn count(k: i64) -> i64
+    requires k >= 0
+    ensures result == k {
+    fold n = 0 for i in 0..k invariant n == i => n + 1
+}
+println(count(0), count(1000))`
+
+fn verify(ctx: *Context, source: str, answer: str) {
+    for target in ["x86_64", "wasm32"] {
+        replay_candidate_vc(ctx, source, target)
+    }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "--static-safety", "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, before: str, after: str, problem: str) {
+    let edit = changed(ctx, source, before, after)
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--static-safety", "--lib", "-e", edit],
+        1, exact(""), includes(problem))
+}
+
+pub fn test_range(ctx: *Context) {
+    // An explicit invariant still needs a proof on a short input.
+    let short: str = `verified fn count(xs: [3]i64) -> i64
+    ensures result == 3 {
+    fold n = 0 for i, x in xs invariant n == i => n + 1
+}
+println(count([1,2,3]))`
+    verify(ctx, short, "3\n")
+    reject(ctx, short, "n == i", "n != i", "loop invariant not established")
+    verify(ctx, COUNT, "0 1000\n")
+    verify(ctx, `verified fn count() -> i64
+    ensures result == 10000 {
+    fold n = 0 for i in 0..10000 invariant n == i => n + 1
+}
+println(count())`, "10000\n")
+    verify(ctx, `verified fn last(a: i64, b: i64) -> i64
+    requires a <= b
+    ensures result == b {
+    fold n = a for i in a..=b invariant n <= i => i
+}
+let max = 9223372036854775807
+println(last(3,2000), last(max-1,max))`, "2000 9223372036854775807\n")
+    verify(ctx, `verified fn count(a: i64, b: i64) -> i64
+    requires b <= a
+    ensures result == 0 {
+    fold n = 0 for i in a..b invariant n == 0 => n + 1
+}
+println(count(5,-10))`, "0\n")
+    reject(ctx, COUNT, "n = 0", "n = 1", "loop invariant not established")
+    reject(ctx, COUNT, "n == i", "n != n", "loop invariant not established")
+    reject(ctx, COUNT, "n + 1", "n", "loop invariant not preserved")
+    reject(ctx, COUNT, "n == i", "n <= i", "could not prove integer postcondition")
+    reject(ctx, COUNT, "requires k >= 0", "", "could not prove integer postcondition")
+    reject(ctx, COUNT, "n + 1", "n + 2 - 1", "possible i64 overflow")
+}
+
+// Shadow a parameter in the fold. The source uses the parameter
+// and both the invariant and custom measure use the accumulator.
+pub fn test_measure(ctx: *Context) {
+    verify(ctx, `verified fn count(n: i64) -> i64
+    requires n >= 0
+    ensures result == n {
+    fold n = 0 for i in 0..n invariant n == i => n + 1
+}
+println(count(321))`, "321\n")
+    verify(ctx, `verified fn count(k: i64) -> i64
+    requires k >= 0
+    ensures result == 0 {
+    fold n = k for i in 0..k invariant n == k - i decreases n => n - 1
+}
+println(count(1234))`, "0\n")
+    reject(ctx, COUNT, "n == i", "n == i decreases n", "loop measure does not strictly decrease")
+    reject(ctx, COUNT, "n == i", "n == i decreases -1", "loop measure may be negative")
+    reject(ctx, COUNT, "n == i", "n == i unroll 3", "choose unroll or invariants")
+    reject(ctx, COUNT, "invariant", "unroll 3 invariant", "choose unroll or invariants")
+    reject(ctx, `verified fn f(k: i64) -> i64 = fold n = 0 for i in 0..k invariant n == i => n + 1`,
+        "verified fn", "fn", "fold invariants and measures require a verified integer function")
+}
+
+// Even when a pattern or guard fails, the counter advances and the
+// accumulator keeps its old value. Both paths must reestablish the law.
+pub fn test_skips(ctx: *Context) {
+    let explicit: str = `verified fn count(xs: []i64) -> i64
+    ensures 0 <= result <= xs.len {
+    fold n = 0 for i, x in xs if x > 0, let [y] = [x], y < 10
+        invariant 0 <= n <= i
+        decreases xs.len - i
+        => n + 1
+}
+println(count([1,2,-3,12]))`
+    let pattern: str = `verified fn count(xs: []i64) -> i64
+    ensures 0 <= result <= xs.len {
+    fold n = 0 for i, let 0 in xs invariant 0 <= n <= i => n + 1
+}
+let xs = zeroed([150]i64)
+println(count(xs), count([0,1,0,-1]))`
+    verify(ctx, explicit, "2\n")
+    verify(ctx, pattern, "150 2\n")
+    verify(ctx, `verified fn count(xs: []i64) -> i64
+    ensures 0 <= result <= xs.len {
+    fold n = 0 for i, x in xs if let [i] = [x], i > 0 invariant 0 <= n <= i => n + 1
+}
+println(count([-4,9,0,1]))`, "2\n")
+    reject(ctx, explicit, "n <= i", "n <= x", "expected an i64 local: x")
+    reject(ctx, explicit, "n <= i", "n <= y", "expected an i64 local: y")
+    reject(ctx, explicit, "xs.len - i", "0", "loop measure does not strictly decrease")
+    reject(ctx, pattern, "0 <= n <= i", "n == i", "loop invariant not preserved")
+    reject(ctx, pattern, "=> n", "if i > 0 => n", "put the if guard before unroll")
+}
+
+pub fn test_slices(ctx: *Context) {
+    let readings = read(ctx, "examples/verified_folds.jhp")
+    let suffix: str = `verified fn rest(xs: []i64) -> i64
+    requires xs.len >= 1
+    ensures result == xs.len - 1 {
+    fold n = 0 for i, x in xs[1..] invariant n == i => n + 1
+}
+println(rest([1,2,3,4]))`
+    let writable: str = `verified fn tally(xs: [var]i64) -> i64
+    ensures 0 <= result <= xs.len {
+    fold n = 0 for i, x in xs if x > 0 invariant 0 <= n <= i => {
+        xs[i] = 1
+        n + 1
+    }
+}
+var xs = [-1,5,9]
+println(tally(xs[..]), xs)`
+    verify(ctx, readings, "2 1 0\n")
+    verify(ctx, suffix, "3\n")
+    verify(ctx, writable, "2 [-1, 1, 1]\n")
+    reject(ctx, readings, "invariant i <= limits.len", "", "could not prove integer postcondition")
+    reject(ctx, readings, "i <= limits.len", "n == cap", "expected an i64 local: cap")
+    reject(ctx, suffix, "requires xs.len >= 1", "", "slice index may exceed bounds")
+    reject(ctx, writable, "xs[i] = 1", "xs[i + 1] = 1", "slice index may exceed bounds")
+}
+
+pub fn test_state(ctx: *Context) {
+    let pair: str = `verified fn count(k: i64) -> [2]i64
+    requires k >= 0
+    ensures result[0] == k
+    ensures result[1] == 0 {
+    fold pair = [0,k] for i in 0..k
+        invariant pair[0] == i
+        invariant pair[1] == k - i
+        => [pair[0]+1, pair[1]-1]
+}
+println(count(300))`
+    let nested: str = `verified fn count(k: i64) -> i64
+    requires k >= 0 && k <= 1000
+    ensures result == 2*k {
+    fold n = 0 for i in 0..k invariant n == 2*i
+        for j in 0..2 invariant n == 2*i + j => n + 1
+}
+println(count(300))`
+    verify(ctx, pair, "[300, 0]\n")
+    verify(ctx, nested, "600\n")
+    verify(ctx, changed(ctx, nested, " invariant n == 2*i + j", ""), "600\n")
+    reject(ctx, pair, "pair[1]-1", "pair[1]", "loop invariant not preserved")
+    reject(ctx, nested, "2*i + j", "2*i - j", "loop invariant not preserved")
+}
+
+// Slot 2 holds the value at the head. Slot 6 is the body snapshot
+// initialized only after a successful test.
+pub fn test_replay(ctx: *Context) {
+    let copy = format(ctx.mem, f"{ctx.tmp}/changed.jvc")
+    for target in ["x86_64", "wasm32"] {
+        let proof = replay_candidate_vc(ctx, COUNT, target)
+        alter_copy(ctx, proof, copy, "eq get 2 get 4 sub", "eq get 6 get 4 sub")
+        expect_command(ctx, [checker(ctx), copy], 1, exact(""), includes("uninitialized VC slot"))
+        alter_copy(ctx, proof, copy, "copy 2 8 1", "copy 2 6 1")
+        expect_command(ctx, [checker(ctx), copy], 1, exact(""), includes("linear sum is not negative"))
+        alter_copy(ctx, proof, copy, " preservation ", " initialization ")
+        expect_command(ctx, [checker(ctx), copy], 1, exact(""), includes("incorrect VC obligation kind"))
+    }
+}
+
+// Element and condition bindings are available on both sides of the
+// annotation, while the index and accumulator stay visible throughout.
+pub fn test_editor(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let lines = [
+        "verified fn count(xs: []i64) -> i64 ensures 0 <= result <= xs.len {",
+        "    let out = fold n = 0 for i, x in xs if x > 0, let [y] = [x], y < 10",
+        "        invariant 0 <= n <= i",
+        "        decreases xs.len - i",
+        "    => n + 1",
+        "    out",
+        "}",
+    ]
+    let c = l.session(ctx)
+    l.open(c, uri, join(ctx.mem, lines, "\n"))
+    l.query(c, 1, "completion", uri, 1, l.index(lines[1], "y <"))
+    l.query(c, 2, "completion", uri, 2, 8)
+    l.query(c, 3, "completion", uri, 3, 8)
+    l.query(c, 4, "completion", uri, 4, l.index(lines[4], "n +"))
+    l.query(c, 5, "completion", uri, 5, 4)
+    l.rename(c, 6, uri, 2, l.index(lines[2], "n <="), "total")
+    l.run(c)
+    l.counts(c, uri, [0])
+    for id in 1..=5 {
+        let result = l.result(c, id)
+        expect_equal(l.has_label(result, "n"), id <= 4)
+        expect_equal(l.has_label(result, "i"), id <= 4)
+        expect_equal(l.has_label(result, "x"), id == 1 || id == 4)
+        expect_equal(l.has_label(result, "y"), id == 1 || id == 4)
+    }
+    expect_equal(l.count(l.changes(c, 6, uri)), 3)
+}

@@ -1402,11 +1402,31 @@ item. The [readings example](../examples/folds.jhp) shows both forms.
 Use a statement loop for a custom iterator.
 
 A view in the accumulator must stay valid across iterations. Borrow
-the original row by index to keep a view of it. In a verified integer
-function, small fixed inputs can unroll automatically. For a dynamic
-input, write a bound such as
-`for x in xs unroll 3 => n + 1`. The verifier checks it against all
-visits, including skipped items. Calls to `std.slice.fold` still work.
+the original row by index to keep a view of it. Calls to
+`std.slice.fold` still work.
+
+In a verified integer function, small fixed inputs can unroll
+automatically. You can supply a bound with `for x in xs unroll 3 => n + 1`.
+Every visit counts, including skipped items. To prove a fold for any
+nonnegative length, give a loop invariant.
+
+```jihoop run
+verified fn visits(k: i64) -> i64
+    requires k >= 0
+    ensures result == k {
+    fold n = 0 for i in 0..k invariant n == i => n + 1
+}
+
+println(visits(0), visits(1000))
+```
+
+The verifier checks `n == i` at entry and on every return to the loop
+head. Each `for` can have its own invariants after the guard, optionally
+followed by a measure such as `decreases k - i`. The accumulator and
+index are in scope there. The current element and guard bindings only
+exist after the test. If a guard can skip a step, try
+`invariant 0 <= n <= i` as in the [alert counter](../examples/verified_folds.jhp).
+Use `-O0` when exporting an inductive proof for independent replay.
 
 ### Keep a new slice
 
