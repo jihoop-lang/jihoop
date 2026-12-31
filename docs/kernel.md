@@ -58,6 +58,7 @@ a goal for each input and `refl` compares the computed endpoints of each goal.
 | `opaque h : T { t }` | Check the body and hide it during subsequent computation. |
 | `[A: Type]`, `.{u}` | Declare implicit arguments and [universe parameters](cubical.md#universe-parameters). |
 | `Sigma(x: A, B)` | Form a pair whose second field's type depends on its first value. |
+| `(A, B, C)`, `(a, b, c)`, `p.1` | Form a product type, construct a tuple and project its second field. |
 | `Path(x, y)`, `Path(A, x, y)` | Give a path in one type. Infer the type from an endpoint or write `A` explicitly. |
 | `PathP(p, x, y)` | Give a [dependent path](cubical.md#writing-terms) over the changing type `p`. |
 | `hit`, `mutual` | Declare [constructors and boundaries](hit.md) or define [several families](families.md) together. |
@@ -67,6 +68,28 @@ Either endpoint can supply the type. If `n` has type `UInt8`, both
 endpoint determines a type and its universe, give the type explicitly,
 as in `Path(Bool -> Bool, fn x => x, fn y => y)`. Goals show the full
 path so you can see which type the checker chose.
+
+## Tuples in proofs
+
+Write two or more components in parentheses. The zero-based field
+numbers follow the parentheses. In `(a, b, c)`, field `.1` is `b`.
+In `(a, (b, c))`, the same field holds the whole inner pair.
+
+```jihoop check
+def turn(p: (Int64, Bool, Int64)) -> (Int64, Bool, Int64) {
+    (p.2, p.1, p.0)
+}
+theorem twice(p: (Int64, Bool, Int64)) -> turn(turn(p)) == p by refl
+theorem inner(p: (Bool, (Int64, Bool))) -> p.1.0 == fst(snd(p)) by refl
+theorem packed(p: Sigma(A: Type, A)) -> p.1 == snd(p) by refl
+```
+
+The checker interprets a tuple of types as a product type unless the
+context asks for a pair of values. An annotation such as
+`Sigma(A: Type, Type)` lets you store two types as data. Each product
+expands into right-associated `Sigma` pairs. An explicit `Sigma` still
+has two fields, `.0` and `.1`, even when its second field is another
+pair. For `p: Sigma(A: Type, A)`, the type of `p.1` is `p.0`.
 
 ## Use finite records and variants
 

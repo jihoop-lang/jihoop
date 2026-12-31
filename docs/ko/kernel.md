@@ -58,6 +58,7 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 | `opaque h : T { t }` | 본문을 검사한 뒤 다른 식을 계산할 때는 펼치지 않습니다. |
 | `[A: Type]`, `.{u}` | 암묵적 인자와 [우주 매개변수](cubical.md#우주-매개변수)를 선언합니다. |
 | `Sigma(x: A, B)` | 두 번째 필드의 타입이 첫 번째 값에 의존하는 쌍입니다. |
+| `(A, B, C)`, `(a, b, c)`, `p.1` | 튜플 타입과 값을 만들고 두 번째 필드를 읽습니다. |
 | `Path(x, y)`, `Path(A, x, y)` | 같은 타입 안의 경로입니다. 끝점에서 타입을 추론하거나 `A`를 직접 씁니다. |
 | `PathP(p, x, y)` | `p`를 따라 타입이 변하는 [의존 경로](cubical.md#항-작성하기)입니다. |
 | `hit`, `mutual` | [생성자와 경계](hit.md)를 선언하거나 [여러 타입족](families.md)을 함께 정의합니다. |
@@ -66,6 +67,27 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 `Path(0, n)`과 `Path(n, 0)` 모두 숫자 `0`을 한 바이트로 검사합니다. 두 끝점만으로
 타입과 우주를 알아낼 수 없다면 `Path(Bool -> Bool, fn x => x, fn y => y)`처럼
 타입을 직접 쓰세요. 목표에는 경로의 타입까지 표시되므로 추론 결과를 확인할 수 있습니다.
+
+## 증명에서 튜플 사용하기
+
+괄호 안에 원소를 두 개 이상 씁니다. 필드 번호는 0부터 시작하며 괄호를 묶은
+방식을 따릅니다. `(a, b, c)`의 `.1`은 `b`이고, `(a, (b, c))`의 `.1`은
+안쪽 쌍 전체입니다.
+
+```jihoop check
+def turn(p: (Int64, Bool, Int64)) -> (Int64, Bool, Int64) {
+    (p.2, p.1, p.0)
+}
+theorem twice(p: (Int64, Bool, Int64)) -> turn(turn(p)) == p by refl
+theorem inner(p: (Bool, (Int64, Bool))) -> p.1.0 == fst(snd(p)) by refl
+theorem packed(p: Sigma(A: Type, A)) -> p.1 == snd(p) by refl
+```
+
+모든 원소가 타입이면 기본적으로 튜플 타입으로 해석합니다. 두 타입을 값으로
+저장할 때는 `Sigma(A: Type, Type)`처럼 원하는 타입을 지정하세요. 튜플 타입은
+오른쪽으로 중첩된 `Sigma` 쌍으로 풀이됩니다. 직접 쓴 `Sigma`의 필드는 두
+번째 값이 쌍이어도 `.0`과 `.1` 두 개입니다. `p: Sigma(A: Type, A)`라면
+`p.1`의 타입은 `p.0`입니다.
 
 ## 유한한 레코드와 생성자 사용하기
 
