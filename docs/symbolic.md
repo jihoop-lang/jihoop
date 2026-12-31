@@ -1127,8 +1127,24 @@ println(last([[3, 2, 1], [20, 22, 42]], 1))
 
 The same selection works in `search_result`. A miss means the key is
 absent from that row, even if another row contains it. A `Fin` result
-can also select the row in a postcondition. The entry range for a
-`permutation` must be fixed.
+can also select the row in a postcondition.
+
+Use a `Fin` input in `permutation` to select the row at entry.
+The result must preserve the number of occurrences of each value in
+that particular row, even if nearby rows contain the same values.
+
+```jihoop run
+fn reverse(rows: [2][3]i64, i: Fin(rows.len)) -> [3]i64
+    ensures permutation(result, old(rows[i]))
+= [rows[i][2], rows[i][1], rows[i][0]]
+
+println(reverse([[1, 1, 2], [1, 2, 42]], 1))
+```
+
+This prints `[42, 2, 1]`. You can also select several dimensions with
+`old(cube[i][j])` or project through a field with `old(groups[i].pairs[j])`.
+The [selected pairs example](../examples/selected_pairs.jhp) combines
+order and permutation in a `Sigma` result and proves a theorem about it.
 
 ## Quantify over a fixed range
 

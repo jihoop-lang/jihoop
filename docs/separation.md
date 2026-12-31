@@ -239,6 +239,15 @@ to its exit. Use a current `jproof` for files with `guard`. Regenerate
 older proofs of chained conditions if the first test alone can pass
 after the final iteration.
 
+For a [selected row](symbolic.md#check-a-row-or-an-array-field), the
+`permutation` line lists the first input word followed by one
+`axis slot count stride` per variable dimension, innermost first.
+The stride counts words and must cover the inner range. The checker
+proves each index bound on every return path, checks the whole range
+against the input layout and requires an `array_case` refutation to
+skip a row. Use a matching `jproof` for files containing `axis`.
+Fixed rows still use the single input offset.
+
 When several postconditions contain alternatives, a `reduce-call` line
 in the obligations selects a shorter derivation for one call. The checker
 substitutes the actual arguments and reconstructs the comparisons. An

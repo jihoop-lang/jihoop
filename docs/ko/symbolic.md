@@ -1100,8 +1100,24 @@ println(last([[3, 2, 1], [20, 22, 42]], 1))
 
 `search_result`에서도 같은 방식으로 행을 고릅니다. 다른 행에 같은 값이
 있더라도 선택한 행에 없으면 검색 결과는 −1입니다. 사후조건에서는
-`Fin` 반환값으로 행을 고를 수도 있습니다. `permutation`이 참조하는
-함수 진입 시점의 구간은 고정되어 있어야 합니다.
+`Fin` 반환값으로 행을 고를 수도 있습니다.
+
+`permutation`에 `Fin` 인자를 쓰면 함수에 진입할 때의 행을 고릅니다.
+이웃한 행에 같은 값이 있더라도 선택한 행에서 각 값이 나타난 횟수를
+그대로 유지해야 합니다.
+
+```jihoop run
+fn reverse(rows: [2][3]i64, i: Fin(rows.len)) -> [3]i64
+    ensures permutation(result, old(rows[i]))
+= [rows[i][2], rows[i][1], rows[i][0]]
+
+println(reverse([[1, 1, 2], [1, 2, 42]], 1))
+```
+
+출력은 `[42, 2, 1]`입니다. `old(cube[i][j])`처럼 여러 차원을 지정하거나
+`old(groups[i].pairs[j])`처럼 필드를 거쳐 선택할 수도 있습니다.
+[선택한 쌍 정렬 예제](../../examples/selected_pairs.jhp)는 정렬 조건과
+순열 조건을 `Sigma` 결과에 함께 적고 그 결과에 관한 정리를 증명합니다.
 
 ## 고정 범위 양화사
 
