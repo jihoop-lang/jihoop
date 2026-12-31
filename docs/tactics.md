@@ -335,6 +335,25 @@ the type of the next argument.
 
 ## Case analysis and induction
 
+For a variable `i: Fin(n)` with a constant bound from 1 to 32, `cases i`
+runs the remaining steps once for each value of `fst(i)` in the goal.
+This also specializes array reads such as `xs[i]`.
+
+```jihoop check
+theorem choose(i: Fin(3)) ->
+    (if fst(i) == 0 { 0 } else { if fst(i) == 1 { 1 } else { 2 } }) == fst(i) by {
+    cases i
+    refl
+}
+```
+
+The tactic splits the range in halves. Each branch uses `omega` with
+`snd(i)` and the comparisons along that branch to prove the index value.
+Transport applies the proof at that value to the original goal. The
+other assumptions keep their original types. To examine both coordinates
+of a grid, write `by { cases i; cases j; contract }`. This checks a proof
+for each cell, so the number of branches multiplies.
+
 On `Bool`, [finite records and sums](kernel.md#use-finite-records-and-variants),
 `cases x` runs the rest of the current block separately for each value.
 Use `{ cases x; refl }` to keep the split inside one subgoal. For a sum,

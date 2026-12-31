@@ -329,6 +329,24 @@ theorem applyTwice(A: Type, f: A -> A) -> A -> A by {
 
 ## 경우 분석과 귀납법
 
+`i: Fin(n)`에서 `n`이 1부터 32 사이의 상수라면 `cases i`는 목표에
+나타나는 `fst(i)`에 가능한 값을 하나씩 대입하고 나머지 단계를 실행합니다.
+`xs[i]`처럼 배열을 읽는 식도 해당 위치의 원소로 바뀝니다.
+
+```jihoop check
+theorem choose(i: Fin(3)) ->
+    (if fst(i) == 0 { 0 } else { if fst(i) == 1 { 1 } else { 2 } }) == fst(i) by {
+    cases i
+    refl
+}
+```
+
+이 전술은 범위를 절반씩 나눕니다. 각 분기에서 `omega`가 `snd(i)`와
+그때까지의 비교 결과로 인덱스 값을 증명합니다. 해당 값에서 얻은 증명을
+`transport`로 원래 목표에 적용하며, 나머지 가정의 타입은 유지합니다.
+행과 열을 모두 나누려면 `by { cases i; cases j; contract }`를 쓰세요.
+칸마다 증명하므로 분기 수는 행 수와 열 수의 곱이 됩니다.
+
 `Bool`과 [유한한 레코드와 합 타입](kernel.md#유한한-레코드와-생성자-사용하기)에
 `cases x`를 쓰면 가능한 값마다 현재 블록의 나머지를 따로 실행합니다. 한 하위
 목표 안에서만 분기하려면 `{ cases x; refl }`로 묶으세요. 합 타입에서
