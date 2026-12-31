@@ -1014,14 +1014,32 @@ verified fn max3(a: [3]i64) -> i64
 ```
 
 Both forms bind an integer in the body from the lower endpoint inclusive
-to the upper endpoint exclusive. Use a literal or a fixed array length
-from 0 through 32 for either endpoint. Here `a.len` is the constant `3`.
+to the upper endpoint exclusive. Each endpoint must evaluate to an integer
+from 0 through 32. Here `a.len` is the constant `3`.
 Use the index as an integer or in a fixed-array subscript. Each expanded
 subscript must be in bounds. The checker expands the body as a conjunction
 or disjunction. Empty ranges give true for `forall` and false for `exists`,
 with one type check at index zero. Nested binders need distinct names.
 A function signature or loop annotation allows 256 body expansions in total,
 including nested expansions. Ordinary formula depth and search limits apply.
+
+Endpoints can use literals, inferred lengths, fixed array lengths and
+enclosing finite indices with `+`, `-`, `*` and parentheses. For example,
+`forall(i, 0, N - M, result[i] == xs[M + i])` checks the middle of an
+array after removing `M` elements from each end of an input of length
+`N + M`. Each intermediate result must fit `i64`.
+
+To compare each pair exactly once, start the inner range at `i + 1`.
+For the last element the inner range is empty.
+
+```jihoop run
+verified fn first(xs: [3]i64) -> i64
+    requires xs[0] <= xs[1] && xs[1] <= xs[2]
+    ensures forall(i, 0, xs.len, forall(j, i + 1, xs.len, xs[i] <= xs[j]))
+= xs[0]
+
+println(first([20, 21, 22]))
+```
 
 A ghost template can also quantify over a range, as in
 `ghost bit(y): Prop = exists(i, 0, 2, y == i)`.

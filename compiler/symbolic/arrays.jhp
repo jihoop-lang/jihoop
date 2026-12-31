@@ -76,7 +76,11 @@ fn take_fixed_extent(scope: *FormulaScope, t: *Token) -> i64 {
     n
 }
 
-struct ContractIndex { binder: *Token }
+struct ContractIndex { binder: *Token, endpoint: bool }
+
+fn invalid_endpoint(t: *Token) {
+    error(t, "quantifier endpoint must be a fixed integer expression from 0 to 32")
+}
 
 // Only a finite quantifier supplies a concrete index on each expansion.
 // Resolve lengths in the enclosing contract, respecting shadowing even
@@ -85,31 +89,50 @@ fn index_operand(scope: *FormulaScope, t: *Token) -> i64 {
     if t.kind == TK_NAME {
         let bound = bound_index(scope, t)
         if bound != null {
+            if scope.subscript.endpoint && (bound.dynamic || counter_extent(t)) { invalid_endpoint(t) }
             if bound.dynamic { error(t, "use a fixed range for a fixed array") }
             if counter_extent(t) { error(t, "a bound index has no array length") }
             scope.subscript.binder = t
             return bound.value
         }
-        if entry_ghost(scope, t) != null { error(t, "a ghost value cannot select a fixed array element") }
+        if entry_ghost(scope, t) != null {
+            if scope.subscript.endpoint { invalid_endpoint(t) }
+            error(t, "a ghost value cannot select a fixed array element")
+        }
         let extent = take_fixed_extent(scope, t)
         if extent >= 0 { return extent }
         let length = range_length(scope, t)
         if length != null { return length_argument(t, length) }
     }
+    if scope.subscript.endpoint { invalid_endpoint(t) }
     error(t, "contract index must be a literal or an expression over fixed lengths and finite indices")
     return 0
 }
 
-fn index_value(x: *IntExpr) -> i64 {
+fn index_value(x: *IntExpr, endpoint: bool) -> i64 {
     if x.op == OP_IMM { return x.value }
     if x.op != OP_ADD && x.op != OP_SUB && x.op != OP_MUL {
+        if endpoint { invalid_endpoint(x.site) }
         error(x.site, "expected integer arithmetic in a contract index")
     }
     var result = 0
-    if !exact_arithmetic(x.op, index_value(x.left), index_value(x.right), &result) {
+    if !exact_arithmetic(x.op, index_value(x.left, endpoint), index_value(x.right, endpoint), &result) {
+        if endpoint { error(x.site, "i64 overflow in quantifier endpoint") }
         error(x.site, "i64 overflow in contract index")
     }
     result
+}
+
+// Endpoints and subscripts both disappear before replay. Charge their
+// full size to the enclosing formula, including every nested expansion.
+fn fixed_contract_integer(scope: *FormulaScope, index: *ContractIndex) -> i64 {
+    let first = scope.c.tok
+    var inner = *scope
+    inner.subscript = index
+    let expression = int_expr(&inner, 1, 0)
+    scope.index_work = inner.index_work + expression.size
+    if scope.index_work > 65536 { error(first, "integer contract expansion limit exceeded") }
+    index_value(expression, index.endpoint)
 }
 
 // Select the existing OP_COPY slot only after checking the whole index.
@@ -125,19 +148,12 @@ fn contract_index(scope: *FormulaScope, count: i64) -> i64 {
         return first.number
     }
     var index = zeroed(ContractIndex)
-    var inner = *scope
-    inner.subscript = &index
     var pos = 0
     if first.kind == TK_NAME && spelled(first.next, "]") {
+        var inner = *scope
+        inner.subscript = &index
         pos = index_operand(&inner, take(c))
-    } else {
-        let expression = int_expr(&inner, 1, 0)
-        // These nodes disappear when we select a word. Count them
-        // across expansions before discarding the expression.
-        scope.index_work += expression.size
-        if scope.index_work > 65536 { error(first, "integer contract expansion limit exceeded") }
-        pos = index_value(expression)
-    }
+    } else { pos = fixed_contract_integer(scope, &index) }
     expect(c, "]")
     if pos < 0 || pos >= count {
         if index.binder != null { error(index.binder, "quantified index outside the array") }
