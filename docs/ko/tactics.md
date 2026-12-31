@@ -114,6 +114,22 @@ theorem twice(n: Int64, room: n < 99) -> next(next(n)) == n + 2 by contract
 원소가 같음을 보이면 됩니다. 고정 배열은 정리에서처럼 대괄호로 표시됩니다.
 큰 식에서 `...`가 보여도 검사는 식 전체를 대상으로 합니다.
 
+큰 배열을 읽을 때는 `contract`가 `Fin` 좌표를 자동으로 나눌 수 있습니다.
+함수 계약에서는 위치를 일렬로 세고 정리에서는 행과 열을 차례로 읽기도 합니다.
+칸별로 증명하면 가능한 모든 위치를 행과 열의 모든 조합과 비교할 필요가 없습니다.
+
+```jihoop check
+fn cell(xs: [5][6]i64, i: Fin(xs.len), j: Fin(xs[i].len)) -> i64
+    ensures result == xs[i][j] = xs[i][j]
+
+theorem access(xs: [5][6]i64, i: Fin(5), j: Fin(6)) ->
+    cell(xs, i, j) == xs[i][j] by contract
+```
+
+인덱스 범위 외에 사전조건이 없고 원소 하나를 직접 읽는 호출이 한 개일 때
+이 방법을 씁니다. 현재 범위에 있는 인덱스의 조합을 최대 32개까지 나누고
+각 분기에서 호출과 해당 인증서를 검사합니다.
+
 ### 읽는 위치에서 슬라이스 계약 사용하기
 
 [복사 함수](../../lib/std/verified/slices.jhp)는 범위 안의 모든 위치에서

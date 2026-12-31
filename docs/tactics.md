@@ -114,6 +114,23 @@ first output word equals the last input word. Fixed arrays use the same
 brackets here as in the theorem. A large repeated expression may end in
 `...`. This shortens the display only.
 
+For a large array lookup, `contract` can split the `Fin` coordinates
+automatically. A function contract may describe one flat offset while
+the theorem reads a row and then a column. Checking each cell separately
+avoids comparing every possible offset with every pair of coordinates.
+
+```jihoop check
+fn cell(xs: [5][6]i64, i: Fin(xs.len), j: Fin(xs[i].len)) -> i64
+    ensures result == xs[i][j] = xs[i][j]
+
+theorem access(xs: [5][6]i64, i: Fin(5), j: Fin(6)) ->
+    cell(xs, i, j) == xs[i][j] by contract
+```
+
+This shortcut applies to one direct word lookup with only the index
+bounds as preconditions. It considers at most 32 combinations of visible
+indices. Each branch still checks the call and its certificate.
+
 ### Use a slice contract at a read
 
 The [copy function](../lib/std/verified/slices.jhp) promises equality
