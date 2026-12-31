@@ -2313,14 +2313,35 @@ be an exact positive integer. The compiler substitutes it back into
 the original expression and checks every intermediate result for
 overflow. A list of one or four elements cannot supply `N` for `middle`.
 
-Jihoop can find one unknown at a time using addition, subtraction and
-multiplication by a known integer. If an argument has type `[N + M]T`,
-a later argument of type `[M]T` can supply `M` and let the compiler
-find `N`. It checks each dimension of a nested array separately. A
-product of two unknowns, `N * N` or `N / 2` needs independent evidence
-for the missing lengths. Once known, each length is a constant `i64`.
-Ordinary array size limits apply. Closure capacities in signatures must
-already be concrete.
+Two independent dimensions can determine two lengths together. For
+example, `center` drops the same number of elements from each end.
+
+```jihoop run
+fn center(comptime N: i64, comptime M: i64, comptime T: type, xs: [N + M]T) -> [N - M]T =
+    [for i in M..N => xs[i]]
+
+let sample: [3]i64 = center([10, 20, 30, 40, 50, 60, 70])
+println(sample)
+```
+
+This prints `[30, 40, 50]`. The input gives `N + M = 7` and the expected
+result gives `N - M = 3`. This makes `N = 5` and `M = 2`. Without the
+annotation on `sample`, the input alone leaves the lengths ambiguous.
+
+Two argument types or two dimensions of a nested array can supply the
+equations. For example, lengths 3 and 5 for `[N + M]T` and `[2 * N + M]T`
+give `N = 2` and `M = 1`. Either expression can appear first in the
+signature. A later argument can supply other lengths before the compiler
+solves for the remaining pair.
+
+Inference uses addition, subtraction and multiplication by known integers.
+It solves for one length or for the same two unknowns in two independent
+equations. Repeating `N + M` or doubling it gives no second constraint.
+Larger systems, products of unknowns and expressions such as `N / 2`
+need more information. All arithmetic must fit in `i64`, including the
+products and both signs of the determinants used to solve a pair.
+Each inferred length is a positive `i64` constant. Ordinary array size
+limits apply. Closure capacities in signatures must already be concrete.
 
 See [array dimensions](../examples/array_dimensions.jhp) for `append`
 and `transpose`. Integer contracts can also use `N`, including `Fin(N)`
