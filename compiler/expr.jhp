@@ -334,18 +334,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
     if piped != null {
         slot.formal = formal
         if parens { slot = pipeline_slot(c, f, c.tok, open.close) }
-        let site = if slot.site == null { name } else { slot.site }
-        if slot.formal != null && slot.formal.ty.kind == TY_BORROWED {
-            error(site, "write a borrowed closure as a function expression in the argument list")
-        }
-        // Snapshot the input before any explicit arguments can change it.
-        // Its type can guide those arguments even when it is passed last.
-        incoming = call_argument(c, site, piped, slot.formal, types)
-        if slot.formal != null {
-            pending = incoming.v.ty.kind == TY_HINT
-            if pending { infer_choice(c, types, slot.formal.ty, incoming.v.ty) }
-            else { infer(c, types, slot.formal.ty, incoming.v.ty) }
-        }
+        incoming = pipeline_argument(c, name, piped, slot, types, &pending)
         if slot.site == null {
             first = incoming
             count = words(first.v.ty)
@@ -418,7 +407,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                 }
             }
             if incoming != null && start == remaining {
-                take(c);
+                let chosen = pipeline_value(c, incoming.v, &spread)
                 remaining = null
                 // When both adjacent spread widths were unknown, the
                 // receiver can first become known here. A slice still
@@ -426,7 +415,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                 input = if slot.formal == null && formal != null && formal.ty.kind == TY_SLICE &&
                     piped != null && piped.ty.kind == TY_ARRAY {
                     piped
-                } else { incoming.v }
+                } else { chosen }
             } else if spelled(start, "..") {
                 input = spread_argument(c, &spread, formal, hints)
             } else if formal != null && lambda_type(formal.ty) && spelled(start, "fn") {
@@ -445,13 +434,14 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                     input = quoted_view(c, input)
                 }
             }
-            let prepared = incoming != null && start == slot.site && formal == slot.formal
+            let inferred = start == slot.site && slot.formal != null
+            let prepared = incoming != null && !slot.spread && inferred
             let a = if prepared { incoming } else { positional_argument(c, &spread, start, input, formal, types) }
             if formal != null {
-                if !prepared && a.v.ty.kind == TY_HINT {
+                if !inferred && a.v.ty.kind == TY_HINT {
                     pending = true
                     infer_choice(c, types, formal.ty, a.v.ty)
-                } else if !prepared { infer(c, types, formal.ty, a.v.ty) }
+                } else if !inferred { infer(c, types, formal.ty, a.v.ty) }
                 formal = formal.next
             }
             if tail == null { first = a } else { tail.next = a }
@@ -538,7 +528,9 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
     if proto != null && name.src.index != null {
         index_invocation(c, name, f)
         if name.src.editor_open { index_type(name, output) }
-        if incoming != null && slot.site != null { index_type(slot.site, incoming.v.ty) }
+        if incoming != null && slot.site != null {
+            index_type(if slot.spread { slot.site.next } else { slot.site }, incoming.v.ty)
+        }
         index_call(c, name, f, piped != null && slot.site == null, supplied)
     }
     return value(c, output, ins.dst)
@@ -1203,6 +1195,7 @@ include "pipeline_slots.jhp"
 struct PipelineHint {
     pipe: *Token, name: *Token, func: *Function
     result: *Ty, next: *PipelineHint
+    projected: *TypeBinding
 }
 
 fn stage_end(name: *Token) -> *Token {
@@ -1216,19 +1209,33 @@ fn stage_input(c: *Compiler, stage: *PipelineHint, subject: *Token) -> *Ty {
     let f = stage.func
     var open = name.next
     let types = fresh_args(c, f.params)
-    var receiver = f.args
+    var slot = zeroed(PipelineSlot)
+    slot.formal = f.args
     if spelled(open, "(") && same_line(name, open) {
         let saved = c.tok
         let prev = c.prev
         c.tok = open.next
         read_types(c, types)
-        receiver = pipeline_slot(c, f, c.tok, open.close).formal
+        slot = pipeline_slot(c, f, c.tok, open.close)
         c.tok = saved
         c.prev = prev
     } else { open = null }
-    if subject != null && (receiver == null || accepts_choice(receiver.ty)) { c.body.choice_end = subject }
-    if receiver == null { return null }
-    return argument_hint(c, f, receiver.ty, types, name, open, stage.result, null)
+    if slot.spread {
+        let hint = tuple_prefix(c, slot.formal, types, true)
+        if hint == null { return null }
+        hint.input_stage = stage
+        // Propagate the result back through a chain of tuple producers
+        // once. The literal itself still infers from its actual fields.
+        if stage.result != null && f.result != null && !widening_result(c, f, stage.result) &&
+            !(f.result.kind == TY_PARAM && stage.result.kind == TY_SLICE) {
+            stage.projected = copy_evidence(c, types)
+            infer(c, stage.projected, f.result, stage.result)
+        }
+        return hint
+    }
+    if subject != null && (slot.formal == null || accepts_choice(slot.formal.ty)) { c.body.choice_end = subject }
+    if slot.formal == null { return null }
+    return argument_hint(c, f, slot.formal.ty, types, name, open, stage.result, null)
 }
 
 // Read adjacent generic stages once, stopping at a known signature or
@@ -1251,7 +1258,9 @@ fn pipeline_input(c: *Compiler, wanted: *Ty, start: *Token, before: *Token, stag
             var receiver = f.args
             let open = name.next
             if spelled(open, "(") && same_line(name, open) {
-                receiver = pipeline_slot(c, f, open.next, open.close).formal
+                let slot = pipeline_slot(c, f, open.next, open.close)
+                if slot.spread { result = tuple_prefix(c, slot.formal, null, true); break }
+                receiver = slot.formal
             }
             if receiver != null { result = receiver.ty }
             break

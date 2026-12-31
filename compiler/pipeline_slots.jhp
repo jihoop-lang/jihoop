@@ -47,7 +47,7 @@ fn pipeline_width(c: *Compiler, start: *Token, end: *Token) -> i64 {
     -1
 }
 
-struct PipelineSlot { site: *Token, formal: *Field }
+struct PipelineSlot { site: *Token, formal: *Field, spread: bool }
 
 fn pipeline_slot(c: *Compiler, f: *Function, first: *Token, close: *Token) -> PipelineSlot {
     var slot = zeroed(PipelineSlot)
@@ -71,11 +71,12 @@ fn pipeline_slot(c: *Compiler, f: *Function, first: *Token, close: *Token) -> Pi
         let receiver = unbound_slot(c, start)
         let end = if receiver { start } else { list_item_end(c, body, close) }
         if receiver {
-            if spread || (end.next != close && !spelled(end.next, ",") && same_line(end, end.next)) {
+            if end.next != close && !spelled(end.next, ",") && same_line(end, end.next) {
                 error(start, "a pipeline slot must be a complete argument")
             }
             if slot.site != null { error(start, "a pipeline stage can have only one _ slot") }
-            slot.site = start
+            slot.site = t
+            slot.spread = spread
         } else {
             let width = if spread { pipeline_width(c, start, end) } else { 1 }
             let n = if slot.site == null { &before } else { &after }
@@ -85,7 +86,7 @@ fn pipeline_slot(c: *Compiler, f: *Function, first: *Token, close: *Token) -> Pi
         if t != null && spelled(t, ",") { t = t.next }
     }
     if slot.site == null || f == null { return slot }
-    if before < 0 && after >= 0 && t == close {
+    if !slot.spread && before < 0 && after >= 0 && t == close {
         // Count back from the last parameter, including trailing callbacks.
         before = -1 - after
         var p = f.args
@@ -101,4 +102,49 @@ fn pipeline_slot(c: *Compiler, f: *Function, first: *Token, close: *Token) -> Pi
         before -= 1
     }
     slot
+}
+
+// Snapshot the input before any explicit arguments can change it.
+// Its type can guide those arguments even when it is passed last.
+fn pipeline_argument(c: *Compiler, name: *Token, piped: *Value, slot: PipelineSlot,
+    types: *TypeBinding, pending: *bool) -> *Arg {
+    let site = if slot.site == null { name } else { slot.site }
+    if slot.spread {
+        // Make the input types available to earlier arguments such as
+        // blank() in pair |> combine(blank(), .._). Actual conversions
+        // and all value checks still run at the ordinary argument cursor.
+        var p = slot.formal
+        var field = piped.ty.fields
+        while types != null && piped.ty.tuple && p != null && field != null {
+            if p.ty.kind == TY_SLICE && field.ty.kind == TY_ARRAY {
+                infer(c, types, p.ty.base, field.ty.base)
+            } else { infer(c, types, p.ty, field.ty) }
+            p = p.next
+            field = field.next
+        }
+        return argument(c, site, piped)
+    }
+    if slot.formal != null && slot.formal.ty.kind == TY_BORROWED {
+        error(site, "write a borrowed closure as a function expression in the argument list")
+    }
+    let incoming = call_argument(c, site, piped, slot.formal, types)
+    if slot.formal != null {
+        *pending = incoming.v.ty.kind == TY_HINT
+        if *pending { infer_choice(c, types, slot.formal.ty, incoming.v.ty) }
+        else { infer(c, types, slot.formal.ty, incoming.v.ty) }
+    }
+    incoming
+}
+
+// The input is already frozen. For .._ start an ordinary spread at
+// that snapshot, so subsequent fields follow the same cursor as ..pair.
+fn pipeline_value(c: *Compiler, input: *Value, spread: *ArgumentSpread) -> *Value {
+    let site = take(c)
+    if !spelled(site, "..") { return input }
+    expect(c, "_")
+    if !input.ty.tuple { report(site, "a .._ pipeline slot needs a tuple, found ", input.ty.name) }
+    spread.site = site
+    spread.source = input
+    spread.field = input.ty.fields
+    spread_argument(c, spread, null, null)
 }

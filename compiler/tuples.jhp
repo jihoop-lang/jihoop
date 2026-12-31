@@ -71,7 +71,13 @@ fn infer_tuple_prefix(c: *Compiler, args: *TypeBinding, result: *Ty, hint: *Ty) 
     var p = result.fields
     var q = hint.fields
     while p != null && q != null && !tuple_gap(q) {
-        if q.ty != null { infer(c, args, p.ty, substitute(c, q.ty, hint.type_args)) }
+        if q.ty != null {
+            var ty = substitute(c, q.ty, hint.type_args)
+            if ty == null && hint.input_stage != null && hint.input_stage.projected != null && direct_dimensions(q.ty) {
+                ty = substitute(c, q.ty, hint.input_stage.projected)
+            }
+            infer(c, args, p.ty, ty)
+        }
         p = p.next
         q = q.next
     }
@@ -133,6 +139,7 @@ fn tuple_spread_hint(c: *Compiler, close: *Token, expected: *Ty, field: *Field, 
         }
     }
     let hint = tuple_prefix(c, field, evidence, expected.argument_prefix)
+    hint.input_stage = expected.input_stage
     // For (a, .., b) = (..(1, true), 2), b belongs to the outer
     // literal. Keep its position reserved across any nested spreads.
     hint.count = if tail.fixed && expected.count >= 0 { expected.count + tail.count } else { -1 }
@@ -162,6 +169,22 @@ fn tuple_spread(c: *Compiler, site: *Token, hint: *Ty) -> *Value {
     source
 }
 
+// Apply the stage's result and callback hints in the same way as for
+// separate arguments. An incomplete constructor can wait for a sibling.
+fn tuple_initializer(c: *Compiler, expected: *Ty, pattern: *Ty, evidence: *TypeBinding) -> *Value {
+    let stage = expected.input_stage
+    if stage == null {
+        if expected.argument_prefix && accepts_choice(pattern) {
+            return choice_expr(c, input_hint(c, pattern, evidence, null, null, null), null)
+        }
+        return initializer_expr(c, pattern, evidence)
+    }
+    var rows = 0
+    let hint = argument_hint(c, stage.func, pattern, evidence, stage.name, stage.name.next, stage.result, &rows)
+    if accepts_choice(pattern) { return choice_expr(c, hint, null) }
+    contextual_expr(c, hint, false, null, rows)
+}
+
 fn tuple_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
     var field: *Field = null
     var evidence: *TypeBinding = null
@@ -176,6 +199,7 @@ fn tuple_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
     var part = &first
     var args: *Arg = null
     var link = &args
+    var pending = false
     while !eat(c, ")") {
         let t = c.tok
         if tuple_gap(field) { field = assignment_tail(c, site.close, field, expected.count) }
@@ -199,7 +223,7 @@ fn tuple_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
         while true {
             let wanted = if field == null || field.ty == null { null } else { substitute(c, field.ty, evidence) }
             let input = if member != null { field_place(c, source, member) }
-            else if evidence != null && field != null && wanted == null { initializer_expr(c, field.ty, evidence) }
+            else if evidence != null && field != null && wanted == null { tuple_initializer(c, expected, field.ty, evidence) }
             else { typed_expr(c, wanted) }
             let arg = argument(c, t, input)
             if wanted == null { arg.v = quoted_view(c, arg.v) }
@@ -208,7 +232,9 @@ fn tuple_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
             let row = arg.v.ty.kind == TY_ARRAY && field != null && expected.argument_prefix &&
                 (field.ty.kind == TY_SLICE || field.ty.kind == TY_WRITABLE_SLICE)
             let ty = if row || wanted == null || wanted.kind == TY_HINT { arg.v.ty } else { wanted }
-            if ty.kind == TY_NULL || ty.kind == TY_UNIT || ty.kind == TY_NEVER || ty.kind == TY_HINT {
+            if ty.kind == TY_HINT && ty.choices != null && evidence != null && field != null && expected.argument_prefix {
+                pending = true
+            } else if ty.kind == TY_NULL || ty.kind == TY_UNIT || ty.kind == TY_NEVER || ty.kind == TY_HINT {
                 error(t, "a tuple element needs a concrete value type")
             }
             let f = alloc_one(Field, c.mem)
@@ -220,7 +246,8 @@ fn tuple_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
             link = &arg.next
             if field != null && !tuple_gap(field) {
                 if evidence != null {
-                    if row { infer(c, evidence, field.ty.base, ty.base) }
+                    if ty.kind == TY_HINT { infer_choice(c, evidence, field.ty, ty) }
+                    else if row { infer(c, evidence, field.ty.base, ty.base) }
                     else { infer(c, evidence, field.ty, ty) }
                 }
                 field = field.next
@@ -229,6 +256,24 @@ fn tuple_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
             member = member.next
         }
         separator(c, ")")
+    }
+    // In (None, 9) |> value_or(.._) the second field completes the
+    // first. Fill the original snapshots before interning the tuple.
+    if pending {
+        let stage = expected.input_stage
+        if stage != null {
+            infer(c, evidence, stage.func.result, stage.result)
+            default_types(c, stage.func, evidence)
+        }
+        resolve_choice_dimensions(c, evidence, expected.fields, args)
+        finish_arguments(c, evidence, expected.fields, args);
+        var f = first
+        var item = args
+        while f != null {
+            if f.ty.kind == TY_HINT { f.ty = item.v.ty }
+            f = f.next
+            item = item.next
+        }
     }
     let ty = tuple_type(c, first, site)
     layout(c, ty, site, 0)

@@ -513,6 +513,13 @@ the type of `x`. Jihoop evaluates and saves `x` before evaluating `y`,
 then calls `f(y, x)`. Each stage accepts one such slot among its ordinary
 arguments. A name already bound to `_` keeps its value. Wildcards in
 patterns and slots in nested pipelines belong to their own expressions.
+
+For a tuple input, `_` passes the whole tuple and `.._` spreads its
+elements into consecutive arguments. With `let pair = (49, 7)`,
+`pair |> subtract(.._)` returns `42`. In `pair |> f(a, .._, b)`, Jihoop
+saves the pair before evaluating `a` and `b`. The spread uses the stage's
+one slot.
+
 The result annotation can fill a missing type argument. It cannot
 change an already inferred payload type.
 
