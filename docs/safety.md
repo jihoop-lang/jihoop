@@ -89,8 +89,11 @@ The [reverse index example](../examples/dependent_indices.jhp)
 uses both and proves that reversing an index twice recovers the original.
 
 The [grid example](../examples/dependent_grid.jhp) uses `Fin(N - 1)`
-to admit only columns with a successor. `Fin(rows[0].len)` bounds a
-column by the width of a row. To accept a slice exactly as wide as a row
+to admit only columns with a successor. After `i: Fin(rows.len)`,
+`j: Fin(rows[i].len)` bounds the column by the width of the selected
+row. All rows have the same type, so reading this length requires no
+runtime access. Each index must be a fixed position or a `Fin` whose
+declared bound fits the dimension. To accept a slice exactly as wide as a row
 inside a record, write `Vec(i64, panel.rows[0].len)`.
 
 Combine fixed lengths and literals with `+`, `-`, `*`, `/`, `%` and parentheses.

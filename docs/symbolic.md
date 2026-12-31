@@ -1128,8 +1128,10 @@ is 3. The [complete example](../examples/verified_flatten.jhp) uses
 
 You can mix fields and subscripts, as in `items[i].grid[j][k]`. Reading
 only the length, as in `items[i].grid[j].len`, still checks access to
-the field and both indices. Use fixed indices here, including finite
-quantifier variables.
+the field and both indices. Lengths can use a `Fin` parameter whose
+declared bound fits the corresponding dimension, as well as fixed
+indices and finite quantifier variables.
+
 Each array or record must fit in 32 adjacent `i64` words. The integer
 model uses one flat tuple in declaration and row order. For example,
 a `[2][3]i64` parameter corresponds to `[6]Int64` in a theorem.
