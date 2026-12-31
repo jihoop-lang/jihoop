@@ -508,12 +508,42 @@ You can pass `line` on as an `Option String` in that branch.
 
 `row @ x :: xs` captures the entire list. In `(item @ some(x)) :: xs`,
 `item` is just the first option. A `match` can name a catch-all with
-`other @ _`. Use a constructor or list pattern in `if let`, `while let`
-and `for let`.
+`other @ _`. Use a constructor, list pattern or pin in `if let`,
+`while let` and `for let`.
 
 For structural recursion use equations or match a parameter directly
 without explicit `with (ih)` bindings. Only a direct recursive field such as
 `rest` above is smaller. Calling `suffixes row` would repeat the same input.
+
+## Match a value already in scope
+
+A pin `^tag` compares a value with the current `tag`. Here the first
+element must equal the requested tag. The second element supplies the
+score, so this program prints `20` and `22`.
+
+```jihoop run --checked
+def scores(tag : Nat, rows : List (List Nat)) =
+    [for let [^tag, score] in rows => score]
+
+theorem chosen : scores(7, [[7, 20], [8, 99], [7, 22]]) ≡ [20, 22] by refl
+
+def main() : Unit ! IO {
+    let rows = [[7, 20], [8, 99], [7, 22]]
+    for score in scores(7, rows) { println(score) }
+}
+```
+
+Both values must have the same type and support checked `==`, as
+`Nat`, `Bool`, `String` and `u8` do. Bind the result of a call before
+pinning it. In `[x, ^x]`, the pin reads the outer `x`. To compare two
+fields of one pattern, use `[x, y] if x == y`. An index or an earlier
+binding can supply a pin, as in `[for i, let [^i, x] in rows => x]`.
+
+A failed pin tries the next alternative or arm. Keep a fallback even
+when the pinned name refers to a constant. In an action,
+`if let some(^key) = readLineOption() { println(key) }` reads one line
+and prints it only if it equals `key`. A mutable pin reads its value
+after the request and again on each loop iteration.
 
 ## Share a branch between patterns
 

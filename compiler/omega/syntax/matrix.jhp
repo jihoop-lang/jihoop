@@ -53,6 +53,10 @@ fn om_pattern_atom(t: *Token, end: *Token) -> *Token {
         name = name.next.next
         if name == end { return end }
     }
+    if spelled(name, "^") {
+        name = name.next
+        if name == end { return end }
+    }
     if name.kind != TK_NAME { return om_skip(name) }
     while name.next != end && spelled(name.next, ".") && name.next.next != end &&
         name.next.next.kind == TK_NAME { name = name.next.next }
@@ -155,6 +159,18 @@ fn om_read_pattern(p: *OmReader, pat: *OmPattern) {
         om_list_pattern(&q, pat)
         return
     }
+    if om_at(&q, "^") {
+        pat.tag = om_take(&q)
+        if q.tok == q.end || q.tok.kind != TK_NAME || spelled(q.tok, "_") {
+            error(pat.tag, "expected a visible name after ^")
+        }
+        pat.pin = alloc_one(OmName, p.mem)
+        pat.pin.name = om_name(&q)
+        while om_eat(&q, ".") { om_name(&q); }
+        if q.tok != q.end { error(q.tok, "a pin takes a name, bind the expression before the pattern") }
+        pat.tag_end = q.end
+        return
+    }
     if q.tok.kind != TK_NAME { error(q.tok, "expected a constructor pattern") }
     let tag = om_take(&q)
     // A capture already names the value, so a bare target other than
@@ -177,6 +193,26 @@ fn om_read_pattern(p: *OmReader, pat: *OmPattern) {
         q.tok = end
         if parens && q.tok != q.end { q.tok = q.tok.next }
     }
+}
+
+// Collect unqualified references before specializing the pattern.
+// Each node belongs to one source pin, including in alternatives.
+fn om_pattern_pins(pat: *OmPattern, previous: *OmName) -> *OmName {
+    var pins = previous
+    var part = pat
+    while part != null {
+        if part.pin != null && part.pin.name.next == part.tag_end {
+            part.pin.next = pins
+            pins = part.pin
+        }
+        var field = part.fields
+        while field != null {
+            pins = om_pattern_pins(field, pins)
+            field = field.next
+        }
+        part = part.alternative
+    }
+    pins
 }
 
 fn om_binding_names(p: *OmReader, pat: *OmPattern, names: **OmName) {
@@ -267,7 +303,7 @@ fn om_complete(p: *OmReader, tags: *OmPattern) -> bool {
 fn om_column(row: *OmRow, name: *Token) -> *OmPattern {
     var pat = row.patterns
     while pat != null && pat.value != name { pat = pat.next }
-    if pat == null || pat.tag == null { return null }
+    if pat == null || pat.tag == null || pat.pin != null { return null }
     pat
 }
 
@@ -441,19 +477,79 @@ fn om_pattern_value(p: *OmReader, out: *OmTokens, pat: *OmPattern, budget: *i64)
     om_write(p, out, site, "]")
 }
 
+fn om_row_pin(row: *OmRow) -> *OmPattern {
+    var pat = row.patterns
+    while pat != null && pat.pin == null { pat = pat.next }
+    pat
+}
+
+// Test the projected values before introducing any name from this
+// pattern. In [x, ^x] the second element must equal the outer x.
+fn om_pin_tests(p: *OmReader, out: *OmTokens, first: *OmPattern, budget: *i64) {
+    om_write(p, out, first.tag, "if")
+    var pat = first
+    while pat != null {
+        if pat.pin != null {
+            let site = pat.tag
+            om_matrix_step(budget, site)
+            if pat != first { om_write(p, out, site, "&&") }
+            om_write(p, out, site, "(")
+            om_pattern_value(p, out, pat, budget)
+            om_write(p, out, site, "==")
+            out.tail.omega = alloc_one(OmTokenInfo, p.mem)
+            out.tail.omega.pin_test = true
+            if pat.pin.binding == null { om_range(p, out, pat.pin.name, pat.tag_end) }
+            else { om_emit(p, out, pat.pin.binding) }
+            om_write(p, out, site, ")")
+        }
+        pat = pat.next
+    }
+}
+
+// A failed pin can still try another alternative of this arm. A
+// failed guard cannot. Share the later arms through the same fallback
+// in both paths so a sequence of guarded pins stays linear.
+fn om_pin_failure(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow,
+    rest: *OmRow, fallback: *Token, budget: *i64) {
+    if fallback == null || row.resume != null {
+        om_compile_rows(p, out, eq, row.next, false, budget)
+        return
+    }
+    if row.next == rest { om_emit(p, out, fallback); return }
+    var cases: *OmRow = null
+    var link = &cases
+    var item = row.next
+    while item != rest {
+        om_matrix_step(budget, item.body)
+        *link = alloc_one(OmRow, p.mem)
+        **link = *item
+        (*link).resume = fallback
+        link = &(*link).next
+        item = item.next
+    }
+    *link = om_value_row(p, om_output(p))
+    om_emit(p, (*link).expression, fallback)
+    om_compile_rows(p, out, eq, cases, false, budget)
+}
+
 fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, budget: *i64) {
     row.source.leaves += 1
-    var fallback: *Token = null
-    if row.guard != null {
+    let pin = om_row_pin(row)
+    var rest = row.next
+    var fallback = row.resume
+    if row.guard != null && fallback == null {
         // A pattern already matched. A false guard resumes at the next
         // source arm, outside this row's bindings. Other alternatives
         // of this same arm must not get a second try.
-        var rest = row.next
         while rest != null && row.group != null && rest.group == row.group { rest = rest.next }
         if rest == null { error(row.guard, "a guarded pattern needs an unguarded fallback") }
         fallback = om_fallback_binding(p, out, row.guard)
         om_compile_rows(p, out, eq, rest, false, budget)
         om_write(p, out, row.guard, ";")
+    }
+    if pin != null {
+        if row.next == null { error(pin.tag, "a pinned pattern needs a fallback") }
+        om_pin_tests(p, out, pin, budget)
     }
     var branch = *eq
     var body = om_reader(p, row.body, row.end)
@@ -462,6 +558,7 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
     om_write(p, out, row.body, "{")
     var pat = row.patterns
     while pat != null {
+        if pat.pin != null && pat.capture == null { pat = pat.next; continue }
         let name = om_pattern_binder(pat)
         if !spelled(name, "_") {
             om_pattern_name(p, name, &names)
@@ -472,7 +569,8 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
             if eq.name == null || !pat.direct || spelled(name, eq.name.text) { om_shadow(&body, name) }
             om_write(p, out, name, "let")
             let binder = om_copy(p, out, name)
-            if row.group != null {
+            // With only pins, every capture has the subject type.
+            if row.group != null && !eq.pin_only {
                 binder.omega = alloc_one(OmTokenInfo, p.mem)
                 binder.omega.pattern_group = row.group
             }
@@ -515,7 +613,13 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
         }
     }
     om_write(p, out, row.body, "}")
-    if fallback != null { om_write(p, out, row.guard, "}") }
+    if pin != null {
+        om_write(p, out, pin.tag, "else")
+        om_write(p, out, pin.tag, "{")
+        om_pin_failure(p, out, eq, row, rest, fallback, budget)
+        om_write(p, out, pin.tag, "}")
+    }
+    if fallback != null && row.resume == null { om_write(p, out, row.guard, "}") }
 }
 
 fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
@@ -525,7 +629,7 @@ fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
     var name = eq.subject.name
     if !root {
         var pat = rows.patterns
-        while pat != null && pat.tag == null { pat = pat.next }
+        while pat != null && (pat.tag == null || pat.pin != null) { pat = pat.next }
         if pat == null { om_matrix_leaf(&q, out, eq, rows, budget); return }
         name = pat.value
     }
@@ -533,10 +637,12 @@ fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
     var link = &tags
     var row = rows
     var alternatives = false
+    var pins = false
     var suffix: *Token = null
     var forward = false
     while row != null {
         if row.group != null { alternatives = true }
+        if root && om_row_pin(row) != null { pins = true }
         let pat = om_column(row, name)
         if pat != null {
             if pat.from_end { if suffix == null { suffix = pat.first } }
@@ -554,6 +660,14 @@ fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
             }
         }
         row = row.next
+    }
+    // A word such as u8 has decidable equality but no constructors.
+    // A group of pins and a fallback needs only a Boolean elimination.
+    if root && tags == null && pins {
+        var direct = *eq
+        direct.pin_only = true
+        om_compile_rows(&q, out, &direct, rows, false, budget)
+        return
     }
     // A capture on the only wildcard still needs an ordinary match
     // so its subject and any higher constructor faces are checked.
@@ -602,7 +716,8 @@ fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
         // the explicit tags do not already cover the imported family.
         if tags != null && om_family(p, tags.tag) == null {
             var later = rest
-            while later != null && later.guard != null && later.source.leaves != 0 { later = later.next }
+            while later != null && later.source.leaves != 0 &&
+                (later.guard != null || om_row_pin(later) != null) { later = later.next }
             if later == null { rest = null }
         }
         if rest != null {
@@ -641,6 +756,7 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
             if target != null || eq.domains.next == null { om_read_alternatives(p, pat) }
             else { om_read_pattern(p, pat) }
             if pat.alternative != null { alternatives = true }
+            if pat.pin != null { guarded = true }
             if pat.capture != null { captured = arg }
             if pat.from_end { multi = true }
             if pat.tag != null {

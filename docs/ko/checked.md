@@ -518,13 +518,44 @@ def main() : Unit ! IO {
 `row @ x :: xs`에서 `row`는 리스트 전체입니다.
 `(item @ some(x)) :: xs`에서 `item`은 첫 원소인 옵션입니다.
 `match`에서 나머지 모든 경우에 해당하는 값을 쓰려면 `other @ _`로
-이름을 붙입니다. `if let`, `while let`, `for let`에는 생성자나 리스트 패턴이
-필요합니다.
+이름을 붙입니다. `if let`, `while let`, `for let`에는 생성자, 리스트 패턴,
+또는 이미 있는 값을 가리키는 `^이름`을 씁니다.
 
 구조적 재귀를 정의할 때는 함수의 패턴별 등식을 쓰거나 `with (ih)` 없이
 매개변수에 직접 `match`를 적용합니다. 위의 `rest`처럼 생성자의 직접
 재귀 필드만 더 작은 인자로 인정됩니다. `suffixes row`로 호출하면
 같은 입력을 다시 넘기게 됩니다.
+
+## 이미 있는 값과 비교하기
+
+패턴에 `^tag`를 쓰면 현재 `tag`의 값과 비교합니다. 아래 예제는 첫 원소가
+요청한 태그와 같을 때만 두 번째 원소를 점수로 가져옵니다. 출력은
+`20`과 `22`입니다.
+
+```jihoop run --checked
+def scores(tag : Nat, rows : List (List Nat)) =
+    [for let [^tag, score] in rows => score]
+
+theorem chosen : scores(7, [[7, 20], [8, 99], [7, 22]]) ≡ [20, 22] by refl
+
+def main() : Unit ! IO {
+    let rows = [[7, 20], [8, 99], [7, 22]]
+    for score in scores(7, rows) { println(score) }
+}
+```
+
+비교할 두 값은 타입이 같아야 합니다. `Nat`, `Bool`, `String`, `u8`처럼
+검사 모드에서 `==`를 지원하는 타입에 쓸 수 있습니다. 함수 호출 결과를
+비교하려면 먼저 이름을 붙이세요. `[x, ^x]`에서 `^x`는 바깥의 `x`를
+읽습니다. 한 패턴의 두 필드를 비교하려면 `[x, y] if x == y`를 씁니다.
+`[for i, let [^i, x] in rows => x]`처럼 인덱스나 앞에서 꺼낸 값도
+비교에 쓸 수 있습니다.
+
+값이 다르면 다음 대안이나 분기를 시도합니다. 상수와 비교할 때도
+나머지 경우를 처리하는 분기가 필요합니다. 작업 블록에서
+`if let some(^key) = readLineOption() { println(key) }`는 한 줄을 읽어
+`key`와 같을 때만 출력합니다. 변경 가능한 변수와 비교할 때는 요청을
+마친 뒤의 값을 읽고 반복문에서는 매번 다시 읽습니다.
 
 ## 여러 패턴에서 같은 코드 실행하기
 

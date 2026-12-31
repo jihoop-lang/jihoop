@@ -1375,6 +1375,155 @@ def bad(x : Fork) : Bool = match x { first | second => false, _ => true }`,
         1, includes("too many pattern combinations"))
 }
 
+// A pin on a scalar elaborates to the existing equality test. In
+// particular, a machine word does not require a constructor match.
+pub fn test_pin_equality(ctx: *Context) {
+    let source: str = `def exact(a b : Nat) = match a { ^b => true, _ => false }
+def byte(a b : u8) = if let ^b = a then 42 else 0
+def name(a b : String) = match a { ^b => 6, _ => 5 }
+def flag(a b : Bool) = match a { ^b | true => 1, false => 2 }
+pub def natural(a b : Nat) : exact(a,b) ≡ (if a == b then true else false) by refl
+pub def bytes(a b : u8) : byte(a,b) ≡ (if a == b then 42 else 0) by refl
+pub def names(a b : String) : name(a,b) ≡ (if a == b then 6 else 5) by refl
+def main() : Unit ! IO {
+    println(exact(3, 3))
+    println(exact(3, 4))
+    println(byte(255, 255))
+    println(byte(255, 0))
+    println(name("안녕\0A", "안녕\0A"))
+    println(name("안녕\0A", "안녕\0B"))
+    println(flag(true, false))
+    println(flag(false, false))
+    println(flag(false, true))
+}`
+    run_both(ctx, source, "true\nfalse\n42\n0\n6\n5\n1\n1\n2\n")
+    replay_candidate_goals(ctx, source);
+}
+
+// A pin failure retries the next alternative. Once the pattern
+// succeeds a guard failure has to skip the rest of this arm.
+pub fn test_pin_alternatives(ctx: *Context) {
+    replay_candidate_goals(ctx, `def pick(tag : Nat, row : List Nat) : Nat = match row {
+    [^tag, x, _] | [_, ^tag, x] if x > 10 => x,
+    [^tag, ..] => 1,
+    [.., ^tag] => 2,
+    _ => 0
+}
+def mirrored(x : Nat, row : List Nat) =
+    match row { [x, ^x] => x, _ => 0 }
+def ends(tag : Nat, row : List Nat) =
+    match row { [^tag, ..middle, ^tag] => lengthList(middle), _ => 0 }
+pub theorem skipArm : pick(7, [7,7,42]) ≡ 1 by refl
+pub theorem retryPin : pick(7, [8,7,42]) ≡ 42 by refl
+pub theorem suffix : pick(7, [8,1,7]) ≡ 2 by refl
+pub theorem outer : mirrored(7, [42,7]) ≡ 42 by refl
+pub theorem noCapture : mirrored(7, [42,42]) ≡ 0 by refl
+pub theorem border : ends(7, [7,0,1,7]) ≡ 2 by refl`);
+    let alternatives = repeat(ctx.mem, "^b | ", 96)
+    check_candidate(ctx, format(ctx.mem, f"def f(a b : Nat) = match a {{ {alternatives}^b if b > 1 => 1, _ => 0 }}"),
+        0, exact(""))
+}
+
+// Direct fields retain their induction hypotheses. Pins and captures
+// of the original subject cannot justify a recursive call.
+pub fn test_pin_equations(ctx: *Context) {
+    replay_candidate_goals(ctx, `def amount(tag : Nat) : List Nat → Nat
+    | [] => 0
+    | ^tag :: rest => 1 + amount(tag, rest)
+    | _ :: rest => amount(tag, rest)
+def explicit(tag : Nat) : List Nat → Nat
+    | [] => 0
+    | x :: rest if x == tag => 1 + explicit(tag, rest)
+    | _ :: rest => explicit(tag, rest)
+def count(x : Nat) : Nat → Nat
+    | zero => 0
+    | succ(y @ ^x) => 1 + count(x, y)
+    | succ(y) => count(x, y)
+def has(n : Nat) : List Nat → List Nat → Bool
+    | ^n :: _, ^n :: _ => true
+    | _, _ => false
+pub def same : amount ≡ explicit by refl
+pub theorem many : amount(7, [7,2,7,9,7]) ≡ 3 by refl
+pub theorem one : count(7, 10) ≡ 1 by refl
+pub theorem row : has(7, [7], [7,1]) ≡ true by refl
+pub theorem miss : has(7, [7], [1]) ≡ false by refl`);
+    check_candidate(ctx, "def bad(x : Nat) : Nat → Nat | y @ ^x => bad(x,y) | _ => 0",
+        1, includes("expected a smaller argument"))
+    check_candidate(ctx, "def bad(x : Nat) : List Nat → Nat | all @ [^x, ..xs] => bad(x,all) | _ => 0",
+        1, includes("expected a smaller argument"))
+}
+
+// An index, an earlier column or an earlier filter can supply a pin.
+// A later column leaves an outer reference intact.
+pub fn test_pin_comprehensions(ctx: *Context) {
+    replay_candidate_goals(ctx, `def hits(tag : Nat, xs : List Nat) = [for i, let ^tag in xs => i]
+def filtered(tag : Nat, xs : List Nat) = [for i, x in xs if x == tag => i]
+def align(xs ys : List Nat) =
+    [for i, x in xs, let ^x in ys if let ^i = x => i]
+def earlier(xs : List (Option Nat), ys : List Nat) =
+    [for let some(x) in xs, let ^x in ys => x]
+def later(x : Nat, xs ys : List Nat) =
+    [for let ^x in xs, x in ys => x]
+def scores(rows : List (List Nat)) =
+    [for i, let [^i, x] in rows => x]
+pub def same : hits ≡ filtered by refl
+pub theorem positions : align([0,1,9,3], [0,4,9,3]) ≡ [0,3] by refl
+pub theorem scope : earlier([some(7),none,some(9)], [7,8,7]) ≡ [7] by refl
+pub theorem outside : later(7, [7,9,7], [10,9,20]) ≡ [10,20] by refl
+pub theorem selected : scores([[0,20],[3,99],[2,22]]) ≡ [20,22] by refl`);
+    check_candidate(ctx, "def f(xs : List Nat) = [for let ^n in xs, n in xs => n]",
+        1, includes("unknown cubical name n"))
+    check_candidate(ctx, "def f(xs : List Nat) = [for let ^n in xs let n = 42 => n]",
+        1, includes("unknown cubical name n"))
+    check_candidate(ctx, "def f(x y : Nat) = [for k in [x] let ^y = k => k]",
+        1, includes("a pinned pattern needs a fallback"))
+}
+
+// A pin is refutable even when its name denotes a constant. Static
+// alternatives still count towards coverage.
+pub fn test_pin_coverage(ctx: *Context) {
+    check_candidate(ctx, "def bad(x y : Nat) = match x { ^y => 1 }",
+        1, includes("a pinned pattern needs a fallback"))
+    check_candidate(ctx, "def k : Nat = 1\ndef bad(x : Option Nat) = match x { some(^k) => 1, none => 0 }",
+        1, includes("a pinned pattern needs a fallback"))
+    check_candidate(ctx, "def bad(x y : Bool) = match x { ^y | true => 1 }",
+        1, includes("a pinned pattern needs a fallback"))
+    check_candidate(ctx, "def bad(x y : Bool) = if let ^y | true | false = x then 1 else 0",
+        1, includes("unreachable else"))
+    check_candidate(ctx, "def bad(x y : Bool) = if let true | false | ^y = x then 1 else 0",
+        1, includes("unreachable pattern alternative"))
+    check_candidate(ctx, "def bad(x y : Nat) = match x { ^y | succ(k) => k, _ => 0 }",
+        1, includes("pattern alternatives must bind the same names"))
+    check_candidate(ctx, "def bad(x y : String) = match x { v @ ^y | stringByte(v,_) => x, emptyString => y }",
+        1, includes("incompatible types for pattern alternatives"))
+}
+
+// Pins use names visible before the pattern and require exact types.
+// Existing expression equality may still widen i64 to MathInt.
+pub fn test_pin_errors(ctx: *Context) {
+    check_candidate(ctx, "def ok(x : i64, y : MathInt) : Bool = x == y", 0, exact(""))
+    check_candidate(ctx, "def bad(x : i64, y : MathInt) = if let ^y = x then true else false",
+        1, includes("MathInt != Int64"))
+    check_candidate(ctx, "def bad(y : u16, x : u8) = if let ^y = x then true else false",
+        1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def bad(x y : List Nat) = if let ^y = x then true else false",
+        1, includes("unsupported operation on this inductive type: =="))
+    check_candidate(ctx, "def bad(x : Nat) = match x { ^missing => 1, _ => 0 }",
+        1, includes(":1:31: error: unknown cubical name missing"))
+    check_candidate(ctx, "def bad(x : Nat) = if let fresh @ ^fresh = x then fresh else x",
+        1, includes("unknown cubical name fresh"))
+    check_candidate(ctx, "def bad(xs : List Nat) = if let [first, ^first] = xs then first else 0",
+        1, includes("unknown cubical name first"))
+    check_candidate(ctx, "def bad(x y : Nat) = match x { ^ => 1, _ => 0 }",
+        1, includes(":1:32: error: expected a visible name after ^"))
+    check_candidate(ctx, "def bad(x y : Nat) = if let ^_ = x then x else y",
+        1, includes("expected a visible name after ^"))
+    check_candidate(ctx, "def bad(x y : Nat) = match x { ^y(x) => 1, _ => 0 }",
+        1, includes(":1:34: error: a pin takes a name"))
+    check_candidate(ctx, "def bad(x y : Nat) = match x { ^y + 1 => 1, _ => 0 }",
+        1, includes("a pin takes a name"))
+}
+
 // Captures refer to the matched term at each depth. Compare open
 // functions, including a computed subject and two inferred results.
 pub fn test_pattern_captures(ctx: *Context) {
