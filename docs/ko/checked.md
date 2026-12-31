@@ -175,7 +175,8 @@ def main() : Unit ! IO {
 같고 `[x, ..xs]`는 `x :: xs`와 같습니다. 그 앞에서 펼칠 때는 `appendList`를
 사용합니다. [트리 예제](../../examples/checked/mirror.jihoop)에서는
 `[..inorder l, x, ..inorder r]`로 왼쪽과 오른쪽 부분 트리의 원소 사이에
-루트 값을 넣습니다. 패턴에서 나머지 원소를 받는 `..tail`은 맨 뒤에만 씁니다.
+루트 값을 넣습니다. 리스트 패턴에서는 `[first, ..middle, last]`처럼
+`..`를 한 번만 쓸 수 있습니다.
 
 ## 리스트 변환하기
 

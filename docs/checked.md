@@ -174,7 +174,7 @@ A final spread supplies the tail directly, so `[..xs]` is `xs` and
 `[x, ..xs]` is `x :: xs`. Earlier spreads use `appendList`. The
 [tree example](../examples/checked/mirror.jihoop) uses
 `[..inorder l, x, ..inorder r]` to put the root between the two subtrees.
-In a pattern, `..tail` still comes last.
+A list pattern uses at most one `..`, as in `[first, ..middle, last]`.
 
 ## Transform a list
 
