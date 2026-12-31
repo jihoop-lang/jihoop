@@ -4,6 +4,23 @@
 선언하는 Jihoop 모듈입니다. 빌드나 테스트에서 공개 함수를 가져와도 되고
 애플리케이션에서 직접 사용해도 됩니다.
 
+## 효과를 검사하는 프로젝트 선언하기
+
+`jihoop init --checked hello`는 다음과 같이 순수한 값으로 프로젝트를 정의합니다.
+`jihoop -C hello ci --offline`으로 빌드하고 인사말에 대한 증명을 확인해 보세요.
+
+```jihoop
+import std.checked.package *
+
+pub def project : Package = package("hello", "0.1.0", "src/main.jihoop")
+```
+
+라이브러리가 `hello/arithmetic`에 있다면
+`pub def dependencies : List Dependency = [pathDep("math", "arithmetic")]`을
+추가하세요. 패키지 설정은 동작을 실행하지 않고 리터럴 필드에서 읽습니다.
+프로그램과 테스트를 쓰는 방법은 [효과와 증명](checked.md)을 참고하세요.
+아래에서는 `jihoop init`으로 만드는 시스템 프로젝트의 설정을 설명합니다.
+
 ## 프로젝트 이름 읽기
 
 네이티브 컴파일러로 새 프로젝트를 만드세요.
@@ -11,20 +28,8 @@
 ```sh
 jihoop init hello
 cd hello
-jihoop check --offline
-jihoop run --offline
-jihoop build --project --offline
+jihoop check --lib --offline project.jhp
 ```
-
-`build --project`는 선언한 진입점을 컴파일합니다. 위 프로젝트에서 `build`만
-쓰면 함께 생성된 `build.jhp` 작업을 검사합니다. 이 작업에서 가져오는
-`std.task`는 현재 `std/bytes.jhp`에서 검증에 실패합니다. 테스트와 CI 작업도
-같은 제약이 있습니다.
-
-의무 검증을 사용하는 버전에서는 프로젝트 설정을 선언으로 읽습니다.
-`project.jhp`를 라이브러리로 직접 검사하면 아직 지원하지 않는
-`std.package`의 타입 때문에 중단됩니다. 아래 0.29.0 배포판의 예제에는
-이 설정을 함수로 불러오는 방식도 포함되어 있습니다.
 
 `project.jhp`를 열어 보세요. 각 필드의 타입은
 [표준 패키지 모듈](../../lib/std/package.jhp)에 정의되어 있습니다.
@@ -54,18 +59,25 @@ println(p.name, p.version, p.entry)
 
 ## 파일이나 디렉터리에 증명 요구하기
 
-현재 컴파일러는 [불러온 모든 구현을 검증](safety.md)합니다. 기존
-`project.jhp`의 다음 선언은 이전 버전과 호환되며 어떤 경로에서 먼저
-검증을 시작했는지 기록할 때 쓸 수 있습니다.
+`project.jhp`에 `verified()`를 선언하면 명령을 실행할 때마다 옵션을 주지 않아도
+[증명을 요구](safety.md)할 수 있습니다. 예를 들어 계산을 `src/math/`에 모으고
+결과를 출력하는 진입점은 `src/main.jhp`에 두세요. 디렉터리와 파일을 만든 뒤
+다음 선언을 추가하세요.
 
 ```text
 pub fn verified() = ["src/math", "src/packet.jhp"]
 ```
 
-패키지의 소스를 사용할 때 경로가 실제로 존재하는지 검사합니다. 패키지 안의
-디렉터리나 `.jhp` 파일을 가리켜야 하며 `..`는 허용되지 않습니다.
-이 선언 때문에 파일을 새로 가져오지는 않습니다. 목록을 비우거나 삭제해도
-진입점, 의존 패키지와 선택된 타깃별 구현을 모두 검증합니다.
+컴파일러가 지정한 모듈을 읽을 때 사용하지 않는 비공개 도우미까지 모든 함수를
+검증합니다. 디렉터리를 지정하면 하위 디렉터리도 포함합니다. 파일을 지정하면
+타깃에 맞춰 선택한 구현에도 적용합니다. `include`로 합치는 파일을 지정하면
+그 파일이 속한 모듈 전체에 적용합니다. 가져온 패키지는 각자 검증 경로를
+지정할 수 있습니다. 빌드에 쓰지 않는 파일을 따로 불러오지는 않습니다.
+패키지 안에 실제로 있는 경로를 쓰고 `..`는 넣지 마세요. `src/` 전체를
+검증하려면 `["src"]`로 지정하세요.
+
+매니페스트를 저장하면 편집기와 실행 중인 증분 검사에 반영됩니다. 검증 범위가
+달라진 모듈은 이전 검사 결과를 재사용하지 않습니다.
 
 ## 의존성 목록 확인하기
 

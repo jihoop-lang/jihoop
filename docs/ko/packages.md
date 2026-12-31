@@ -1,8 +1,11 @@
 # 프로젝트와 패키지
 
-이 작업 트리는 [리눅스에서 빌드](bootstrap.md)하세요. 로컬 의존성에서 가져온
-구현도 [모두 검증](safety.md)합니다. 이 문서에는 0.29.0 배포판 설명도 있습니다.
+리눅스, macOS, Windows에서 [jihoop](../../README.md#get-the-compiler)을 사용해 봅시다.
 소스 파일 하나는 프로젝트나 라이브러리가 없어도 컴파일할 수 있습니다.
+
+`jihoop init --checked hello`를 실행하면 `.jihoop` 프로그램과 증명, [순수한
+패키지 선언](project.md)을 만듭니다. `jihoop -C hello ci --offline`으로 확인하세요.
+아래에서는 `.jhp` 시스템 프로그램을 만듭니다.
 
 ## 설치된 라이브러리
 
@@ -64,14 +67,14 @@ jihoop fetch
 jihoop init hello
 cd hello
 jihoop run
-jihoop test --list
-jihoop build --project
+jihoop test
+jihoop build
 out/hello
 ```
 
-두 번 모두 `Hello, jihoop!`가 출력됩니다. 함께 생성된 [테스트](testing.md)의
-목록도 볼 수 있습니다. 실행기, `build.jhp`, [CI 작업](tasks.md)을 컴파일하면
-`std.task`가 가져오는 포인터 코드에서 현재 검증이 중단됩니다.
+두 번 모두 `Hello, jihoop!`가 출력됩니다. 함께 생성된 [테스트](testing.md)는
+이 인사말을 검사합니다. `jihoop ci`를 실행하면 [`ci.jhp`에 적은 순서](tasks.md)대로
+애플리케이션을 검사하고 테스트한 다음 빌드합니다.
 
 현재 디렉터리에서 시작하려면 `jihoop init`의 디렉터리 인자를 생략하세요.
 기존 파일은 그대로 두며 `project.jhp`가 이미 있으면 생성을 중단합니다.
@@ -92,8 +95,8 @@ pub fn project() = Package {
 ```
 
 컴파일러는 모듈을 실행하지 않고 Jihoop 리터럴로 쓴 선언을 읽습니다.
-`jihoop check --lib project.jhp`로 이 모듈 자체를 검사하면 `std.package`의
-타입을 아직 증명할 수 없어 중단됩니다. 버전은 이 패키지에 대한 정보이고 가져올 의존성은 Git 선택자가
+의존성을 받기 전에도 `jihoop check --lib project.jhp`로 타입을 검사할 수
+있습니다. 버전은 이 패키지에 대한 정보이고 가져올 의존성은 Git 선택자가
 결정합니다. 진입점은 프로젝트 디렉터리 기준 상대 경로입니다.
 
 `run`, `build`, `check`, `emit-core`에서 소스 인자를 생략하면 현재
@@ -108,9 +111,9 @@ pub fn project() = Package {
 jihoop check
 jihoop emit-core
 jihoop run -- one two
-jihoop build --project -O3
-jihoop build --project --target wasm32
-jihoop build --project --target aarch64 -o hello.arm64
+jihoop build -O3
+jihoop build --target wasm32
+jihoop build --target aarch64 -o hello.arm64
 ```
 
 네이티브 호스트에서 기본 출력은 프로젝트 아래 `out/NAME`입니다. Windows
@@ -145,15 +148,17 @@ println(arithmetic.double(21))
 ```
 
 결과는 `42`입니다. `double`의 인자를 `4611686018427387904`로 바꿔 보세요.
-결과가 `i64` 범위를 벗어나므로 호출이 거부됩니다. 저장소의 [완성된 예제](../../examples/packages/project.jhp)는
+결과가 `i64` 범위를 벗어나므로 호출이 거부됩니다.
+인사말 테스트의 기댓값을 `"42\n"`으로 바꾸고 `jihoop ci`를 실행해 보세요.
+저장소의 [완성된 예제](../../examples/packages/project.jhp)는
 최상위 디렉터리에서 `out/jihoop run --offline examples/packages/src/main.jhp`로
 실행할 수 있습니다. 경로 의존성은 원래 위치에서 읽으므로 수정한 내용은
 다음 실행에 바로 반영됩니다. 하위 디렉터리에서 `add`를 실행하더라도 상대
 의존성 경로는 선언이 들어 있는 매니페스트의 위치를 기준으로 해석합니다.
 
-`examples/packages/`에서 `jihoop build --project --offline`을 실행하면
-라이브러리와 애플리케이션을 함께 검사해 `out/answer`를 만듭니다.
-`info` 대상과 `ci`에는 앞서 설명한 빌드와 CI 작업이 필요합니다.
+`examples/packages/`에서 `jihoop build info`를 실행하면 `project.jhp`에서
+가져온 이름과 버전이 출력됩니다. `jihoop ci --offline`은 라이브러리와
+애플리케이션을 함께 테스트합니다.
 
 별칭은 ASCII 영문자나 밑줄로 시작하고 이후에는 숫자와 하이픈도 쓸 수
 있습니다. 패키지 이름은 숫자로도 시작할 수 있습니다. 둘 다 128바이트

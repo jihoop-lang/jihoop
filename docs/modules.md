@@ -1,22 +1,32 @@
 # Modules and visibility
 
 Each file has its own scope. Use `.` to select a public declaration
-and `as` to rename a module. Here the library's `next_start` adds one
-to 20 and the local function doubles that result.
+and `as` to rename a module. In this program the local function
+`map` and the library's `map` have different jobs.
 
 ```jihoop run
-import std.verified.scan as search
+import std.io
+import std.option as opt
 
-fn next_start(n: i64) -> i64 requires 0 <= n <= 100 = n * 2
+fn map(n: i64) -> i64 { n * 2 }
 
-println(next_start(search.next_start(20)))
+fn main() {
+    let answer: opt.Option(i64) = opt.Some(21) |> opt.map(map)
+    io.print_int(opt.value_or(answer, 0))
+    io.println("")
+}
 ```
 
-The output is `42`. The caller proves both functions' preconditions.
+The output is `42`. No library names are in scope until you import them.
+You can use the same syntax with a file next to yours or a
+[package dependency](packages.md).
 
-> This checkout [verifies every implementation](safety.md). The reference
-> below includes examples from the 0.29.0 release. Raw I/O and runtime
-> module templates are currently rejected.
+For [checked declarations](checked.md), the importer can select a
+public definition or proof by name. For example, [circle.jihoop](../examples/checked/circle.jihoop)
+uses `import "toggle.jihoop" { line }` to bring the path `line` into scope.
+The private `flip` helper stays in its defining file. The checker follows
+the declared effects across imports. A caller must allow every effect
+that an imported action can perform.
 
 ## Import a package or a file
 
@@ -117,8 +127,9 @@ An ordinary `import` keeps its alias private.
 
 ## Check every function in a module
 
-Every module checks private and unused functions, including nested
-modules. `verified module` still documents intent. Use `pub verified module` to export the namespace.
+Use `verified module` when every new helper must pass verification.
+The rule covers private and unused functions and follows ordinary modules
+nested inside the block. Use `pub verified module` to export the namespace.
 Each member you want to expose still needs `pub`.
 
 ```jihoop run
@@ -147,10 +158,9 @@ the result. Explicit contracts and `verified fn` keep their usual rules.
 Calls must have a contract the verifier can use, including calls in
 `const` initializers and `comptime` expressions.
 
-Give parameters explicit types. Plain functions can infer a result type.
-Write it explicitly for a contract. You can use a declared `comptime T: type` in those
-annotations. Each template requires a call or proof selecting at least
-one concrete instance. The checker verifies every selected instance.
+Give parameters explicit types and write the result type for functions
+that return a value. You can use a declared `comptime T: type` in those
+annotations. The checker verifies each concrete instance on first use.
 See [verified specializations](symbolic.md#verify-a-generic-function).
 A procedure such as `fn idle() {}` returns
 `()`. The supported signatures include signed words and fixed arrays of
@@ -159,13 +169,14 @@ domain. Use `--vc-proof` for signed programs that call a unit procedure
 without a writable buffer. Cubical export cannot model that procedure.
 
 You can declare types, records, definitions and theorems alongside the
-functions. Parameterized proof modules check every definition, theorem
-and opaque body under the parameters, even without an instance.
-Runtime module templates with `comptime` parameters are rejected.
+functions. Only plain module blocks can carry this rule. Module parameters,
+templates and instances are unsupported inside such a block.
 
-To check a library, run `jihoop check --lib numbers.jhp`. An executable
-can declare `fn main()` or use top-level statements as an implicit entry.
-All included and imported files are checked even without `--verified`.
+To apply the same rule to an entire source file and its `include` files,
+run `jihoop check --verified --lib numbers.jhp`. For an executable, declare
+`fn main()` and leave out `--lib`. Top-level statements would create an
+implicit entry point, so the compiler rejects them in this mode. Imports
+keep their own verification rules.
 
 ## Open names inside a block
 

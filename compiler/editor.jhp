@@ -5,6 +5,7 @@ import "lsp/facts.jhp" as facts
 import "source_docs.jhp" as output_info
 import "lsp/host.jhp" as editor_host
 import "../lib/std/env.jhp" as editor_env
+import "../lib/std/string.jhp" as editor_strings
 include "editor_lex.jhp"
 
 // Projects embedding the compiler import types both through @jihoop/lib
@@ -280,6 +281,20 @@ fn index_output(t: *Token, piped: bool) {
     if piped { r.scope = 1 }
     r.name = t.text
     r.detail = output_info.output_label(t.text)
+    facts.emit(t.src.index, &r)
+}
+
+fn index_checked_primitive(t: *Token) {
+    if !index_name(t) { return }
+    if t.text == null { return }
+    let detail = prompt.checked_signature(str(t.text))
+    if detail.len == 0 { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.BUILTIN
+    r.kind = facts.FUNCTION
+    r.site = index_span(t)
+    r.name = t.text
+    r.detail = editor_strings.to_c(t.src.index.mem, detail)
     facts.emit(t.src.index, &r)
 }
 
@@ -713,13 +728,62 @@ fn index_inferred_binder(g: *Global, name: *Token, dom: *Term) {
     index_declaration(name, facts.VARIABLE, detail, index_offset(name) + name.size, scope, null)
 }
 
+// Action blocks introduce lexical names before elaboration. A loop or
+// window only lends its names to the success block, never to the else arm.
+fn index_action_name(t: *Token, ty: *u8, open: *Token) {
+    if !index_name(t) || spelled(t, "_") { return }
+    let label = join(t.src.index.mem, t.text, ty)
+    index_declaration(t, facts.VARIABLE, label, index_offset(open) + 1, index_offset(open.close), null)
+}
+
+fn index_suspension(name: *Token, open: *Token) {
+    if !index_name(name) || name.src != open.src { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.SUSPENDED
+    r.site = index_span(name)
+    r.target = index_span(open)
+    r.target.start += 1
+    r.target.size = index_offset(open.close) - r.target.start
+    facts.emit(name.src.index, &r)
+}
+
+fn index_action_lines(first: *AlephLine, scope: i64) {
+    var line = first
+    while line != null {
+        if line.name != null && line.assignment == null && !spelled(line.name, "_") {
+            let name = line.name
+            let s = name.src
+            var eq = name.next
+            while eq != line.until && !spelled(eq, "=") { eq = eq.next }
+            let label = index_title(s.index.mem, s, index_offset(line.site), index_offset(eq))
+            index_declaration(name, facts.VARIABLE, label, index_offset(line.until), scope, null)
+        }
+        if line.control {
+            let open = line.until
+            index_action_name(line.region, ": &mut Bytes", open)
+            if line.span != null {
+                if line.region != null { index_suspension(line.span.buffer, open) }
+                index_action_name(line.span.index, ": u64", open)
+                index_action_name(line.span.element, ": u8", open)
+            }
+            index_action_lines(line.branch, index_offset(open.close))
+            if line.other != null {
+                let alt = open.close.next.next
+                index_action_lines(line.other, index_offset(alt.close))
+            }
+        }
+        line = line.next
+    }
+}
+
 fn index_proof_parameters(item: *Item) {
     let d = item.symbol.logic
-    if d.hidden == null && d.params == null { return }
+    if d.hidden == null && d.params == null && d.action == null { return }
     let name = item.symbol.token
     let scope = index_scope(name, item.end)
     index_binders(name.src, d.hidden, scope)
     index_binders(name.src, d.params, scope)
+    if d.action != null { index_action_lines(d.action.first, scope) }
 }
 
 fn index_local(t: *Token, ty: *Ty, writable: bool, start: *Token, end: *Token) {
@@ -790,6 +854,16 @@ fn index_alias(site: *Token, name: *u8, m: *Module) {
     while b != null {
         if b.global != null { index_import(site, name, b.name, b.global.token, null) }
         else if b.alias != null { index_import(site, name, b.name, b.site, null) }
+        b = b.exported
+    }
+}
+
+// The implicit checked prelude is a fallback for unresolved names. Emit
+// its public entries before explicit imports, preserving ordinary shadowing.
+fn index_prelude(m: *Module, prelude: *Module) {
+    var b = prelude.exports
+    while b != null {
+        if b.global != null { index_import(m.head, "", b.name, b.global.token, null) }
         b = b.exported
     }
 }

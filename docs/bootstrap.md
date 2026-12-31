@@ -1,39 +1,35 @@
 # Bootstrap and testing
 
-From the repository root on x86-64 or AArch64 Linux, run
+To try the language on x86-64 or AArch64 Linux, the checkout already
+has what you need. From its root, run these two commands.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop run examples/learn/first.jhp
-out/jihoop test --groups
+out/jihoop learn
 ```
 
-`./bootstrap/stage1` checks the pinned seed and builds both `out/jihoop`
-and `out/jproof` offline. Both tools belong to the trusted base. Rebuilding
-them or `std.testing` with [mandatory verification](safety.md) currently
-stops at `length(s: *u8)` in `lib/std/bytes.jhp`. Listing tests requires
-no harness executable.
+The first command builds `out/jihoop` offline with the bundled seed.
+It uses a POSIX shell, common Linux utilities, gzip and SHA-256. The second
+opens six interactive exercises.
 
-To run focused tests, use the seed to host the test harness and select the
-two binaries under test explicitly.
+## Build three generations in Jihoop
 
 ```sh
-mkdir -p out/bootstrap-tests
-./bootstrap/stage1 "$(uname -m)" out/bootstrap-tests
-JIHOOP_LIB="$PWD/lib" JIHOOP_UNDER_TEST="$PWD/out/jihoop" JPROOF="$PWD/out/jproof" \
-  out/bootstrap-tests/seed test --offline mandatory_verification mandatory_replay \
-  verified_source verified_modules verified_records verified_specializations \
-  static_modes core_proof flow_proof slice_vc slice_forgeries vc vc_invalid vc_altered \
-  verified_predicates/order verified_predicates/local_index lower_bound learn
+out/jihoop build selfhost --offline -O3
+out/jihoop test --offline -O3 bootstrap/selfhost
 ```
 
-These groups launch the selected compiler and checker as child processes
-with their usual proof rules. The result covers these groups only. It does
-not establish self-hosting.
+The [Jihoop job](../scripts/selfhost.jhp) builds a compiler, then uses each
+new generation to build the next. It compares every byte of generations
+two and three and checks the reported version against the project. It
+then uses the second generation to build `jproof`, produce a proof about
+double negation on Booleans and replay it. It publishes both tools in
+`out/` only after all checks pass. Substitute `-O0` for `-O3` to compare
+unoptimized builds.
 
-> The following native jobs and reproduction steps describe the 0.29.0
-> release. Commands that must compile the task runner or the compiler
-> itself are currently blocked by proof obligations.
+The second command copies the source into a temporary directory, then
+runs that build with a cleared environment and an empty `PATH`. It also
+runs a program with the new compiler and checks the output.
 
 ## Run native jobs
 
