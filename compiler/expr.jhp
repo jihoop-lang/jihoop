@@ -73,8 +73,8 @@ fn callback_hints(c: *Compiler, first: *Field, open: *Token, extra: *TypeBinding
     }
 }
 
-fn copy_evidence(c: *Compiler, f: *Function, types: *TypeBinding) -> *TypeBinding {
-    let extra = fresh_args(c, f.params)
+fn copy_evidence(c: *Compiler, types: *TypeBinding) -> *TypeBinding {
+    let extra = fresh_args(c, types)
     var known_arg = types
     var copy = extra
     while known_arg != null {
@@ -99,11 +99,12 @@ struct CallbackHint {
     callee: *Function, destination: *Ty
 }
 
-// A constructor such as Ok(42) supplies T but says nothing about E.
-// Save evidence from callbacks and the destination separately so that
-// it can fill holes without changing an inferred payload type.
-fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
-    name: *Token, open: *Token, result: *Ty, rows: *i64) -> *Ty {
+// Arguments and record fields both use earlier values to guide literals.
+fn input_hint(c: *Compiler, pattern: *Ty, types: *TypeBinding, rows: *i64,
+    f: *Function, result: *Ty) -> *Ty {
+    if types != null && pattern.kind == TY_RECORD && pattern.family != null {
+        return substitute_family(c, pattern, types, true)
+    }
     let exact = substitute(c, pattern, types)
     if exact != null { return exact }
     if pattern.kind == TY_ARRAY_PATTERN || pattern.kind == TY_ARRAY {
@@ -139,8 +140,18 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
         hint.callback.destination = result
         return hint
     }
+    return null
+}
+
+// A constructor such as Ok(42) supplies T but says nothing about E.
+// Save evidence from callbacks and the destination separately so that
+// it can fill holes without changing an inferred payload type.
+fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
+    name: *Token, open: *Token, result: *Ty, rows: *i64) -> *Ty {
+    let known = input_hint(c, pattern, types, rows, f, result)
+    if known != null { return known }
     if pattern.kind != TY_SUM || pattern.family == null { return null }
-    let extra = copy_evidence(c, f, types)
+    let extra = copy_evidence(c, types)
     var end = name
     if open != null && open.close != null {
         end = open.close
@@ -151,7 +162,7 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     // e.g. None |> value_or(42u8) |> show_int.
     var output = extra
     if result != null && (!ends_expression(end) || result.kind == TY_HINT || widening_result(c, f, result)) {
-        output = copy_evidence(c, f, extra)
+        output = copy_evidence(c, extra)
     }
     infer(output, f.result, result)
     let hints = fresh_args(c, pattern.family.params)
@@ -251,7 +262,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             // A second empty constructor must still be allowed to wait.
             var hints = types
             if pending && widening_result(c, f, destination) && (formal == null || formal.ty.kind != TY_SUM) {
-                hints = copy_evidence(c, f, types)
+                hints = copy_evidence(c, types)
                 infer(hints, f.result, destination)
             }
             if f != null && f.callbacks != null && formal == null {
@@ -514,15 +525,17 @@ fn zero_value(c: *Compiler, ty: *Ty) -> *Value {
     return value(c, ty, dst)
 }
 
-fn field_initializer(c: *Compiler, name: *Token, hint: *Ty) -> *Value {
+fn field_initializer(c: *Compiler, name: *Token, pattern: *Ty, types: *TypeBinding) -> *Value {
     if !spelled(c.tok, ":") && (spelled(c.tok, ",") || spelled(c.tok, "}") || new_line(c)) {
         // The field and the local share one source token.
         let l = value_local(c, name)
         if l == null { report(name, "provide a value after : or bind a local named ", name.text) }
-        return local_reference(c, name, l, hint)
+        return local_reference(c, name, l, substitute(c, pattern, types))
     }
     expect(c, ":")
-    typed_expr(c, hint)
+    var rows = 0
+    let hint = input_hint(c, pattern, types, &rows, null, null)
+    contextual_expr(c, hint, false, null, rows)
 }
 
 // Diagnose omitted fields before missing type arguments. A missing
@@ -545,9 +558,9 @@ fn check_record_fields(ty: *Ty, site: *Token, seen: *u8, initialized: bool, base
 // When the layout is known, write fields straight into a fresh record.
 // Otherwise snapshot the values in source order, just as for a generic
 // call. Only the stores need to wait for the concrete field offsets.
-fn record_literal(c: *Compiler, record: *Ty, site: *Token) -> *Value {
+fn record_literal(c: *Compiler, record: *Ty, site: *Token, context: *Ty) -> *Value {
     expect(c, "{")
-    let types = fresh_args(c, record.params)
+    let types = constructor_args(c, record, context)
     var ty = record
     let ready = if types == null { zero_value(c, record) } else { null }
     var pending: **Arg = null
@@ -583,7 +596,7 @@ fn record_literal(c: *Compiler, record: *Ty, site: *Token) -> *Value {
         if ty.overlap && initialized { error(name, "union literal requires exactly one field") }
         initialized = true
         seen[f.index] = 1
-        let input = field_initializer(c, name, substitute(c, f.ty, types))
+        let input = field_initializer(c, name, f.ty, types)
         if ready != null { store_value(c, name, field_place(c, ready, f), input) }
         else {
             pending[f.index] = argument(c, name, input)
@@ -777,16 +790,17 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
         var ty = g.ty
         if ty.kind == TY_RECORD && ty.params != null && spelled(c.tok, "{") {
             let close = c.tok.close
-            if expected == null || expected.kind != TY_RECORD || expected.family != ty ||
+            if expected == null || expected.family != ty ||
                 (close != null && spelled(close.next, ".") && same_line(close, close.next)) {
-                return record_literal(c, ty, t)
+                return record_literal(c, ty, t, null)
             }
+            if expected.kind == TY_HINT { return record_literal(c, ty, t, expected) }
             ty = expected
         } else if ty.params != null {
             ty = type_application(c, t, ty)
         }
         layout(c, ty, t, 0)
-        if ty.kind == TY_RECORD { return record_literal(c, ty, t) }
+        if ty.kind == TY_RECORD { return record_literal(c, ty, t, null) }
         expect(c, ".")
         let name = identifier(c)
         let variant = find_field(ty.fields, name.text)

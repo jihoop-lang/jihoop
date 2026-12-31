@@ -2154,16 +2154,22 @@ fn area(comptime H: i64, comptime W: i64, comptime T: type, m: Matrix(H, W, T)) 
 
 let a = Matrix(2, 3, i64) { rows: [[1, 2, 3], [4, 5, 6]] }
 let b: Matrix(1, 2, u8) = Matrix { rows: [[7, 8]] }
-println(area(a), area(b))
+let c = Matrix { rows: [[true, false]] }
+println(area(a), area(b), area(c))
 ```
 
-Supply the arguments in declaration order. You can omit the list on
-a literal when its destination already supplies the concrete struct
-type, as for `b`. Length arguments use checked signature expressions
-even inside a function. They range from 1 to 1,048,576, and the usual
-1 MiB layout limit still applies. Only functions and structs accept
-length parameters. The [matrix example](../examples/matrix.jhp) also
-shows how to swap dimensions in a result type.
+This prints `6 2 2`. In `a`, the arguments follow declaration order.
+In `b`, the annotation supplies all three arguments. In `c`, Jihoop
+infers `Matrix(1, 2, bool)` from the rows. A parameter of type
+`Matrix(H, W, u8)` guides integer literals to `u8` while the lists
+determine both dimensions. A trailing `..base` supplies the whole
+struct type. Every field must agree with the final dimensions.
+
+Length arguments use checked signature expressions even inside a
+function. They range from 1 to 1,048,576, and the usual 1 MiB layout
+limit still applies. Only functions and structs accept length parameters.
+The [matrix example](../examples/matrix.jhp) also shows how to swap
+dimensions in a result type.
 
 In `None |> value_or(42)`, the fallback `42` makes the missing value an
 `Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error
