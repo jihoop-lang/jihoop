@@ -19,13 +19,15 @@ struct LocalPattern {
 
 fn pattern_alias(t: *Token) -> bool { t.kind == TK_NAME && spelled(t.next, "@") }
 
+fn product_open(t: *Token) -> bool { spelled(t, "{") || spelled(t, "[") || spelled(t, "(") }
+
 // An alias does not add a level to the pattern or another array item.
 // Keep lookahead linear even when several names capture the same value.
 fn alias_target(first: *Token) -> *Token {
     var t = first
     while pattern_alias(t) { t = t.next.next }
     if t != first && t.kind != TK_NAME && t.kind != TK_STR && !integer_pattern_start(t) &&
-        !spelled(t, "{") && !spelled(t, "[") && !spelled(t, "^") {
+        !product_open(t) && !spelled(t, "^") {
         error(t, "expected a pattern after @")
     }
     t
@@ -36,7 +38,7 @@ fn single_pattern_end(first: *Token) -> *Token {
     if open.kind == TK_STR { return open }
     if open.kind == TK_NAME { return named_operand_end(open) }
     if spelled(open, "^") { return pin_end(open) }
-    if spelled(open, "{") || spelled(open, "[") { return open.close }
+    if product_open(open) { return open.close }
     if integer_pattern_start(open) { return integer_pattern_end(open) }
     null
 }
@@ -337,6 +339,23 @@ fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
     }
 }
 
+// Each component has a distinct field path, even when the types agree.
+// A nested alternative therefore only shares coverage with its own slot.
+fn bind_tuple(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) {
+    let open = take(c)
+    let ty = source.ty
+    if !ty.tuple { report(open, "a tuple pattern needs a tuple, found ", ty.name) }
+    var f = ty.fields
+    while !eat(c, ")") {
+        if f == null { report(c.tok, "too many elements in pattern for ", ty.name) }
+        if spelled(c.tok, "..") { error(c.tok, "use _ for each ignored tuple element") }
+        bind_child(c, pattern, field_place(c, source, f), depth, f, 0, false)
+        f = f.next
+        separator(c, ")")
+    }
+    if f != null { report(open, "bind or ignore every element of ", ty.name) }
+}
+
 fn bind_parts(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64) {
     if depth > 128 { error(c.tok, "binding pattern nesting too deep") }
     var source = input
@@ -347,6 +366,7 @@ fn bind_parts(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64) {
     let site = c.tok
     if spelled(site, "^") { bind_pin(c, pattern, source); return }
     if spelled(site, "[") { bind_array(c, pattern, source, depth); return }
+    if spelled(site, "(") { bind_tuple(c, pattern, source, depth); return }
     if site.kind == TK_STR { bind_text(c, pattern, source); return }
     if boolean_pattern(site) || integer_pattern_start(site) { bind_literal(c, pattern, source); return }
     if site.kind == TK_NAME && (depth == 0 || spelled(site.next, "(") || spelled(site.next, ".")) {
@@ -501,7 +521,9 @@ fn binding_source(c: *Compiler, open: *Token, hint: *Ty) -> *Value {
     // Preserve a raw load and its checks regardless of ignored fields.
     let input = typed_expr(c, hint)
     let source = if input.mode == INDIRECT { freeze(c, input) } else { input }
-    if hint != null {
+    // A tuple assignment may supply partial hints for its literal.
+    // Only an actual annotation requires one exact source type here.
+    if hint != null && hint.kind != TY_HINT {
         let whole = pattern_alias(open) || spelled(open, "^") || spelled(single_pattern_end(open).next, "|")
         if whole { require_value(init, hint, source) }
         else { require_type(init, hint, source) }

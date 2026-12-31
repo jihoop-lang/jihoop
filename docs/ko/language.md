@@ -1384,6 +1384,27 @@ println(original, pair.0, pair.1)
 메모리 배치가 같아도 타입이 다릅니다. 원소를 정렬하는 규칙은 레코드
 필드와 같습니다. 예를 들어 `offset_of((u8, i64), 1)`은 `8`입니다.
 
+### 튜플에서 값 꺼내기
+
+원소마다 패턴을 하나씩 적고, 쓰지 않을 자리에는 `_`를 넣으세요.
+아래 `for let`은 두 번째 원소가 `false`인 행을 건너뜁니다.
+
+```jihoop run
+let rows = [(20, true), (5, false), (22, true)]
+let (first, _) = rows[0]
+var total = 0
+for let (n, true) in rows { total += n }
+println(first, total)
+```
+
+출력은 `20 42`입니다. 튜플 패턴은 다른 패턴 안이나 `match`, `if let`,
+함수의 매개변수에서도 쓸 수 있습니다. 예를 들어
+`fn sum((x, y): (i64, i64)) = x + y`는 튜플 하나를 인자로 받습니다.
+`row is (_, true)`는 새 이름을 만들지 않고 참과 거짓만 돌려줍니다.
+
+이미 선언한 두 지역 변수 `a`와 `b`가 모두 쓰기 가능하면 `(a, b) = (b, a)`로
+두 값을 맞바꿀 수 있습니다. 오른쪽 식을 모두 평가한 뒤에 두 변수에 값을 씁니다.
+
 ## 레코드와 메모리
 
 ```jihoop run

@@ -1386,6 +1386,27 @@ match when the element types agree in order. A named record has its own
 type even with the same layout. Tuples follow the alignment rules for
 record fields. For example, `offset_of((u8, i64), 1)` is `8`.
 
+### Take a tuple apart
+
+Write one pattern per position and use `_` for each value you want to
+ignore. Here `for let` skips rows whose second element is `false`.
+
+```jihoop run
+let rows = [(20, true), (5, false), (22, true)]
+let (first, _) = rows[0]
+var total = 0
+for let (n, true) in rows { total += n }
+println(first, total)
+```
+
+This prints `20 42`. Tuple patterns also work inside other patterns, in
+`match`, in `if let` and in function parameters. For example,
+`fn sum((x, y): (i64, i64)) = x + y` takes one tuple argument. A test
+such as `row is (_, true)` returns a Boolean and introduces no names.
+
+With two existing writable locals, `(a, b) = (b, a)` swaps their values.
+Jihoop finishes evaluating the right side before assigning to either name.
+
 ## Records and memory
 
 ```jihoop run
