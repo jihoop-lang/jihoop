@@ -5,17 +5,23 @@ struct ContractAggregate { count: i64, parts: [LIN_VARS]*IntExpr }
 fn contract_part(a: *ContractAggregate, part: *IntExpr) {
     let n = a.count
     if n < 0 || n >= LIN_VARS {
-        error(part.site, "contract arrays have at most 32 elements after expanding all rows and fields")
+        error(part.site, "contract comparisons have at most 32 elements after expanding all rows and fields")
     }
     a.parts[n] = part
     a.count = n + 1
+}
+
+fn contract_literal(c: *Compiler, t: *Token) -> bool {
+    spelled(t, "[") || (spelled(t, "(") && tuple_start(c, t))
 }
 
 fn aggregate_operand_end(scope: *FormulaScope, t: *Token) -> *Token {
     if t.kind != TK_NAME { return null }
     if spelled(t, "old") && spelled(t.next, "(") {
         let first = t.next.next
-        if spelled(first, "[") && first.close != null && first.close.next == t.next.close { return t.next.close.next }
+        if contract_literal(scope.c, first) && first.close != null && first.close.next == t.next.close {
+            return t.next.close.next
+        }
         var inner = *scope
         inner.old = true
         let end = after_contract_aggregate(&inner, first)
@@ -28,7 +34,7 @@ fn aggregate_operand_end(scope: *FormulaScope, t: *Token) -> *Token {
 }
 
 fn starts_aggregate_comparison(scope: *FormulaScope, t: *Token) -> bool {
-    if spelled(t, "[") { return true }
+    if contract_literal(scope.c, t) { return true }
     let end = aggregate_operand_end(scope, t)
     if end == null { return false }
     let kind = operator(end)
@@ -62,20 +68,37 @@ fn contract_aggregate(scope: *FormulaScope, depth: i64, a: *ContractAggregate) -
         expect(c, ")")
         return ty
     }
-    if eat(c, "[") {
+    if contract_literal(c, site) {
+        let tuple = spelled(take(c), "(")
+        let close = if tuple { ")" } else { "]" }
+        var fields: *Field = null
+        var link = &fields
         var count = 0
         var base: *Ty = null
-        while !eat(c, "]") {
+        while !eat(c, close) {
             let spread = eat(c, "..")
+            if tuple && spread { error(c.prev, "tuple spread in contract") }
             let start = c.tok
             var ty = c.int_ty
-            if spelled(start, "[") || aggregate_operand_end(scope, start) != null {
+            if contract_literal(c, start) || aggregate_operand_end(scope, start) != null {
                 ty = contract_aggregate(scope, depth + 1, a)
             } else {
                 if spread { error(start, "a contract spread needs a fixed array") }
                 let part = int_expr(scope, 1, depth + 1)
-                if part.predicate { error(part.site, "expected an integer in the array comparison") }
+                if part.predicate {
+                    if tuple { error(part.site, "expected an integer in the tuple comparison") }
+                    error(part.site, "expected an integer in the array comparison")
+                }
                 contract_part(a, part)
+            }
+            if tuple {
+                let field = alloc_one(Field, c.mem)
+                field.name = start
+                field.ty = ty
+                *link = field
+                link = &field.next
+                separator(c, close)
+                continue
             }
             // Both forms have already appended the same scalar words.
             // A spread removes just the outer array dimension.
@@ -88,12 +111,17 @@ fn contract_aggregate(scope: *FormulaScope, depth: i64, a: *ContractAggregate) -
             else if ty != base { bad_type(start, base, ty) }
             separator(c, "]")
         }
+        if tuple {
+            let ty = tuple_type(c, fields, site)
+            layout(c, ty, site, 0)
+            return ty
+        }
         if count == 0 { error(site, "empty array in contract") }
         return array_type(c, base, count, site)
     }
     let end = after_contract_aggregate(scope, site)
     if end == null || spelled(end, ".") {
-        error(site, "expected a fixed i64 array, signed record or [x, y, ...] in the comparison")
+        error(site, "expected a fixed i64 array, tuple or signed record in the comparison")
     }
     var p = contract_place(scope, identifier(c))
     comparable_contract_fields(site, p.ty)
@@ -111,6 +139,7 @@ fn aggregate_comparison(scope: *FormulaScope, depth: i64) -> *IntExpr {
     let site = c.tok
     let op = operator(site)
     if op != OP_EQ && op != OP_NE {
+        if left.tuple { error(site, "compare tuples using == or !=") }
         if left.kind == TY_RECORD { error(site, "compare records using == or !=") }
         error(site, "compare fixed arrays using == or !=")
     }

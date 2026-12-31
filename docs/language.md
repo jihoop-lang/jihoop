@@ -1425,6 +1425,25 @@ such as `row is (_, true)` returns a Boolean and introduces no names.
 With two existing writable locals, `(a, b) = (b, a)` swaps their values.
 Jihoop finishes evaluating the right side before assigning to either name.
 
+### Check a tuple result
+
+Use the same positions and literals in an integer contract. This function
+orders two values and promises to retain both, including duplicates.
+
+```jihoop run
+verified fn ordered(a: i64, b: i64) -> (i64, i64)
+    ensures result.0 <= result.1
+    ensures result == (a, b) || result == (b, a)
+= if a <= b { (a, b) } else { (b, a) }
+
+println(ordered(42, 7))
+```
+
+This prints `(7, 42)`. Tuples in integer contracts follow the same
+signed-word layout rules as records. If `p` has type `(i64, [3]i64)`,
+`Fin(p.1.len)` bounds an index into its second component.
+See [ranked pairs](../examples/ranked_pairs.jhp) for an array of tuples.
+
 ## Records and memory
 
 ```jihoop run
