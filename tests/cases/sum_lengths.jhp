@@ -1,7 +1,7 @@
 import "../../testing/fixtures.jhp" *
 import "../../testing/driver.jhp" { invoke }
 import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
-import std.text { count }
+import std.text { count, replace }
 
 fn both(ctx: *Context, source: str, expected: str) {
     for mode in ["-O0", "-O3"] {
@@ -276,6 +276,116 @@ fn larger() -> Reply(3, 1) {
 }
 println(inferred(Ok([1, 2, 3])), inferred(Err([4])), larger())`,
         "Ok([1, 2, 3, 99]) Err([4]) Ok([1, 2, 3, 7])\n")
+}
+
+// The payload annotation and the preserved error width can determine
+// both independent bindings of a generic producer, in either order.
+pub fn test_shared_widths(ctx: *Context) {
+    both(ctx, `type Batch(comptime N: i64, comptime M: i64) = Ok([N + M]i64) | Err([M]u8)
+fn make(comptime A: i64, comptime B: i64) -> Batch(B, A) = Ok([for _ in 0..A + B => B])
+fn grow() -> Batch(3, 1) {
+    let row: [3]i64 = make()?
+    Ok([row[0], row[1], row[2], 99])
+}
+println(grow())`, "Ok([2, 2, 2, 99])\n")
+    both(ctx, `type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + M]u8)
+fn make(comptime A: i64, comptime B: i64) -> Block(A, B) = Ok([for _ in 0..A => B])
+fn sized(comptime A: i64, comptime B: i64, xs: [A]i64) -> Block(A + 1, B) = Ok([for _ in 0..A + 1 => B])
+fn transfer(comptime A: i64, comptime B: i64, x: Block(A, B)) -> Block(A, B) = x
+fn use() -> Block(3, 1) {
+    let a: [2]i64 = make()?
+    let b = sized([7])?
+    let c = Ok([20, 22])?
+    let d = Ok([1, 2]) |> transfer?
+    Ok([a[0], b[1], c[0] + d[1]])
+}
+println(use())`, "Ok([2, 2, 22])\n")
+}
+
+// A failure keeps its exact payload across an inferred return or a local try.
+pub fn test_shared_returns(ctx: *Context) {
+    both(ctx, `type Block(comptime N: i64, comptime M: i64, E) = Ok([N]i64) | Err([N + M]E)
+fn grow(x: Block(2, 2, u8), stop: bool) {
+    let [a, b] = x?
+    if stop { return Err([1, 2, 3, 255]) }
+    Ok([a, b, a + b])
+}
+fn local(x: Block(2, 2, u8)) = try { let [a, b] = x?; [a, b, a + b] }
+let out: Block(3, 1, u8) = grow(Ok([20, 22]), false)
+let broken: Block(3, 1, u8) = local(Block(2, 2, u8).Err([1, 2, 3, 4]))
+println(out, grow(Ok([1, 2]), true), broken)`,
+        "Ok([20, 22, 42]) Err([1, 2, 3, 255]) Err([1, 2, 3, 4])\n")
+    both(ctx, `type Batch(comptime N: i64) = Some([N + 1]u8) | None
+fn later(x: Batch(1), stop: bool) {
+    let a = x?
+    if stop { return None }
+    Some([a[0], a[1], 99])
+}
+let failed: Batch(2) = later(None, false)
+println(failed, later(Some([1, 2]), true), later(Some([1, 2]), false))`, "None None Some([1, 2, 99])\n")
+}
+
+// A named catch shares only its error type. It can guide a second sum,
+// including a nested try forwarded to that same handler.
+pub fn test_shared_handler(ctx: *Context) {
+    both(ctx, `import std.result { Result }
+type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + M]u8)
+fn make(comptime N: i64, comptime M: i64) -> Block(N, M) = Ok([for _ in 0..N => M])
+fn read(x: Result(i64, [4]u8), stop: bool) -> i64 = try {
+    let n = x?
+    let row: [2]i64 = try { make()? }?
+    let units = (if n == 20 { Ok([10, 1]) } else { Ok([1, 1]) })?
+    if stop { let missing: [2]i64 = Err([1, 2, 3, 9])? }
+    let extra = Ok([n, 0])?
+    extra[0] + row[0] * units[0] + row[1] * units[1]
+} catch codes { codes[3] as i64 }
+let x = Result(i64, [4]u8).Ok(20)
+println(read(x, false), read(x, true), read(Result(i64, [4]u8).Err([1, 2, 3, 7]), false))`, "42 9 7\n")
+    reject(ctx, `type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + M]u8)
+fn read(x: Block(3, 1)) = try { let a = x?; let b = Ok([1, 2])?; b[0] } catch _ { 0 }`,
+        "cannot infer array length M")
+    reject(ctx, `type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + M]u8)
+fn read(x: Block(3, 1)) = try { let a = x?; let b = Block(2, 1).Ok([1, 2])?; b[0] } catch e { 0 }`,
+        "a named catch needs the same error type")
+}
+
+// Neither a deferred explicit Err nor a suffixed value may be replaced
+// by the destination's error type. An inexact length is never rounded.
+pub fn test_shared_errors(ctx: *Context) {
+    reject(ctx, `type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + M]u8)
+fn transfer(comptime A: i64, comptime B: i64, x: Block(A, B)) -> Block(A, B) = x
+fn read() -> Block(3, 1) {
+    let a: [2]i64 = transfer(Err([1, 2, 3]))?
+    Ok([a[0], a[1], 9])
+}`, "? requires the same error type")
+    reject(ctx, `type Block(comptime N: i64, comptime M: i64, E) = Ok([N]i64) | Err([N + M]E)
+fn read(codes: [4]u16) -> Block(3, 1, u8) {
+    let a: [2]i64 = Err(codes)?
+    Ok([a[0], a[1], 9])
+}`, "? requires the same error type")
+    reject(ctx, `type Block(comptime N: i64, comptime M: i64, E) = Ok([N]i64) | Err([N + M]E)
+fn read() -> Block(3, 1, u8) {
+    let a: [2]i64 = Err([1, 2, 3, 255u16])?
+    Ok([a[0], a[1], 9])
+}`, "expected u8, found u16")
+    reject(ctx, `type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + 2 * M]u8)
+fn grow(x: Block(2, 2)) = try { let [a, b] = x?; [a, b, 9] }`, "? requires the same error type")
+}
+
+// The inferred layout still carries every error word through proof replay.
+pub fn test_shared_proof(ctx: *Context) {
+    let source: str = `type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + M]i64)
+verified fn answer(x: i64) -> i64 ensures result == 42 {
+    let out = try {
+        let [a, b] = (if x == 0 { Block(2, 2).Ok([40, 2]) } else { Block(2, 2).Err([4, 2, 42, 0]) })?
+        [a, b, a + b]
+    }
+    match out { Ok(xs) => xs[2], Err(e) => e[2] }
+}
+fn main() { println(answer(0), answer(1)) }`
+    both(ctx, source, "42 42\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, replace(ctx.mem, source, "Err(e) => e[2]", "Err(e) => e[1]"), "could not prove integer postcondition")
 }
 
 // Check every variant, including payloads omitted at the construction site.

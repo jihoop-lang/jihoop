@@ -39,6 +39,7 @@ fn same_sum(left: *Ty, right: *Ty) -> bool {
 struct PropagationHint {
     payload: *Ty
     result: *Ty
+    error_ty: *Ty
 }
 
 fn new_propagation(c: *Compiler) -> *Ty {
@@ -73,34 +74,66 @@ fn propagation_payload(c: *Compiler, hint: *Ty, family: *Ty) {
     hint.family = family
     hint.type_args = fresh_args(c, family.params)
     infer(c, hint.type_args, ok.payload.ty, hint.propagation.payload)
+    if hint.propagation.error_ty != null { hint_error_arguments(c, hint) }
+}
+
+fn error_pattern(family: *Ty) -> *Ty {
+    let err = find_field(family.fields, "Err")
+    if err == null || err.payload == null || err.payload.next != null { return null }
+    err.payload.ty
+}
+
+fn error_payload(c: *Compiler, dest: *Ty) -> *Ty {
+    let pattern = error_pattern(dest.family)
+    if pattern == null { return null }
+    substitute(c, pattern, dest.type_args)
+}
+
+fn infer_error_arguments(c: *Compiler, family: *Ty, types: *TypeBinding, error_ty: *Ty) {
+    if error_ty == null { return }
+    infer(c, types, error_pattern(family), error_ty)
+}
+
+// Solve the payload and error dimensions together on a copy. Another
+// arm can still supply an explicit Err before the question mark.
+fn hint_error_arguments(c: *Compiler, hint: *Ty) {
+    var error_args = copy_evidence(c, hint.type_args)
+    infer_error_arguments(c, hint.family, error_args, hint.propagation.error_ty)
+    var a = hint.type_args
+    while a != null {
+        if !known_argument(a) {
+            a.fallback = error_args.ty
+            a.fallback_count = error_args.count
+        }
+        error_args = error_args.next
+        a = a.next
+    }
 }
 
 fn resolve_propagation(c: *Compiler, hint: *Ty) -> *Ty {
-    if hint.propagation.result != null { return hint }
+    let prop = hint.propagation
+    if prop.result != null || prop.error_ty != null { return hint }
     let dest = propagation_result(c)
-    if dest == null { return hint }
-    if dest.kind != TY_SUM || dest.family == null { return null }
-    propagation_payload(c, hint, dest.family)
-    if hint.family != dest.family { return null }
-    hint.propagation.result = dest
-    let err = find_field(dest.family.fields, "Err")
-    if err != null && err.payload != null {
-        // Supply only the error to a grouped call. A constructor can
-        // still receive an explicit Err from another arm before the ?.
-        let pattern = err.payload.ty
-        var error_args = fresh_args(c, dest.family.params)
-        infer(c, error_args, pattern, substitute(c, pattern, dest.type_args))
-        var a = hint.type_args
-        while a != null {
-            if !known_argument(a) {
-                a.fallback = error_args.ty
-                a.fallback_count = error_args.count
-            }
-            error_args = error_args.next
-            a = a.next
-        }
+    if dest == null { prop.error_ty = try_error_hint(c) }
+    else {
+        if dest.kind != TY_SUM || dest.family == null { return null }
+        propagation_payload(c, hint, dest.family)
+        if hint.family != dest.family { return null }
+        prop.result = dest
+        prop.error_ty = error_payload(c, dest)
     }
+    if hint.family != null && prop.error_ty != null { hint_error_arguments(c, hint) }
     hint
+}
+
+// A producer may know a length from its own arguments. Project those
+// lengths into the wrapper's parameter scope before using the error width.
+fn propagation_arguments(c: *Compiler, args: *TypeBinding, pattern: *Ty, hint: *Ty) -> *TypeBinding {
+    if !missing_length(hint.type_args) { return hint.type_args }
+    let types = constructor_args(c, hint.family, hint)
+    if !project_lengths(c, types, pattern.type_args, args) { return hint.type_args }
+    infer_error_arguments(c, hint.family, types, hint.propagation.error_ty)
+    types
 }
 
 // A propagated Err can use the destination error type to read a literal.
@@ -115,6 +148,11 @@ fn error_literal_hint(c: *Compiler, family: *Ty, variant: *Field, context: *Ty) 
     while a != null {
         if !known_argument(a) { a.ty = a.fallback; a.count = a.fallback_count }
         a = a.next
+    }
+    // Err([N + M]E) can have a known element type before either
+    // length is known. Let the literal supply its own count.
+    if missing_length(args) && variant.payload.ty.kind == TY_ARRAY_PATTERN {
+        return input_hint(c, variant.payload.ty, args, null, null, null)
     }
     substitute(c, variant.payload.ty, args)
 }
@@ -171,6 +209,7 @@ fn propagate_failure(c: *Compiler, site: *Token, input: *Value) -> *Value {
     if v.ty.kind == TY_HINT {
         let hint = v.ty
         let name = hint.choices.name
+        if dest == null { infer_error_arguments(c, hint.family, hint.type_args, try_error_hint(c)) }
         if !fill_constructor_types(c, hint.family, hint.type_args, dest, false) {
             missing_constructor_type(name, hint.type_args)
         }

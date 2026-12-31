@@ -2593,6 +2593,25 @@ the result on to the next enclosing scope. A `defer` inside the block runs
 on both exits. A `return` still exits the function, and `break` and
 `continue` still target the surrounding loop.
 
+An error can share a length parameter with the success value. Here
+`add_total` adds a third number and keeps all four error bytes.
+
+```jihoop run
+type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + M]u8)
+
+fn add_total(x: Block(2, 2)) = try {
+    let [a, b] = x?
+    [a, b, a + b]
+}
+
+let totals: Block(3, 1) = add_total(Ok([20, 22]))
+println(totals, add_total(Err([1, 2, 3, 4])))
+```
+
+This prints `Ok([20, 22, 42]) Err([1, 2, 3, 4])`. The final array in
+`try` sets `N` to 3. The error from `x?` still has type `[4]u8`, so
+`N + M = 4` gives `M = 1`. The same rule applies to `?` in a function.
+
 ### Recover with a fallback
 
 Add `catch` to get the value directly. Only a failed `?` runs the fallback.
@@ -2610,7 +2629,9 @@ println(progress("0"), progress("42"), progress("-1"), progress("unknown"))
 
 This prints `0 42 50 50`. An unnamed handler ignores the reason for
 failure, so it can handle both `None` and `Err`. If every failure carries
-the same type of error, use `catch problem { ... }` to read it. The
+the same type of error, use `catch problem { ... }` to read it. In that
+case an earlier `?` can supply the error type for a later one, even
+when they use different sum declarations. The
 [complete example](../examples/try_catch.jhp) reports the first error
 from two inputs.
 

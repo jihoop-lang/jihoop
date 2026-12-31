@@ -2584,6 +2584,26 @@ for [count, price] in rows {
 실행합니다. `return`은 여전히 함수를 끝내고 `break`와 `continue`는
 가장 가까운 반복문에 적용됩니다.
 
+성공 값과 오류 값의 배열 길이에 같은 매개변수를 쓸 수 있습니다. 아래의
+`add_total`은 숫자 두 개에 합계를 덧붙이고, 오류가 나면 네 바이트를
+그대로 전달합니다.
+
+```jihoop run
+type Block(comptime N: i64, comptime M: i64) = Ok([N]i64) | Err([N + M]u8)
+
+fn add_total(x: Block(2, 2)) = try {
+    let [a, b] = x?
+    [a, b, a + b]
+}
+
+let totals: Block(3, 1) = add_total(Ok([20, 22]))
+println(totals, add_total(Err([1, 2, 3, 4])))
+```
+
+출력은 `Ok([20, 22, 42]) Err([1, 2, 3, 4])`입니다. `try`의 마지막 배열로
+`N`이 3으로 정해집니다. `x?`에서 전달하는 오류 타입은 여전히 `[4]u8`이므로
+`N + M = 4`에서 `M`은 1이 됩니다. 함수에서 `?`를 쓸 때도 마찬가지입니다.
+
 ### 실패했을 때 대체값 쓰기
 
 `catch`를 붙이면 성공한 값을 바로 받습니다. `?`에서 실패했을 때만 대체값을
@@ -2602,6 +2622,8 @@ println(progress("0"), progress("42"), progress("-1"), progress("unknown"))
 출력은 `0 42 50 50`입니다. 이름 없이 `catch`를 쓰면 실패 이유를 구분하지
 않으므로 `None`과 `Err`를 함께 처리할 수 있습니다. 모든 실패에서 같은 타입의
 오류가 넘어오면 `catch problem { ... }`으로 그 값을 읽을 수 있습니다.
+이때는 서로 다른 합 타입을 써도 앞의 `?`에서 알아낸 오류 타입으로 뒤의
+`?`에 필요한 타입을 추론할 수 있습니다.
 [전체 예제](../../examples/try_catch.jhp)는 두 입력 중 먼저 발생한 오류를 보여 줍니다.
 
 안쪽 블록의 `defer` 호출이 끝난 뒤에 `catch`를 실행합니다. 이때 바깥에서
