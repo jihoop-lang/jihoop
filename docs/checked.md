@@ -358,9 +358,14 @@ values they had when that loop began.
 
 The initial value and the first group of sources use the surrounding
 scope. Later tests, bindings and nested sources can read the current
-accumulator. Give it a type when the seed alone is ambiguous, as in
-`fold ys : List Nat = [] for x in xs => x :: ys` or
-`offset + (fold n : u8 = 0 for b in bytes => n + b)`.
+accumulator. Give it a type when the initial value is ambiguous, as
+in `fold ys : List Nat = [] for x in xs => x :: ys`.
+
+An unsigned word on the left can supply the width of a fold on the
+right. With `offset : u8`, the expression
+`offset + (fold n = 0 for b in bytes => n + b)` uses `u8` for the
+initial value and every update. A shift count has its own width.
+You can specify it with `fold n : u16 = 0` even when shifting a byte.
 
 This pure expression uses the checked `foldList` definition. It passes
 each updated value to the rest of the fold. For a request such as
