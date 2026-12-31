@@ -1246,10 +1246,11 @@ grid.flat[4] = 9
 println(grid.rows[1])
 ```
 
-This prints `[4, 9, 6]`. Both fields start at the same byte. A literal
-using only `flat` needs the dimensions from the context or a qualifier
-such as `Grid(3, 2, i64) { flat: grid.flat }`. The product `H * W` alone
-cannot determine both lengths. See the [reshape example](../examples/reshape.jhp).
+This prints `[4, 9, 6]`. Both fields start at the same byte. The product
+`H * W` alone cannot determine both dimensions. If a function expects
+`Grid(H, 2, i64)`, six elements in `flat` determine that `H` is 3. You
+can also write `Grid(3, 2, i64) { flat: grid.flat }` explicitly. See
+the [reshape example](../examples/reshape.jhp).
 
 ## Slices
 
@@ -2239,14 +2240,33 @@ must agree. Slices, filtered comprehensions and SIMD vectors cannot
 supply a length. Each specialization checks its own body and contracts,
 and the length occupies no runtime argument.
 
-Use a bare dimension such as `[N]T` or `[H][W]T` to determine each
-length. Once known, the length is a constant `i64`. A second argument
-of type `[N + 1]T` needs one extra element. A function that joins
-`[N]T` and `[M]T` can return `[N + M]T`. The compiler checks these
-expressions after inference. A parameter of type `[N + 1]T` alone
-cannot determine `N`. Ordinary array size limits and checked signature
-arithmetic still apply. Closure capacities in signatures must already
-be concrete.
+The size can also be an expression. For example, four totals give
+three differences. Their middle element is at index 1.
+
+```jihoop run
+fn differences(comptime N: i64, totals: [N + 1]i64) -> [N]i64 =
+    [for i in 0..N => totals[i + 1] - totals[i]]
+
+fn middle(comptime N: i64, comptime T: type, xs: [2 * N + 1]T) -> T = xs[N]
+
+let changes = differences([1, 3, 6, 10])
+println(changes, middle(changes))
+```
+
+This prints `[2, 3, 4] 3`. In `differences`, the compiler solves
+`N + 1 = 4`. In `middle`, it solves `2 * N + 1 = 3`. Each solution must
+be an exact positive integer. The compiler substitutes it back into
+the original expression and checks every intermediate result for
+overflow. A list of one or four elements cannot supply `N` for `middle`.
+
+Jihoop can find one unknown at a time using addition, subtraction and
+multiplication by a known integer. If an argument has type `[N + M]T`,
+a later argument of type `[M]T` can supply `M` and let the compiler
+find `N`. It checks each dimension of a nested array separately. A
+product of two unknowns, `N * N` or `N / 2` needs independent evidence
+for the missing lengths. Once known, each length is a constant `i64`.
+Ordinary array size limits apply. Closure capacities in signatures must
+already be concrete.
 
 See [array dimensions](../examples/array_dimensions.jhp) for `append`
 and `transpose`. Integer contracts can also use `N`, including `Fin(N)`
@@ -2290,15 +2310,14 @@ type Series(comptime N: i64) = Values([N]i64) | Totals([N + 1]i64) | Missing
 fn width(comptime N: i64, data: Series(N)) = N
 fn readings(ok: bool) = if ok { Values([2, 3, 4]) } else { Missing }
 
-let sums: Series(3) = Totals([1, 3, 6, 10])
+let sums = Totals([1, 3, 6, 10])
 println(width(readings(false)), width(sums), width(Series(2).Missing))
 ```
 
 This prints `3 3 2`. In `readings`, the three values determine the
-length even when the function returns `Missing`. The annotation on
-`sums` supplies `N` so that Jihoop can check the four totals.
-`Totals` alone cannot determine `N` from `N + 1`. A later argument can
-supply the length, as in the [daily readings example](../examples/series.jhp).
+length even when the function returns `Missing`. The four totals
+determine the type `Series(3)` of `sums`. A later argument can supply
+a length for `Missing`, as in the [daily readings example](../examples/series.jhp).
 When using `?`, any error payload must still have the same type,
 including its dimensions.
 

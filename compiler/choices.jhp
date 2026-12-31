@@ -11,7 +11,8 @@ struct Choice {
 
 fn constructor_args(c: *Compiler, family: *Ty, context: *Ty) -> *TypeBinding {
     let types = fresh_args(c, family.params)
-    if context == null { return types }
+    if types == null || context == null || context.type_args == null { return types }
+    types.equations = context.type_args.equations
     var a = types
     var p = context.type_args
     while p != null {
@@ -30,16 +31,31 @@ fn constructor_args(c: *Compiler, family: *Ty, context: *Ty) -> *TypeBinding {
 
 // A partial constructor can guide a call in another arm. Leave an
 // error hint available to that call until the question mark itself.
-fn fill_constructor_types(family: *Ty, types: *TypeBinding, dest: *Ty, defer_error: bool) -> bool {
+fn fill_constructor_types(c: *Compiler, family: *Ty, types: *TypeBinding, dest: *Ty, defer_error: bool) -> bool {
+    if types == null { return true }
     var t: *TypeBinding = null
     if dest != null && dest.family == family { t = dest.type_args }
     var a = types
-    var complete = true
-    while a != null {
-        if !known_argument(a) && !defer_error && !a.result_only {
+    while !defer_error && a != null {
+        if !known_argument(a) && !a.result_only {
             a.ty = a.fallback
             a.count = a.fallback_count
         }
+        a = a.next
+    }
+    retry_dimensions(c, types)
+    if t != null && types.equations != null {
+        // With Ok([N + M]T) and Err([M]E), the error fixes M while the
+        // success width may change across a question mark.
+        let err = find_field(family.fields, "Err")
+        if err != null && err.payload != null {
+            let pattern = err.payload.ty
+            infer(c, types, pattern, substitute(c, pattern, dest.type_args))
+        }
+    }
+    a = types
+    var complete = true
+    while a != null {
         if t != null {
             if !known_argument(a) { a.ty = t.ty; a.count = t.count }
             t = t.next
@@ -48,6 +64,7 @@ fn fill_constructor_types(family: *Ty, types: *TypeBinding, dest: *Ty, defer_err
         else { a.fallback = null; a.fallback_count = 0; a.result_only = false }
         a = a.next
     }
+    if complete { types.equations = null }
     complete
 }
 
@@ -107,7 +124,7 @@ fn inherited_choice(c: *Compiler, hint: *Ty) -> *Ty {
     let dest = inherited_sum(c, hint.family)
     if dest == null { return null }
     let args = constructor_args(c, hint.family, hint)
-    fill_constructor_types(hint.family, args, dest, false)
+    fill_constructor_types(c, hint.family, args, dest, false)
     let ty = applied(c, hint.family, args)
     layout(c, ty, hint.choices.name, 0)
     ty
@@ -181,7 +198,6 @@ fn choice_type(c: *Compiler, x: *Ty, y: *Ty) -> *Ty {
     if x.family != y.family { bad_type(y.choices.name, x, y) }
     var a = x.type_args
     var b = y.type_args
-    var complete = true
     while a != null {
         check_choice_argument(c, y.choices.name, a, b)
         if !known_argument(b) && known_argument(a) {
@@ -191,11 +207,17 @@ fn choice_type(c: *Compiler, x: *Ty, y: *Ty) -> *Ty {
             b.fallback_count = 0
             b.result_only = false
         }
-        if !known_argument(b) { complete = false }
         a = a.next
         b = b.next
     }
-    if !complete { return y }
+    // A second payload can determine one of the dimensions in an
+    // earlier payload. Separate arguments need not share a context.
+    merge_dimensions(c, y.type_args, x.type_args)
+    b = y.type_args
+    while b != null {
+        if !known_argument(b) { return y }
+        b = b.next
+    }
     let ty = applied(c, y.family, y.type_args)
     layout(c, ty, y.choices.name, 0)
     ty
@@ -236,7 +258,7 @@ fn infer_choice(c: *Compiler, types: *TypeBinding, pattern: *Ty, hint: *Ty) {
                     a.fallback = partial
                     if dest != null {
                         let args = constructor_args(c, partial.family, partial)
-                        fill_constructor_types(partial.family, args, dest, false)
+                        fill_constructor_types(c, partial.family, args, dest, false)
                         a.inherited = applied(c, partial.family, args)
                     }
                 } else { a.ty = partial }
@@ -246,10 +268,10 @@ fn infer_choice(c: *Compiler, types: *TypeBinding, pattern: *Ty, hint: *Ty) {
         }
     }
     if pattern.family != hint.family { bad_type(hint.choices.name, pattern, hint) }
-    infer_family(types, pattern, hint, false)
+    infer_family(c, types, pattern, hint, false)
     if dest == null { return }
     var inherited = fresh_args(c, types)
-    infer(inherited, pattern, dest)
+    infer(c, inherited, pattern, dest)
     var a = types
     while a != null {
         if !known_argument(a) && a.inherited == null && a.inherited_count == 0 {
@@ -258,6 +280,42 @@ fn infer_choice(c: *Compiler, types: *TypeBinding, pattern: *Ty, hint: *Ty) {
         }
         a = a.next
         inherited = inherited.next
+    }
+}
+
+// In use(Joined(xs), suffix), xs may supply N + M while suffix supplies
+// M. Complete the constructor in its own scope and transfer the new
+// counts through the formal parameter, including any renamed lengths.
+fn resolve_choice_dimensions(c: *Compiler, types: *TypeBinding, inputs: *Field, first: *Arg) {
+    var changed = true
+    while changed {
+        changed = false
+        var item = first
+        var p = inputs
+        while item != null && p != null {
+            let hint = item.v.ty
+            if hint.kind == TY_HINT && hint.type_args != null && hint.type_args.equations != null &&
+                p.ty.family == hint.family {
+                var a = hint.type_args
+                var formal = p.ty.type_args
+                var bound = false
+                while a != null {
+                    if a.length_name != null && a.count == 0 {
+                        substitute_argument(c, formal, types, a)
+                        if a.count != 0 { bound = true }
+                    }
+                    a = a.next
+                    formal = formal.next
+                }
+                if bound {
+                    retry_dimensions(c, hint.type_args)
+                    infer_family(c, types, p.ty, hint, false)
+                    changed = true
+                }
+            }
+            p = p.next
+            item = item.next
+        }
     }
 }
 
