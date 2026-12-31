@@ -110,7 +110,7 @@ Folio는 문서 생성기와 링크를 검사합니다. 별도의 Node.js 워커
 | 테스트 | 실제 실행과 검사 | 프로젝트 테스트 |
 | --- | --- | --- |
 | `ecosystem_checked/boot` | 컴파일러 소스 변환과 불완전한 비교 대상 거부 | `unit/callbacks`, `unit/layout`, `unit/cleanup`, `unit/text`, `unit/fragments`, `errors/fragment_type`, `integration/source`, `integration/format`, `integration/incomplete_set` |
-| `ecosystem_checked/compress` | `checked_checksum` 실행 후 CRC-32와 Adler-32 대조 | `checked/checksum`, `checked/window`, `checked/targets` |
+| `ecosystem_checked/compress` | `checked_checksum` 실행 후 CRC-32와 Adler-32 대조 | `checked/checksum`, `checked/window`, `checked/targets`, `checksum/adler_ranges` |
 | `ecosystem_checked/image` | `checked_qoi` 실행 후 출력 16바이트 대조 | `checked/qoi`, `checked/truncated`, `checked/payload`, `checked/targets` |
 | `ecosystem_checked/canvas` | `changes` 빌드 후 사용법 오류와 채널 연산 검사 | `package/pixels`, `checked/changes`, `checked/invalid`, `checked/targets` |
 | `ecosystem_checked/jem` | 저장하지 않은 모듈, UTF-8 경계와 커서 이동 검사 | `editor/scan`, `syntax/checked`, `buffers/checked`, `checked/example`, `checked/actions`, `checked/bridge` |

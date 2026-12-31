@@ -110,7 +110,7 @@ set `JIHOOP_SOURCE` to the compiler source directory, run
 | Case | Execution or check | Project tests |
 | --- | --- | --- |
 | `ecosystem_checked/boot` | Translate compiler sources and reject incomplete comparison sets | `unit/callbacks`, `unit/layout`, `unit/cleanup`, `unit/text`, `unit/fragments`, `errors/fragment_type`, `integration/source`, `integration/format`, `integration/incomplete_set` |
-| `ecosystem_checked/compress` | Run `checked_checksum` and compare CRC-32 and Adler-32 | `checked/checksum`, `checked/window`, `checked/targets` |
+| `ecosystem_checked/compress` | Run `checked_checksum` and compare CRC-32 and Adler-32 | `checked/checksum`, `checked/window`, `checked/targets`, `checksum/adler_ranges` |
 | `ecosystem_checked/image` | Run `checked_qoi` and compare 16 output bytes | `checked/qoi`, `checked/truncated`, `checked/payload`, `checked/targets` |
 | `ecosystem_checked/canvas` | Build `changes`, check its usage diagnostic and channel arithmetic | `package/pixels`, `checked/changes`, `checked/invalid`, `checked/targets` |
 | `ecosystem_checked/jem` | Check unsaved modules, UTF-8 boundaries and cursor movement | `editor/scan`, `syntax/checked`, `buffers/checked`, `checked/example`, `checked/actions`, `checked/bridge` |
