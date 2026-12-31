@@ -2157,8 +2157,36 @@ pattern, as in `let Some({ point: [x, y], .. }) = entry else { return }`.
 Any mismatch takes the same exit. Inside a pattern a bare name binds a
 value, so write `Some(None())` or `Some(opt.None)` to test a nested
 constructor with no payload. At the top level `let None = item else { return }`
-tests the constructor directly. If the pattern always matches, omit `else`.
+tests the constructor directly. If a single pattern always matches, omit `else`.
 For example, given `type Pair = Both(i64, i64)`, use `let Both(a, b) = p`.
+
+Several patterns and tests can share one `else`. For example, compute
+the distance between two positive numbers only when the second is larger.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+fn span(a: str, b: str) {
+    let Ok(x) = parse_int(a), x > 0,
+        let Ok(y) = parse_int(b), y > x else { return 0 }
+    y - x
+}
+
+println(span("4", "46"), span("6", "3"), span("?", "40"))
+```
+
+This prints `42 0 0`. Jihoop checks the clauses from left to right. A
+failed pattern or false `bool` skips the rest and enters `else`. For
+`"?"`, the second call to `parse_int` never runs. Each new name is
+available to later clauses and after the statement. The `else` block
+sees the names from before the first clause.
+
+Start each new binding with `let` or `var`. A `var` makes only its own
+bindings writable. A comma-separated chain needs an `else` and at least
+one `bool` test or a pattern that can fail. The first pattern can always
+match. In `let n @ _ = xs.len, n > 0 else { return }`, the pattern names
+the length before testing it. A bare name like `None` still tests a
+constructor.
 
 ### Bind the same names in several patterns
 

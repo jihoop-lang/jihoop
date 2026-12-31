@@ -2147,9 +2147,38 @@ println(total)
 맞지 않으면 같은 `else` 블록을 실행합니다. 패턴 안에서 이름만 쓰면
 그 이름에 값을 바인딩합니다. 안쪽에서 값이 없는 생성자를 검사하려면
 `Some(None())` 또는 `Some(opt.None)`처럼 쓰세요. 가장 바깥에서는
-`let None = item else { return }`으로 검사합니다. 항상 맞는 패턴에는
-`else`를 생략합니다. 가령 `type Pair = Both(i64, i64)`라면
+`let None = item else { return }`으로 검사합니다. 패턴이 하나이고 항상
+맞는다면 `else`를 생략합니다. 가령 `type Pair = Both(i64, i64)`라면
 `let Both(a, b) = p`로 두 값을 꺼냅니다.
+
+패턴과 조건을 쉼표로 이으면 하나의 `else` 블록을 함께 쓸 수 있습니다.
+다음 예제에서는 두 수가 모두 양수이고 두 번째 수가 더 클 때만 차이를
+계산합니다.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+fn span(a: str, b: str) {
+    let Ok(x) = parse_int(a), x > 0,
+        let Ok(y) = parse_int(b), y > x else { return 0 }
+    y - x
+}
+
+println(span("4", "46"), span("6", "3"), span("?", "40"))
+```
+
+결과는 `42 0 0`입니다. 왼쪽부터 검사하다가 패턴이 맞지 않거나 `bool`
+식이 거짓이면 나머지 조건을 건너뛰고 `else` 블록을 실행합니다. 첫 입력이
+`"?"`이면 두 번째 `parse_int`를 호출하지 않습니다. 새 이름은 뒤따르는
+조건과 이 문장 다음부터 쓸 수 있습니다. `else` 블록에서는 첫 조건을
+검사하기 전의 이름만 보입니다.
+
+새 패턴 앞에는 `let`이나 `var`를 씁니다. `var`는 바로 뒤 패턴에서 꺼낸
+값만 바꿀 수 있게 합니다. 쉼표로 이은 조건에는 `else`가 필요하며
+`bool` 식이나 실패할 수 있는 패턴이 하나 이상 있어야 합니다. 첫 패턴은
+항상 맞아도 됩니다. 예를 들어 `let n @ _ = xs.len, n > 0 else { return }`은
+길이에 `n`이라는 이름을 붙인 뒤 검사합니다. `None`처럼 이름만 쓰면
+여전히 생성자를 검사합니다.
 
 ### 여러 패턴에서 같은 이름으로 값 꺼내기
 
