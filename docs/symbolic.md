@@ -1085,11 +1085,16 @@ println(flatten([[1, 2, 3], [4, 5, 6]]))
 
 This prints `[1, 2, 3, 4, 5, 6]`. Each subscript has its own bound.
 Here `rows[0][3]` exceeds the width even though a second row follows.
-`rows.len` and `Fin(rows.len)` refer to the two rows. The
-[complete example](../examples/verified_flatten.jhp) also verifies
-transposition by comparing `result[j][i]` with `rows[i][j]`.
+`rows.len` and `Fin(rows.len)` refer to the two rows. Each `rows[i].len`
+is 3. The [complete example](../examples/verified_flatten.jhp) uses
+`rows[i].len` as the inner endpoint and in the flat subscript
+`i * rows[i].len + j`. It also verifies transposition by comparing
+`result[j][i]` with `rows[i][j]`.
 
-You can mix fields and subscripts, as in `items[i].grid[j][k]`.
+You can mix fields and subscripts, as in `items[i].grid[j][k]`. Reading
+only the length, as in `items[i].grid[j].len`, still checks access to
+the field and both indices. Use fixed indices here, including finite
+quantifier variables.
 Each array or record must fit in 32 adjacent `i64` words. The integer
 model uses one flat tuple in declaration and row order. For example,
 a `[2][3]i64` parameter corresponds to `[6]Int64` in a theorem.

@@ -38,45 +38,9 @@ fn parameter_slot(c: *Compiler, f: *Function, name: *Token) -> i64 {
     parameter_offset(c, f, p)
 }
 
-// A fixed array carries its length in its type, with no extra Core slot.
-// Quantifier dispatch also uses this lookup without consuming tokens.
-fn named_array_length(scope: *FormulaScope, t: *Token) -> i64 {
-    if scope.template != null || scope.f == null || bound_index(scope, t) != null {
-        return -1
-    }
-    var ty: *Ty = null
-    if scope.loop {
-        let l = lookup_local(scope.c, t.text)
-        if l != null { ty = l.ty }
-    } else if scope.result && !scope.old && result_name(scope.f, t) {
-        ty = scope.f.result
-    } else {
-        let p = find_field(scope.f.args, t.text)
-        if p != null { ty = p.ty }
-    }
-    if ty == null || !signed_array(scope.c, ty) { return -1 }
-    ty.count
-}
+include "projection.jhp"
 
-fn fixed_extent(scope: *FormulaScope, t: *Token) -> i64 {
-    if !counter_extent(t) { return -1 }
-    named_array_length(scope, t)
-}
-
-fn take_fixed_extent(scope: *FormulaScope, t: *Token) -> i64 {
-    let n = fixed_extent(scope, t)
-    if n >= 0 {
-        if index_name(t) {
-            if scope.loop { index_reference(t, lookup_local(scope.c, t.text).name) }
-            else if !result_name(scope.f, t) { index_reference(t, find_field(scope.f.args, t.text).name) }
-        }
-        expect(scope.c, ".")
-        expect(scope.c, "len")
-    }
-    n
-}
-
-struct ContractIndex { binder: *Token, endpoint: bool }
+struct ContractIndex { binder: *Token, endpoint: bool, depth: i64 }
 
 fn invalid_endpoint(t: *Token) {
     error(t, "quantifier endpoint must be a fixed integer expression from 0 to 32")
@@ -129,7 +93,10 @@ fn fixed_contract_integer(scope: *FormulaScope, index: *ContractIndex) -> i64 {
     let first = scope.c.tok
     var inner = *scope
     inner.subscript = index
-    let expression = int_expr(&inner, 1, 0)
+    // A projected length may contain another subscript. Carry the depth
+    // through the new parser frame so nested lengths share one limit.
+    let depth = if scope.subscript == null { 0 } else { scope.subscript.depth + 1 }
+    let expression = int_expr(&inner, 1, depth)
     scope.index_work = inner.index_work + expression.size
     if scope.index_work > 65536 { error(first, "integer contract expansion limit exceeded") }
     index_value(expression, index.endpoint)
@@ -148,12 +115,7 @@ fn contract_index(scope: *FormulaScope, count: i64) -> i64 {
         return first.number
     }
     var index = zeroed(ContractIndex)
-    var pos = 0
-    if first.kind == TK_NAME && spelled(first.next, "]") {
-        var inner = *scope
-        inner.subscript = &index
-        pos = index_operand(&inner, take(c))
-    } else { pos = fixed_contract_integer(scope, &index) }
+    let pos = fixed_contract_integer(scope, &index)
     expect(c, "]")
     if pos < 0 || pos >= count {
         if index.binder != null { error(index.binder, "quantified index outside the array") }
@@ -164,52 +126,15 @@ fn contract_index(scope: *FormulaScope, count: i64) -> i64 {
 
 fn formula_slot(scope: *FormulaScope, t: *Token) -> i64 {
     let c = scope.c
-    var slot = 0
-    var entry = 0
-    var offset = 0
-    var record: *RecordArgument = null
-    var ty: *Ty = null
-    if scope.loop {
-        let l = lookup_local(c, t.text)
-        if l == null { report(t, "expected an i64 local: ", t.text) }
-        index_reference(t, l.name)
-        slot = l.slot
-        ty = l.ty
-    } else if scope.result && !scope.old && result_name(scope.f, t) {
-        slot = 2 * scope.law.width
-        ty = scope.f.result
-    } else {
-        slot = parameter_slot(c, scope.f, t)
-        ty = find_field(scope.f.args, t.text).ty
-        if record_pointer(c, ty) {
-            record = record_argument(scope.law, slot)
-            if record == null { error(t, "missing record permission") }
-            ty = ty.base
-        }
-        if scope.old { entry = scope.law.width }
+    var p = contract_place(scope, t)
+    if p.ty == c.int_ty {
+        if spelled(c.tok, ".") && spelled(c.tok.next, "len") { error(c.tok.next, "an i64 value has no array length") }
+        return place_word(&p, 0)
     }
-    if int_value(c, ty) {
-        // Validate every dimension before selecting an adjacent word.
-        // In particular a column just past a row cannot select the
-        // first element of the following row.
-        while ty != c.int_ty {
-            if ty.kind == TY_ARRAY {
-                expect(c, "[")
-                offset += contract_index(scope, ty.count) * words(ty.base)
-                ty = ty.base
-                continue
-            }
-            expect(c, ".")
-            let field = record_field(ty, identifier(c))
-            offset += field.offset / 8
-            ty = field.ty
-        }
-        return entry + record_word(record, slot, offset)
-    }
-    if slice_kind(ty) {
+    if slice_kind(p.ty) {
         expect(c, ".")
         expect(c, "len")
-        return entry + slot + 1
+        return p.entry + p.slot + 1
     }
     error(t, "expected an i64 value in contract")
     return 0

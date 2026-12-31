@@ -1,0 +1,111 @@
+// Locate the type before parsing a formula. A finite binder shadows an
+// array even when both names would have the same numerical value.
+fn contract_root(scope: *FormulaScope, t: *Token) -> *Ty {
+    if t.kind != TK_NAME || scope.f == null || scope.template != null || bound_index(scope, t) != null { return null }
+    if scope.loop {
+        let l = lookup_local(scope.c, t.text)
+        if l == null { return null }
+        return l.ty
+    }
+    if scope.result && !scope.old && result_name(scope.f, t) { return scope.f.result }
+    let p = find_field(scope.f.args, t.text)
+    if p == null { return null }
+    if record_pointer(scope.c, p.ty) { return p.ty.base }
+    p.ty
+}
+
+fn named_array_length(scope: *FormulaScope, t: *Token) -> i64 {
+    let ty = contract_root(scope, t)
+    if ty == null || !signed_array(scope.c, ty) { return -1 }
+    ty.count
+}
+
+// Look ahead without evaluating subscripts or recording field references.
+// A field called len on a record is distinct from the length of an array.
+// The consuming pass below checks visibility, permissions and all indices.
+fn after_contract_array(scope: *FormulaScope, t: *Token) -> *Token {
+    var ty = contract_root(scope, t)
+    if ty == null || !int_value(scope.c, ty) { return null }
+    var next = t.next
+    while true {
+        if ty.kind == TY_ARRAY {
+            if !spelled(next, "[") { return next }
+            if next.close == null { return null }
+            next = next.close.next
+            ty = ty.base
+        } else if ty.kind == TY_RECORD && spelled(next, ".") && next.next.kind == TK_NAME {
+            let field = find_field(ty.fields, next.next.text)
+            if field == null { return null }
+            next = next.next.next
+            ty = field.ty
+        } else { return null }
+    }
+    null
+}
+
+fn after_fixed_extent(scope: *FormulaScope, t: *Token) -> *Token {
+    if t.kind != TK_NAME || (!spelled(t.next, ".") && !spelled(t.next, "[")) { return null }
+    let next = after_contract_array(scope, t)
+    if next == null || !spelled(next, ".") || !spelled(next.next, "len") { return null }
+    next.next.next
+}
+
+// The offset is in the value's layout. A borrowed record can span the
+// argument slot and a separate tail, so map each word only after indexing.
+struct ContractPlace {
+    ty: *Ty
+    record: *RecordArgument
+    slot: i64
+    offset: i64
+    entry: i64
+}
+
+fn place_word(p: *ContractPlace, i: i64) -> i64 {
+    p.entry + record_word(p.record, p.slot, p.offset + i)
+}
+
+fn contract_place(scope: *FormulaScope, t: *Token) -> ContractPlace {
+    let c = scope.c
+    var p = zeroed(ContractPlace)
+    if scope.loop {
+        let l = lookup_local(c, t.text)
+        if l == null { report(t, "expected an i64 local: ", t.text) }
+        index_reference(t, l.name)
+        p.slot = l.slot
+        p.ty = l.ty
+    } else if scope.result && !scope.old && result_name(scope.f, t) {
+        p.slot = 2 * scope.law.width
+        p.ty = scope.f.result
+    } else {
+        p.slot = parameter_slot(c, scope.f, t)
+        p.ty = find_field(scope.f.args, t.text).ty
+        if record_pointer(c, p.ty) {
+            p.record = record_argument(scope.law, p.slot)
+            if p.record == null { error(t, "missing record permission") }
+            p.ty = p.ty.base
+        }
+        if scope.old { p.entry = scope.law.width }
+    }
+    if !int_value(c, p.ty) { return p }
+    // Check every dimension before selecting a word. In particular, a
+    // column just past a row cannot select the next row's first element.
+    while true {
+        if p.ty.kind == TY_ARRAY && eat(c, "[") {
+            p.offset += contract_index(scope, p.ty.count) * words(p.ty.base)
+            p.ty = p.ty.base
+        } else if p.ty.kind == TY_RECORD && eat(c, ".") {
+            let field = record_field(p.ty, identifier(c))
+            p.offset += field.offset / 8
+            p.ty = field.ty
+        } else { break }
+    }
+    p
+}
+
+fn take_fixed_extent(scope: *FormulaScope, t: *Token) -> i64 {
+    if after_fixed_extent(scope, t) == null { return -1 }
+    let p = contract_place(scope, t)
+    expect(scope.c, ".")
+    expect(scope.c, "len")
+    p.ty.count
+}

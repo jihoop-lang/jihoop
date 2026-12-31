@@ -244,3 +244,81 @@ vc 28 1 3 postcondition 2 3 1 1 0 1 1
 end 29 25`)
     expect_command(ctx, [checker(ctx), expanded, core], 0, includes("matched expected Core"), exact(""))
 }
+
+// Use an array field before its record declaration and in the old frame.
+pub fn test_extents(ctx: *Context) {
+    let source: str = `verified fn pick(boards: [2]Board) -> i64
+    ensures boards.len == 2 && boards[1].rows.len == 2
+    ensures forall(i, 0, boards.len, forall(j, 0, boards[i].rows.len, boards[i].rows[j].len == 3))
+    ensures result == old(boards[1].rows[1][boards[0].rows[1].len - 1])
+= boards[1].rows[1][2]
+struct Board { rows: [2][3]i64 }
+fn main() {
+    let b = Board { rows: [[10, 20, 30], [12, 24, 42]] }
+    println(pick([b, b]))
+}`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "len == 3", "len == 2"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "len - 1", "len - 0"), "contract index outside the array")
+}
+
+// A record field named len is distinct from a projected array length.
+pub fn test_extent_permissions(ctx: *Context) {
+    let source: str = `struct Data { len: i64, cells: [2][2]i64 }
+verified fn read(d: *Data, x: i64) -> i64
+    requires owns(d)
+    requires d.len == d.cells.len
+    ensures result == old(d.cells[0][d.cells[1].len - 1])
+    ensures forall(i, 0, d.cells.len, d.cells[i].len == d.len)
+{
+    let y = d.cells[0][1]
+    d.cells[0][1] = x
+    y
+}
+fn main(argc: i64) -> i64 {
+    var d = Data { len: 2, cells: [[2, argc], [1, 3]] }
+    read(&d, 88)
+}`
+    for target in ["x86_64", "wasm32"] {
+        let file = format(ctx.mem, f"{ctx.tmp}/read-{target}")
+        expect_command(ctx, [candidate(ctx), "build", "--offline", "--certified", "--target", target, ctx.opt,
+                "-o", file, "-e", source], 0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), file], 0, includes("checked executable"), exact(""))
+    }
+    reject(ctx, replace(ctx.mem, source, "requires d.len == d.cells.len", ""), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "owns(d)", "reads(d)"), "exclusive cell ownership")
+}
+
+// Distinguish fixed projections from slice quantifiers, including nested indices.
+pub fn test_extent_domains(ctx: *Context) {
+    let source: str = `verified fn f(grid: [2][3]i64, s: []i64) -> i64
+    ensures forall(j, grid[0].len - 1, grid[grid[0].len - 2].len, result == grid[0][j])
+    ensures forall(i, 0, s.len, s[i] == old(s[i]))
+= grid[0][2]
+fn main() { let data = [1]; println(f([[2, 3, 42], [5, 7, 11]], data)) }`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "len - 2", "len - 1"), "contract index outside the array")
+    reject(ctx, replace(ctx.mem, source, "s.len", "grid[1].len"), "could not prove integer postcondition")
+    replay(ctx, `verified fn width(xs: [2][2]i64) -> i64
+    ensures forall(i, 0, xs.len, result == xs[i].len)
+{
+    let tmp = xs
+    for j in 0..1 invariant forall(k, 0, tmp[0].len, k < 2) {}
+    2
+}`)
+}
+
+// Type-level lengths do not bypass bounds, visibility, snapshot or depth checks.
+pub fn test_extent_errors(ctx: *Context) {
+    let source: str = "verified fn f(a: [2][3]i64) -> i64 ensures a[2].len == 3 = 0"
+    reject(ctx, source, ":1:46: error: contract index must be a literal within the array")
+    reject(ctx, replace(ctx.mem, source, "a[2]", "a[0][0]"), "an i64 value has no array length")
+    reject(ctx, replace(ctx.mem, source, "a[2].len", "old(result[0].len)"), "unknown integer contract name")
+    reject(ctx, `verified fn f(a: [2][3]i64) -> i64
+    ensures forall(i, 0, a[0].len, a[i].len == 3) = 0`, "quantified index outside the array")
+    reject(ctx, `module M { pub struct S { private data: [2]i64 } }
+verified fn size(s: M.S) -> i64 ensures result == s.data.len = 2`, "private field data")
+    var index: str = "0"
+    for i in 0..100 { index = format(ctx.mem, f"a[{index}].len - 3") }
+    reject(ctx, replace(ctx.mem, source, "a[2]", format(ctx.mem, f"a[{index}]")), "integer contract too deep")
+}
