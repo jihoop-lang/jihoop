@@ -370,6 +370,33 @@ This prints `a -> b` and `extra arguments = 1`. The pattern `[x, ..xs]`
 means `x :: xs`. You can recurse on `xs` because it is the immediate
 tail. In `[x, y, ..ys]`, `ys` is two steps into the list.
 
+## Match the end of a list
+
+`[first, ..middle, last]` needs at least two elements. The middle keeps
+its original order and can be empty. To take just the last two elements
+and keep everything before them, use `[..prefix, a, b]`. Use `..` without
+a name to ignore the intervening elements.
+
+```jihoop run --checked
+def main() : Unit ! IO {
+    let routes = [["A", "B", "C", "D"], ["E", "F"], ["G"], []]
+    for let [start, ..via, finish] in routes {
+        println(start ++ " -> " ++ finish ++ " via " ++ showNat(lengthList(via)))
+    }
+    let ends = [for let [.., stop] in routes => stop]
+    for stop in ends { println(stop) }
+}
+```
+
+The loop prints `A -> D via 2` and `E -> F via 0`. The comprehension
+also accepts single stops, so it gives `["D", "F", "G"]`.
+
+A list pattern can have one `..` and needs at least one element pattern
+beside it. Matching a suffix traverses the remaining list with
+`reverseList`. A named middle is put back in order with another reversal.
+For structural recursion, use an immediate tail such as `[x, ..xs]`.
+A computed middle cannot serve as the smaller argument.
+
 ## Keep the whole matched value
 
 Use `name @ pattern` when you need the value as well as its parts.

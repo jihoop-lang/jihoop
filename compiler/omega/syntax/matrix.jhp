@@ -69,22 +69,28 @@ fn om_pattern_binder(pat: *OmPattern) -> *Token {
     name
 }
 
-// Each element introduces one cons. Use the ordinary pattern reader
-// for each head and charge each tail against the same depth as ::.
+// Each element introduces one cons. After .. keep the suffix in
+// source order until the other rows determine which end to inspect.
 fn om_list_pattern(p: *OmReader, pat: *OmPattern) {
     let open = p.tok
     var q = *p
     q.tok = open.next
     q.end = open.close
     var part = pat
+    var middle: *Token = null
     while q.tok != q.end {
         let start = q.tok
         if om_eat(&q, "..") {
-            if part == pat { error(start, "a list tail needs a preceding element pattern") }
-            if q.tok == q.end || om_at(&q, ",") { part.first = om_token(&q, start, "_") }
-            else { part.first = om_name(&q) }
-            om_eat(&q, ",")
-            if q.tok != q.end { error(q.tok, "a list tail must be the final pattern") }
+            if middle != null { error(start, "use only one .. in a list pattern") }
+            let rest = if q.tok == q.end || om_at(&q, ",") { om_token(&q, start, "_") } else { om_name(&q) }
+            if q.tok != q.end && !om_eat(&q, ",") { error(q.tok, "expected a comma after the list rest pattern") }
+            if q.tok != q.end {
+                middle = rest
+                part.from_end = true
+                continue
+            }
+            if part == pat { error(start, "a list pattern with .. needs at least one element pattern") }
+            part.first = rest
             // A single head and a named or discarded tail can use the
             // flat constructor parser, including its explicit 'with'.
             if part == pat.fields.next && pat.fields.tag == null {
@@ -109,7 +115,8 @@ fn om_list_pattern(p: *OmReader, pat: *OmPattern) {
         part.end = q.end
         q = om_reader(&q, q.tok, q.end)
     }
-    part.tag = om_token(&q, if part == pat { open } else { q.end }, "nil")
+    if middle != null { part.first = middle }
+    else { part.tag = om_token(&q, if part == pat { open } else { q.end }, "nil") }
 }
 
 fn om_read_pattern(p: *OmReader, pat: *OmPattern) {
@@ -277,11 +284,109 @@ fn om_matrix_step(budget: *i64, site: *Token) {
     om_matrix_charge(budget, 1, site)
 }
 
+// Prefer a forward split as long as any row asks for a head. A
+// suffix [..xs, a, b] on h :: t then matches either [a, b] with xs
+// empty, or [_, ..rest, a, b] with xs = h :: rest.
+// The exact row's remaining fields are suffix tests too. Thus only
+// original prefix tests can force another forward split.
+//
+// Once all rows agree to inspect the end, match reverseList once
+// and specialize the suffixes as ordinary cons patterns. The binding
+// for a named middle will reverse just the surviving tail.
+fn om_suffix_fields(p: *OmReader, pat: *OmPattern, head: *Token, reverse: bool,
+    more: **OmPattern, budget: *i64) -> *OmPattern {
+    let end = alloc_one(OmPattern, p.mem)
+    var list = end
+    var link = &list
+    var cell = pat
+    while cell.fields != null {
+        om_matrix_step(budget, cell.first)
+        let item = alloc_one(OmPattern, p.mem)
+        item.tag = cell.tag
+        item.first = cell.first
+        item.fields = alloc_one(OmPattern, p.mem)
+        *item.fields = *cell.fields
+        if reverse { item.fields.next = list; list = item }
+        else { *link = item; link = &item.fields.next }
+        cell = cell.fields.next
+    }
+    *end = *cell
+    if reverse {
+        end.prefix = pat.prefix
+        end.from_end = end.tag == null
+        return list.fields
+    }
+    *link = end
+    let tail = list.fields.next
+    tail.prefix = pat.prefix
+    tail.from_end = tail.fields != null
+    if end.tag == null {
+        // The short case binds its typed empty tail. In the long case
+        // remember each discarded head only if the middle has a name.
+        end.tag = om_token(p, end.first, "nil")
+        let next = alloc_one(OmPattern, p.mem)
+        *next = *pat
+        next.capture = null
+        next.next = null
+        if !spelled(end.first, "_") {
+            end.capture = end.first
+            next.prefix = alloc_one(OmName, p.mem)
+            next.prefix.name = head
+            next.prefix.next = pat.prefix
+        }
+        *more = alloc_one(OmPattern, p.mem)
+        (*more).first = om_token(p, pat.first, "_")
+        (*more).next = next
+    }
+    list.fields
+}
+
+fn om_specialized_row(p: *OmReader, row: *OmRow, pat: *OmPattern,
+    fields: *OmName, children: *OmPattern, root: bool) -> *OmRow {
+    let r = alloc_one(OmRow, p.mem)
+    *r = *row
+    r.next = null
+    if pat == null { return r }
+    var tail = &r.patterns
+    var part = row.patterns
+    while part != pat {
+        *tail = alloc_one(OmPattern, p.mem)
+        **tail = *part
+        tail = &(*tail).next
+        part = part.next
+    }
+    // A capture still names the original column. A suffix projection
+    // never supplies a direct recursive field, even for an exact fit.
+    if pat.capture != null {
+        *tail = alloc_one(OmPattern, p.mem)
+        (*tail).first = pat.capture
+        (*tail).end = pat.capture.next
+        (*tail).value = pat.value
+        (*tail).direct = pat.direct
+        (*tail).prefix = pat.prefix
+        tail = &(*tail).next
+    }
+    var field = fields
+    var child = children
+    while field != null && child != null {
+        *tail = alloc_one(OmPattern, p.mem)
+        **tail = *child
+        (*tail).value = field.name
+        (*tail).direct = root && !pat.from_end
+        tail = &(*tail).next
+        field = field.next
+        child = child.next
+    }
+    if field != null || child != null { error(pat.first, "inconsistent number of pattern fields") }
+    *tail = pat.next
+    r
+}
+
 // Retain row order, including every variable and wildcard that can
 // match this constructor. Replace the consumed tag by its fields. Each
 // field has a fresh name shared by all clauses for this constructor.
 fn om_specialize(p: *OmReader, rows: *OmRow, name: *Token, tag: *OmPattern,
-    fields: *OmName, root: bool, budget: *i64) -> *OmRow {
+    fields: *OmName, root: bool, reverse: bool, budget: *i64) -> *OmRow {
     var first: *OmRow = null
     var link = &first
     var row = rows
@@ -289,44 +394,18 @@ fn om_specialize(p: *OmReader, rows: *OmRow, name: *Token, tag: *OmPattern,
         om_matrix_step(budget, row.body)
         let pat = om_column(row, name)
         if pat == null || (tag != null && om_same_tag(pat, tag)) {
-            let r = alloc_one(OmRow, p.mem)
-            *r = *row
-            r.next = null
-            *link = r
-            link = &r.next
-            if pat != null {
-                var tail = &r.patterns
-                var part = row.patterns
-                while part != pat {
-                    *tail = alloc_one(OmPattern, p.mem)
-                    **tail = *part
-                    tail = &(*tail).next
-                    part = part.next
-                }
-                // Keep the original column as an ordinary binder in
-                // this row only. Splitting a column never makes it a
-                // smaller argument. Only a direct field can be one.
-                if pat.capture != null {
-                    *tail = alloc_one(OmPattern, p.mem)
-                    (*tail).first = pat.capture
-                    (*tail).end = pat.capture.next
-                    (*tail).value = pat.value
-                    (*tail).direct = pat.direct
-                    tail = &(*tail).next
-                }
-                var field = fields
-                var child = pat.fields
-                while field != null && child != null {
-                    *tail = alloc_one(OmPattern, p.mem)
-                    **tail = *child
-                    (*tail).value = field.name
-                    (*tail).direct = root
-                    tail = &(*tail).next
-                    field = field.next
-                    child = child.next
-                }
-                if field != null || child != null { error(pat.first, "inconsistent number of pattern fields") }
-                *tail = pat.next
+            var children = if pat == null { null } else { pat.fields }
+            var more: *OmPattern = null
+            if pat != null && pat.from_end {
+                if fields == null { error(pat.first, "inconsistent number of pattern fields") }
+                children = om_suffix_fields(p, pat, fields.name, reverse, &more, budget)
+            }
+            *link = om_specialized_row(p, row, pat, fields, children, root)
+            link = &(*link).next
+            if more != null {
+                om_matrix_step(budget, pat.first)
+                *link = om_specialized_row(p, row, pat, fields, more, root)
+                link = &(*link).next
             }
         }
         row = row.next
@@ -334,8 +413,36 @@ fn om_specialize(p: *OmReader, rows: *OmRow, name: *Token, tag: *OmPattern,
     first
 }
 
+fn om_list_view(p: *OmReader, out: *OmTokens, site: *Token, value: *Token, reverse: bool) {
+    if reverse {
+        om_write(p, out, site, "$reverseList")
+        om_write(p, out, site, "(")
+    }
+    om_emit(p, out, value)
+    if reverse { om_write(p, out, value, ")") }
+}
+
+fn om_prefix_items(p: *OmReader, out: *OmTokens, heads: *OmName, budget: *i64) {
+    om_matrix_step(budget, heads.name)
+    if heads.next != null { om_prefix_items(p, out, heads.next, budget) }
+    om_emit(p, out, heads.name)
+    om_write(p, out, heads.name, ",")
+}
+
+fn om_pattern_value(p: *OmReader, out: *OmTokens, pat: *OmPattern, budget: *i64) {
+    if pat.prefix == null { om_list_view(p, out, pat.first, pat.value, pat.from_end); return }
+    let site = pat.first
+    om_write(p, out, site, "[")
+    om_prefix_items(p, out, pat.prefix, budget)
+    om_push(out, entry_token(p.mem, site, TK_NAME, "..", null))
+    om_write(p, out, site, "(")
+    om_list_view(p, out, site, pat.value, pat.from_end)
+    om_write(p, out, site, ")")
+    om_write(p, out, site, "]")
+}
+
 fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, budget: *i64) {
-    row.source.used = true
+    row.source.leaves += 1
     var fallback: *Token = null
     if row.guard != null {
         // A pattern already matched. A false guard resumes at the next
@@ -370,7 +477,7 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
                 binder.omega.pattern_group = row.group
             }
             om_write(p, out, name, "=")
-            om_emit(p, out, pat.value)
+            om_pattern_value(p, out, pat, budget)
             om_write(p, out, name, ";")
         }
         pat = pat.next
@@ -378,7 +485,8 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
     if row.expression == null {
         // Recursive calls must resolve against each alternative's
         // actual direct fields. Bound the total size of copied bodies.
-        if row.group != null || row.guard != null { body.matrix_steps = budget }
+        let shared = row.group != null || row.guard != null || row.source.leaves > 1
+        if shared { body.matrix_steps = budget }
         var guard: *OmGuard = null
         if row.guard != null {
             // Include the arrow so a bare constructor after if let is
@@ -391,7 +499,7 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
         }
         var expression = om_expr(&body, body.tok, body.end)
         if guard != null { expression = om_guarded_body(&body, guard, fallback, expression, null) }
-        if row.group != null || row.guard != null {
+        if shared {
             var t = expression.head
             while t != null { om_matrix_step(budget, t); t = t.next }
         }
@@ -425,10 +533,14 @@ fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
     var link = &tags
     var row = rows
     var alternatives = false
+    var suffix: *Token = null
+    var forward = false
     while row != null {
         if row.group != null { alternatives = true }
         let pat = om_column(row, name)
         if pat != null {
+            if pat.from_end { if suffix == null { suffix = pat.first } }
+            else if !spelled(pat.tag, "nil") { forward = true }
             var seen = tags
             while seen != null && !om_same_tag(pat, seen) {
                 om_matrix_step(budget, pat.first)
@@ -451,14 +563,15 @@ fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
         out.tail.omega = alloc_one(OmTokenInfo, p.mem)
         out.tail.omega.alternatives = true
     }
-    om_emit(p, out, name)
+    let reverse = suffix != null && !forward
+    om_list_view(p, out, suffix, name, reverse)
     // A generalized elimination needs an expected result type. An
     // inferred definition can leave other parameters in scope until
     // an actual structural call requests an induction hypothesis.
     let delayed = root && eq.generalize_if_recursive
     var recursive = false
     if delayed { out = om_output(p) }
-    else if root { om_generalize(p, out, eq, site) }
+    else if root && !reverse { om_generalize(p, out, eq, site) }
     om_write(p, out, site, "{")
     var tag = tags
     while tag != null {
@@ -475,21 +588,21 @@ fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
         }
         if fields != null { om_write(p, out, tag.first, ")") }
         om_write(p, out, tag.first, "=>")
-        let branch = om_specialize(&q, rows, name, tag, fields, root, budget)
+        let branch = om_specialize(&q, rows, name, tag, fields, root, reverse, budget)
         om_compile_rows(&q, out, eq, branch, false, budget)
         if delayed && om_recursive_fields(fields) { recursive = true }
         om_write(p, out, tag.first, ",")
         tag = tag.next
     }
     if tags == null || !om_complete(p, tags) {
-        var rest = om_specialize(&q, rows, name, null, null, false, budget)
+        var rest = om_specialize(&q, rows, name, null, null, false, false, budget)
         // Imported constructor families are unknown until checking. If
         // only guards remain for a possible extra constructor, leave
         // that branch absent. The checker can require it precisely when
         // the explicit tags do not already cover the imported family.
         if tags != null && om_family(p, tags.tag) == null {
             var later = rest
-            while later != null && later.guard != null && later.source.used { later = later.next }
+            while later != null && later.guard != null && later.source.leaves != 0 { later = later.next }
             if later == null { rest = null }
         }
         if rest != null {
@@ -529,6 +642,7 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
             else { om_read_pattern(p, pat) }
             if pat.alternative != null { alternatives = true }
             if pat.capture != null { captured = arg }
+            if pat.from_end { multi = true }
             if pat.tag != null {
                 if first == null { first = arg }
                 if first != arg { multi = true }
@@ -639,8 +753,8 @@ fn om_emit_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
     while row != null {
         // Several guards can share one else. Its reachability is
         // decided by the whole condition, not by a single pattern.
-        if !row.used && row.group != null { error(row.patterns.first, "unreachable pattern alternative") }
-        if !row.used && row.expression == null {
+        if row.leaves == 0 && row.group != null { error(row.patterns.first, "unreachable pattern alternative") }
+        if row.leaves == 0 && row.expression == null {
             error(row.patterns.first, "unreachable pattern, an earlier equation already covers this row")
         }
         row = row.next
