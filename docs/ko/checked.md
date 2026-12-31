@@ -299,6 +299,24 @@ def main() : Unit ! {IO, State} {
 `Div`나 `State`가 필요 없습니다. 위 예제에서는 `total`을 갱신할 때 `State`가,
 출력할 때 `IO`가 필요합니다. 입력이 빈 리스트여도 컴파일러는 본문을 검사합니다.
 
+작업 안에서 원래 위치를 쓰려면 `for i, x in xs`로 순회합니다.
+예를 들어 `for i, arg in getArgs() { println(i); println(arg) }`는
+명령줄 인자를 한 번만 읽고 각 인자 앞에 0부터 시작하는 `Nat`
+타입의 위치를 출력합니다. 중첩된 리스트 루프는 실행될 때마다
+0부터 다시 셉니다.
+
+쉼표 뒤에 `let`을 쓰면 원소를 패턴으로 꺼낼 수 있습니다. 아래 예제에서
+빈 명령도 위치 1을 차지하므로 `0=build`와 `2=test`가 출력됩니다.
+
+```jihoop run --checked
+def main() : Unit ! IO {
+    let commands = [["build", "release"], [], ["test"]]
+    for i, let [name, ..] in commands {
+        println(showNat(i) ++ "=" ++ name)
+    }
+}
+```
+
 ## 리스트 길이에 따라 패턴 맞추기
 
 `match`나 함수 정의의 패턴에서 `[src, dst]`는 원소가 정확히 두 개인

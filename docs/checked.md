@@ -297,6 +297,24 @@ The pattern binds immutable names inside the body. The body returns
 `State` of its own. Here `State` allows the update to `total` and `IO`
 allows printing. The checker verifies the body even for an empty list.
 
+To use the original position in an action, write `for i, x in xs`.
+For example, `for i, arg in getArgs() { println(i); println(arg) }`
+prints each argument after its zero-based `Nat` index. The request
+runs once. Each nested List loop starts counting from zero.
+
+You can put `let` after the comma to match the element. The empty
+command below still occupies position 1, so the program prints
+`0=build` and `2=test`.
+
+```jihoop run --checked
+def main() : Unit ! IO {
+    let commands = [["build", "release"], [], ["test"]]
+    for i, let [name, ..] in commands {
+        println(showNat(i) ++ "=" ++ name)
+    }
+}
+```
+
 ## Match a list by length
 
 In a `match` or a function equation, `[src, dst]` matches exactly two
