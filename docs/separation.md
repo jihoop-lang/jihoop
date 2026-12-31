@@ -6,7 +6,7 @@ recorded choice. Neither tool requires an external SMT solver. Run these
 commands from the repository root.
 
 ```sh
-out/jihoop build jproof --offline
+./bootstrap/stage1
 out/jihoop prove examples/separation.jsl -o out/logic.jpc
 out/jproof out/logic.jpc
 out/jproof out/logic.jpc examples/separation.jsl
@@ -145,6 +145,13 @@ fn main() -> i64 {
 | [locations](../lib/std/verified/locations.jhp) | [Cursor laws](structural.md) connect the scan to the stable permutation and both binary search bounds. |
 | [cell](../lib/std/verified/cell.jhp) | `exchange` swaps two disjoint writable cells and returns the new first value. |
 
+Import each slice operation from its own module when using a subset.
+For example, `import std.verified.functional.filter { filter }` loads just
+the filter loop. The [collection example](../examples/verified_collections.jhp)
+uses all seven operations through `import std.verified.functional as seq`.
+Every loaded generic needs a verified specialization, including names
+outside a selective import list. An unused generic reports `JH1046`.
+
 ### Node lifetimes in ordinary functions
 
 `cons` and `fork_tree` each allocate one [heap node](../lib/std/heap.jhp).
@@ -192,10 +199,12 @@ to the standalone [structural proof](structural.md).
 Use `--vc-proof` to export a program with evidence for the paths through it.
 The [lower bound example](../examples/verified_lower_bound.jhp) includes
 the imported search routine and two callers. Each caller uses a different
-half of the partition to justify a read.
+half of the partition to justify a read. The `first_hit` theorem proves a
+boundary for 4097 elements. Replay also covers the views of the local
+array passed from `main`. Run this example with `out/jihoop run examples/verified_lower_bound.jhp`.
 
 ```sh
-out/jihoop build jproof --offline
+./bootstrap/stage1
 out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
 out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir
@@ -204,7 +213,7 @@ out/jproof out/bounds.jvc out/bounds.jvir
 Use ASCII function names of up to 256 bytes for `--vc-core` and
 `--vc-proof`. Arguments and local variables can use Unicode names.
 
-After ordinary source checks, `--vc-core` validates the graph structure
+After ordinary source checks, `-O0 --vc-core` validates the graph structure
 without requesting a separate set of arithmetic witnesses. Keep the
 `.jvir` from a trusted build of the intended program. With two arguments,
 `jproof` requires an exact match of the target pointer width,
@@ -274,6 +283,19 @@ Every writable view is separate from all the others. The `cellat` and
 `oldcellat` operands name the base slot of the current and entry sample.
 The checker traces each address and call argument back to its original
 buffer and checks the corresponding permission and extent.
+
+An integer caller with no buffer parameters can borrow up to 32 adjacent
+`i64` slots of a local array. The `local` instruction records the result
+slot, first array slot, word count and write permission. Replay checks
+initialization, byte offsets, lengths, disjointness for writes and any
+required ordering. A call can change only the words in its writable
+views. Replay applies the postcondition to each updated word with its
+own old value. For a varying offset or length, replay first proves the
+bounds and then checks every possible position. A `view` can end at the
+array limit. Each load or store needs a separate `address` strictly
+inside the array. A successful `is_sorted` call establishes order only
+for the words it saw. A later write cannot reuse the comparison for a
+new value. Use bounded loops and `-O0` for these VC exports.
 
 For [in-place updates](../examples/verified_update.jhp), the checker
 instantiates a quantified input condition at a checked load. At a loop
@@ -357,7 +379,7 @@ balance is the correct refund. The same example inlines a guarded call
 and replaces three loop iterations with a single addition.
 
 ```sh
-out/jihoop build jproof --offline
+./bootstrap/stage1
 out/jihoop check --vc-core out/refund.jvir examples/verified_refund.jhp
 out/jihoop check -O3 --vc-proof out/refund.jvc examples/verified_refund.jhp
 out/jproof out/refund.jvc out/refund.jvir
@@ -365,7 +387,8 @@ out/jihoop check -O3 --vc-core out/pair.jvir examples/verified_refund.jhp
 out/jproof out/refund.jvc out/pair.jvir
 ```
 
-The first replay pins the original program and contract. The second
+`-O3 --vc-core` also requires a successful equivalence proof before
+writing the pair. The first replay pins the original program and contract. The second
 also pins the optimized instructions. Obtain the reference graph
 independently when checking someone else's proof. A `JVC 2` file includes
 the complete `JVC 1` graph followed by the optimized bodies in the same
@@ -383,6 +406,9 @@ establish equality.
 This mode accepts pure integer functions with branches, fixed-size
 word results, loops bounded by `unroll`, and calls to earlier checked
 functions. The reader can reuse a pure call on identical arguments.
+If an earlier translation proved that the callee returns a range of
+input words, the reader can also reuse those words after checking
+the call precondition.
 Inlining a function with a weak contract can still leave too little
 information to prove equality. Slices, dynamic array transfers,
 inductive loops and recursion are outside this mode. The usual resource

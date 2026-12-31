@@ -11,8 +11,20 @@ Start in a fresh directory with the native compiler.
 ```sh
 jihoop init hello
 cd hello
-jihoop check --lib --offline project.jhp
+jihoop check --offline
+jihoop run --offline
+jihoop build --project --offline
 ```
+
+`build --project` compiles the declared entry. A plain `build` in this
+starter project checks the generated `build.jhp` task, whose `std.task`
+dependency currently fails verification in `std/bytes.jhp`. The same limit
+affects the generated test and CI tasks.
+
+With mandatory verification the project reader consumes the declarative
+settings. Checking `project.jhp` directly as a library is currently blocked
+by unsupported types in `std.package`. The 0.29.0 examples below also
+show how to import the settings as functions.
 
 Open `project.jhp`. The [standard package module](../lib/std/package.jhp)
 defines the type of each field.
@@ -42,26 +54,19 @@ uses the entry in the record.
 
 ## Require proofs for a file or directory
 
-Use `verified()` in `project.jhp` to apply [proof requirements](safety.md)
-without passing a flag to each command. For example, put the calculations
-in `src/math/` and leave the entry point that prints their results in
-`src/main.jhp`. Add the following declaration after creating the directory
-and the named file.
+[Proofs are mandatory](safety.md) for all loaded implementations. An
+existing `project.jhp` can still document paths for compatibility with
+earlier releases.
 
 ```text
 pub fn verified() = ["src/math", "src/packet.jhp"]
 ```
 
-The compiler checks every function in a selected module when it loads
-that module, including unused private helpers. A directory includes its
-subdirectories. A file includes its selected target implementation.
-Selecting an `include` fragment covers the whole enclosing module. Each
-imported package can declare its own paths. The setting does not load
-unrelated files. Paths must exist inside the package and cannot contain
-`..`. To cover the whole application in `src/`, use `["src"]`.
-
-Save the manifest to update the editor and any live check session.
-Changing the selection invalidates cached checks of the affected modules.
+When a package supplies source code, the compiler checks that these paths
+refer to existing directories or `.jhp` files in the package. They cannot
+contain `..`. Listing a path does not import it. An empty or missing list
+still requires proofs of the entry point, dependencies and selected target
+implementations.
 
 ## List dependencies
 

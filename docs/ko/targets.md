@@ -1,11 +1,13 @@
 # 타깃과 교차 컴파일
 
 `build`, `check`와 `emit-core`에 `--target`을 지정할 수 있습니다.
-호스트 타깃에서는 `cc`도 지원합니다. 기본값은 컴파일러가 실행 중인
-운영체제와 아키텍처입니다.
-`run`은 현재 네이티브 호스트용 프로그램을 실행합니다. 다른 타깃이나 WASI 모듈에는
-`build`를 쓰세요. 네이티브 호스트에서는 [`jihoop stage`](tools.md)에도
-`--target`을 지정해 실행 파일과 필요한 리소스를 함께 묶을 수 있습니다.
+기본값은 컴파일러가 실행 중인 운영체제와 아키텍처입니다. `run`은 현재
+네이티브 호스트에서 실행합니다. 다른 타깃에는 `build`를 쓰세요.
+
+[실행 파일 검증](pcc.md)은 Linux x86-64와 AArch64, WASI, Jihoox와
+상태만 반환하는 x86-64 UEFI를 지원합니다. 아래 표와 플랫폼별 설명에는
+0.29.0 배포판의 형식과 ABI도 포함됩니다. 현재 컴파일러는 macOS와 Windows용
+실행 파일, C 컴파일과 외부 코드 링크를 거부합니다.
 
 | 타깃 (짧은 이름) | 파일 | 포인터 크기와 정렬 | 플랫폼 인터페이스 |
 | --- | --- | --- | --- |
@@ -27,20 +29,21 @@
 
 ```sh
 ./bootstrap/stage1
-out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
-out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
-out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox
-out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
-out/jihoop build --target windows examples/hello.jhp -o out/hello.exe
-out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
+out/jihoop build --target x86_64 -e 'println("Hello, world")' -o out/hello.x86
+out/jihoop build --target aarch64 -e 'println("Hello, world")' -o out/hello.arm
+out/jihoop build --target wasm32 -e 'println("Hello, world")' -o out/hello.wasm
+out/jihoop build --target jihoox --services console -e 'println("Hello, world")' -o out/hello.jihoox
+out/jihoop build --target uefi examples/verified_uefi.jhp -o out/status.efi
+out/jproof out/hello.jihoox
+out/jproof out/status.efi
 ```
 
 QEMU 사용자 모드 에뮬레이터와 Node.js가 설치된 x86-64 리눅스에서 다음과 같이 실행합니다.
 
 ```sh
-out/hello.x86 world
-qemu-aarch64 out/hello.arm world
-node scripts/wasi.cjs out/hello.wasm world
+out/hello.x86
+qemu-aarch64 out/hello.arm
+node scripts/wasi.cjs out/hello.wasm
 ```
 
 세 명령 모두 `Hello, world`를 출력합니다. 빌드에는 jihoop만 있으면 됩니다.
@@ -48,6 +51,27 @@ node scripts/wasi.cjs out/hello.wasm world
 리눅스에서는 `out/hello.arm`을 직접 실행합니다.
 
 ## x86-64 Jihoox
+
+일반 명령은 `--target jihoox`로, 펌웨어 진입점은 `--target uefi`로 빌드합니다.
+종료 상태만 반환하는 JX64 명령은 서비스 권한을 요청하지 않습니다.
+`main()`과 `main(argc: i64)`를 지원합니다. 고정 출력을 사용하려면 위 예제처럼
+`main()`과 `--services console`을 사용하세요. 검사기는 기계어, 권한,
+진입점과 증명을 대조합니다.
+
+[로더의 배치 계산](../../lib/libjihoop/jx_bounds.jhp)은 파일 오프셋이
+연속이고, 메모리 구간이 페이지 경계에서 시작하며, 진입점이 실행 코드
+안에 있음을 증명합니다. 원시 헤더를 읽는 코드와 실제 페이지 매핑은
+이 산술 증명의 범위 밖입니다.
+
+```sh
+out/jihoop check --lib --target uefi --vc-core out/jx.core lib/libjihoop/jx_bounds.jhp
+out/jihoop check --lib --target uefi -O3 --vc-proof out/jx.jvc lib/libjihoop/jx_bounds.jhp
+out/jproof out/jx.jvc out/jx.core
+```
+
+> 아래 게스트 도구와 서비스 예제는 0.29.0의 ABI 설명입니다. 현재 검증기로는
+> 게스트 컴파일러와 전체 커널을 빌드할 수 없습니다. 동적 인자 문자열과
+> 추가 서비스 요청도 거부합니다.
 
 사용자 프로그램은 `--target jihoox`로, 커널의 펌웨어 진입점은 `--target uefi`로
 빌드합니다. JX64를 사용하려면 같은 소스 버전의 컴파일러와 라이브러리가
@@ -197,143 +221,75 @@ work.wait()
 
 ## x86-64 UEFI
 
-저장소에서 [펌웨어 인사 예제](../../examples/native/uefi.jhp)를 빌드해 보세요.
+[상태 코드 예제](../../examples/verified_uefi.jhp)는 두 포인터를 받아
+EFI 상태 코드 64비트를 그대로 반환합니다. 펌웨어는
+[진입점](https://uefi.org/specs/UEFI/2.10/04_EFI_System_Table.html)에
+이미지 핸들을 RCX로, 시스템 테이블 주소를 RDX로 넘깁니다.
+[타입과 상수 선언](../../lib/libjihoop/efi_types.jhp)만 가져오면
+펌웨어 호출 코드 없이도 테이블 타입과 상태 상수를 쓸 수 있습니다.
+
+```text
+import libjihoop.efi_types as efi
+
+fn efi_main(image: *u8, system: *efi.SystemTable) -> u64
+    ensures result == efi.SUCCESS || result == efi.INVALID_PARAMETER
+{
+    if image == null || system == null { return efi.INVALID_PARAMETER }
+    efi.SUCCESS
+}
+```
+
 FAT 볼륨의 [이동식 미디어 기본 경로](https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html)에
-파일을 두면 펌웨어가 애플리케이션을 찾을 수 있습니다.
+프로그램을 빌드하세요. 같은 버전의 `jproof`로 이미지에 담긴 프로그램과
+별도로 내보낸 [비트벡터 그래프](symbolic.md#부호-없는-정수-검증)를 비교할 수 있습니다.
 
 ```sh
 mkdir -p out/uefi/esp/EFI/BOOT
-out/jihoop build --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
+out/jihoop check --target uefi --bv-proof out/uefi/status.jbv examples/verified_uefi.jhp
+out/jihoop build --target x86_64-uefi -O3 examples/verified_uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
+out/jproof out/uefi/esp/EFI/BOOT/BOOTX64.EFI out/uefi/status.jbv
+out/jproof out/uefi/esp/EFI/BOOT/BOOTX64.EFI --show
 ```
 
-Jihoop은 DLL을 가져오지 않고 재배치할 수 있는 서명 없는 EFI 애플리케이션을
-만듭니다. SDK나 외부 링커가 필요 없습니다.
+검증을 통과하려면 모든 입력 쌍에 대해 반환해야 합니다. 결과는 상수이거나
+두 포인터가 각각 널인지, 서로 같은지에 따라 달라질 수 있습니다.
+검증된 비트벡터 함수를 직접 호출하면 컴파일러가 호출을 검사한 뒤 이 조건에
+따른 반환값을 계산합니다. 검사기는 모든 입력 비트 조합에서 그 값이 Core와
+같음을 증명합니다. PE32+ 헤더, 섹션 권한, 재배치 블록, 분기, 반환값과
+복귀 명령도 검사합니다. `-O3`에서는 최적화 전후의 그래프를 비교합니다.
+`--show`는 내장 그래프를 출력합니다. 미리 검토한 그래프를 넘기면 검사
+대상 Core가 일치하는지도 확인합니다. 소스에서 Core로의 변환과 펌웨어의
+[x64 호출 규약](https://uefi.org/specs/UEFI/2.10/02_Overview.html)은
+신뢰하는 부분입니다.
+
+이미지는 재배치가 가능하며 서명과 외부 함수 가져오기가 없습니다. SDK나
+외부 링커가 필요 없습니다.
 [Secure Boot](https://uefi.org/specs/UEFI/2.10/32_Secure_Boot_and_Driver_Signing.html)
-정책에 따라 신뢰할 수 있는 서명이 필요할 수 있습니다.
+정책에 따라 신뢰할 수 있는 서명이 필요할 수 있습니다. 재검사는 외부에서
+서명하기 전의 이미지 바이트를 대상으로 합니다.
 
-펌웨어는 [진입점](https://uefi.org/specs/UEFI/2.10/04_EFI_System_Table.html)에
-이미지 핸들과 시스템 테이블 포인터를 넘깁니다. 두 번째 인자는 `*u8`이나 직접
-정의한 테이블의 포인터로도 받을 수 있습니다. 호출자에게 제어를 돌려줄 때는
-EFI 상태 코드 64비트를 그대로 `u64`로 반환하세요.
+검증된 타깃은 Jihoop 소스만 받습니다. 포인터를 통한 메모리 접근, 인라인
+어셈블리, 콜백, 펌웨어 호출은 거부합니다. 콘솔 출력, 메모리 맵, 파일 접근,
+`ExitBootServices`를 위한 [펌웨어 인터페이스](../../lib/libjihoop/uefi.jhp)는
+현재 검증 범위 밖입니다. 이 인터페이스를 쓰는
+[인사 예제](../../examples/native/uefi.jhp)와
+[제어권 이양 테스트](../../tests/uefi_boot.jhp)는 아직 검증된 실행 파일로
+빌드할 수 없습니다.
 
-```text
-import libjihoop.uefi as efi
-
-fn efi_main(image: *u8, system: *efi.SystemTable) -> u64 {
-    efi.write(system.con_out, "Hello from Jihoop on x86-64 UEFI!\r\n")
-}
-```
-
-`jihoop init`으로 만든 새 프로젝트에서는 이 코드를 `src/main.jhp`에 넣으세요.
-`jihoop build --project --target uefi`는 `out/NAME.efi`를 만듭니다.
-부팅 경로에 바로 저장하려면 `build.jhp`를 아래처럼 작성하고
-`jihoop build boot --target uefi`를 실행하세요. 두 [작업](tasks.md) 모두
-`project.jhp`에 선언한 진입 파일을 사용합니다.
-
-```text
-import std.build { Context, executable, project }
-import "project.jhp" as config
-
-pub fn build(ctx: *Context) {
-    project(ctx)
-}
-
-pub fn boot(ctx: *Context) {
-    executable(ctx, config.project().entry, "out/uefi/esp/EFI/BOOT/BOOTX64.EFI")
-}
-```
-
-[펌웨어 인터페이스](../../lib/libjihoop/uefi.jhp)에는 콘솔, 메모리 할당,
-메모리 맵, `Stall`, `ExitBootServices`와 시스템 재설정이 있습니다. `efi.write`는 스택에서
-UTF-8을 NUL로 끝나는 UCS-2로 변환합니다. 잘못된 UTF-8, 문자열 안의 NUL,
-U+FFFF를 넘는 문자는 거부합니다. 줄을 바꿀 때는 `\r\n`을 쓰세요.
-펌웨어 함수는 `cfn` 필드로 호출하고 콜백은 `c_callback`으로 전달합니다.
-둘 다 [x64 펌웨어 호출 규약](https://uefi.org/specs/UEFI/2.10/02_Overview.html)을 따릅니다.
-
-[펌웨어 시계](https://uefi.org/specs/UEFI/2.10/08_Services_Runtime_Services.html#time-services)를
-읽으려면 0으로 초기화한 `efi.Time`을 준비하고
-`system.runtime_services.get_time(&value, null)`을 호출하세요. 시계의 세부 정보도
-받으려면 두 번째 인자로 `efi.TimeCapabilities`의 포인터를 넘기세요. 결과가
-`efi.SUCCESS`이면 현지 시각에 `value.timezone`분을 더해 UTC로 변환합니다.
-`efi.UNSPECIFIED_TIMEZONE`이면 펌웨어가 시차를 제공하지 않은 것입니다.
-
-`locate_protocol`로 현재 [그래픽 출력](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html)을
-찾을 수 있습니다. 모드 정보는 펌웨어가 소유합니다. `efi.PIXEL_RGB`나
-`efi.PIXEL_BGR`이면 부트 서비스를 종료하기 전에 프레임버퍼 주소, 바이트 크기,
-해상도, 픽셀 형식과 `pixels_per_scan_line`을 저장하세요. 한 줄에는 여백이
-포함될 수 있습니다. 다른 모드에는 선형 프레임버퍼가 없을 수도 있습니다.
-
-```text
-import libjihoop.uefi as efi
-
-fn current_mode(boot: *efi.BootServices) -> *efi.GraphicsMode {
-    var guid = efi.GRAPHICS_OUTPUT_GUID
-    var raw: *u8 = null
-    if boot.locate_protocol(&guid, null, &raw) != efi.SUCCESS || raw == null { return null }
-    (raw as *efi.GraphicsOutput).mode
-}
-```
-
-[같은 볼륨의 파일](https://uefi.org/specs/UEFI/2.10/13_Protocols_Media_Access.html)을
-열려면 이미지 핸들과 `efi.LOADED_IMAGE_GUID`를 `handle_protocol`에 넘기세요.
-그다음 `LoadedImage.device_handle`과 `efi.SIMPLE_FILE_SYSTEM_GUID`로 같은 함수를
-호출하세요. `SimpleFileSystem.open_volume`으로 루트를 열고
-`efi.ucs2(buf[..], path)`로 NUL로 끝나는 경로를 준비한 다음
-`efi.FILE_MODE_READ`를 지정해 `File.open`으로 파일을 여세요.
-각 단계에서 상태 코드를 확인하세요. 마지막 메모리 맵을 얻기 전에 파일과
-루트 핸들을 모두 닫아야 합니다. `efi.configuration(system, efi.ACPI_TABLE_GUID)`는
-ACPI 2.0 이상 루트 포인터를 찾습니다. 없으면 `null`을 반환합니다.
-
-10밀리초 동안 타임스탬프 카운터가 얼마나 증가하는지 추정하려면
-`boot.stall(10000)`을 호출하기 전과 후에 카운터를 읽으세요. 대기 시간의
-단위는 마이크로초이며 실제로는 더 오래 걸릴 수 있습니다. 마지막 메모리 맵을
-받기 전에 측정을 마치고 증가량을 저장해 두면 부트 서비스 종료 후에도 쓸 수 있습니다.
-
-```text
-import libjihoop.uefi as efi
-
-fn timestamp() -> u64 {
-    asm {
-        rdtsc
-        shl rdx, 32
-        or rax, rdx
-        out rax
-    } as u64
-}
-
-fn sample(boot: *efi.BootServices) -> u64 {
-    if boot.stall == null { return 0 }
-    let start = timestamp()
-    if boot.stall(10000) != efi.SUCCESS { return 0 }
-    timestamp() - start
-}
-```
-
-이 타깃은 Jihoop 소스만 받습니다. C 소스 파일과 C 헤더 가져오기는 지원하지
-않습니다. 프로세스 시작 코드, `std.io`, `std.arena`, 리눅스 시스템 호출과
-동적 로더가 없습니다. 콘솔 출력은 부트 서비스를 종료하기 전에 마치세요.
-[`ExitBootServices`](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)가
-성공하면 운영체제가 시스템을 제어합니다. 이후에는 펌웨어로 반환하거나
-부트 서비스와 콘솔 프로토콜을 다시 호출하면 안 됩니다.
-
-QEMU에서 부팅하려면 같은 버전의 OVMF 코드 파일과 변수 파일을 준비하세요.
-아래 명령은 Debian 경로를 사용합니다. 가상 머신은 부팅 디렉터리를 읽기 전용으로
-열고 변수 저장소의 변경 사항은 임시 스냅샷에 기록합니다.
+상태 코드 예제를 QEMU에서 부팅하려면 같은 버전의 OVMF 코드 파일과 변수
+파일을 준비하세요. 아래 명령은 Debian 경로를 사용합니다. 가상 머신은 부팅
+디렉터리를 읽기 전용으로 열고 변수 저장소의 변경 사항은 임시 스냅샷에 기록합니다.
 
 ```sh
 qemu-system-x86_64 -machine q35,accel=tcg -m 128M -nic none \
-  -display none -serial stdio -monitor none \
+  -display none -vga none -serial stdio -monitor none \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,snapshot=on,file=/usr/share/OVMF/OVMF_VARS_4M.fd \
   -drive if=virtio,format=raw,readonly=on,file=fat:out/uefi/esp
 ```
 
-시리얼 콘솔에 `Hello from Jihoop on x86-64 UEFI!`가 출력된 뒤 펌웨어로
-돌아갑니다. Ctrl+C로 QEMU를 종료하세요. `out/jihoop test uefi images/uefi`는
-에뮬레이터 없이 실행됩니다. 선택 테스트 `out/jihoop test uefi_boot/handoff`는
-[테스트 전용 이미지](../../tests/uefi_boot.jhp)로 부팅해 메모리 맵을 읽고,
-부트 서비스를 종료한 뒤 가상 머신의 전원을 끕니다. 실행 파일과 펌웨어 경로는
-`QEMU_SYSTEM_X86_64`, `OVMF_CODE`, `OVMF_VARS`로 바꿀 수 있습니다.
+OVMF가 애플리케이션을 시작합니다. 애플리케이션은 출력 없이 펌웨어로
+돌아갑니다. Ctrl+C로 QEMU를 종료하세요.
 
 ## macOS와 Windows
 

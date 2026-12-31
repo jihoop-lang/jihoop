@@ -125,7 +125,7 @@ locals. For a small scalar body with a single recursive call remaining,
 
 ### Bounds checks
 
-With `--runtime-checks -O3`, a verified private function can use a precondition such as
+At both optimization levels, a verified private function can use a precondition such as
 `0 <= i < xs.len` when each caller has proved it. The optimizer removes
 the corresponding trap and keeps the load or store. It can also use
 [local evidence](../compiler/opt/bounds.jhp) without a contract. For
@@ -347,12 +347,9 @@ on activations and the operand stack in every mode.
 ### Copy and fill loops
 
 Default and `--static-safety` builds keep counted loops when a bulk
-transfer would require new range tests. With `--runtime-checks`, the
-[Wasm backend](../compiler/wasm/transfer.jhp) can use `memory.copy` for
-elements of 1, 2, 4 or 8 bytes and `memory.fill` for repeated bytes.
-Short runs, forward copies that read earlier stores and ranges that may
-run past linear memory keep the scalar loop. This preserves stores
-before a trap. This mode also checks each frame against the stack limit.
+transfer would require new range tests. The [Wasm backend](../compiler/wasm/transfer.jhp) also contains
+the 0.29.0 bulk copy and fill implementation. Current executables must
+fit the [checked command format](pcc.md).
 
 ## Code size
 

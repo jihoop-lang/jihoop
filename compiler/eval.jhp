@@ -32,55 +32,21 @@ fn evaluation_limit(e: *Evaluation) {
     error(e.site, "comptime budget exceeded")
 }
 
-// An ordinary constant can be used by both checked and ordinary code.
-// Preserve the first unsafe dependency before erasing the initializer.
-struct ConstantIssue { origin: *Token, message: *u8 }
-
-fn track_constant(c: *Compiler, site: *Token) -> bool {
-    c.body.initializer != null || proof_scope(c, site)
-}
-
-fn constant_issue(c: *Compiler, site: *Token, message: *u8) {
-    let g = c.body.initializer
-    if g == null || proof_scope(c, g.token) { error(site, message) }
-    if g.constant_issue == null {
-        let issue = alloc_one(ConstantIssue, c.mem)
-        issue.origin = g.token
-        issue.message = message
-        g.constant_issue = issue
-    }
-}
-
-fn check_constant_use(c: *Compiler, site: *Token, g: *Global) {
-    let issue = g.constant_issue
-    if issue == null { return }
-    if proof_scope(c, site) {
-        let message = "verified code depends on constant "
-        related_prefix(site, message, issue.origin.text, issue.origin, issue.message)
-        put(2, message)
-        put(2, issue.origin.text)
-        put(2, ": ")
-        put(2, issue.message)
-        put(2, "\n")
-        finish_error(site)
-    }
-    let parent = c.body.initializer
-    if parent != null && parent.constant_issue == null { parent.constant_issue = issue }
-}
-
-fn checked_constant(c: *Compiler, i: *Ins, x: i64, y: i64) -> i64 {
+// Constant folding erases these operations before symbolic verification.
+// Reject a failed source calculation at its origin, even if nobody uses it.
+fn checked_constant(i: *Ins, x: i64, y: i64) -> i64 {
     if i.kind == OP_SUB {
         if (y > 0 && x < -9223372036854775808 + y) || (y < 0 && x > 9223372036854775807 + y) {
-            constant_issue(c, i.token, "i64 overflow in constant expression")
+            error(i.token, "i64 overflow in constant expression")
         }
         return x - y
     }
     let result = if i.kind == OP_ADD { checked_add(x, y) } else { checked_mul(x, y) }
     match result {
         eval_option.Some(n) => return n
-        eval_option.None => constant_issue(c, i.token, "i64 overflow in constant expression")
+        eval_option.None => error(i.token, "i64 overflow in constant expression")
     }
-    eval_binary(i, x, y)
+    0
 }
 
 fn eval_binary(i: *Ins, x: i64, y: i64) -> i64 {
@@ -252,9 +218,9 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
             } else if e.verifying {
                 verified_call(i, params.data, result.data, e.enforce_guard)
             } else {
-                if !e.partial && b.func == null { save_constant_guard(e.compiler, i, params.data) }
                 if i.func.code == null { resolve(e.compiler, i.func, null) }
                 if i.func.code == null { report(i.token, "cycle evaluating function ", i.func.name.text) }
+                if !e.partial && b.func == null { save_constant_guard(e.compiler, i, params.data) }
                 eval_body(e, i.func.code, params.data, result.data, depth + 1)
             }
         } else if k == OP_RETURN {
@@ -278,7 +244,7 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
             let right = frame[y]
             if k == OP_FLOAT { frame[dst] = eval_float(e, i, left, right) }
             else if unsigned_op(k) { frame[dst] = eval_unsigned(i, left, right) }
-            else if i.checked_constant { frame[dst] = checked_constant(e.compiler, i, left, right) }
+            else if i.checked_constant { frame[dst] = checked_constant(i, left, right) }
             else { frame[dst] = eval_binary(i, left, right) }
         } else if k != OP_LABEL {
             error(i.token, "pointer operations are unavailable in comptime")
@@ -299,20 +265,20 @@ fn constant_words(c: *Compiler, site: *Token, v: *Value) -> *i64 {
 // a symbol beside each word. Neither form allows a load through an address.
 fn evaluate_words(c: *Compiler, site: *Token, v: *Value, static_offset: i64) -> *i64 {
     return_value(c, site, v.ty, v)
-    if static_offset < 0 && track_constant(c, site) {
+    if static_offset < 0 {
         // A branch folded away before verification must not hide an
         // unchecked call or a memory operation unavailable to the evaluator.
         // Converting a pointer to an integer can emit no instruction at all.
         if c.body.raw_memory {
-            constant_issue(c, site, "pointer operations are unavailable in verified constant expressions")
+            error(site, "pointer operations are unavailable in verified constant expressions")
         }
         var i = c.body.first
         while i != null {
             if (i.kind == OP_CALL && (i.func == null || i.func.contract_item == null)) ||
                 i.kind == OP_FUNCTION || i.kind == OP_INVOKE || i.kind == OP_HOST || i.kind == OP_ASM {
-                constant_issue(c, i.token, "constant expressions in verified code need direct calls to verified functions")
+                error(i.token, "constant expressions in verified code need direct calls to verified functions")
             } else if i.kind == OP_LOAD || i.kind == OP_STORE || i.kind == OP_ADDR || i.kind == OP_SYMBOL {
-                constant_issue(c, i.token, "pointer operations are unavailable in verified constant expressions")
+                error(i.token, "pointer operations are unavailable in verified constant expressions")
             }
             i = i.next
         }
@@ -336,7 +302,6 @@ fn evaluate_words(c: *Compiler, site: *Token, v: *Value, static_offset: i64) -> 
 fn comptime_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     var saved = c.body
     c.body = alloc_one(Body, c.mem)
-    c.body.initializer = saved.initializer
     if saved.resolved_operand == t { c.body.resolved_operand = c.tok }
     c.expected = expected
     let v = expr(c, 10)
@@ -359,7 +324,6 @@ fn comptime_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
 fn lower_constant(c: *Compiler, item: *Item) {
     let g = item.symbol
     c.body = alloc_one(Body, c.mem)
-    c.body.initializer = g
     c.tok = g.init
     let v = freeze(c, typed_expr(c, g.ty))
     if c.tok != item.end { error(c.tok, "unexpected token after constant") }

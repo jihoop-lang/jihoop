@@ -1,5 +1,143 @@
 import "../../testing/fixtures.jhp" *
-import "../../testing/mutation.jhp" { alter }
+import "../../testing/mutation.jhp" { alter, changed }
+import "../../testing/certificates.jhp" { put_byte }
+
+fn bad_firmware_byte(ctx: *Context, image: str, offset: i64, value: u8, message: str) {
+    let file = format(ctx.mem, f"{ctx.tmp}/byte-{offset}.efi")
+    put_byte(ctx, file, image, offset, value)
+    expect_command(ctx, [checker(ctx), file], 1, exact(""), includes(message))
+}
+
+fn bad_firmware_graph(ctx: *Context, image: str, before: str, after: str, message: str) {
+    let file = format(ctx.mem, f"{ctx.tmp}/changed.efi")
+    expect_equal(before.len, after.len)
+    replace_file(ctx, file, changed(ctx, image, before, after))
+    expect_command(ctx, [checker(ctx), file], 1, exact(""), includes(message))
+}
+
+// Bind the uniform status, entry RVA, section permissions and relocation padding.
+pub fn test_firmware(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/status.efi")
+    let source: str = "fn efi_main(p: *u8, q: *u8) -> u64 { 0 }"
+    expect_command(ctx, [candidate(ctx), "build", "--target", "uefi", "-O3", "-e", source, "-o", path],
+        0, AnyOutput, exact(""))
+    expect_command(ctx, [checker(ctx), path], 0, includes("checked x86-64 UEFI executable"), exact(""))
+    let image = read(ctx, path)
+    bad_firmware_byte(ctx, image, 104, 1, "invalid checked UEFI header")
+    bad_firmware_byte(ctx, image, 367, 0xe0, "invalid checked UEFI section")
+    bad_firmware_byte(ctx, image, 407, 0x62, "invalid checked UEFI section")
+    bad_firmware_byte(ctx, image, 379, 0xff, "invalid UEFI proof size")
+    bad_firmware_byte(ctx, image, 512, 0x90, "UEFI return disagrees")
+    bad_firmware_byte(ctx, image, 521, 0x80, "UEFI return disagrees")
+    bad_firmware_byte(ctx, image, 522, 0x90, "UEFI return disagrees")
+    bad_firmware_byte(ctx, image, 523, 0x90, "unexpected data")
+    bad_firmware_byte(ctx, image, image.len - 512, 1, "invalid checked UEFI relocation block")
+    bad_firmware_byte(ctx, image, image.len - 503, 0xa0, "unexpected data")
+    bad_firmware_byte(ctx, image, image.len - 1, 1, "unexpected data")
+    let extra = format(ctx.mem, f"{ctx.tmp}/suffix.efi")
+    write(ctx, extra, format(ctx.mem, f"{image}x"))
+    expect_command(ctx, [checker(ctx), extra, "--show"], 1, exact(""), includes("invalid checked UEFI image size"))
+    bad_firmware_graph(ctx, image, "efi_main", "efi_fail", "checked UEFI entry requires efi_main")
+    bad_firmware_graph(ctx, image, "ptr ptr 64", "ptr ptr 32", "checked UEFI entry requires efi_main")
+    bad_firmware_graph(ctx, image, "requires lit 1 1", "requires lit 1 0", "excludes every input")
+    bad_firmware_graph(ctx, image, "lit 2 0", "lit 2 1", "UEFI return disagrees")
+    bad_firmware_graph(ctx, image, "2 3 2\ncode\nlit 2 0", "2 3 2\ncode\nlit 2 1", "optimized result differs")
+    let other = format(ctx.mem, f"{ctx.tmp}/other.jbv")
+    expect_command(ctx, [candidate(ctx), "check", "--target", "uefi", "--bv-proof", other, "examples/verified_uefi.jhp"],
+        0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), path, other], 1, exact(""), includes("does not match expected Core"))
+}
+
+// Recheck the entire dispatch, including a Core change missed by all five representatives.
+pub fn test_firmware_dispatch(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/branch.efi")
+    let source: str = `fn efi_main(p: *u8, q: *u8) -> u64 {
+    if p == null { return 1 }
+    if p == null { return 1 }
+    0
+}`
+    expect_command(ctx, [candidate(ctx), "build", "--target", "uefi", "-O0", "-e", source, "-o", path],
+        0, AnyOutput, exact(""))
+    let image = read(ctx, path)
+    bad_firmware_byte(ctx, image, 514, 0xd2, "invalid checked UEFI dispatch")
+    bad_firmware_byte(ctx, image, 516, 0x1c, "invalid checked UEFI dispatch")
+    bad_firmware_byte(ctx, image, 562, 0xc9, "invalid checked UEFI dispatch")
+    for offset in [10, 21, 37, 53, 64] {
+        bad_firmware_byte(ctx, image, 512 + offset + 2, 7, "UEFI return disagrees")
+    }
+    bad_firmware_graph(ctx, image, "lit 5 0", "lit 5 7", "efi_main(7, 0) UEFI status depends on more than pointer equality")
+}
+
+// The default executable path must reject unverifiable effects before replacing its output.
+pub fn test_firmware_effects(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/preserved.efi")
+    write(ctx, path, "previous")
+    for body in ["*p as u64", "*q = 1; 0"] {
+        let source = format(ctx.mem, f"fn efi_main(p: *u8, q: *u8) -> u64 {{ {body} }}")
+        expect_command(ctx, [candidate(ctx), "build", "--target", "uefi", "-e", source, "-o", path],
+            1, exact(""), includes("cannot dereference an opaque pointer"))
+    }
+    let assembly: str = "fn efi_main(p: *u8, q: *u8) -> u64 { asm { pause }; 0 }"
+    expect_command(ctx, [candidate(ctx), "build", "--target", "uefi", "-e", assembly, "-o", path],
+        1, exact(""), includes("unsupported bit-vector Core operation: asm"))
+    expect_equal(read(ctx, path), "previous")
+}
+
+fn reject_opaque(ctx: *Context, graph: str, before: str, after: str, message: str) {
+    let path = format(ctx.mem, f"{ctx.tmp}/opaque.jbv")
+    replace_file(ctx, path, changed(ctx, graph, before, after))
+    expect_command(ctx, [checker(ctx), path], 1, exact(""), includes(message))
+}
+
+// Independent replay checks the role of every pointer slot, including copies.
+pub fn test_opaque(ctx: *Context) {
+    let graph: str = `JBV 1
+functions 2
+function 0 keep 1 2 2
+widths ptr 64
+requires lit 1 1
+ensures lit 1 1
+code
+lit 1 0
+return 1 1
+end
+function 1 pass 1 5 5
+widths ptr 64
+requires lit 1 1
+ensures eq get 1 lit 64 0
+code
+copy 1 0 1
+lit 2 0
+eq 3 1 2
+call 0 4 1 1
+return 4 1
+end
+end
+`
+    let path = format(ctx.mem, f"{ctx.tmp}/original.jbv")
+    write(ctx, path, graph)
+    expect_command(ctx, [checker(ctx), path], 0, includes("checked bit-vector functions: 2"), exact(""))
+    reject_opaque(ctx, graph, "eq 3 1 2", "add 3 1 2", "unsupported operation on an opaque pointer")
+    reject_opaque(ctx, graph, "return 4 1", "return 1 1", "expected a scalar bit-vector value")
+    reject_opaque(ctx, graph, "keep 1 2 2\nwidths ptr", "keep 1 2 2\nwidths 64", "opaque pointer passed to a scalar")
+    reject_opaque(ctx, graph, "eq get 1 lit", "eq get 0 lit", "opaque pointer in bit-vector predicate")
+    reject_opaque(ctx, graph, "widths ptr 64", "widths ptr ptr", "bit-vector result cannot be a pointer")
+    reject_opaque(ctx, graph, "eq 3 1 2", "load 3 1 1", "unsupported bit-vector instruction")
+}
+
+// Changing a word binder to a pointer cannot manufacture a cubical receipt.
+pub fn test_opaque_receipt(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/proof.jcube")
+    let source: str = `fn ignore(p: u64) -> u64 ensures result == 0 = 0
+theorem t(x: UInt64) -> Path(Bool, bv_spec(ignore)(x, bv_model(ignore)(x)), true) {
+    certificate(ignore)(x)
+}`
+    expect_command(ctx, [candidate(ctx), "check", "--lib", "--cubical-proof", path, "-e", source], 0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), path], 0, includes("checked cubical theorems: 1"), exact(""))
+    alter(ctx, path, "widths 64 64", "widths ptr 64")
+    alter(ctx, path, "words 130", "words 131")
+    expect_command(ctx, [checker(ctx), path], 1, exact(""), includes("opaque pointers have no cubical word model"))
+}
 
 fn check(ctx: *Context, source: str, extra: []str, code: i64, stdout: Match, stderr: Match) {
     let checker = proof_checker(ctx)

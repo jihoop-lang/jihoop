@@ -291,22 +291,9 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
     }
     var param: *Field = null
     var output = c.int_ty
-    var k = OP_CALL
+    let k = OP_CALL
     if f == null {
-        if c.target == WASM32 {
-            let id = host_builtin(name.text)
-            if id == 0 { error(name, "syscall is unavailable on wasm32") }
-            if count != host_arity(id) { report(name, "wrong number of arguments to ", name.text) }
-            if id == WASI_EXIT { output = c.never }
-            k = OP_HOST
-        } else {
-            // Source compatibility with syscall(number, ...). The actual
-            // calling convention belongs to libjihoop's asm block.
-            if !syscall_target(c.target) { error(name, "syscall requires a Linux target or Jihoox") }
-            if count == 0 || count > 7 { error(name, "syscall expects a number and up to six arguments") }
-            f = binding(c.runtime, "__jihoop_syscall6").global.func
-            count = 7
-        }
+        error(name, "a raw host call has no compile-time proof")
     } else {
         if formal != null || callback != null {
             if first != null && name.src.index != null { index_missing_argument(c, name, f, piped != null, supplied) }
@@ -386,7 +373,7 @@ fn prepare_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, para
     }
     if captured { pass_captures(c, name, f.captures, pos) }
     if k == OP_CALL && needs_callback_body(c, f) { return expand_callback(c, name, f, base, total) }
-    if f != null && f.extracted != null && (f.extracted.checked_word || proof_scope(c, name)) {
+    if f != null && f.extracted != null {
         let width = words(output)
         let result = expand_runtime_def(c, name, f.extracted, base, width)
         let copy = instruction(c, OP_COPY, slots(c, width), result, width)
@@ -656,7 +643,6 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
             return string_value(c, g.init, null)
         }
         if g.value == null && g.literal == null { resolve(c, null, g) }
-        check_constant_use(c, t, g)
         if g.literal != null {
             if g.ty.kind == TY_ARRAY || byte_view(c, g.ty) { return named_text_array(c, g) }
             let inferred = g.definition != null && !spelled(g.definition.signature, ":")
@@ -1002,9 +988,11 @@ fn field_place(c: *Compiler, obj: *Value, f: *Field) -> *Value {
     if obj.mode == INDIRECT {
         if f.offset != 0 {
             v.pos = binary(c, OP_ADD, obj.pos, immediate(c, f.offset))
-            if symbolic_function(c.body.func) && obj.ty.symbol != null && f.ty.kind == TY_PTR &&
+            if symbolic_lowering(c.body.func) && obj.ty.symbol != null && f.ty.kind == TY_PTR &&
                 f.ty.base == obj.ty && heap_runtime(c, obj.ty.symbol.token) {
                 c.body.last.edge = 1 + (f.offset - 8) / address_width(c)
+            } else if symbolic_lowering(c.body.func) && (int_record(c, obj.ty) || int_array(c, obj.ty)) {
+                c.body.last.memory = f.ty
             }
         }
         v.mode = INDIRECT
@@ -1107,14 +1095,14 @@ fn unary(c: *Compiler, indices: i64) -> *Value {
         return value(c, x.ty, narrow_word(c, x.ty, bits))
     }
     if x.is_literal {
-        if x.ty == c.int_ty && x.number == -9223372036854775808 && track_constant(c, t) {
-            constant_issue(c, t, "i64 overflow in constant negation")
+        if x.ty == c.int_ty && x.number == -9223372036854775808 {
+            error(t, "i64 overflow in constant negation")
         }
         if x.literals != null { return number_literal(c, t, -x.number) }
         return literal(c, -x.number)
     }
     let bits = binary(c, OP_SUB, immediate(c, 0), x.pos)
-    if c.body.func == null && x.ty == c.int_ty && track_constant(c, t) {
+    if c.body.func == null && x.ty == c.int_ty {
         c.body.last.checked_constant = true
         c.body.last.token = t
     }
@@ -1158,17 +1146,14 @@ fn postfix(c: *Compiler, input_value: *Value) -> *Value {
 
 fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
     let from = v.ty
+    // A cast can leave no instruction behind. Reject it before the
+    // literal initializer or a callback can discard the type change.
     if (ty.kind == TY_PTR || from.kind == TY_PTR) && ty != from {
-        c.body.raw_memory = true
-        if c.body.func != null && c.body.func.contract_item != null {
-            error(t, "pointer casts are unavailable in symbolic verification")
-        }
+        if c.body.func == null { error(t, "pointer operations are unavailable in verified constant expressions") }
+        error(t, "pointer casts are unavailable in symbolic verification")
     }
     if from == ty { v.literals = null; v.quoted = null; v.text_choice = false; v.read_only = null; return v }
-    if ty.kind == TY_CFN && (from.kind == TY_PTR || from.kind == TY_NULL) {
-        return value(c, ty, v.pos)
-    }
-    if (from.kind == TY_CFN && ty.kind == TY_PTR) || (from.kind == TY_NULL && ty.kind == TY_FN) {
+    if from.kind == TY_NULL && (ty.kind == TY_CFN || ty.kind == TY_FN) {
         return value(c, ty, v.pos)
     }
     if (ty.kind == TY_FLOAT && (numeric(from) || from.kind == TY_FLOAT)) ||
@@ -1180,10 +1165,6 @@ fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
     if numeric(ty) && (numeric(from) || from == c.bool_ty) {
         return value(c, ty, narrow_word(c, ty, v.pos))
     }
-    if ty.kind == TY_PTR && (from == c.int_ty || from.kind == TY_PTR || from.kind == TY_NULL) {
-        return value(c, ty, pointer_slot(c, v.pos))
-    }
-    if ty == c.int_ty && from.kind == TY_PTR { return value(c, ty, v.pos) }
     error(t, "invalid scalar cast")
     return null
 }

@@ -1,0 +1,212 @@
+// x64 EFI_IMAGE_ENTRY_POINT receives ImageHandle in RCX and SystemTable
+// in RDX. Return EFI_STATUS in RAX without an adapter, stack allocation,
+// firmware calls, data loads or changes to nonvolatile registers.
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" { equal_bytes }
+import "../lib/std/io.jhp" { fatal, write_all }
+import "core.jhp" { emit, number }
+import "vc.jhp" { FirmwareStatus, firmware_status }
+
+const BLOCK = 512
+const PAGE = 4096
+const GRAPH = 2 * BLOCK
+const MAX_GRAPH = 8388608 - 3 * BLOCK
+
+fn pad(b: *Buffer, end: i64) {
+    if b.len > end { fatal("invalid UEFI template offset") }
+    while b.len < end { push(b, 0) }
+}
+
+fn section(b: *Buffer, name: *u8, size: i64, rva: i64, raw: i64, offset: i64, flags: i64) {
+    let start = b.len
+    append_string(b, name)
+    pad(b, start + 8)
+    emit(b, size, 4)
+    emit(b, rva, 4)
+    emit(b, raw, 4)
+    emit(b, offset, 4)
+    pad(b, start + 36)
+    emit(b, flags, 4)
+}
+
+fn header(b: *Buffer, code: i64, size: i64, raw: i64, reloc: i64) {
+    emit(b, 0x5a4d, 2)
+    pad(b, 60)
+    emit(b, 64, 4)
+    emit(b, 0x4550, 4)
+    emit(b, 0x8664, 2)
+    emit(b, 3, 2)
+    pad(b, 84)
+    emit(b, 240, 2)
+    emit(b, 0x22, 2)
+    let opt = b.len
+    emit(b, 0x20b, 2)
+    emit(b, 14, 2)
+    emit(b, BLOCK, 4)
+    emit(b, raw + BLOCK, 4)
+    emit(b, 0, 4)
+    emit(b, PAGE, 4)
+    emit(b, PAGE, 4)
+    emit(b, 0, 8)
+    emit(b, PAGE, 4)
+    emit(b, BLOCK, 4)
+    pad(b, opt + 56)
+    emit(b, reloc + PAGE, 4)
+    emit(b, BLOCK, 4)
+    emit(b, 0, 4)
+    emit(b, 10, 2)
+    emit(b, 0x140, 2)
+    pad(b, opt + 108)
+    emit(b, 16, 4)
+    pad(b, opt + 112 + 5 * 8)
+    emit(b, reloc, 4)
+    emit(b, 12, 4)
+    pad(b, opt + 240)
+    section(b, ".text", code, PAGE, BLOCK, BLOCK, 0x60000020)
+    section(b, ".proof", size, 2 * PAGE, raw, GRAPH, 0x42000040)
+    section(b, ".reloc", 12, reloc, BLOCK, GRAPH + raw, 0x42000040)
+    pad(b, BLOCK)
+}
+
+fn uniform(s: *FirmwareStatus) -> bool {
+    for i in 1..s.results.len {
+        if s.results[i] != s.results[0] { return false }
+    }
+    true
+}
+
+fn status(b: *Buffer, n: i64) {
+    emit(b, 0xb848, 2) // mov rax, imm64
+    emit(b, n, 8)
+    push(b, 0xc3)
+}
+
+pub fn build(mem: *Arena, graph: *Buffer) -> *Buffer {
+    let size = graph.len
+    if size <= 0 || size > MAX_GRAPH { fatal("invalid UEFI proof size") }
+    var table = firmware_status(mem, graph, null)
+    let fixed = uniform(&table)
+    let raw = (size + BLOCK - 1) & -BLOCK
+    let reloc = (2 * PAGE + size + PAGE - 1) & -PAGE
+    let b = buffer(mem)
+    header(b, if fixed { 11 } else { 75 }, size, raw, reloc)
+    if fixed { status(b, table.results[0]) }
+    else {
+        append_string(b, "\x48\x85\xc9\x75\x1b") // test rcx,rcx; jnz +27
+        append_string(b, "\x48\x85\xd2\x75\x0b") // test rdx,rdx; jnz +11
+        status(b, table.results[0])
+        status(b, table.results[1])
+        append_string(b, "\x48\x85\xd2\x75\x0b")
+        status(b, table.results[2])
+        append_string(b, "\x48\x39\xd1\x75\x0b") // cmp rcx,rdx; jne +11
+        status(b, table.results[3])
+        status(b, table.results[4])
+    }
+    pad(b, GRAPH)
+    append(b, graph.data, size)
+    pad(b, GRAPH + raw)
+    // The code is position independent. Both base-relocation entries
+    // are IMAGE_REL_BASED_ABSOLUTE padding and patch no address.
+    emit(b, PAGE, 4)
+    emit(b, 12, 4)
+    pad(b, GRAPH + raw + BLOCK)
+    b
+}
+
+// Read every header field at its PE32+ file offset. Never use a section
+// pointer, instruction target or length from the image to address memory
+// until its bounds and its canonical position have been established.
+fn read32(p: *u8, i: i64) -> i64 {
+    (p[i] as i64) | ((p[i + 1] as i64) << 8) | ((p[i + 2] as i64) << 16) | ((p[i + 3] as i64) << 24)
+}
+
+fn zeros(data: *u8, start: i64, end: i64) {
+    for i in start..end {
+        if data[i] != 0 { fatal("unexpected data in checked UEFI image") }
+    }
+}
+
+fn check_section(p: *u8, name: *u8, size: i64, address: i64, raw: i64, offset: i64, flags: i64) {
+    if !equal_bytes(p, name, 8) || read32(p, 8) != size || read32(p, 12) != address ||
+        read32(p, 16) != raw || read32(p, 20) != offset || read32(p, 36) != flags {
+        fatal("invalid checked UEFI section")
+    }
+    zeros(p, 24, 36)
+}
+
+fn check_header(p: *u8, code: i64, size: i64, raw: i64, reloc: i64) {
+    if read32(p, 0) != 0x5a4d || read32(p, 60) != 64 || read32(p, 64) != 0x4550 ||
+        read32(p, 68) != 0x00038664 || read32(p, 84) != 0x002200f0 || read32(p, 88) != 0x000e020b ||
+        read32(p, 92) != 512 || read32(p, 96) != raw + 512 || read32(p, 104) != 4096 ||
+        read32(p, 108) != 4096 || read32(p, 120) != 4096 || read32(p, 124) != 512 ||
+        read32(p, 144) != reloc + 4096 || read32(p, 148) != 512 || read32(p, 156) != 0x0140000a ||
+        read32(p, 196) != 16 || read32(p, 240) != reloc || read32(p, 244) != 12 {
+        fatal("invalid checked UEFI header")
+    }
+    zeros(p, 4, 60)
+    zeros(p, 72, 84)
+    zeros(p, 100, 104)
+    zeros(p, 112, 120)
+    zeros(p, 128, 144)
+    zeros(p, 152, 156)
+    zeros(p, 160, 196)
+    zeros(p, 200, 240)
+    zeros(p, 248, 328)
+    check_section(p + 328, ".text\0\0\0", code, 4096, 512, 512, 0x60000020)
+    check_section(p + 368, ".proof\0\0", size, 8192, raw, 1024, 0x42000040)
+    check_section(p + 408, ".reloc\0\0", 12, reloc, 512, 1024 + raw, 0x42000040)
+    zeros(p, 448, 512)
+}
+
+fn check_return(p: *u8, result: i64) {
+    if p[0] != 0x48 || p[1] != 0xb8 || p[10] != 0xc3 || number(p + 2) != result {
+        fatal("UEFI return disagrees with checked Core")
+    }
+}
+
+fn check_jump(code: *u8, offset: i64, opcode: i64, operands: i64, target: i64) {
+    let p = code + offset
+    if p[0] != 0x48 || p[1] as i64 != opcode || p[2] as i64 != operands || p[3] != 0x75 ||
+        offset + 5 + (p[4] as i64) != target {
+        fatal("invalid checked UEFI dispatch")
+    }
+}
+
+pub fn verify(mem: *Arena, image: *Buffer, expected: *Buffer, show: bool) {
+    let data = image.data
+    if data == null || image.len < 2048 || image.len > 8388608 { fatal("invalid checked UEFI image size") }
+    let size = read32(data, 376)
+    if size <= 0 || size > MAX_GRAPH { fatal("invalid UEFI proof size") }
+    let raw = (size + 511) & -512
+    let reloc = 8192 + ((size + 4095) & -4096)
+    if image.len != 1536 + raw { fatal("invalid checked UEFI image size") }
+    let fixups = 1024 + raw
+    if read32(data, fixups) != 4096 || read32(data, fixups + 4) != 12 {
+        fatal("invalid checked UEFI relocation block")
+    }
+    zeros(data, 1024 + size, fixups)
+    zeros(data, fixups + 8, image.len)
+    var graph = zeroed(Buffer)
+    graph.data = data + 1024
+    graph.len = size
+    var table = firmware_status(mem, &graph, expected)
+    let code = data + 512
+    if uniform(&table) {
+        check_header(data, 11, size, raw, reloc)
+        check_return(code, table.results[0])
+        zeros(code, 11, 512)
+    } else {
+        check_header(data, 75, size, raw, reloc)
+        check_jump(code, 0, 0x85, 0xc9, 32)
+        check_jump(code, 5, 0x85, 0xd2, 21)
+        check_return(code + 10, table.results[0])
+        check_return(code + 21, table.results[1])
+        check_jump(code, 32, 0x85, 0xd2, 48)
+        check_return(code + 37, table.results[2])
+        check_jump(code, 48, 0x39, 0xd1, 64)
+        check_return(code + 53, table.results[3])
+        check_return(code + 64, table.results[4])
+        zeros(code, 75, 512)
+    }
+    if show && !write_all(1, graph.data, graph.len) { fatal("cannot write UEFI proof") }
+}

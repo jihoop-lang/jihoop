@@ -1,7 +1,9 @@
 # Projects and packages
 
-Use [jihoop](../README.md#get-the-compiler) on Linux, macOS or Windows. A single
-source file can still be compiled without a project or any libraries.
+Use the [Linux bootstrap](bootstrap.md) for this checkout. Its [proof requirements](safety.md)
+apply to all imported implementations, including local dependencies. This guide
+also documents the 0.29.0 release. A single source file can still be compiled
+without a project or any libraries.
 
 ## Installed libraries
 
@@ -65,14 +67,14 @@ jihoop fetch
 jihoop init hello
 cd hello
 jihoop run
-jihoop test
-jihoop build
+jihoop test --list
+jihoop build --project
 out/hello
 ```
 
-Both runs print `Hello, jihoop!`. The generated [test](testing.md) checks that
-greeting. `jihoop ci` checks, tests and builds the application using the
-[steps in `ci.jhp`](tasks.md).
+Both runs print `Hello, jihoop!`. You can list the generated [test](testing.md).
+Compiling its harness, `build.jhp` or [the CI task](tasks.md) currently fails
+on unproved pointer operations in a dependency of `std.task`.
 
 Use `jihoop init` without a directory to start in the current directory.
 It keeps existing files and refuses to replace `project.jhp`.
@@ -94,8 +96,8 @@ pub fn project() = Package {
 ```
 
 The compiler reads literal Jihoop declarations without running the module.
-Use `jihoop check --lib project.jhp` to type-check it even before fetching
-dependencies. The version describes this package. Git selectors determine
+Compiling `project.jhp` itself with `check --lib` currently fails on the
+unsupported types in `std.package`. The version describes this package. Git selectors determine
 which dependencies to fetch. The entry is relative to the project directory.
 
 With no source argument, `run`, `build`, `check` and `emit-core` search
@@ -110,9 +112,9 @@ declared entry directly.
 jihoop check
 jihoop emit-core
 jihoop run -- one two
-jihoop build -O3
-jihoop build --target wasm32
-jihoop build --target aarch64 -o hello.arm64
+jihoop build --project -O3
+jihoop build --project --target wasm32
+jihoop build --project --target aarch64 -o hello.arm64
 ```
 
 On native hosts, the default output is `out/NAME` under the project directory.
@@ -126,7 +128,12 @@ From the `hello` directory, create a library and give it a local alias.
 
 ```sh
 mkdir arithmetic
-echo 'pub fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
+cat > arithmetic/double.jhp <<'EOF'
+pub fn double(n: i64) -> i64
+    requires -4611686018427387904 <= n <= 4611686018427387903
+    ensures result == n * 2
+= n * 2
+EOF
 jihoop check --lib arithmetic/double.jhp
 jihoop add math path arithmetic
 ```
@@ -136,26 +143,23 @@ This adds `path("math", "arithmetic")` to the array returned by
 `src/main.jhp` with the following program and run `jihoop run`.
 
 ```jihoop run project=local
-import "@std/io.jhp" { print_int, println }
 import "@math/double.jhp" as arithmetic
 
-fn main() {
-    print_int(arithmetic.double(21))
-    println("")
-}
+println(arithmetic.double(21))
 ```
 
-The result is `42`. Update the greeting test to expect `"42\n"` before you
-run `jihoop ci`. The [complete example](../examples/packages/project.jhp)
+The result is `42`. Try passing `4611686018427387904` to `double`. The
+compiler rejects the call because the result would overflow `i64`.
+The [complete example](../examples/packages/project.jhp)
 in this checkout also works with
 `out/jihoop run --offline examples/packages/src/main.jhp` from the
 repository root. Path dependencies are read in place. Edits take effect
 on the next run. Relative dependency paths are always relative to the
 declaring manifest, including when `add` runs in a subdirectory.
 
-In `examples/packages/`, run `jihoop build info` to see the name and
-version imported from `project.jhp`. Run `jihoop ci --offline` to exercise
-the library and the application together.
+In `examples/packages/`, `jihoop build --project --offline` checks both the
+library and the application and produces `out/answer`. The `info` target
+and `ci` still require the build and CI tasks described above.
 
 An alias starts with an ASCII letter or underscore and may also contain
 digits and hyphens. Package names may additionally start with a digit.

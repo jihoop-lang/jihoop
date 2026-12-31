@@ -4,26 +4,31 @@ import std.json
 import std.string { from_c }
 import std.text { contains, replace }
 
-const UNPROVED: str = "--static-safety could not prove"
+const UNPROVED: str = "array index may be negative"
+const RUNTIME_DISABLED: str = "runtime checks cannot replace mandatory compile-time proofs"
 const ITEMS: str = `pub fn bounded(i: i64) -> i64 = [10, 42][i & 1]
 pub fn unknown(i: i64) -> i64 = [10, 42][i]`
 
-// Reject modes that insert checks, replay standalone Core or bypass Jihoop lowering.
+// Proof exports and stronger boundary checks compose. Runtime flags and open objects fail.
 pub fn test_conflicts(ctx: *Context) {
+    ctx.compiler = candidate(ctx)
     scratch(ctx)
     write(ctx, "main.jhp", "fn main() -> i64 = 42")
-    for flag in ["--pcc", "--runtime-errors", "-c", "extra.c", "--static-safety"] {
-        failure(ctx, ["build", "--static-safety", str(flag), "main.jhp", "-o", "out"], 2, "usage: jihoop build")
+    failure(ctx, ["build", "--static-safety", "--static-safety", "main.jhp", "-o", "out"], 2, "usage: jihoop build")
+    for flag in ["-c", "extra.c"] {
+        failure(ctx, ["build", "--static-safety", str(flag), "main.jhp", "-o", "out"], 1, "foreign code")
     }
     absent(ctx, "out")
-    failure(ctx, ["check", "--core-proof", "proof", "--static-safety", "main.jhp"], 2, "usage: jihoop check")
-    absent(ctx, "proof")
-    failure(ctx, ["run", "--runtime-errors", "--static-safety", "main.jhp"], 2, "usage: jihoop run")
+    success(ctx, ["build", "--static-safety", "--pcc", "main.jhp", "-o", "out"], "")
+    success(ctx, ["check", "--core-proof", "proof", "--static-safety", "main.jhp"], "")
+    expect_command(ctx, [checker(ctx), "out", "proof"], 0, includes("matched expected input Core"), exact(""))
+    failure(ctx, ["run", "--runtime-errors", "--static-safety", "main.jhp"], 1, RUNTIME_DISABLED)
     failure(ctx, ["check", "--static-safety", "-e", `import "part.h" as c`], 1, "C header imports")
 }
 
 // Read the dynamic index from a snippet and point to the failing bracket in a streamed source.
 pub fn test_snippets(ctx: *Context) {
+    ctx.compiler = candidate(ctx)
     scratch(ctx)
     let source: str = "fn main(argc: i64) -> i64 = [10, 42][argc & 1]"
     expect_command(ctx, [ctx.compiler, "run", "--static-safety", "--ko", "-e", source, "--", "--runtime-errors"],
@@ -36,20 +41,24 @@ pub fn test_snippets(ctx: *Context) {
     expect(contains(result.stderr, UNPROVED))
     let event = json.decode(ctx.mem, result.stdout)
     expect_equal(json.get(event, "path"), "<stdin>")
+    expect_equal(json.get(event, "code"), "JH1013")
     expect_equal(json.integer(json.field(event, "column")), 37)
     expect(contains(str(from_c(json.get(event, "message"))), UNPROVED))
 }
 
-// A library without main still checks its calls. An include makes even unused bodies local.
+// Check unused implementations in both imports and include fragments.
 pub fn test_library(ctx: *Context) {
+    ctx.compiler = candidate(ctx)
     scratch(ctx)
     write(ctx, "items.jhp", ITEMS)
     let lib: str = `import "items.jhp" as items
 pub fn at(i: i64) -> i64 = items.bounded(i)`
     write(ctx, "lib.jhp", lib)
-    success(ctx, ["check", "--static-safety", "--lib", "lib.jhp"], "")
+    failure(ctx, ["check", "--lib", "lib.jhp"], 1, "items.jhp:2:")
     replace_file(ctx, "lib.jhp", replace(ctx.mem, lib, "bounded", "unknown"))
     failure(ctx, ["check", "--static-safety", "--lib", "lib.jhp"], 1, "items.jhp:2:")
+    replace_file(ctx, "items.jhp", replace(ctx.mem, ITEMS, "[i]", "[i & 1]"))
+    success(ctx, ["check", "--static-safety", "--lib", "lib.jhp"], "")
     write(ctx, "part.jhp", "fn unused(i: i64) -> i64 = [10, 42][i]")
     failure(ctx, ["check", "--static-safety", "-e", `include "part.jhp"
 fn main() -> i64 = 42`], 1, UNPROVED)
@@ -57,21 +66,23 @@ fn main() -> i64 = 42`], 1, UNPROVED)
 
 // Preserve the original bounds obligation in proofs before removing the trap in emitted Core.
 pub fn test_proof(ctx: *Context) {
+    ctx.compiler = candidate(ctx)
     let file: str = "examples/static_bounds.jhp"
     let original = format(ctx.mem, f"{ctx.tmp}/original.jvir")
     let proof = format(ctx.mem, f"{ctx.tmp}/strict.jvc")
     jihoop(ctx, ["check", "--verified", "--vc-core", original, file])
     expect(contains(read(ctx, original), "bounds "))
     jihoop(ctx, ["check", "--verified", "--static-safety", "--vc-proof", proof, file])
-    expect_command(ctx, [proof_checker(ctx), proof, original], 0, includes("matched expected Core"), exact(""))
+    expect_command(ctx, [checker(ctx), proof, original], 0, includes("matched expected Core"), exact(""))
     for level in ["-O0", "-O3"] {
         expect_command(ctx, [ctx.compiler, "run", str(level), "--verified", "--static-safety", file],
             42, exact(""), exact(""))
     }
 }
 
-// A project may import an unused helper with runtime checks. Calling it must fail before publishing any output.
+// Invalidating an unused project helper must prevent replacing an existing output.
 pub fn test_project(ctx: *Context) {
+    ctx.compiler = candidate(ctx)
     scratch(ctx)
     write(ctx, "project.jhp", `import std.package *
 pub fn project() = Package { name: "sample", version: "1", entry: "main.jhp" }`)
@@ -79,10 +90,13 @@ pub fn project() = Package { name: "sample", version: "1", entry: "main.jhp" }`)
     let source: str = `import "items.jhp" as items
 fn main(argc: i64) -> i64 = items.bounded(argc)`
     write(ctx, "main.jhp", source)
+    failure(ctx, ["build", "--offline", "-O3", "-o", "app"], 1, UNPROVED)
+    absent(ctx, "app")
+    replace_file(ctx, "items.jhp", replace(ctx.mem, ITEMS, "[i]", "[i & 1]"))
     success(ctx, ["build", "--static-safety", "--offline", "-O3", "-o", "app"], "")
     expect_command(ctx, ["./app"], 42, exact(""), exact(""))
     let original = read(ctx, "app")
-    replace_file(ctx, "main.jhp", replace(ctx.mem, source, "bounded", "unknown"))
+    replace_file(ctx, "items.jhp", ITEMS)
     for cmd in ["check", "run", "emit-core"] {
         failure(ctx, [str(cmd), "--static-safety", "--offline"], 1, UNPROVED)
     }
@@ -95,29 +109,31 @@ fn main(argc: i64) -> i64 = items.bounded(argc)`
 
 // Refuse to execute even earlier side effects when a later operation lacks a proof.
 pub fn test_defaults(ctx: *Context) {
+    ctx.compiler = candidate(ctx)
     scratch(ctx)
     let bad: str = "fn main(argc: i64) -> i64 { println(123); 42 / argc }"
     let good: str = "fn main(argc: i64) -> i64 = [7, 42][argc & 1]"
     write(ctx, "bad.jhp", bad)
     for level in ["-O0", "-O3"] {
         for cmd in ["check", "emit-core", "run"] {
-            failure(ctx, [str(cmd), str(level), "-e", bad], 1, UNPROVED)
+            failure(ctx, [str(cmd), str(level), "-e", bad], 1, "unsafe division")
         }
-        failure(ctx, ["build", str(level), "bad.jhp", "-o", "app"], 1, UNPROVED)
+        failure(ctx, ["build", str(level), "bad.jhp", "-o", "app"], 1, "unsafe division")
         absent(ctx, "app")
         let core = stdout(ctx, ["emit-core", str(level), "-e", good])
         expect_equal(core, stdout(ctx, ["emit-core", "--static-safety", str(level), "-e", good]))
         expect(!contains(core, "  bounds %"))
     }
-    failure(ctx, ["bad.jhp"], 1, UNPROVED)
-    failure(ctx, ["-e", bad], 1, UNPROVED)
-    failure(ctx, ["run", "--ko", "bad.jhp"], 1, UNPROVED)
-    failure(ctx, ["check", "--incremental", "bad.jhp"], 1, UNPROVED)
-    expect_input(ctx, [ctx.compiler, "run", "-"], bad, 1, exact(""), includes(UNPROVED))
+    failure(ctx, ["bad.jhp"], 1, "unsafe division")
+    failure(ctx, ["-e", bad], 1, "unsafe division")
+    failure(ctx, ["run", "--ko", "bad.jhp"], 1, "unsafe division")
+    failure(ctx, ["check", "--incremental", "bad.jhp"], 1, "unsafe division")
+    expect_input(ctx, [ctx.compiler, "run", "-"], bad, 1, exact(""), includes("unsafe division"))
 }
 
-// Migrate a project one command at a time. A runtime build must be requested explicitly.
+// Old runtime flags cannot bypass the project-wide proof obligation.
 pub fn test_compatibility(ctx: *Context) {
+    ctx.compiler = candidate(ctx)
     scratch(ctx)
     write(ctx, "project.jhp", `import std.package *
 pub fn project() = Package { name: "sample", version: "1", entry: "main.jhp" }`)
@@ -127,28 +143,24 @@ fn main(argc: i64) -> i64 = items.unknown(argc)`)
     for cmd in ["check", "run", "emit-core"] {
         failure(ctx, [str(cmd), "--offline"], 1, UNPROVED)
     }
-    success(ctx, ["check", "--runtime-checks", "--offline"], "")
-    expect(contains(stdout(ctx, ["emit-core", "--runtime-checks", "-O0"]), "  bounds %"))
-    expect_command(ctx, [ctx.compiler, "run", "--runtime-checks"], 42, exact(""), exact(""))
-    success(ctx, ["build", "--runtime-checks", "-o", "app"], "")
-    let original = read(ctx, "app")
-    failure(ctx, ["build", "--offline", "-o", "app"], 1, UNPROVED)
-    expect_equal(read(ctx, "app"), original)
-    for flag in ["--static-safety", "--runtime-errors", "--runtime-checks"] {
-        failure(ctx, ["run", "--runtime-checks", str(flag)], 2, "usage: jihoop run")
-        failure(ctx, ["build", str(flag), "--runtime-checks", "-o", "new"], 2, "usage: jihoop build")
+    for flag in ["--runtime-errors", "--runtime-checks"] {
+        for cmd in ["check", "run", "emit-core"] {
+            failure(ctx, [str(cmd), "--offline", str(flag)], 1, RUNTIME_DISABLED)
+        }
+        failure(ctx, ["build", "--project", str(flag), "-o", "new"], 1, RUNTIME_DISABLED)
     }
     absent(ctx, "new")
 }
 
-// Help codes refer to the failed obligation even without the optional strict flag.
+// Guidance identifies the failed proof, including unsupported types and missing permissions.
 pub fn test_guidance(ctx: *Context) {
+    ctx.compiler = candidate(ctx)
     expect_command(ctx, [ctx.compiler, "check", "--ko", "-e", "fn main(argc: i64) -> i64 = 1 % argc"],
-        1, exact(""), includes("[JH1037]\n도움말  /와 %"))
+        1, exact(""), includes("counterexample: main(argc = 0)\n도움말  /와 %"))
     expect_command(ctx, [ctx.compiler, "check", "--lib", "--en", "-e", "pub fn view(p: *i64, n: i64) = slice_from(p, n).len"],
-        1, exact(""), includes("[JH1041]\nHint  Check that the element count"))
+        1, exact(""), includes("[JH1045]\nHint  Use requires reads(p)"))
     expect_command(ctx, [ctx.compiler, "check", "--lib", "--ko", "-e", "pub fn text(p: *u8) -> str = str(p)"],
-        1, exact(""), includes("[JH1042]\n도움말  str"))
+        1, exact(""), includes("[JH1044]\n도움말  현재 검증기로는"))
     expect_command(ctx, [ctx.compiler, "check", "--lib", "--ko", "-e", "pub fn use(f: fn[1](i64) -> i64) -> i64 = f(41)"],
-        1, exact(""), includes("[JH1043]\n도움말  호출 전에"))
+        1, exact(""), includes("cannot verify fn[1]"))
 }

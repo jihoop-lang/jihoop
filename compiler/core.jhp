@@ -50,6 +50,9 @@ const OP_INDEX: i64 = 42
 const OP_END: i64 = 43
 // Linker-resolved address. The x operand is the section addend.
 const OP_SYMBOL: i64 = 44
+// A byte literal (mode 0) or an initialized scalar slot (1 for i64,
+// 2 for bool). No address or file descriptor is exposed to the program.
+const OP_DISPLAY: i64 = 45
 
 fn instruction(c: *Compiler, k: i64, dst: i64, x: i64, y: i64) -> *Ins {
     let ins = alloc_one(Ins, c.mem)
@@ -334,6 +337,7 @@ fn freeze(c: *Compiler, v: *Value) -> *Value {
 
 fn deref(c: *Compiler, v: *Value, t: *Token) -> *Value {
     if v.ty.kind != TY_PTR { error(t, "expected a pointer") }
+    if bit_program(c.active) { error(t, "cannot dereference an opaque pointer in bit-vector verification") }
     layout(c, v.ty.base, t, 0)
     let result = value(c, v.ty.base, freeze(c, v).pos)
     result.mode = INDIRECT
@@ -343,19 +347,26 @@ fn deref(c: *Compiler, v: *Value, t: *Token) -> *Value {
 fn address(c: *Compiler, v: *Value, t: *Token) -> i64 {
     if v.borrow_only { writable_error(t, v, "expected a writable place") }
     if v.mode == INDIRECT { return v.pos }
-    if symbolic_function(c.body.func) && c.body.func.contract_item.contract.integer.buffer != null { error(c.tok, "local addresses unavailable with buffers") }
-    check_local_address(c, v, t)
+    let owner = check_local_address(c, v, t)
     if v.mode == FIELD {
         let base = slots(c, 1)
-        emit(c, OP_ADDR, base, v.pos, v.span)
+        let addr = emit(c, OP_ADDR, base, v.pos, v.span)
+        if owner != null {
+            addr.memory = owner.ty
+            addr.immutable_address = !owner.writable
+        }
         var start = base
         if v.dynamic != null { start = binary(c, OP_ADD, base, v.dynamic.slot) }
         if v.offset == 0 { return start }
-        return binary(c, OP_ADD, start, immediate(c, v.offset))
+        let dst = binary(c, OP_ADD, start, immediate(c, v.offset))
+        if owner != null { c.body.last.memory = v.ty }
+        return dst
     }
     if v.mode != LOCAL { writable_error(t, v, "expected a writable place") }
     let dst = slots(c, 1)
-    emit(c, OP_ADDR, dst, v.pos, words(v.ty)).memory = v.ty
+    let addr = emit(c, OP_ADDR, dst, v.pos, words(v.ty))
+    addr.memory = v.ty
+    addr.immutable_address = owner != null && !owner.writable
     return dst
 }
 
@@ -542,7 +553,7 @@ fn pointer_slot(c: *Compiler, pos: i64) -> i64 {
 
 fn offset_ptr(c: *Compiler, ptr: *Value, index: *Value, subtract: bool, t: *Token) -> *Value {
     c.body.raw_memory = true
-    if c.body.func != null && c.body.func.contract_item != null {
+    if c.body.func != null {
         error(t, "raw pointer arithmetic is unavailable in symbolic verification. Use an index or a subslice")
     }
     pointer_step(c, ptr, index, if subtract { OP_SUB } else { OP_ADD }, false, t)
@@ -619,7 +630,7 @@ fn combine(c: *Compiler, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
     // Compile-time folding erases the operation before symbolic replay.
     // Keep the source distinction between signed and modular arithmetic.
     if c.body.func == null && ty == c.int_ty && (k == OP_ADD || k == OP_SUB || k == OP_MUL) {
-        c.body.last.checked_constant = track_constant(c, op)
+        c.body.last.checked_constant = true
     }
     if k >= OP_EQ && k <= OP_GE {
         ty = c.bool_ty
@@ -668,14 +679,6 @@ fn lower_fields(c: *Compiler, body: *Body) {
 
 // A thread entry is a direct call on the child's new stack.
 fn reach(c: *Compiler) {
-    walk_functions(c, false)
-}
-
-// The bounds pass needs the original frames, before lowering dynamic
-// transfers to pointers. Include concrete declarations in the input even
-// when checking a library with no entry. Imported modules contribute only
-// functions referenced from these roots or through a stored address.
-fn walk_functions(c: *Compiler, checking_bounds: bool) {
     var work = c.entry
     if work != null { work.live = true }
     var ref = c.static_functions
@@ -687,13 +690,10 @@ fn walk_functions(c: *Compiler, checking_bounds: bool) {
         }
         ref = ref.next
     }
-    if c.object != null || checking_bounds {
+    if c.object != null {
         var f = c.funcs
         while f != null {
-            let local = checking_bounds && f.code != null && f.name != null && f.name.src != null &&
-                (f.name.src.scope == cached_origin(c.src.root) ||
-                (c.foreign_peer != null && f.name.src.scope == c.foreign_peer))
-            if (f.export_symbol != null || local) && !f.live {
+            if f.export_symbol != null && !f.live {
                 f.pending = work
                 f.live = true
                 work = f
@@ -702,17 +702,8 @@ fn walk_functions(c: *Compiler, checking_bounds: bool) {
         }
     }
     while work != null {
-        // A header prototype can remain unresolved during check. Linking
-        // still requires the normal definition on the final reach pass.
-        if checking_bounds && work.code == null && work.c_declaration {
-            let decl = work
-            work = work.pending
-            decl.pending = null
-            decl.live = false
-            continue
-        }
         if work.code == null { report(work.name, "undefined C function ", work.name.text) }
-        if !checking_bounds && work.code.partial_fields { lower_fields(c, work.code) }
+        if work.code.partial_fields { lower_fields(c, work.code) }
         var i = work.code.first
         work = work.pending
         while i != null {
@@ -730,6 +721,7 @@ fn walk_functions(c: *Compiler, checking_bounds: bool) {
 }
 
 fn opcode(k: i64) -> *u8 {
+    if k == OP_DISPLAY { return "display" }
     if k == SQUARE_ROOT { return "sqrt" }
     if k == OP_VECTOR { return "simd" }
     if k == OP_FUNCTION { return "function" }
@@ -840,7 +832,7 @@ fn dump_func(f: *Function) {
             print_int(i.dst)
         } else if k == OP_ASM {
             dump_assembly(i)
-        } else if k == OP_IMM || k == OP_STRING {
+        } else if k == OP_IMM || k == OP_STRING || (k == OP_DISPLAY && i.y == 0) {
             print(" ")
             print_int(i.x)
         } else if k == OP_JUMP || k == OP_FALSE {

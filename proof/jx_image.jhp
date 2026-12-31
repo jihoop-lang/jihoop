@@ -1,0 +1,117 @@
+// At most 63 arguments follow the program name. Materialize one byte
+// for each possible count, in a read-only mapping separate from text.
+// The debug suffix carries the certificate and is never mapped.
+fn jx_image(mem: *Arena, cert: *Buffer, value: Affine) -> *Buffer {
+    let counted = value.counted
+    let output = value.output
+    if counted && output != null { fatal("checked JX64 output requires main()") }
+    if abi.LAUNCH_WORDS != 64 || size_of(abi.Launch) != 64 ||
+        offset_of(abi.Launch, args) != 32 || offset_of(abi.Launch, environment) != 48 {
+        fatal("unsupported JX64 launch layout")
+    }
+    let image = buffer(mem)
+    emit(image, jx.MAGIC, 4)
+    push(image, jx.VERSION)
+    push(image, jx.ABI)
+    push(image, if counted { jx.COUNT } else { jx.NO_ARGS })
+    push(image, 0)
+    emit(image, 0, 8) // entry, initialized bytes
+    emit(image, 0, 4) // writable memory
+    emit(image, if output != null { output.len } else if counted { 64 } else { 0 }, 4)
+    emit(image, if output != null { 36 } else if counted { 56 } else { 14 }, 4)
+    emit(image, cert.len + 16, 4)
+    emit(image, if output != null { abi.CONSOLE } else { 0 }, 8)
+    if output != null {
+        append(image, output.data, output.len)
+        x86_write(image, abi.NR_WRITE, abi.NR_EXIT_GROUP, abi.IMAGE_START, output.len, fixed_status(value))
+    } else if counted {
+        var status = value.b
+        var step = value.k
+        for count in 1..65 {
+            status += step
+            step += value.second
+            if value.table != null { push(image, value.table[count] as i64) }
+            else { push(image, status & 255) }
+        }
+        push(image, 0xbf)
+        emit(image, 126, 4)
+        append_string(image, "\x81\x3c\x24")
+        emit(image, abi.LAUNCH_MAGIC as i64, 4)
+        append_string(image, "\x75\x21\x83\x7c\x24\x04")
+        push(image, abi.LAUNCH_VERSION as i64)
+        append_string(image, "\x75\x1a\x48\x8b\x44\x24\x28") // rax = launch.args.len
+        append_string(image, "\x48\x83\xf8\x40\x73\x0f") // unsigned length < 64
+        append_string(image, "\x48\x83\x7c\x24\x38\x40\x77\x07") // environment length <= 64
+        append_string(image, "\x0f\xb6\xb8")
+        emit(image, abi.IMAGE_START, 4)
+    } else {
+        push(image, 0xbf)
+        emit(image, if value.table == null { value.b & 255 } else { value.table[0] as i64 }, 4)
+    }
+    if output == null {
+        push(image, 0xb8)
+        emit(image, abi.NR_EXIT_GROUP, 4)
+        emit(image, 0x0b0f050f, 4)
+    }
+    append(image, cert.data, cert.len)
+    emit(image, cert.len, 8)
+    push(image, JIHOOX)
+    append_string(image, "JPCCv1\n")
+    validate_jx(image, cert, value)
+    image
+}
+
+// Decode the actual loader view, instruction operands and branch targets
+// independently of the emitter. Check the entire launch domain against
+// the closed form or the first bank of the control-flow certificate.
+fn validate_jx(image: *Buffer, cert: *Buffer, value: Affine) {
+    let data = image.data
+    let size = image.len
+    if data == null || size < jx.HEADER_SIZE || size > 0x40000000 { fatal("invalid JX64 image size") }
+    let mapped = jx.inspect(slice_from(data, size))
+    let kind = if value.counted { jx.COUNT } else { jx.NO_ARGS }
+    if mapped.entry == 0 || mapped.entry != mapped.text.address || mapped.kind != kind ||
+        mapped.data.memory != 0 || mapped.debug.len != cert.len + 16 {
+        fatal("invalid checked JX64 mapping")
+    }
+    let code = image.data + mapped.text.offset
+    if value.output != null {
+        let literals = mapped.literals
+        if mapped.services != abi.CONSOLE || mapped.kind != jx.NO_ARGS || mapped.text.size != 36 ||
+            literals.size != value.output.len || literals.writable || literals.executable ||
+            !equal_bytes(image.data + literals.offset, value.output.data, literals.size) {
+            fatal("JX64 output disagrees with Core")
+        }
+        check_x86_write(code, abi.NR_WRITE, abi.NR_EXIT_GROUP, literals.address, value)
+        return
+    }
+    if mapped.services != 0 { fatal("unexpected JX64 service capability") }
+    let exit = mapped.text.size - 9
+    if exit < 5 || code[exit] != 0xb8 || word(code, exit + 1) != abi.NR_EXIT_GROUP ||
+        !equal_bytes(code + exit + 5, "\x0f\x05\x0f\x0b", 4) || code[0] != 0xbf {
+        fatal("invalid checked JX64 exit")
+    }
+    if mapped.kind == jx.NO_ARGS {
+        let expected = if value.table == null { value.b & 255 } else { value.table[0] as i64 }
+        if exit != 5 || mapped.literals.size != 0 || word(code, 1) != expected {
+            fatal("JX64 status disagrees with Core")
+        }
+        return
+    }
+    if exit != 47 || mapped.literals.size != 64 || mapped.literals.writable || mapped.literals.executable ||
+        word(code, 1) != 126 || !equal_bytes(code + 5, "\x81\x3c\x24JXLA\x75", 8) ||
+        14 + code[13] as i64 != exit || !equal_bytes(code + 14, "\x83\x7c\x24\x04\x01\x75", 6) ||
+        21 + code[20] as i64 != exit || !equal_bytes(code + 21, "\x48\x8b\x44\x24\x28\x48\x83\xf8\x40\x73", 10) ||
+        32 + code[31] as i64 != exit || !equal_bytes(code + 32, "\x48\x83\x7c\x24\x38\x40\x77", 7) ||
+        40 + code[39] as i64 != exit || !equal_bytes(code + 40, "\x0f\xb6\xb8", 3) ||
+        word(code, 43) != mapped.literals.address {
+        fatal("invalid JX64 launch dispatch")
+    }
+    let actual = image.data + mapped.literals.offset
+    for i in 0..64 {
+        let n = i + 1
+        let result = if value.table == null { value.b + n * value.k + (n * i / 2) * value.second }
+        else { value.table[n] as i64 }
+        if actual[i] as i64 != (result & 255) { fatal("JX64 dispatch disagrees with Core") }
+    }
+}

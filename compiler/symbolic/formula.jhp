@@ -48,6 +48,7 @@ struct IntContract {
     zeros: bool
     buffer: *Resource
     resources: *Resource
+    records: *RecordArgument
     width: i64
     outputs: i64
     boolean: bool
@@ -109,6 +110,7 @@ include "scan.jhp"
 include "traversal.jhp"
 include "measure.jhp"
 include "recursion.jhp"
+include "constants.jhp"
 include "ghost.jhp"
 include "quantifier.jhp"
 include "refinements.jhp"
@@ -173,9 +175,10 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
         let index = formal_index(scope.template, identifier(c))
         let ghost = named_ghost(scope, t)
         if ghost != null { x = ghost_call(scope, ghost, depth) }
+        else if index >= 0 { x = seq_atom(c, t, OP_COPY, index) }
         else {
-            if index < 0 { error(t, "expected a ghost parameter") }
-            x = seq_atom(c, t, OP_COPY, index)
+            x = named_integer(scope, t)
+            if x == null { error(t, "expected a ghost parameter") }
         }
     } else if scope.sigma && spelled(t, "permutation") && spelled(t.next, "(") {
         error(t, "use permutation as a separate top-level conjunct in a Sigma result")
@@ -222,7 +225,10 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
                 // type through equality, negation and cubical projection.
                 x = seq_atom(c, t, OP_COPY, 2 * scope.law.width)
                 x.predicate = true
-            } else { x = seq_atom(c, t, OP_COPY, formula_slot(scope, t)) }
+            } else {
+                x = named_integer(scope, t)
+                if x == null { x = seq_atom(c, t, OP_COPY, formula_slot(scope, t)) }
+            }
         }
     } else { error(t, "expected an i64 contract expression") }
     var middle: *IntExpr = null
@@ -301,25 +307,29 @@ fn int_clauses(scope: *FormulaScope, keyword: *u8) -> *IntExpr {
     return all
 }
 
-// An in-place slice update can state only memory effects. It has no
+// In-place updates can state only memory effects. Such a procedure has no
 // result slot and cannot be used as a scalar integer certificate.
-fn slice_procedure(c: *Compiler, f: *Function) -> bool {
+fn storage_procedure(c: *Compiler, f: *Function) -> bool {
     if f.result != c.unit { return false }
     var p = f.args
     while p != null {
-        if slice_kind(p.ty) { return true }
+        if slice_kind(p.ty) || cell_type(c, p.ty) || (p.ty.kind == TY_PTR && record_parameter(p.ty)) { return true }
         p = p.next
     }
     false
 }
 
-// A nonempty all-i64 domain distinguishes signed predicates from
-// zero-argument Bool constants and predicates over finite data or bits.
+// Signed cells and views use the integer engine even for a Boolean
+// result. A heap-dependent predicate still needs an explicit model.
 fn signed_predicate_signature(c: *Compiler, f: *Function) -> bool {
-    if f.result != c.bool_ty || f.args == null { return false }
+    f.result == c.bool_ty && f.args != null && signed_parameters(c, f)
+}
+
+fn signed_parameters(c: *Compiler, f: *Function) -> bool {
     var p = f.args
     while p != null {
-        if p.ty != c.int_ty { return false }
+        if !int_value(c, p.ty) && !cell_type(c, p.ty) && !record_pointer(c, p.ty) &&
+            !(slice_kind(p.ty) && p.ty.base == c.int_ty) { return false }
         p = p.next
     }
     true
@@ -329,7 +339,7 @@ fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
     let contract = alloc_one(IntContract, c.mem)
     contract.boolean = signed_predicate_signature(c, f)
     if contract.boolean { contract.outputs = 1 }
-    else if f.result != c.unit { contract.outputs = int_width(c, f.result, f.name) }
+    else if f.result != null && f.result != c.unit { contract.outputs = int_width(c, f.result, f.name) }
     contract.width = snapshot_width(f)
     if eat(c, "predicate") {
         recursive_predicate(c, f, contract)
@@ -347,6 +357,7 @@ fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
         if spelled(p.name, "result") { error(p.name, "result is reserved in an inline contract") }
         p = p.next
     }
+    record_columns(c, f, contract)
     var scope = zeroed(FormulaScope)
     scope.c = c
     scope.f = f
@@ -372,6 +383,7 @@ fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
         error(c.tok, "a Sigma result already states the postcondition")
     }
     if spelled(c.tok, "ensures") && spelled(c.tok.next, "sorted") && buffer_formula(&scope, c.tok.next) {
+        if contract.boolean { error(c.tok, "insertion induction needs an integer result or a procedure") }
         if contract.buffer.next != null { error(c.tok, "insertion induction requires one buffer") }
         if contract.input_points != null { error(c.tok, "slice quantifier conflicts with insertion induction") }
         sort_clauses(&scope)

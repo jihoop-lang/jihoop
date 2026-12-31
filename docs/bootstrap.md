@@ -1,16 +1,39 @@
 # Bootstrap and testing
 
-To try the language on x86-64 or AArch64 Linux, the checkout already
-has what you need. From its root, run these two commands.
+From the repository root on x86-64 or AArch64 Linux, run
 
 ```sh
 ./bootstrap/stage1
-out/jihoop learn
+out/jihoop run examples/learn/first.jhp
+out/jihoop test --groups
 ```
 
-The first command builds `out/jihoop` offline with the bundled seed.
-It uses a POSIX shell, common Linux utilities, gzip and SHA-256. The second
-opens six interactive exercises.
+`./bootstrap/stage1` checks the pinned seed and builds both `out/jihoop`
+and `out/jproof` offline. Both tools belong to the trusted base. Rebuilding
+them or `std.testing` with [mandatory verification](safety.md) currently
+stops at `length(s: *u8)` in `lib/std/bytes.jhp`. Listing tests requires
+no harness executable.
+
+To run focused tests, use the seed to host the test harness and select the
+two binaries under test explicitly.
+
+```sh
+mkdir -p out/bootstrap-tests
+./bootstrap/stage1 "$(uname -m)" out/bootstrap-tests
+JIHOOP_LIB="$PWD/lib" JIHOOP_UNDER_TEST="$PWD/out/jihoop" JPROOF="$PWD/out/jproof" \
+  out/bootstrap-tests/seed test --offline mandatory_verification mandatory_replay \
+  verified_source verified_modules verified_records verified_specializations \
+  static_modes core_proof flow_proof slice_vc slice_forgeries vc vc_invalid vc_altered \
+  verified_predicates/order verified_predicates/local_index lower_bound learn
+```
+
+These groups launch the selected compiler and checker as child processes
+with their usual proof rules. The result covers these groups only. It does
+not establish self-hosting.
+
+> The following native jobs and reproduction steps describe the 0.29.0
+> release. Commands that must compile the task runner or the compiler
+> itself are currently blocked by proof obligations.
 
 ## Run native jobs
 

@@ -1,16 +1,38 @@
 # 부트스트랩과 테스트
 
-x86-64나 AArch64 리눅스라면 내려받은 저장소의 최상위 디렉터리에서
-두 줄만 실행해 보세요.
+x86-64 또는 AArch64 Linux에서 저장소 루트로 이동해 실행하세요.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop learn --ko
+out/jihoop run examples/learn/first.jhp
+out/jihoop test --groups
 ```
 
-첫 명령은 저장소에 포함된 컴파일러로 `out/jihoop`을 오프라인에서 만듭니다.
-POSIX 셸과 일반적인 리눅스 유틸리티, gzip과 SHA-256을 사용합니다.
-두 번째 명령은 터미널에서 한국어 실습 여섯 단계를 시작합니다.
+`./bootstrap/stage1`은 체크섬을 확인한 고정 시드로 `out/jihoop`과
+`out/jproof`를 오프라인에서 만듭니다. 이 도구들은 신뢰 기반에 속합니다.
+[검증이 필수](safety.md)인 컴파일러로 두 도구나 `std.testing`을 빌드하면
+현재 `lib/std/bytes.jhp`의 `length(s: *u8)`에서 중단됩니다. 실행 파일을
+만들지 않는 테스트 목록 조회는 가능합니다.
+
+테스트 실행기만 시드로 빌드하고 다음 그룹이 실제로 검사하는 두 도구를
+명시해 주세요.
+
+```sh
+mkdir -p out/bootstrap-tests
+./bootstrap/stage1 "$(uname -m)" out/bootstrap-tests
+JIHOOP_LIB="$PWD/lib" JIHOOP_UNDER_TEST="$PWD/out/jihoop" JPROOF="$PWD/out/jproof" \
+  out/bootstrap-tests/seed test --offline mandatory_verification mandatory_replay \
+  verified_source verified_modules verified_records verified_specializations \
+  static_modes core_proof flow_proof slice_vc slice_forgeries vc vc_invalid vc_altered \
+  verified_predicates/order verified_predicates/local_index lower_bound learn
+```
+
+이 설정은 위 그룹이 자식 프로세스로 실행하는 컴파일러와 검사기를 지정합니다.
+컴파일러의 검증 규칙은 그대로입니다. 전체 테스트 통과나 자체 빌드를 의미하지
+않습니다.
+
+> 아래는 0.29.0의 네이티브 작업과 릴리스 재현 절차입니다. 자체 빌드나
+> 빌드 작업 실행기를 컴파일해야 하는 명령은 현재 검증 단계에서 중단됩니다.
 
 ## 네이티브 작업 실행하기
 

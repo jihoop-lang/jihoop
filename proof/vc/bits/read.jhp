@@ -63,6 +63,7 @@ fn bv_type_node(x: *BVExpr, sig: *BVSignature, size: i64, depth: i64, nodes: *Bi
         if op == GET {
             let slot = x.n
             if slot < 0 || slot >= size || slot > BIT_INPUTS { fatal("invalid bit-vector operand index") }
+            if (sig.pointers & (1 << slot)) != 0 { fatal("opaque pointer in bit-vector predicate") }
             x.width = sig.widths[slot]
         } else {
             if !bv_valid_width(x.width) { fatal("invalid bit-vector width") }
@@ -132,6 +133,44 @@ fn bv_expression(r: *Reader, size: i64, depth: i64) -> *BVExpr {
     x
 }
 
+// Inputs tagged ptr range over all machine words. They carry no storage
+// permission or alignment fact. A copy can be tested for equality or sent
+// to another opaque parameter, never used as a number. Bit-vector control
+// flow is forward only. Retain the mark across all possible assignments,
+// including skipped branches and instructions after an early return.
+fn bv_check_pointers(mem: *Arena, v: *BVProgram, f: *Function, sig: *BVSignature) {
+    if sig.pointers == 0 { return }
+    let marked = alloc_array(bool, mem, f.slots)
+    var n = 0
+    while n < f.inputs {
+        marked[n] = (sig.pointers & (1 << n)) != 0
+        n += 1
+    }
+    var pc = 0
+    while pc < f.length {
+        let i = f.code + pc
+        let op = i.op
+        pc += 1
+        if op == LIT || op == JUMP || op == LABEL || op == EQ || op == NE { continue }
+        if op == COPY {
+            if marked[i.x] { marked[i.dst] = true }
+        } else if op == CALL {
+            let permitted = v.types[i.target].pointers
+            n = 0
+            while n < i.y {
+                if marked[i.x + n] && (permitted & (1 << n)) == 0 {
+                    fatal("opaque pointer passed to a scalar bit-vector parameter")
+                }
+                n += 1
+            }
+        } else if op == RETURN || op == UNLESS {
+            if marked[i.x] { fatal("expected a scalar bit-vector value, found an opaque pointer") }
+        } else if marked[i.x] || marked[i.y] {
+            fatal("unsupported operation on an opaque pointer")
+        }
+    }
+}
+
 fn bv_program(r: *Reader, original: *BVProgram) -> *BVProgram {
     let v = alloc_one(BVProgram, r.mem)
     if original == null {
@@ -171,7 +210,12 @@ fn bv_program(r: *Reader, original: *BVProgram) -> *BVProgram {
             expect(r, "\nwidths")
             var n = 0
             while n <= inputs {
-                sig.widths[n] = bv_width(r)
+                if starts(r, " ptr") {
+                    if n == inputs { fatal("bit-vector result cannot be a pointer") }
+                    expect(r, " ptr")
+                    sig.pointers = sig.pointers | (1 << n)
+                    sig.widths[n] = 64
+                } else { sig.widths[n] = bv_width(r) }
                 n += 1
             }
             expect(r, "\nrequires")
@@ -194,6 +238,7 @@ fn bv_program(r: *Reader, original: *BVProgram) -> *BVProgram {
             pc += 1
         }
         control_flow(f)
+        bv_check_pointers(r.mem, v, f, sig)
         expect(r, "end")
         id += 1
     }

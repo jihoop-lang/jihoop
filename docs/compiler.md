@@ -1,5 +1,10 @@
 # Compiler and command line
 
+[Proofs are mandatory](safety.md) in this checkout. The reference below
+also covers the 0.29.0 release. Debug information (`-g`), C compilation,
+object output, linking foreign code and unchecked target formats are
+currently rejected. `cc -E` and `translate-c` remain text tools.
+
 ## Driver
 
 The [entry point](../compiler/main.jhp) matches a `Command` sum. The [driver](../compiler/driver.jhp)
@@ -11,6 +16,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop help` | Find a first command, lesson or example. `-h` opens the same short list. |
 | `out/jihoop help run` | See how to run a file or a snippet. `jihoop run --help` shows the same examples. |
 | `out/jihoop help JH1002` | Look up a diagnostic code. For a library name or manual page, try `jihoop help sum` or `jihoop help start`. |
+| `out/jihoop help JH1044` | Look up unsupported types. See `JH1045` for cell permissions. |
 | `out/jihoop --help` | Show the full reference, including proof options and target names. |
 | `out/jihoop --version` | Print the compiler version. |
 | `out/jihoop lsp` | Start the [language server](#language-server) on standard input and output. |
@@ -19,7 +25,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
 | `out/jihoop check --lib lib/std/option.jhp` | Check a library without requiring a `main` function. |
-| `out/jihoop check --verified examples/manual_memory.jhp` | [Require a proof](safety.md) of every function in the file and its includes. Also available with `build`, `run` and `emit-core`. |
+| `out/jihoop check examples/verified_sort.jhp` | [Check all implementations](safety.md). `--verified` is redundant. |
 | `out/jihoop emit-core --static-safety examples/static_bounds.jhp` | [Require bounds at compile time](safety.md#require-bounds-at-compile-time) and inspect the array access. The same flag works with `check`, `build` and `run`. |
 | `out/jihoop check examples/kernel.jhp` | Check a proof without a runtime entry point. |
 | `out/jihoop check --explain examples/verified_search.jhp` | Show [symbolic proofs and failing branches](symbolic.md#understand-a-failed-proof) on standard error. |
@@ -42,19 +48,18 @@ To try an expression, run `eval`. It displays the last value using the
 same rules as `println`. A trailing semicolon discards it. A call that
 returns `()`, such as `println(42)`, needs no extra output. Use `--type`
 to inspect the type without running the program, including on WASI.
-By default, `eval` verifies indexing, slice bounds and integer division
-before it runs any part of an expression. For example, `eval '6 / 0'`
-fails during compilation, while `eval --type '6 / 0'` prints `i64`.
+Both modes verify the expression. For example, both `eval '6 / 0'` and
+`eval --type '6 / 0'` fail during compilation.
 
 ```sh
 out/jihoop eval '6 * 7'
 out/jihoop eval 'let n = 7; [n, n * n]'
-out/jihoop eval --type 'fn square(n) = n * n; square(1.5)'
+out/jihoop eval --type 'fn square(n: i64) -> i64 requires -100 <= n <= 100 = n * n; square(6)'
 ```
 
 Pass one argument or use `eval -` for standard input. Separate a declaration
 and the next expression with a newline or a semicolon. The examples above print `42`,
-`[7, 49]` and `f64`. To run a complete program or check a proof without
+`[7, 49]` and `i64`. To run a complete program or check a proof without
 creating a file, use these commands.
 
 ```sh
@@ -109,8 +114,9 @@ failures with status 1 and usage errors with status 2. A successful
 `check --lib` accepts a standalone library or the entry in a project.
 It checks ordinary function bodies, constants and proofs. A declared
 entry point still needs a valid signature. The checker visits every member
-of a parameterized module. It checks a generic runtime function body when
-specialized. Plain `check` continues to accept proof libraries without
+of a parameterized proof module. Each generic runtime function needs at
+least one specialization (`JH1046`). Each specialization is checked
+individually. Plain `check` continues to accept proof libraries without
 `main`. The flag is exclusive to `check`.
 
 Source errors start with the file, line and one-based byte column.
@@ -202,42 +208,18 @@ and spans `length` bytes. A zero length marks a position such as EOF.
 
 ## Understand an error during a run
 
-Try `out/jihoop eval 'let xs = [7, 9]; let i = 2; xs[i]'`. The compiler
-points to `[` and reports that it cannot prove the index is in bounds.
-The valid indices are `0` and `1`. Try again with `xs[i - 1]`. Use `--en`
-or `--ko` for an extra hint, or look up `jihoop doc JH1013`.
+Compilation happens before execution. Use `jihoop check --explain demo.jhp`
+to locate an unproved operation. For example, `jihoop check -e 'fn inc(n: i64) = n + 1'`
+fails at the largest signed word. Guard the addition or write an explicit
+contract with `requires n < 9223372036854775807` and establish the bound at
+every call.
 
-- For Jihoop source, `check`, `build`, `run` and `emit-core` require
-  [static safety proofs](safety.md#require-bounds-at-compile-time) by
-  default. A failed proof stops compilation before the program can run.
-  This also applies to snippets, direct script execution and incremental
-  checks. The language options `--ko` and `--en` only change the hints.
-- To migrate an older project, try `jihoop check --runtime-checks`,
-  then `jihoop run --runtime-checks demo.jhp`. This mode keeps machine
-  traps for checks the optimizer cannot remove. Pass the flag on each
-  command, including `build --project --runtime-checks` to compile a
-  manifest entry directly. It also applies to imported dependencies.
-- For source locations, try `jihoop run --runtime-errors --en demo.jhp`
-  or `jihoop build --runtime-errors demo.jhp -o demo`. The executable
-  includes checks, paths and short source excerpts. On failure it
-  reports to standard error and exits with status 1.
-- To see the actual index and length at runtime, try
-  `jihoop eval --runtime-checks 'let xs = [7, 9]; let i = 2; xs[i]'`.
-  This runs the snippet with diagnostics enabled. You cannot combine
-  `--runtime-checks` and `--type`.
-- Reports cover invalid indices, slice endpoints, a null pointer in
-  `str` or a nonempty `slice_from`, and invalid integer division or
-  remainder in local Jihoop source. The ordinary trap remains when the
-  standard library helper is missing or the function has less than 16
-  words of frame space left.
-- Choose at most one of `--static-safety`, `--runtime-checks` and
-  `--runtime-errors`. Explicit `--static-safety` also rejects C header
-  imports, C, object or archive inputs, object output (`-c`), `--pcc`
-  and `--core-proof`. Without the flag, a mixed build still verifies the
-  Jihoop functions. Standalone Core proofs use an independent replay.
-- Tests, task runners, tool installation and the editor use the default
-  safety analysis. The editor checks unsaved changes. The REPL checks
-  declarations before saving them and expressions before running them.
+After a successful source check, a build can still fail during optimization
+or image replay. For instance, `fn main(argc: i64) { println(argc) }`
+cannot produce a fixed output trace. A failed proof leaves an existing
+output file untouched. `--runtime-checks` and `--runtime-errors` are rejected.
+Explicit `--static-safety` requests additional open-boundary and Wasm stack
+obligations.
 
 ## Debug a Linux executable
 
@@ -323,16 +305,16 @@ Start `jihoop repl --en` and enter these lines one at a time. Only type
 what follows `jihoop>`.
 
 ```text
-jihoop> fn square(n) = n * n
+jihoop> fn square(n: i64) -> i64 requires -100 <= n <= 100 = n * n
 Saved.
 jihoop> let end = 4
 Saved.
 jihoop> [for n in 1..end => square(n)]
 [1, 4, 9]
-jihoop> :type square(1.5)
-f64
-jihoop> square(1.5)
-2.25
+jihoop> :type square(6)
+i64
+jihoop> square(6)
+36
 ```
 
 At a fresh prompt, type `p` and press **Tab** to get `print`. If you
@@ -396,7 +378,7 @@ It checks the whole submission without running the program or saving any
 state. Append `--ko` or `--en` to choose the language of diagnostic hints.
 
 ```sh
-printf '%s\n' 'fn twice(x) = x + x' | jihoop repl --check
+printf '%s\n' 'fn twice(x: i64) -> i64 requires 0 <= x <= 100 = x + x' | jihoop repl --check
 ```
 
 | Exit status | Meaning |

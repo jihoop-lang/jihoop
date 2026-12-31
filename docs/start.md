@@ -121,10 +121,8 @@ jihoop build light.jhp -o light
 ```
 
 The first command checks the source. The next compiles and runs it.
-The last two build and run a native executable on Linux or macOS.
-On Windows, use `jihoop build light.jhp -o light.exe` and `.\light.exe`
-in PowerShell. You can read this
-lesson offline with `jihoop doc start`.
+The last two build and run a native executable on x86-64 or AArch64 Linux.
+You can read this lesson offline with `jihoop doc start`.
 
 ## Where to go next
 

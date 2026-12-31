@@ -119,11 +119,8 @@ jihoop build light.jhp -o light
 ```
 
 첫 명령은 소스를 검사하고 두 번째 명령은 컴파일과 실행을 한 번에
-처리합니다. 마지막 두 명령은 리눅스나 macOS에서 실행 파일을 만든 뒤 실행합니다.
-Windows에서는 PowerShell에서 `jihoop build light.jhp -o light.exe`와
-`.\light.exe`를 차례로 실행하세요.
-`jihoop doc --ko start`로
-이 글을 오프라인에서도 읽을 수 있습니다.
+처리합니다. 마지막 두 명령은 x86-64 또는 AArch64 리눅스에서 실행 파일을 만든 뒤
+실행합니다. `jihoop doc --ko start`로 이 글을 오프라인에서도 읽을 수 있습니다.
 
 ## 다음에 읽을 글
 

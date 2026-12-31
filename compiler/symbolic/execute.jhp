@@ -127,6 +127,7 @@ fn split_comparison(e: *Execution, path: *IntPath, i: *Ins, list: *Alternatives,
 
 fn integer_step(i: *Ins, bounds: bool, shape: bool) -> bool {
     let op = i.kind
+    if op == OP_DISPLAY { return i.y == 1 || i.y == 2 || (i.y == 0 && i.x >= 0 && i.x < 256) }
     if i.subscript != 0 || op == OP_LABEL || op == OP_IMM || op == OP_COPY || op == OP_BOUNDS { return true }
     if op == OP_INDEX || op == OP_END { return bounds }
     if op == OP_LOAD && shape && i.y == 4 { return true }
@@ -142,6 +143,12 @@ fn check_int_core(e: *Execution) {
     if e.contract.traversal != null { check_traversal_body(e) }
     e.cell_addresses = e.contract.resources != null && e.contract.buffer == null
     var i = e.body.first
+    // A range endpoint can be checked before taking the array address.
+    while i != null && !e.cell_addresses {
+        if i.kind == OP_ADDR { e.cell_addresses = true }
+        i = i.next
+    }
+    i = e.body.first
     while i != null {
         let op = i.kind
         if op == OP_LABEL && i.target != null {
@@ -150,7 +157,7 @@ fn check_int_core(e: *Execution) {
         if op == OP_STORE && e.contract.delegated { error(i.token, "direct store in a delegated stable sort") }
         if op == OP_CALL && e.contract.sorting { error(i.token, "calls inside insertion induction are unsupported") }
         if op == OP_CALL { i.heap_op = verified_heap_operation(e.prover.q.compiler, i) }
-        if op == OP_ADDR || i.heap_op == HEAP_NEW { e.cell_addresses = true }
+        if i.heap_op == HEAP_NEW { e.cell_addresses = true }
         if i.heap_op != 0 {
             e.prover.heap_base = e.body.slots + e.contract.width + 1
             e.slots = e.prover.heap_base + LIN_VARS
@@ -165,7 +172,8 @@ fn check_int_core(e: *Execution) {
             } else if i.func != e.body.func {
                 trust_use(e.prover.q, &i.func.contract_item.contract.audit, i.func.name, "verified", TRUST_INTEGER);
             }
-        } else if !integer_step(i, e.contract.buffer != null || e.prover.heap_base != 0, e.contract.shape != 0) {
+        } else if !integer_step(i, e.cell_addresses || e.contract.buffer != null || e.prover.heap_base != 0, e.contract.shape != 0) &&
+            !record_step(e.prover.q.compiler, i) {
             report(i.token, "unsupported operation in verified i64 function: ", opcode(op))
         }
         i = i.next
@@ -182,6 +190,8 @@ fn check_call_guard(e: *Execution, facts: *Fact, i: *Ins, law: *IntContract, arg
         bad = bad.next
     }
 }
+
+include "fixed_views.jhp"
 
 // A call uses only the certified contract. Prove its guard on the
 // current path, then quantify over every permitted result. The argument
@@ -207,6 +217,11 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
     var local: *ArenaCall = null
     if law.buffer != null {
         let loc = read_word(v, path.frame, i.x + law.buffer.slot).location
+        if loc != null && loc.fixed {
+            if recursive { error(i.token, "cannot pass a local slice on a recursive edge") }
+            fixed_call(e, path, i, law)
+            return
+        }
         if loc != null && loc.allocation != null { local = arena_arguments(e, path, i, law) }
     }
     var windows: *SliceWindow = null
@@ -245,22 +260,9 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
         }
         r = r.next
     }
-    if windows != null && local == null {
-        apply_windows(e, path, i, law, windows, args)
-        return
-    }
-    if local == null { apply_footprint(e, path, i, args) }
+    if windows == null { apply_footprint(e, path, i, args) }
     if law.boolean {
-        // The callee proves the two bounds on every return. Enumerate
-        // both possible words and keep each permitted by its contract.
-        var bit = 0
-        while bit < 2 {
-            let value = linear_number(v, bit)
-            path.frame[i.dst] = value
-            args[2 * law.width] = value
-            assume_call_post(e, path, law, args)
-            bit += 1
-        }
+        boolean_call(e, path, i, law, args, local, windows)
         return
     }
     var n = 0
@@ -271,6 +273,10 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
     }
     if local != null {
         apply_arena_buffer(e, path, local)
+        return
+    }
+    if windows != null {
+        apply_windows(e, path, i, law, windows, args)
         return
     }
     // A universally checked search_result also holds at its returned
@@ -285,6 +291,47 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
     }
     remember_points(e, path, law, args, law.output_points, i.x, false)
     assume_call_post(e, path, law, args)
+}
+
+// A weak postcondition can admit both answers. Keep the two snapshots
+// independent: later reads through a subview or arena can still refer
+// to the result and the post-state of this exact call.
+fn boolean_call(e: *Execution, path: *IntPath, i: *Ins, law: *IntContract, args: **Linear,
+    local: *ArenaCall, windows: *SliceWindow) {
+    let v = e.prover
+    let variables = v.variables
+    let products = v.products
+    var bit = 0
+    while bit < 2 {
+        var branch = *path
+        let value = linear_number(v, bit)
+        branch.frame[i.dst] = value
+        let view = alloc_array(*Linear, v.mem, 2 * law.width + 1)
+        copy_array(*Linear, view, args, 2 * law.width)
+        view[2 * law.width] = value
+        if local != null {
+            let call = alloc_one(ArenaCall, v.mem)
+            *call = *local
+            call.args = view
+            apply_arena_buffer(e, &branch, call)
+        } else if windows != null {
+            apply_windows(e, &branch, i, law, windows, view)
+        } else {
+            // Match the entire decision procedure and the whole input.
+            // An immutable prefix may have no window yet still be short.
+            if bit == 1 && law.buffer != null && !law.buffer.writable && decides_order(v.q.compiler, i.func) {
+                let origin = branch.frame[i.x].location.buffer
+                if linear_equal(v, view[1], branch.frame[origin.length]) {
+                    branch.sorted[linear_column(origin.slot)] = true
+                }
+            }
+            remember_points(e, &branch, law, view, law.output_points, i.x, false)
+            assume_call_post(e, &branch, law, view)
+        }
+        v.variables = variables
+        v.products = products
+        bit += 1
+    }
 }
 
 fn assume_call_post(e: *Execution, path: *IntPath, law: *IntContract, args: **Linear) {
@@ -327,6 +374,8 @@ fn execute_path(e: *Execution, path: *IntPath) {
             }
         } else if op == OP_IMM {
             frame[i.dst] = linear_number(v, i.x)
+        } else if op == OP_DISPLAY {
+            if i.y != 0 { read_int(v, frame, i.x); }
         } else if op == OP_COPY {
             var n = 0
             while n < i.y {
@@ -334,19 +383,37 @@ fn execute_path(e: *Execution, path: *IntPath) {
                 n += 1
             }
         } else if op == OP_ADDR {
-            read_int(v, frame, i.x);
-            frame[i.dst] = location_word(v, i.x, true)
+            if i.x < 0 || i.x + i.y > e.body.slots { error(i.token, "invalid local storage") }
+            var j = 0
+            while j < i.y {
+                read_int(v, frame, i.x + j);
+                j += 1
+            }
+            frame[i.dst] = location_word(v, i.x, !i.immutable_address)
+            if record_step(v.q.compiler, i) {
+                frame[i.dst].location.fixed = true
+                frame[i.dst].location.span = i.y
+            }
         } else if i.edge != 0 {
             if node_id(read_word(v, frame, i.x)) != 1 { error(i.token, "expected root field") }
             frame[i.dst] = node_pointer(v, 1, i.edge)
+        } else if op == OP_ADD && i.memory != null {
+            record_address(v, frame, i, words(i.memory))
         } else if (op == OP_LOAD || op == OP_STORE) && read_word(v, frame, i.x).location != null &&
             frame[i.x].location.node != 0 {
             node_access(e, path, i, frame[i.x].location)
-        } else if op == OP_LOAD && i.y != 8 {
+        } else if (op == OP_LOAD || op == OP_STORE) && frame[i.x].location != null && frame[i.x].location.fixed {
+            record_transfer(v, frame, i)
+        } else if (op == OP_LOAD || op == OP_STORE) && i.y != 8 {
             error(i.token, "unsupported partial load")
         } else if i.subscript > 0 {
             let base = read_word(v, frame, i.x).location
-            if base != null && base.allocation != null { arena_address(e, path, i, base) }
+            if base != null && base.fixed && i.checked_index {
+                let limit = if i.subview { base.span } else { base.span - 1 }
+                if split_fixed_word(e, path, i, i.y, limit, 8) { return }
+                record_address(v, frame, i, 1)
+            }
+            else if base != null && base.allocation != null { arena_address(e, path, i, base) }
             else if base != null && base.dynamic { heap_cell_address(v, path, i) }
             else if e.contract.buffer != null { buffer_address(e, path, i) }
             else { error(i.token, "pointer used as symbolic integer") }
@@ -384,10 +451,11 @@ fn execute_path(e: *Execution, path: *IntPath) {
         } else if op == OP_INDEX || op == OP_END {
             let index = read_int(v, frame, i.x)
             let count = read_int(v, frame, i.y)
-            prove_nonnegative(v, path.facts, index, "slice index may be negative")
+            let hint = if op == OP_INDEX { advice.INDEX } else { advice.SLICE_END }
+            prove_bound(v, path.facts, index, "slice index may be negative", hint)
             var upper = linear_add(v, count, index, -1)
             if op == OP_INDEX { upper = strict_form(v, upper) }
-            prove_nonnegative(v, path.facts, upper, "slice index may exceed bounds")
+            prove_bound(v, path.facts, upper, "slice index may exceed bounds", hint)
             i.proved_index = true
         } else if op == OP_BOUNDS {
             let straight = checked_index(e, path, i)
@@ -486,7 +554,7 @@ fn execute_path(e: *Execution, path: *IntPath) {
             }
             if op == OP_DIV || op == OP_MOD {
                 let more = divide_word(e, path, i, a, b)
-                if v.q.compiler != null && v.q.compiler.static_safety { i.proved_division = true }
+                if v.q.compiler != null { i.proved_division = true }
                 if more { continue }
                 return
             }
@@ -546,6 +614,7 @@ fn verify_integer(q: *Logic, f: *Function, contract: *IntContract) {
     initial.pc = f.code.first
     initial.frame = alloc_array(*Linear, v.mem, e.slots)
     var slot = 0
+    var extra = 0
     while slot < f.code.inputs {
         let r = resource_at(contract, slot)
         if contract.shape != 0 {
@@ -555,9 +624,18 @@ fn verify_integer(q: *Logic, f: *Function, contract: *IntContract) {
             initial.frame[slot] = node_pointer(v, 1, 0)
         } else if r == null { fresh_integer(e, &initial, slot) }
         else {
-            let cell = f.code.slots + slot
-            fresh_integer(e, &initial, cell)
+            let cell = f.code.slots + slot + extra
+            var j = 0
+            while j < resource_count(r) {
+                fresh_integer(e, &initial, cell + j)
+                j += 1
+            }
             initial.frame[slot] = location_word(v, cell, r.writable)
+            if r.record != null {
+                initial.frame[slot].location.fixed = true
+                initial.frame[slot].location.span = resource_count(r)
+                extra += resource_count(r) - 1
+            }
         }
         slot += 1
     }

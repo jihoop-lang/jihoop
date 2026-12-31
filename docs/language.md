@@ -1,9 +1,13 @@
 # Language guide
 
-jihoop source files use the `.jhp` extension. Save any complete example
-on this page as `demo.jhp` and run `jihoop run demo.jhp`. The first
+jihoop source files use the `.jhp` extension. Save a supported example
+as `demo.jhp` and run `jihoop run demo.jhp`. The first
 program prints `42`. The [standard library](packages.md#installed-libraries)
 comes with the installation.
+
+> In this checkout, [compile-time verification](safety.md) is mandatory.
+> This reference also describes the 0.29.0 release. Examples with raw
+> pointers, foreign code or unproved libraries are currently rejected.
 
 ## A first program
 
@@ -11,20 +15,19 @@ comes with the installation.
 println(6 * 7)
 ```
 
-Try `println("answer", 6 * 7)`. It prints `answer 42`. The compiler picks
-a standard library function for each value. There is no runtime type lookup.
+Try `println("answer", 6 * 7)`. It prints `answer 42`. The compiler proves
+the exact output bytes before building the command.
 Use `print` to stay on the same line and `println()` for a blank line.
 For a label and a number, use `println("score", n)`. The `+` operator
 does not join text. If you need the part after the first two bytes,
-use `text[2..]`. Raw pointer offsets require an explicit pointer such
-as `let p: *u8 = "abc"`.
+use a bounded slice such as `text[2..]`. Raw pointer arithmetic is rejected.
 
 To put a calculation inside a sentence, add `f` before the opening quote
 and enclose each expression in braces. This prints three lines, starting
 with `1 * 1 = 1` and ending with `3 * 3 = 9`.
 
 ```jihoop run
-fn square(n) = n * n
+fn square(n: i64) -> i64 requires -100 <= n <= 100 = n * n
 for n in 1..4 {
     println(f"{n} * {n} = {square(n)}")
 }
@@ -35,40 +38,24 @@ them literally. For example, `println(f"{{{6 * 7}}}")` prints `{42}`.
 Without the `f`, `"{n}"` prints `{n}`. Try changing the prices in the
 [receipt example](../examples/learn/receipt.jhp) to see a different total.
 
-Write this form on one line inside the built-in `print`, `println` or
-`format`. The first two write each piece without allocating a combined
-string. To [keep the text](#building-strings) for later, use
-`format(mem, f"score={n}")`. The arena `mem` owns the result.
+Use this form on one line inside the built-in `print` or `println`.
+Arguments are evaluated once, from left to right, before the call prints
+anything. Adjacent arguments have one space between them.
 
-- Arguments are evaluated once from left to right before the call prints
-  anything. Adjacent values have one space between them.
-- You can print text (`str`), C strings (`*u8`), integers, floats, booleans,
-  records and sum types. `Some(42)` displays the constructor and the value
-  inside it. Only the active constructor's fields are read.
-- A record prints its public fields in declaration order. Private fields
-  appear as a single `...`, even inside their own module. For unions,
-  C records and recursive structures, pick the field you want to see.
-- `println(["ok", null])` prints `[ok, null]`. Bare `print` and `println`
-  display both `null` and a null `*u8` as `null`. Every other `*u8` you
-  print, including inside a record or constructor, must point to readable,
-  zero-terminated text.
-- Try `println([2, 4, 6])`. Arrays and slices of printable values use
-  brackets and commas. A nested array keeps its rows. An array argument
-  copies its elements. A slice captures its location and length, so a
-  later argument can still change the elements before they are printed.
-- Arrays, slices and records share one 2 KiB output buffer in the current
-  stack frame. Nested fields use the same space. The compiler emits a flush
-  at the end of the value, including when you use `print` without a newline.
-- An explicit binding wins. For example, `import std.io { println }`
-  brings in a function that takes just one string. Use `import std.io`
-  and call `io.println` to keep both forms available.
+- The verifier handles string literals, `i64`, `bool`, constructors of sums
+  without payloads, and fixed arrays of up to 32 `i64` values. For example,
+  `println([2, 4, 6])` prints `[2, 4, 6]`.
+- [Executable verification](pcc.md) checks the output across inputs. If a
+  program writes to stdout, both the bytes and the exit status must be fixed.
+  The output limit is 4096 bytes, including spaces and newlines.
+- An explicit binding takes precedence. Importing `std.io` currently brings
+  in unproved pointer code. Use the built-in functions for these examples.
 
 In the entry file you can leave out `fn main() {` and the matching
-`}`. For example, save these two lines and run `jihoop run demo.jhp`.
+`}`. Save this line and run `jihoop run demo.jhp`.
 
-```text
-import std.io
-io.println("Hello, jihoop!")
+```jihoop run
+println("Hello, jihoop!")
 ```
 
 Calls and declarations can appear in either order. The statements run
@@ -79,10 +66,17 @@ the first call prints `36` and the last prints `42`.
 let n = 6
 println(square(n))
 
-fn square(x) = x * x
+fn square(x: i64) -> i64
+    requires -100 <= x <= 100
+    ensures result <= 10000
+= x * x
 
 println(square(n) + n)
 ```
+
+Try removing `ensures result <= 10000`. The last addition will be rejected.
+The caller needs an upper bound on the result to prove that adding six
+fits in an `i64`.
 
 The compiler puts the statements in a zero-argument `main` that exits
 with status zero. Its local `n` is in scope in both calls. `square`
@@ -1102,10 +1096,8 @@ keep it alive. Never return a view into a local array or use a view after
 its arena is released or reset. A view cannot track storage moved by a
 growing collection. Reacquire it after growth.
 
-To see what changed in 0.26.0, compare
-`jihoop emit-core --runtime-checks -O0 examples/slices.jhp` with
-`jihoop emit-core -O0 examples/slices.jhp`. The default output has
-no `index` instructions. See [bounds proofs](safety.md#require-bounds-at-compile-time).
+Run `jihoop emit-core -O0 examples/static_bounds.jhp` to see the array
+access after its index has been proved safe. See [bounds proofs](safety.md#require-bounds-at-compile-time).
 
 ## Function pointers and SIMD
 
@@ -1401,12 +1393,15 @@ registers need initial values. Use [`std.atomic.exchange`](../lib/std/atomic.jhp
 for the same operation in Jihoop code on x86-64.
 
 `rdtsc` puts the high and low halves of the time-stamp counter in
-`rdx` and `rax`. It does not serialize instruction execution. See the
-[UEFI timing example](targets.md#x86-64-uefi) for how to combine the halves.
+`rdx` and `rax`. It does not serialize instruction execution.
 
 ### x86-64 system instructions and entry points
 
-The UEFI target also accepts `cli`, `sti`, `hlt`, `int n`, `lgdt [reg]`,
+The assembler recognizes the system instructions below. The checked
+[x86-64 UEFI](targets.md#x86-64-uefi) entry rejects inline assembly,
+including `asm entry`. Its proof covers only a status return.
+
+The UEFI instruction set includes `cli`, `sti`, `hlt`, `int n`, `lgdt [reg]`,
 `lidt [reg]`, `ltr ax`, `invlpg [reg]`, `mov` to and from `cr0`, `cr2`,
 `cr3` and `cr4`, `rdmsr` and `wrmsr`. Set `rcx` to the MSR number and
 use `rdx:rax` for its high and low 32-bit halves.
@@ -1456,7 +1451,7 @@ a UEFI `c_callback` requires the x64 calling convention, including
 32 bytes of home space. The compiler cannot verify this contract.
 
 `import "@std/prelude.jhp" *` provides I/O and allocation on hosted targets.
-On [x86-64 UEFI](targets.md#x86-64-uefi), use the firmware console and boot services.
+The checked UEFI target has no console or boot service calls.
 The [Linux wrappers](../lib/libjihoop/linux.jhp) use the target's
 [assembly routine](../lib/libjihoop/crt.jhp). Existing Linux calls to
 `syscall(number, ...)` use the same routine, accepting up to six integer

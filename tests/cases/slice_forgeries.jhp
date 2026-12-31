@@ -1,12 +1,12 @@
 import "../../testing/fixtures.jhp" *
-import "../../testing/mutation.jhp" { alter }
+import "../../testing/mutation.jhp" { alter, alter_copy }
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
 
 fn check(ctx: *Context, source: str, extra: []str, stderr: Match) {
-    let checker = proof_checker(ctx)
-    expect_command(ctx, [ctx.compiler, "check", "--vc-proof", format(ctx.mem, f"{ctx.tmp}/a.jvc"), "examples/verified_slices.jhp"],
+    expect_command(ctx, [candidate(ctx), "check", "--vc-proof", format(ctx.mem, f"{ctx.tmp}/a.jvc"), "examples/verified_slices.jhp"],
         0, AnyOutput, AnyOutput)
     alter(ctx, format(ctx.mem, f"{ctx.tmp}/a.jvc"), source, extra[0])
-    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/a.jvc")], 1, exact(""), stderr)
+    expect_command(ctx, [checker(ctx), format(ctx.mem, f"{ctx.tmp}/a.jvc")], 1, exact(""), stderr)
 }
 
 // Reject the destination as the source of a disjoint call
@@ -16,7 +16,7 @@ pub fn test_alias(ctx: *Context) {
 
 // Reject a store through an address of the read-only source
 pub fn test_permission(ctx: *Context) {
-    check(ctx, "store 16 11", ["store 16 15"], includes("invalid VC buffer permission"))
+    check(ctx, "store 17 12", ["store 17 16"], includes("invalid VC buffer permission"))
 }
 
 // Only an actual buffer slot can name a snapshot
@@ -37,4 +37,62 @@ pub fn test_collision(ctx: *Context) {
 // The original destination is different from the original source
 pub fn test_snapshot(ctx: *Context) {
     check(ctx, "oldcellat 2", ["oldcellat 0"], includes("linear coefficient did not cancel"))
+}
+
+fn invalid_view(ctx: *Context, file: str, old: str, replacement: str, message: str) {
+    let bad = format(ctx.mem, f"{ctx.tmp}/altered.jvc")
+    alter_copy(ctx, file, bad, old, replacement)
+    expect_command(ctx, [checker(ctx), bad], 1, exact(""), includes(message))
+}
+
+// The exact storage, offset, permission and updated word all matter at a shifted call.
+pub fn test_local(ctx: *Context) {
+    let program: str = `import std.verified.update { fill }
+fn result_after() -> i64 ensures result == 42 { var a=[1,2]; fill(a[1..],42); a[1] }`
+    replay_candidate_vc(ctx, program, "wasm32");
+    let file = replay_candidate_vc(ctx, program, "x86_64")
+    invalid_view(ctx, file, "local 8 4 2 1", "local 8 4 1 1", "invalid VC local view extent")
+    invalid_view(ctx, file, "local 8 4 2 1", "local 8 4 2 0", "incompatible VC local view permission")
+    invalid_view(ctx, file, "local 8 4 2 1", "local 8 8 2 1", "invalid VC local storage")
+    invalid_view(ctx, file, "local 8 4 2 1", "local 8 19 2 1", "uninitialized VC slot")
+    invalid_view(ctx, file, "view 11 8 10 6", "view 11 8 6 6", "linear sum is not negative")
+    invalid_view(ctx, file, "view 11 8 10 6", "view 11 8 10 9", "invalid VC local view offset")
+    invalid_view(ctx, file, "lit 15 42", "lit 15 41", "linear sum is not negative")
+}
+
+// Replay both choices of a variable offset, including a write followed by a read.
+pub fn test_local_position(ctx: *Context) {
+    let program: str = `fn patch(i:i64,x:i64) -> i64 requires 0 <= i < 2 ensures result == x {
+    var a = [88,9,10]
+    let view = a[1..]
+    view[i] = x
+    if a[0] != 88 { return 0 }
+    view[i]
+}`
+    replay_candidate_vc(ctx, program, "wasm32");
+    let file = replay_candidate_vc(ctx, program, "x86_64")
+    invalid_view(ctx, file, "local 13 8 3 1", "local 13 8 3 0", "invalid VC local write permission")
+    invalid_view(ctx, file, "store 1 22", "store 1 18", "unproved VC local address")
+    invalid_view(ctx, file, "load 31 30", "load 31 18", "unproved VC local address")
+    invalid_view(ctx, file, "address 22 18 21 0", "address 22 18 15 0", "linear coefficient did not cancel")
+    invalid_view(ctx, file, "address 30 18 29 0", "address 30 18 29 12", "invalid VC local view offset")
+    invalid_view(ctx, file, "view 16 13 15 11", "address 16 13 15 11", "incompatible VC local view permission")
+    invalid_view(ctx, file, "store 1 22", "store 0 22", "linear coefficient did not cancel")
+}
+
+// Distinct local instructions can refer to overlapping portions of a single array.
+pub fn test_local_alias(ctx: *Context) {
+    let program: str = `import std.verified.slices { swap }
+fn main() -> i64 { var a=[1,2,3,4]; swap(a[..2],a[2..]); a[1] }`
+    let file = replay_candidate_vc(ctx, program, "x86_64")
+    invalid_view(ctx, file, "local 15 8 4 1", "local 15 9 3 1", "overlapping writable VC local views")
+}
+
+// Sortedness belongs to the words as they are at the call. The result has its own slot.
+pub fn test_local_order(ctx: *Context) {
+    let program: str = `import std.verified.bounds { lower_bound }
+fn main() -> i64 { let a=[2,5]; lower_bound(a[..],3) }`
+    let file = replay_candidate_vc(ctx, program, "x86_64")
+    invalid_view(ctx, file, "lit 1 5", "lit 1 1", "linear sum is not negative")
+    invalid_view(ctx, file, "call 0 13 10 3", "call 0 3 10 3", "VC result overlaps local view")
 }
