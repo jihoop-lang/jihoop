@@ -11,6 +11,7 @@ struct OmegaProgram {
     functions: *OmegaFunction
     last: *OmegaFunction
     count: i64
+    absent: *EqualPair
 }
 
 struct OmegaFunction {
@@ -18,6 +19,7 @@ struct OmegaFunction {
     term: *Term
     methods: *Term
     captures: *OmegaLocal
+    subjects: *OmegaLocal
     fields: i64
     next: *OmegaFunction
 }
@@ -33,6 +35,7 @@ struct OmegaValue {
     term: *Term
     slot: i64
     locals: *OmegaLocal
+    subject: bool
     next: *OmegaValue
 }
 
@@ -128,16 +131,59 @@ fn omega_set(b: *OmegaBlock, dst: i64, field: i64, value: i64) {
     omega_line(b.code, native_numbers(b.mem, "setField(v#, #, v#)", [dst, field, value]))
 }
 
-// An eliminator is a recursive function of its scrutinee. Sharing the
-// methods and the current induction slot identifies all recursive calls.
-// Captures are based on nominal kernel variables, never user spellings.
+// A checked let substitutes the same normal form into the subject and
+// every use in the methods. Look for that exact node, excluding uses
+// below a new binding of one of its inputs. Memoize misses on the DAG.
+fn omega_mentions(p: *OmegaProgram, scope: *Term, value: *Term) -> bool {
+    if scope == value { return true }
+    if scope == null || scope.raw_height <= value.raw_height || scope.free == null ||
+        (scope.free.mask & value.free.mask) != value.free.mask { return false }
+    if p.absent == null { p.absent = alloc_array(EqualPair, p.k.mem, EQUALITY_SLOTS) }
+    let pair = p.absent + (scope.node_id & (EQUALITY_SLOTS - 1))
+    if pair.left == scope && pair.right == value { return false }
+    spend(p.k)
+    if (scope.x == null || !k_free(p.k, value, scope.x)) && omega_mentions(p, scope.a, value) ||
+        omega_mentions(p, scope.b, value) || omega_mentions(p, scope.c, value) { return true }
+    pair.left = scope
+    pair.right = value
+    false
+}
+
+// Carry only evaluated match subjects into closures that use them.
+// A nested function may close over the same value as the outer method.
+fn omega_subjects(b: *OmegaBlock, t: *Term) -> *OmegaLocal {
+    if t.kind != K_ELIM && t.kind != K_LAM { return null }
+    let scope = if t.kind == K_LAM { t } else { t.b }
+    var subjects: *OmegaLocal = null
+    var it = b.values
+    while it != null {
+        if (it.subject || (t.kind == K_ELIM && it.term == t.a)) && it.term.free != null &&
+            omega_cached(b, it.term) == it && omega_mentions(b.program, scope, it.term) {
+            subjects = omega_local(b.mem, it.term, 0, subjects)
+        }
+        it = it.next
+    }
+    subjects
+}
+
+fn omega_same_subjects(left: *OmegaLocal, right: *OmegaLocal) -> bool {
+    var l = left
+    var r = right
+    while l != null && r != null && l.term == r.term { l = l.next; r = r.next }
+    l == null && r == null
+}
+
+// Recursive calls share methods and an induction slot. Their closure
+// layouts must also agree on which computed subjects are available.
 fn omega_function(b: *OmegaBlock, t: *Term) -> *OmegaFunction {
     let p = b.program
+    let subjects = omega_subjects(b, t)
     var it = p.functions
     while it != null {
         let u = it.term
-        if t == u || (t.kind == K_ELIM && u.kind == K_ELIM &&
-            t.b == u.b && current_slot(t.c) == current_slot(u.c)) { return it }
+        if (t == u || (t.kind == K_ELIM && u.kind == K_ELIM &&
+                t.b == u.b && current_slot(t.c) == current_slot(u.c))) &&
+            omega_same_subjects(subjects, it.subjects) { return it }
         if t.kind == K_HTRANS && u.kind == K_HTRANS && t.c == u.c && omega_same_move(p.k, t.a, u.a) {
             return it
         }
@@ -148,6 +194,13 @@ fn omega_function(b: *OmegaBlock, t: *Term) -> *OmegaFunction {
     let f = alloc_one(OmegaFunction, b.mem)
     f.id = p.count
     f.term = t
+    f.subjects = subjects
+    var subject = subjects
+    while subject != null {
+        subject.slot = f.fields
+        f.fields += 1
+        subject = subject.next
+    }
     if p.last == null { p.functions = f } else { p.last.next = f }
     p.last = f
     if t.kind == K_ELIM { f.methods = t.b }
@@ -165,9 +218,15 @@ fn omega_function(b: *OmegaBlock, t: *Term) -> *OmegaFunction {
 }
 
 fn omega_closure(b: *OmegaBlock, f: *OmegaFunction) -> i64 {
-    // Recursive calls use the same captured values.
-    if f == b.function { return 0 }
+    // A recursive call can reuse its environment unless a computed
+    // subject might now be using a different iteration's bindings.
+    if f == b.function && f.subjects == null { return 0 }
     let closure = omega_node(b, f.id, f.fields)
+    var subject = f.subjects
+    while subject != null {
+        omega_set(b, closure, subject.slot, omega_value(b, subject.term))
+        subject = subject.next
+    }
     var capture = f.captures
     while capture != null {
         omega_set(b, closure, capture.slot, omega_lookup(b, capture.term))
@@ -450,18 +509,28 @@ fn omega_reusable(b: *OmegaBlock, value: *OmegaValue) -> bool {
     true
 }
 
+fn omega_cached(b: *OmegaBlock, t: *Term) -> *OmegaValue {
+    var it = b.values
+    while it != null {
+        if it.term == t && omega_reusable(b, it) { return it }
+        it = it.next
+    }
+    null
+}
+
+fn omega_remember(b: *OmegaBlock, t: *Term, slot: i64, subject: bool) {
+    let entry = alloc_one(OmegaValue, b.mem)
+    *entry = OmegaValue { term: t, slot, locals: b.locals, subject, next: b.values }
+    b.values = entry
+}
+
 fn omega_value(b: *OmegaBlock, t: *Term) -> i64 {
     spend(b.program.k)
     if t.kind == K_VAR { return omega_lookup(b, t) }
-    var it = b.values
-    while it != null {
-        if it.term == t && omega_reusable(b, it) { return it.slot }
-        it = it.next
-    }
+    let cached = omega_cached(b, t)
+    if cached != null { return cached.slot }
     let slot = omega_term(b, t)
-    let entry = alloc_one(OmegaValue, b.mem)
-    *entry = OmegaValue { term: t, slot, locals: b.locals, next: b.values }
-    b.values = entry
+    omega_remember(b, t, slot, false)
     slot
 }
 
