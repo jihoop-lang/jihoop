@@ -1,0 +1,186 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Skip any run of positions, including no positions at all.
+pub fn test_parts(ctx: *Context) {
+    check(ctx, `let point = (3, false, "skip", 7)
+let (first, .., last) = point
+let (.., label, n) = point
+let (x, flag, ..) = point
+let (left, .., right) = (19, 23)
+println(first, last, label, n, x, flag, left + right)`, "3 7 skip 7 3 false 42\n")
+}
+
+// Alias and update the edges of a packed value independently.
+pub fn test_packed(ctx: *Context) {
+    check(ctx, `let row: (u8, bool, i16, u8) = (255, true, -9, 7)
+var copy @ (a, .., b) = row
+a -= 1
+b += 1
+println(copy, a, b)
+println(row is (255, .., 7), row is (..), row is (.., 8))`, "(255, true, -9, 7) 254 8\ntrue true false\n")
+}
+
+// Keep indices and filters in loops and comprehensions.
+pub fn test_filters(ctx: *Context) {
+    check(ctx, `let rows = [(1, false, 2), (3, true, 4), (5, false, 6)]
+for i, (x, .., y) in rows if y > 3 { println(i, y - x) }
+println([for let (n, true, ..) in rows => n])
+println([for (a, .., b) in rows => a + b])`, "1 1\n2 1\n[3]\n[3, 7, 11]\n")
+}
+
+// Project suffixes in named functions and closures.
+pub fn test_params(ctx: *Context) {
+    check(ctx, `fn edges((x, .., y): (i64, bool, str, i64)) = x + y
+fn call(v: (i64, bool, str, i64), f: fn((i64, bool, str, i64)) -> i64) = f(v)
+let item = (20, true, "ok", 22)
+println(edges(item), call(item, fn((.., n)) => n))`, "42 22\n")
+}
+
+// Nested constructor and range tests keep their own punctuation.
+pub fn test_guard(ctx: *Context) {
+    check(ctx, `type Option(T) = None | Some(T)
+struct Entry { data: (i64, str, Option(i64)) }
+let record = Entry { data: (20, "middle", Some(22)) }
+if let { data: (x, .., Some(y)) } = record, x < y { println(x + y) }
+println(match record {
+    { data: (1..=20, .., Some(y)) } if y > 0 => y
+    _ => 0
+})`, "42\n22\n")
+}
+
+// Alternatives can capture the same type at opposite ends.
+pub fn test_alternative(ctx: *Context) {
+    check(ctx, `fn edge(p: (i64, bool, i64)) {
+    let (x, true, ..) | (.., false, x) = p
+    x
+}
+println(edge((20, true, 22)), edge((20, false, 22)))`, "20 22\n")
+}
+
+// A wildcard run covers precisely the omitted positions.
+pub fn test_coverage(ctx: *Context) {
+    check(ctx, `fn classify(row: (bool, i64, bool)) = match row {
+    (true, .., false) | (false, .., true) => 1
+    (true, ..) => 2
+    (.., false) => 0
+}
+println(classify((false, 0, false)), classify((false, 1, true)), classify((true, 2, true)))`, "0 1 2\n")
+}
+
+// Align assignment destinations after a gap, even around a condition chain.
+pub fn test_assign(ctx: *Context) {
+    check(ctx, `var a: u8 = 1
+var b: i16 = 2
+var x = 0
+(a, .., b) = (255, if true, true { x += 1; 1 } else { 2 }, false, -300)
+println(a, b, x)
+((.., a), .., b) = ((false, 10), "skip", -9)
+println(a, b)
+(a, .., b) = (9, -30)
+println(a, b)`, "255 -300 1\n10 -9\n9 -30\n")
+}
+
+// Keep the borrow of a projected suffix attached to the caller.
+pub fn test_borrow(ctx: *Context) {
+    check(ctx, `fn keep((.., view): (i64, []i64)) -> []i64 = view
+var xs = [3, 4]
+let p: (i64, []i64) = (5, xs[..])
+let view = keep(p)
+xs[1] = 7
+println(view)`, "[3, 7]\n")
+}
+
+// At most one unnamed rest fits beside the explicit elements.
+pub fn test_shape(ctx: *Context) {
+    reject(ctx, `fn f(p: (i64, bool)) { let (.., b, ..) = p; b }`,
+        "a tuple pattern can contain only one ..")
+    reject(ctx, `fn f(p: (i64, bool)) { let (a, b, .., c) = p; b }`,
+        "too many elements in pattern for (i64, bool)")
+    reject(ctx, `fn f(p: (i64, bool)) = p is (.. | 1, true)`,
+        "a tuple rest cannot be part of an element alternative")
+    reject(ctx, `fn f(p: (i64, bool)) { let (x, y,,) = p }`,
+        "expected a tuple pattern element")
+    reject(ctx, `fn f(p: (i64, bool, i64)) { let (x, .., x) = p; x }`,
+        "duplicate binding x")
+    reject(ctx, `fn f() { (..) = (1, 2) }`,
+        "an assignment pattern needs a mutable local name")
+}
+
+// Keep types, lifetimes and remaining tests after a rest.
+pub fn test_checks(ctx: *Context) {
+    reject(ctx, `fn f(p: (i64, bool)) { let (.., true) = p }`,
+        "this literal can fail to match")
+    reject(ctx, `fn f(p: (i64, bool)) = p is (.., 1..3)`,
+        "an integer pattern needs an integer, found bool")
+    reject(ctx, `fn f() { var b: u8 = 7; (.., b) = (1, false, 256) }`,
+        "expected u8, found i64")
+    reject(ctx, `fn f() -> []i64 { let xs = [7]; let (.., s) = (true, xs[..]); s }`,
+        "cannot return a view of local storage")
+}
+
+// Report the actual missing tuple and detect equivalent expanded patterns.
+pub fn test_exhaustive(ctx: *Context) {
+    reject(ctx, `fn f(t: (bool, bool, bool)) = match t { (true, ..) => 1, (.., false) => 2 }`,
+        "non-exhaustive match, missing (false, _, true)")
+    reject(ctx, `fn f(t: (bool, bool, bool)) = match t { (true, ..) => 1, (true, _, true) => 2, _ => 0 }`,
+        "unreachable pattern, all its values are already covered")
+}
+
+// Replay selection from each end of a fixed, signed tuple.
+pub fn test_replay(ctx: *Context) {
+    let source = `verified fn ends(x: i64, y: i64) -> i64 ensures result == y {
+    let row = (x, x, y)
+    let (_, .., last) = row
+    last
+}
+verified fn clear(x: i64, y: i64) -> i64 ensures result == x {
+    match (x, y, 0) {
+        (n, .., 0) => n
+        _ => y
+    }
+}
+verified fn main() -> i64 ensures result == 42 = clear(ends(1, 42), 7)`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--verified", ctx.opt, "-e", source],
+        42, exact(""), exact(""))
+    reject(ctx, replace(ctx.mem, source, "(_, .., last)", "(last, .., _)"), "counterexample: ends(")
+}
+
+// Positions after the rest retain their actual source spans and types.
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "sample.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "let (a, .., b) = (5, true, 7)\nprintln(a, b)")
+    l.rename(c, 1, file, 0, 12, "last")
+    l.query(c, 2, "hover", file, 1, 11)
+    l.run(c)
+    l.counts(c, file, [0])
+    l.renamed(c, 1, file, "last", [l.span(0, 12, 13), l.span(1, 11, 12)])
+    expect_equal(l.hover(c, 2), "let b: i64")
+}
+
+// Keep the dots tight and separate the tuple from the loop keyword.
+pub fn test_format(ctx: *Context) {
+    expect_input(ctx, [candidate(ctx), "fmt", "-"], `let(a,..,b)=p
+let(..,tail)=p
+println(p is(..))
+for(x,..,y)in rows{println(x,y)}
+`, 0, exact(`let (a, .., b) = p
+let (.., tail) = p
+println(p is (..))
+for (x, .., y) in rows { println(x, y) }
+`), exact(""))
+}

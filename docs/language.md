@@ -1406,8 +1406,10 @@ record fields. For example, `offset_of((u8, i64), 1)` is `8`.
 
 ### Take a tuple apart
 
-Write one pattern per position and use `_` for each value you want to
-ignore. Here `for let` skips rows whose second element is `false`.
+Use `_` to ignore one element. A single unnamed `..` skips zero or more
+consecutive elements. For example, `let (first, .., last) = (20, true, 22)`
+binds `first` to `20` and `last` to `22`. Here `for let` skips rows whose
+second element is `false`.
 
 ```jihoop run
 let rows = [(20, true), (5, false), (22, true)]
