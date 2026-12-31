@@ -11,6 +11,12 @@ struct FailureReturn {
 }
 
 fn propagation_result(c: *Compiler) -> *Ty {
+    if c.body != null && c.body.attempt != null {
+        let scope = c.body.attempt
+        if scope.expected != null { return scope.expected }
+        if scope.failures != null { return scope.failures.subject.ty }
+        return scope.forwarded
+    }
     if c.body == null || c.body.func == null { return null }
     // Before an expression function has its result type, the first
     // question mark already determines the family and error type.
@@ -33,7 +39,7 @@ struct PropagationHint {
 }
 
 fn propagation_hint(c: *Compiler, wanted: *Ty, question: *Token, start: *Token) -> *Ty {
-    if c.body == null || c.body.func == null { return null }
+    if c.body == null || (c.body.func == null && c.body.attempt == null) { return null }
     let hint = new_ty(c, "?", TY_HINT, 0)
     hint.propagation = alloc_one(PropagationHint, c.mem)
     // In 1f32 + rate()? + 1 the left operand already determines the
@@ -119,6 +125,17 @@ fn option_payload(ty: *Ty) -> *Field {
     some
 }
 
+fn success_variant(ty: *Ty) -> *Field {
+    if ty == null || ty.kind != TY_SUM || ty.count != 2 { return null }
+    let some = option_payload(ty)
+    if some != null { return some }
+    let ok = find_field(ty.fields, "Ok")
+    let err = find_field(ty.fields, "Err")
+    if ok == null || ok.payload == null || ok.payload.next != null ||
+        err == null || err.payload == null || err.payload.next != null { return null }
+    ok
+}
+
 fn propagate_failure(c: *Compiler, site: *Token, input: *Value) -> *Value {
     var v = input
     let dest = propagation_result(c)
@@ -135,22 +152,16 @@ fn propagate_failure(c: *Compiler, site: *Token, input: *Value) -> *Value {
         v = complete_choice(c, v, ty)
     }
     let ty = v.ty
-    var ok: *Field = null
-    var failed: *Field = null
-    if ty.kind == TY_SUM && ty.count == 2 {
-        ok = option_payload(ty)
-        if ok != null { failed = find_field(ty.fields, "None") }
-        else {
-            ok = find_field(ty.fields, "Ok")
-            failed = find_field(ty.fields, "Err")
-            if failed != null && (failed.payload == null || failed.payload.next != null) { failed = null }
-        }
-    }
-    if ok == null || failed == null || ok.payload == null || ok.payload.next != null {
+    let ok = success_variant(ty)
+    if ok == null {
         propagation_error(site, ty, null, advice.WRAPPER, "? needs an Option with Some(value) and None, or a Result with Ok(value) and Err(error)")
     }
-    if c.body == null || c.body.func == null {
+    let failed = if ok == ty.fields { ok.next } else { ty.fields }
+    if c.body == null || (c.body.func == null && c.body.attempt == null) {
         error(site, "? needs an enclosing function. Use match for a standalone value")
+    }
+    if c.body.attempt != null && dest != null && !same_sum(ty, dest) {
+        propagation_error(site, ty, dest, advice.PROPAGATION, "all ? expressions in this try must use the same sum type")
     }
     if dest != null { check_failure(site, ty, failed, dest) }
     let subject = freeze(c, v)
@@ -160,11 +171,28 @@ fn propagate_failure(c: *Compiler, site: *Token, input: *Value) -> *Value {
     fail.subject = subject
     fail.failed = failed
     fail.target = label(c)
-    fail.next = c.body.failures
-    c.body.failures = fail
+    if c.body.attempt != null {
+        fail.next = c.body.attempt.failures
+        c.body.attempt.failures = fail
+    } else {
+        fail.next = c.body.failures
+        c.body.failures = fail
+    }
     let accepted = binary(c, OP_EQ, subject.pos, immediate(c, ok.index))
     branch(c, OP_FALSE, accepted, fail.target)
     value(c, ok.payload.ty, subject.pos + ok.payload.offset / 8)
+}
+
+// A failure can leave a function or enter a local try continuation.
+// Rebuild only the failure variant when the success payload changes.
+fn failure_value(c: *Compiler, fail: *FailureReturn, dest: *Ty) -> *Value {
+    let subject = fail.subject
+    let failure = check_failure(fail.site, subject.ty, fail.failed, dest)
+    if subject.ty == dest { return subject }
+    var arg: *Arg = null
+    let p = fail.failed.payload
+    if p != null { arg = argument(c, fail.site, value(c, p.ty, subject.pos + p.offset / 8)) }
+    constructor_value(c, dest, failure, arg)
 }
 
 // The success path falls through without a payload copy. By the time we
@@ -179,17 +207,7 @@ fn failure_returns(c: *Compiler, dest: *Ty) {
         c.body.cleanups = fail.cleanups
         c.prev = site
         add_ins(c, fail.target)
-        let subject = fail.subject
-        let failure = check_failure(site, subject.ty, fail.failed, dest)
-        if subject.ty == dest {
-            return_value(c, site, dest, subject)
-        } else {
-            // Rebuild only the failure variant, padding it for this result.
-            var arg: *Arg = null
-            let p = fail.failed.payload
-            if p != null { arg = argument(c, site, value(c, p.ty, subject.pos + p.offset / 8)) }
-            return_value(c, site, dest, constructor_value(c, dest, failure, arg))
-        }
+        return_value(c, site, dest, failure_value(c, fail, dest))
         fail = fail.next
     }
     c.body.cleanups = outer

@@ -1,0 +1,91 @@
+// A try expression introduces a boundary for ? in the current body.
+// Returns, loop transfers and nested functions keep their own exits.
+struct TryScope {
+    expected: *Ty
+    forwarded: *Ty
+    failures: *FailureReturn
+}
+
+fn begins_try(t: *Token) -> bool {
+    spelled(t, "try") && t.next != null && spelled(t.next, "{")
+}
+
+fn try_operand(c: *Compiler, t: *Token) -> bool {
+    begins_try(t) && control_name_free(c, t)
+}
+
+fn try_end(t: *Token) -> *Token {
+    if t.next.close == null { return t }
+    t.next.close
+}
+
+// Infer the new success type from the final expression. The propagated
+// operand supplies the nominal family and any remaining parameters, such
+// as E in Result(T, E). A concrete annotation fixes the entire type.
+fn try_result(c: *Compiler, site: *Token, scope: *TryScope, body: *Value) -> *Ty {
+    if scope.expected != null { return scope.expected }
+    let source = if scope.failures == null { scope.forwarded } else { scope.failures.subject.ty }
+    if source == null {
+        error(site, "cannot infer the result of try. Use ? in the block or supply an Option or Result type")
+    }
+    let family = source.family
+    if family == null || body.ty == c.never { return source }
+    let ok = success_variant(source)
+    let types = fresh_args(c, family.params)
+    infer(types, find_field(family.fields, ok.name.text).payload.ty, body.ty)
+    if !fill_constructor_types(family, types, source, false) { missing_constructor_type(site, types) }
+    let result = applied(c, family, types)
+    layout(c, result, site, 0)
+    result
+}
+
+// Failure edges share a result slot with the normal exit. Each edge
+// leaves exactly the scopes active at its own question mark.
+fn try_expr(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
+    let scope = alloc_one(TryScope, c.mem)
+    let ok = success_variant(expected)
+    var hint: *Ty = null
+    if ok != null {
+        scope.expected = expected
+        hint = ok.payload.ty
+    } else if expected != null && expected.propagation != null {
+        // In try { ... }? the enclosing failure supplies the family and
+        // error, while the success value is free to have a different type.
+        hint = expected.propagation.payload
+        let forward = expected.propagation.result
+        if success_variant(forward) != null { scope.forwarded = forward }
+    }
+    let outer = c.body.attempt
+    let choice = c.body.choice_end
+    c.body.attempt = scope
+    c.body.choice_end = null
+    let body = block(c, hint)
+    c.body.attempt = outer
+    c.body.choice_end = choice
+    if body.ty == c.never && scope.failures == null { return body }
+    let dest = try_result(c, site, scope, body)
+    let result = value(c, dest, slots(c, words(dest)))
+    let done = label(c)
+    let cleanups = c.body.cleanups
+    let end = c.prev
+    if body.ty != c.never {
+        let at = c.body.result_site
+        write_constructor(c, dest, success_variant(dest), argument(c, at, body), result.pos)
+        if scope.failures != null { branch(c, OP_JUMP, 0, done) }
+    }
+    var fail = scope.failures
+    while fail != null {
+        c.prev = fail.site
+        add_ins(c, fail.target)
+        let failed = failure_value(c, fail, dest)
+        copy_slots(c, result.pos, failed.pos, words(dest))
+        c.body.cleanups = fail.cleanups
+        emit_cleanups(c, cleanups)
+        if fail.next != null { branch(c, OP_JUMP, 0, done) }
+        fail = fail.next
+    }
+    if scope.failures != null { add_ins(c, done) }
+    c.prev = end
+    c.body.cleanups = cleanups
+    result
+}

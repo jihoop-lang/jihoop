@@ -2323,9 +2323,9 @@ the two `Err` returns supply the error type. `cost` inherits that error type.
 The same operator works for `Option`. Use `Some(x? + y?)` inside an
 option-returning function. If `x` is `None` the function returns `None`
 without evaluating `y`. Chain operations such as `find(items, ready)?.name`
-or `items |> find(ready)?`. A question mark exits the innermost function,
-including an anonymous callback. At the entry point use `match` to decide
-what to show.
+or `items |> find(ready)?`. A question mark exits the nearest `try` block
+in the current function, or the function itself when there is no such
+block. An anonymous callback starts a new function.
 
 A left operand with a known type can also guide a call through `?`.
 Suppose `rate(day)` returns `Option(T)` and `T` defaults to `f64`.
@@ -2352,9 +2352,35 @@ The two types can come from different places. Suppose `x` has type
 `let n: i64 = count(x?)?`, the binding supplies `T` and the inner
 `?` supplies `E` as `*u8`, even when the function's result is inferred.
 
-Both the operand and the surrounding function result must come from the
+Both the operand and the enclosing result must come from the
 same sum declaration. Its only two constructors must be `Some(T)` and
 `None`, or `Ok(T)` and `Err(E)`, in either order. The success type can
 change. The error type must agree exactly. Use `map_err` first if you
 need a conversion. The operator lowers to an ordinary tag test and return.
 The separate proof notation `by ?` still reports an unfinished goal.
+
+### Keep a failure local
+
+Use `try` to give one expression its own result. Here each row can fail
+independently, so a bad quantity still leaves the next row to process.
+
+```jihoop run
+import std.input { parse_int }
+
+let rows: [3][2]str = [["6", "7"], ["?", "8"], ["5", "4"]]
+for [count, price] in rows {
+    let total = try { parse_int(count)? * parse_int(price)? }
+    println(total)
+}
+```
+
+This prints `Ok(42)`, `Err(InvalidInteger)` and `Ok(20)`. On the second
+row the first `?` ends the block before the second call. On success the
+last expression becomes the payload of `Ok` or `Some`. The first `?`
+determines the sum family and error type. An annotation such as
+`let n: Option(u8) = try { 42 }` can supply the type on its own.
+
+Nested blocks handle their own failures. Write `try { ... }?` to pass
+the result on to the next enclosing scope. A `defer` inside the block runs
+on both exits. A `return` still exits the function, and `break` and
+`continue` still target the surrounding loop.

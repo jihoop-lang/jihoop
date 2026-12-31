@@ -1,0 +1,170 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import std.text { replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source], 0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Infer a new success type and isolate nested computations with different failure families.
+pub fn test_scopes(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+import std.result { Result, Ok, Err }
+import std.input { parse_int }
+
+fn item(n: i64) -> Option(i64) = if n >= 0 { Some(n) } else { None }
+fn result(n: i64) -> Result(i64, i64) = if n >= 0 { Ok(n) } else { Err(n) }
+fn within(n: i64) -> bool {
+    let value = try { item(n)? + 1 }
+    if let Some(42) = value { true } else { false }
+}
+fn typed(n: i64) -> Result(u8, i64) = try { let i = result(n)?; if i == 0 { 255 } else { 1 } }
+fn mixed(n: i64) = try { let a = result(n)?; let b = try { item(n - 1)? + 1 }; [a, match b { Some(k) => k, None => 0 }] }
+fn nested(n: i64) -> Option(i64) = Some(try { item(n)? * 2 }? + 2)
+fn main() {
+    println(within(41), within(-1), typed(0), typed(-1))
+    println(mixed(42), mixed(-1), mixed(0))
+    println(nested(20), nested(-1))
+    let x: Option(u8) = try { 255 }
+    let y: Result(i64, str) = try { Ok(6)? * Ok(7)? }
+    println(x, y)
+    let q = try { parse_int("42")? }
+    println(q)
+}
+`, "true false Ok(255) Err(-1)\nOk([42, 42]) Err(-1) Ok([0, 0])\nSome(42) None\nSome(255) Ok(42)\nOk(42)\n")
+}
+
+// Replay both branch outcomes and detect the extra value at an inclusive endpoint.
+pub fn test_contract(ctx: *Context) {
+    let source: str = `type Maybe = Some(i64) | None
+verified fn bounded(n: i64) -> i64
+    ensures 0 <= result <= 10
+{
+    let x = try {
+        let value = (if 0 <= n < 10 { Some(n) } else { None })?
+        value + 1
+    }
+    match x { Some(a) => a, None => 0 }
+}
+fn main(argc: i64) -> i64 = bounded(argc)
+`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    reject(ctx, replace(ctx.mem, source, "n < 10", "n <= 10"), "counterexample: bounded(n = 10)")
+}
+
+// Skip later calls after failure. Only active defers in the local scope run before the join.
+pub fn test_cleanup(ctx: *Context) {
+    check(ctx, `import std.option { Some, None }
+fn read(n: i64, calls: *i64) { *calls += 1; if n < 0 { None } else { Some(n) } }
+fn record(p: *i64, d: i64) { *p = *p * 10 + d }
+fn compute(n: i64, trace: *i64) {
+    var calls = 0
+    defer record(trace, 1)
+    let value = try {
+        defer record(trace, 2)
+        let x = read(n, &calls)?
+        defer record(trace, 3)
+        read(x - 1, &calls)?
+    }
+    println(value, *trace, calls)
+}
+for n in [2, 0, -1] {
+    var trace = 0
+    compute(n, &trace)
+    println(trace)
+}`, "Some(1) 32 2\n321\nNone 32 2\n321\nNone 2 1\n21\n")
+}
+
+// Error payloads may be wider than the new success or than the original input.
+pub fn test_layout(ctx: *Context) {
+    check(ctx, `type Checked(T, E) = Err(E) | Ok(T)
+fn read(n: i64) -> Checked(i64, [3]i64) = if n > 0 { Ok(n) } else { Err([n, 2, 3]) }
+fn wide(n: i64) = try {
+    let x = read(n)?
+    [x, x, x, x, x]
+}
+fn small(n: i64) = try { wide(n)?[0] == 42 }
+println(wide(42), wide(0), small(42), small(-1))`, "Ok([42, 42, 42, 42, 42]) Err([0, 2, 3]) Ok(true) Err([-1, 2, 3])\n")
+}
+
+// An explicit return leaves the function. A loop transfer still targets the nearest loop.
+pub fn test_control(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+fn read(x: Option(i64)) -> i64 {
+    let lost = try { return x? }
+    match lost { None => 0, Some(_) => -1 }
+}
+println(read(Some(42)), read(None))
+for x in [1, 2, 3, 4] {
+    let r = try { if x == 2 { continue }; if x == 4 { break }; Some(x)? }
+    println(r)
+}`, "42 0\nSome(1)\nSome(3)\n")
+}
+
+// A typed local can supply the family. Re-propagation can also supply just its error.
+pub fn test_hints(ctx: *Context) {
+    check(ctx, `import std.result { Result, Ok, Err }
+import std.option { Option, Some, None }
+fn direct() -> Result(i64, str) = Ok(try { Ok(42)? }?)
+fn choose(n: i64) -> Result(bool, str) {
+    let value: i64 = try { (if n > 0 { Ok(n) } else { Err(str("negative")) })? }?
+    Ok(value == 42)
+}
+let count: Option(u8) = try { 255 }
+let masked: Option(i64) = try { None? }
+println(direct(), choose(42), choose(-1), count, masked)`, "Ok(42) Ok(true) Err(negative) Some(255) None\n")
+}
+
+// Start local failure handling without an enclosing runtime function.
+pub fn test_constants(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+fn even(n: i64) = if n % 2 == 0 { Some(n) } else { None }
+const A = try { even(40)? + 2 }
+const B: Option(i64) = try { None? }
+const C = [for x in [1, 2, 3] => try { even(x)? * 2 }]
+println(A, B, C)`, "Some(42) None [None, Some(4), None]\n")
+}
+
+// A callback retains its own question-mark boundary even within a try expression.
+pub fn test_callback(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+import std.result { Result, Ok, Err }
+fn invoke(comptime f: fn(Option(i64)) -> Option(i64)) = f(None)
+fn f() -> Result(Option(i64), bool) = try {
+    let k = Ok(2)?
+    invoke(fn n => Some(n? * k))
+}
+println(f())`, "Ok(None)\n")
+}
+
+// A variable or record named try retains its existing spelling.
+pub fn test_name(ctx: *Context) {
+    check(ctx, `struct try { n: i64 }
+let x = try { n: 42 }
+let try = true
+if try { println(x.n) }`, "42\n")
+    check(ctx, `import std.option { Some }
+fn try(n: i64) = n + 2
+println(try { Some(try(40))? })`, "Some(42)\n")
+}
+
+// A partial local computation must have one error family and its own scope.
+pub fn test_errors(ctx: *Context) {
+    reject(ctx, `fn bad() = try { 42 }`, ":1:12: error: cannot infer the result of try")
+    reject(ctx, `fn bad() = try { 42? }`, "? needs an Option")
+    reject(ctx, `import std.option { Some }
+import std.result { Result, Ok, Err }
+fn bad(x: Result(i64, bool)) = try { Some(5)? + x? }`, ":3:50: error: all ? expressions in this try must use the same sum type")
+    reject(ctx, `import std.result { Result }
+fn bad(x: Result(i64, bool), y: Result(i64, i64)) = try { x? + y? }`, "? requires the same error type")
+    reject(ctx, `import std.option { Some }
+fn bad() = try { let secret = Some(1)?; secret } + secret`, "unknown name secret")
+    reject(ctx, `import std.option { Option, Some }
+fn bad() -> Option(*i64) { var n = 42; try { Some(&n)? } }`, "cannot return a pointer to local storage")
+    reject(ctx, `import std.option { Option, Some }
+fn bad() -> Option(u8) = try { Some(1)?; 256 }`, "expected u8")
+}
