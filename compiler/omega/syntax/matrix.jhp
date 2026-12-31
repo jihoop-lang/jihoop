@@ -48,8 +48,12 @@ fn om_subpattern(p: *OmReader, start: *Token, end: *Token) -> *OmPattern {
 }
 
 fn om_pattern_atom(t: *Token, end: *Token) -> *Token {
-    if t.kind != TK_NAME { return om_skip(t) }
     var name = t
+    if name.kind == TK_NAME && name.next != end && spelled(name.next, "@") {
+        name = name.next.next
+        if name == end { return end }
+    }
+    if name.kind != TK_NAME { return om_skip(name) }
     while name.next != end && spelled(name.next, ".") && name.next.next != end &&
         name.next.next.kind == TK_NAME { name = name.next.next }
     let open = name.next
@@ -58,6 +62,8 @@ fn om_pattern_atom(t: *Token, end: *Token) -> *Token {
 }
 
 fn om_pattern_binder(pat: *OmPattern) -> *Token {
+    // In "name @ _" the wildcard needs only its capture binding.
+    if pat.capture != null { return pat.capture }
     var name = pat.first
     while spelled(name, "(") { name = name.next }
     name
@@ -108,11 +114,25 @@ fn om_list_pattern(p: *OmReader, pat: *OmPattern) {
 
 fn om_read_pattern(p: *OmReader, pat: *OmPattern) {
     var q = om_reader(p, pat.first, pat.end)
-    while om_at(&q, "(") && q.tok.close.next == q.end {
-        q.end = q.tok.close
-        q.tok = q.tok.next
+    // A capture encloses the entire pattern, including an infix cons.
+    // Use parentheses to put a capture on only the head of that cons.
+    while true {
+        while om_at(&q, "(") && q.tok.close.next == q.end {
+            q.end = q.tok.close
+            q.tok = q.tok.next
+        }
+        if q.tok == q.end {
+            if pat.capture != null { error(q.tok, "expected a constructor pattern after @") }
+            error(q.tok, "expected an argument pattern")
+        }
+        if om_at(&q, "@") { error(q.tok, "expected a name before @") }
+        if q.tok.next == q.end || !spelled(q.tok.next, "@") { break }
+        let name = om_name(&q)
+        if spelled(name, "_") { error(name, "a pattern capture needs a name") }
+        if pat.capture != null { error(name, "use one capture for each pattern") }
+        pat.capture = name
+        om_take(&q);
     }
-    if q.tok == q.end { error(q.tok, "expected an argument pattern") }
     var op = q.tok
     while op != q.end && !om_pair(op, q.end, ":", ":") { op = om_skip(op) }
     if op != q.end {
@@ -127,7 +147,9 @@ fn om_read_pattern(p: *OmReader, pat: *OmPattern) {
     }
     if q.tok.kind != TK_NAME { error(q.tok, "expected a constructor pattern") }
     let tag = om_take(&q)
-    if q.tok == q.end && om_family(p, tag) == null { return }
+    // A capture already names the value, so a bare target other than
+    // _ can name a nullary constructor from an imported declaration.
+    if q.tok == q.end && om_family(p, tag) == null && (pat.capture == null || spelled(tag, "_")) { return }
     if spelled(tag, "_") { error(tag, "a wildcard cannot bind constructor fields") }
     pat.tag = tag
     while om_eat(&q, ".") { om_name(&q); }
@@ -214,6 +236,17 @@ fn om_specialize(p: *OmReader, rows: *OmRow, name: *Token, tag: *OmPattern,
                     **tail = *part
                     tail = &(*tail).next
                     part = part.next
+                }
+                // Keep the original column as an ordinary binder in
+                // this row only. Splitting a column never makes it a
+                // smaller argument. Only a direct field can be one.
+                if pat.capture != null {
+                    *tail = alloc_one(OmPattern, p.mem)
+                    (*tail).first = pat.capture
+                    (*tail).end = pat.capture.next
+                    (*tail).value = pat.value
+                    (*tail).direct = pat.direct
+                    tail = &(*tail).next
                 }
                 var field = fields
                 var child = pat.fields
@@ -304,11 +337,13 @@ fn om_compile_rows(p: *OmReader, out: *OmTokens, eq: *OmEquation,
         }
         row = row.next
     }
-    if tags == null { error(rows.body, "missing constructor pattern") }
-    om_write(p, out, tags.first, "match")
+    // A capture on the only wildcard still needs an ordinary match
+    // so its subject and any higher constructor faces are checked.
+    let site = if tags == null { rows.patterns.first } else { tags.first }
+    om_write(p, out, site, "match")
     om_emit(p, out, name)
-    if root { om_generalize(p, out, eq, tags.first) }
-    om_write(p, out, tags.first, "{")
+    if root { om_generalize(p, out, eq, site) }
+    om_write(p, out, site, "{")
     var tag = tags
     while tag != null {
         om_range(p, out, tag.tag, tag.tag_end)
@@ -329,7 +364,7 @@ fn om_compile_rows(p: *OmReader, out: *OmTokens, eq: *OmEquation,
         om_write(p, out, tag.first, ",")
         tag = tag.next
     }
-    if !om_complete(p, tags) {
+    if tags == null || !om_complete(p, tags) {
         let rest = om_specialize(&q, rows, name, null, null, false, budget)
         if rest != null {
             om_write(p, out, rest.body, "_")
@@ -337,7 +372,7 @@ fn om_compile_rows(p: *OmReader, out: *OmTokens, eq: *OmEquation,
             om_compile_rows(&q, out, eq, rest, false, budget)
         }
     }
-    om_write(p, out, tags.first, "}")
+    om_write(p, out, site, "}")
 }
 
 // Only the first structured argument justifies recursion. All inner
@@ -346,6 +381,7 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
     site: *Token, target: *OmTokens) -> bool {
     var multi = false
     var first: *OmParam = null
+    var captured: *OmParam = null
     var structured = -1
     var explicit: *Token = null
     var row = rows
@@ -357,6 +393,7 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
             pat.value = arg.name
             if target != null && spelled(pat.end, "with") { explicit = pat.end }
             om_read_pattern(p, pat)
+            if pat.capture != null { captured = arg }
             if pat.tag != null {
                 if first == null { first = arg }
                 if first != arg { multi = true }
@@ -366,6 +403,7 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
                 }
                 var child = pat.fields
                 while child != null {
+                    if child.capture != null { captured = arg }
                     if child.tag != null { multi = true }
                     child = child.next
                 }
@@ -376,9 +414,27 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
         }
         row = row.next
     }
-    if eq.subject == null { eq.subject = first }
-    if !multi { return false }
+    if eq.subject == null { eq.subject = if first != null { first } else { captured } }
+    if !multi && captured == null { return false }
+    if explicit != null && captured != null {
+        error(explicit, "use function equations instead of with for pattern captures")
+    }
     if explicit != null { error(explicit, "use separate matches for nested patterns with explicit induction hypotheses") }
+    // A capture can be the only reason to use the matrix. Keep the
+    // flat matcher's bare constructor names in the subject column. In
+    // particular, an imported nullary tag must not become a catch-all.
+    if !multi {
+        row = rows
+        while row != null {
+            var pat = row.patterns
+            while pat.value != eq.subject.name { pat = pat.next }
+            if pat.tag == null && pat.capture == null {
+                let tag = om_pattern_binder(pat)
+                if !spelled(tag, "_") { pat.tag = tag; pat.tag_end = tag.next }
+            }
+            row = row.next
+        }
+    }
     om_emit_matrix(p, out, eq, rows, site, target)
     true
 }

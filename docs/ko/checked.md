@@ -301,6 +301,40 @@ def main() : Unit ! IO {
 인자로 쓸 수 있습니다. `[x, y, ..ys]`의 `ys`는 두 원소를 떼어 낸
 리스트이므로 직접 재귀 호출의 인자로 쓸 수 없습니다.
 
+## 패턴에 맞은 값 전체에 이름 붙이기
+
+값을 분해하면서 원래 값도 쓰려면 `이름 @ 패턴`을 씁니다.
+아래에서 `suffixes`는 현재 리스트를 `row`로 보관하고 꼬리로 재귀 호출합니다.
+반복문은 `a -> 3`, `b -> 2`, `c -> 1`을 차례로 출력합니다.
+
+```jihoop run --checked
+def suffixes {A} : List A → List (List A)
+  | [] => []
+  | row @ [_, ..rest] => row :: suffixes rest
+
+def main() : Unit ! IO {
+    for let row @ [first, ..] in suffixes(["a", "b", "c"]) {
+        println(first ++ " -> " ++ showNat(lengthList(row)))
+    }
+}
+```
+
+`match`, `if let`, `for let`과 리스트 내포식에서는 패턴이 맞은 경우에만
+그 이름을 쓸 수 있습니다. 예를 들어
+`if let line @ some(s) = readLineOption() { println(s) }`은 한 줄만
+읽습니다. 이 분기에서 `line`을 `Option String` 값으로 다른 함수에
+넘길 수도 있습니다.
+
+`row @ x :: xs`에서 `row`는 리스트 전체입니다.
+`(item @ some(x)) :: xs`에서 `item`은 첫 원소인 옵션입니다.
+`match`에서 나머지 모든 경우에 해당하는 값을 쓰려면 `other @ _`로
+이름을 붙입니다. `if let`과 `for let`에는 생성자나 리스트 패턴이 필요합니다.
+
+구조적 재귀를 정의할 때는 함수의 패턴별 등식을 쓰거나 `with (ih)` 없이
+매개변수에 직접 `match`를 적용합니다. 위의 `rest`처럼 생성자의 직접
+재귀 필드만 더 작은 인자로 인정됩니다. `suffixes row`로 호출하면
+같은 입력을 다시 넘기게 됩니다.
+
 ## 식에서 패턴으로 값 꺼내기
 
 한 패턴이 맞을 때와 그 외의 경우를 나누려면 `if let`을 씁니다.

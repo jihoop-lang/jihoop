@@ -298,6 +298,37 @@ This prints `a -> b` and `extra arguments = 1`. The pattern `[x, ..xs]`
 means `x :: xs`. You can recurse on `xs` because it is the immediate
 tail. In `[x, y, ..ys]`, `ys` is two steps into the list.
 
+## Keep the whole matched value
+
+Use `name @ pattern` when you need the value as well as its parts.
+Here `suffixes` keeps the current list as `row` and visits its tail.
+The loop prints `a -> 3`, `b -> 2` and `c -> 1`.
+
+```jihoop run --checked
+def suffixes {A} : List A → List (List A)
+  | [] => []
+  | row @ [_, ..rest] => row :: suffixes rest
+
+def main() : Unit ! IO {
+    for let row @ [first, ..] in suffixes(["a", "b", "c"]) {
+        println(first ++ " -> " ++ showNat(lengthList(row)))
+    }
+}
+```
+
+In `match`, `if let` and `for let` (including comprehensions), a capture
+is available only where its pattern succeeds. For example,
+`if let line @ some(s) = readLineOption() { println(s) }` reads one line.
+You can pass `line` on as an `Option String` in that branch.
+
+`row @ x :: xs` captures the entire list. In `(item @ some(x)) :: xs`,
+`item` is just the first option. A `match` can name a catch-all with
+`other @ _`. Both `if let` and `for let` need a constructor or list pattern.
+
+For structural recursion use equations or match a parameter directly
+without explicit `with (ih)` bindings. Only a direct recursive field such as
+`rest` above is smaller. Calling `suffixes row` would repeat the same input.
+
 ## Bind a pattern in an expression
 
 Use `if let` when you need one pattern and a fallback. This function
