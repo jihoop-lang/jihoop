@@ -22,7 +22,7 @@ JX64 실행 파일을 게스트에 복사한 다음 Jihoox에서
 작업에 관한 증명을 다시 검사할 때는 자식을 실행하지 않습니다. 진입점의
 동작을 실제로 실행할 때만 자식을 시작할 수 있습니다.
 
-```jihoop
+```jihoop check --checked
 def greet(name : String) : TaskResult ! {Files, Clock, Tasks} {
     captureTask("/hello", [name], "", 3000)
 }
@@ -60,7 +60,7 @@ Jihoop은 `main`에 선언한 효과로 JX64의 서비스 요청을 결정합니
 [`std.checked.jihoox`](../../lib/std/checked/jihoox.jhp)의 `Services`는
 다섯 서비스의 조합을 표현합니다. 값을 만들어도 실행 권한은 바뀌지 않습니다.
 
-```jihoop
+```jihoop run --checked
 import std.checked.jihoox as jx
 
 def main() : Unit ! IO {
@@ -88,7 +88,7 @@ def main() : Unit ! IO {
 
 ## 결과별로 처리하기
 
-```jihoop
+```jihoop check --checked
 def summary(result : TaskResult) : String =
     match result {
         taskExited(code, taskStreams(out, err)) => showUInt(code as u64) ++ "\n" ++ out ++ err

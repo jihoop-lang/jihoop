@@ -66,6 +66,11 @@ const contracts = {
 }
 const experiments = {
   ...contracts,
+  'examples/checked/counter.jihoop': {
+    change: text => text.replace('IO, State, Div', 'IO, State'),
+    action: ['Remove Div', 'Div 빼기'],
+    repair: ['Allow the while loop', 'while 반복 허용하기']
+  },
   'examples/learn/switch.jhp': {
     change: text => text.replace('flip(flip(on))', 'flip(on)'),
     action: ['Try just one flip', '한 번만 누르기'],
@@ -227,7 +232,11 @@ function proofPanel() {
   // Ignore comments and quoted text, preserving line numbers in the outline.
   const text = editor.value.replace(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"/g,
     token => token.replace(/[^\n]/g, ' '))
-  const show = checking() || /^\s*(?:pub\s+)?theorem\s/m.test(text)
+  // A checked def can prove a path. Use the exported theorem names for
+  // the outline so ordinary definitions do not appear as proofs.
+  const report = reports?.[current]
+  const exported = new Set(report?.rules?.map(([name]) => name))
+  const show = checking() || exported.size > 0 || /^\s*(?:pub\s+)?theorem\s/m.test(text)
   $('#contract').hidden = !show
   $('.ide').classList.toggle('proof', show)
   const rules = $('#proof-rules')
@@ -266,7 +275,9 @@ function proofPanel() {
   const links = $('#clauses')
   links.replaceChildren()
   text.split('\n').forEach((s, index) => {
-    const clause = theorem ? s.trim().match(/^(?:pub\s+)?theorem\s+([^\s.:[(]+)/) :
+    const definition = exported.size && s.trim().match(/^(?:pub\s+)?def\s+([^\s.:[(]+)/)
+    const clause = theorem ? (definition && exported.has(definition[1]) ? definition :
+      s.trim().match(/^(?:pub\s+)?theorem\s+([^\s.:[(]+)/)) :
       s.trim().match(/^(requires|invariant|decreases|ensures)\b/)
     if (!clause || links.childElementCount >= 32) return
     const line = index + 1
@@ -279,7 +290,6 @@ function proofPanel() {
     link.onclick = () => goToLine(line)
     links.append(link)
   })
-  const report = reports?.[current]
   if (!checked || !report || sources[current] !== report.source || editor.value !== report.source.trimEnd()) return
   if (report.rules) {
     for (const [name, uses] of report.rules) {

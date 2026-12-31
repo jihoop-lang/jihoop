@@ -4,7 +4,7 @@ Jihoop의 검사 모드에서는 값과 증명, 실행할 작업을 모두 `def`
 [카운터 예제](../../examples/checked/counter.jihoop)의 결과 타입을 읽으면
 각 정의가 어떤 역할을 하는지 알 수 있습니다.
 
-```jihoop
+```jihoop run --checked
 pub def flip(b : Bool) : Bool = !b
 
 pub def twice(b : Bool) : Path(Bool, flip(flip(b)), b) = by decide
@@ -27,6 +27,8 @@ def main() : Unit ! {IO, State, Div} {
 `flip`은 참과 거짓을 뒤집습니다. `twice`는 두 입력 모두에서 값을 두 번 뒤집으면
 처음 값으로 돌아온다는 사실을 증명합니다. `increment`는 빌린 정수의 값을
 바꿉니다. `Unit` 뒤의 `!`는 호출하는 쪽에서 허용해야 하는 효과를 표시합니다.
+
+[브라우저에서 카운터 실행하기](https://jihoop-lang.github.io/jihoop/?example=checked/counter.jihoop&lang=ko#playground)
 
 ## 카운터 실행하기
 
@@ -93,7 +95,7 @@ out/jihoop test --offline checked_sources checked_buffers checked_utf8 checked_j
 다음 프로그램을 `out/prefix.jihoop`로 저장하고 `out/jihoop out/prefix.jihoop`를
 실행하세요. 프로그램은 버퍼를 해제한 뒤 `Ax`를 출력합니다.
 
-```jihoop
+```jihoop run --checked
 def prefix() : String ! {Alloc, State} {
     with buf = bytes("ABC") {
         let ok = putByte(buf, 1, 120)

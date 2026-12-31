@@ -4,7 +4,7 @@ Use `def` to define a value, prove a property or describe an action.
 In [counter.jihoop](../examples/checked/counter.jihoop), the result types
 tell you which is which.
 
-```jihoop
+```jihoop run --checked
 pub def flip(b : Bool) : Bool = !b
 
 pub def twice(b : Bool) : Path(Bool, flip(flip(b)), b) = by decide
@@ -27,6 +27,8 @@ def main() : Unit ! {IO, State, Div} {
 `flip` computes a Boolean. `twice` proves that flipping twice returns
 the starting value for both possible inputs. `increment` changes a borrowed
 word. The `!` after `Unit` introduces the effects the caller must allow.
+
+[Run the counter in your browser](https://jihoop-lang.github.io/jihoop/?example=checked/counter.jihoop#playground)
 
 ## Run the counter
 
@@ -91,7 +93,7 @@ Save this program as `out/prefix.jihoop` and run
 `out/jihoop out/prefix.jihoop`. It prints `Ax` after the buffer has been
 released.
 
-```jihoop
+```jihoop run --checked
 def prefix() : String ! {Alloc, State} {
     with buf = bytes("ABC") {
         let ok = putByte(buf, 1, 120)

@@ -22,7 +22,7 @@ The checker follows calls across modules. Checking, building and replaying
 a proof about a job leave its child unstarted. Only running the entry
 action can launch it.
 
-```jihoop
+```jihoop check --checked
 def greet(name : String) : TaskResult ! {Files, Clock, Tasks} {
     captureTask("/hello", [name], "", 3000)
 }
@@ -62,7 +62,7 @@ and child jobs require a native target.
 five services with the `Services` type. Constructing a value grants no
 authority.
 
-```jihoop
+```jihoop run --checked
 import std.checked.jihoox as jx
 
 def main() : Unit ! IO {
@@ -90,7 +90,7 @@ relation. `canLaunch` also checks that the parent has both `files` and
 
 ## Handle each outcome
 
-```jihoop
+```jihoop check --checked
 def summary(result : TaskResult) : String =
     match result {
         taskExited(code, taskStreams(out, err)) => showUInt(code as u64) ++ "\n" ++ out ++ err

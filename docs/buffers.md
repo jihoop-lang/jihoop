@@ -12,9 +12,11 @@ jihoop run --offline examples/checked/buffers.jihoop
 jihoop build --offline --target jihoox examples/checked/buffers.jihoop -o out/buffers.jx
 ```
 
+[Run the buffer example in your browser](https://jihoop-lang.github.io/jihoop/?example=checked/buffers.jihoop#playground)
+
 ## Bound an iteration
 
-```jihoop
+```jihoop check --checked
 def weighted(data : &mut Bytes) : u64 ! State {
     var total : u64 = 0
     for i, byte in data { total += (i + 1) * (byte as u64) }
@@ -35,7 +37,7 @@ def weighted(data : &mut Bytes) : u64 ! State {
 
 ## Decode and encode UTF-8
 
-```jihoop
+```jihoop check --checked
 def firstInvalid(text : &mut Bytes) : u64 ! State {
     let end = byteCount(text)
     var first : u64 = end
@@ -74,7 +76,7 @@ Use `with buf = alloc(n) { ... } else { ... }` for zeroed storage or
 `with buf = bytes(text) { ... } else { ... }` for a private copy. These
 operations require `Alloc`. Handle allocation failure in the second arm.
 
-```jihoop
+```jihoop check --checked
 def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
     with part = window(data, lo, hi) {
         let saved = copyBytes(part)
@@ -94,7 +96,7 @@ and after the block.
 
 ## Work on two disjoint ranges
 
-```jihoop
+```jihoop check --checked
 def repeatPrefix(frame : &mut Bytes, n : u64) : Bool ! State {
     with prefix, rest = splitAt(frame, n) {
         copyInto(rest, prefix)

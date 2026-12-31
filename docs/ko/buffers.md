@@ -12,9 +12,11 @@ jihoop run --offline examples/checked/buffers.jihoop
 jihoop build --offline --target jihoox examples/checked/buffers.jihoop -o out/buffers.jx
 ```
 
+[브라우저에서 버퍼 예제 실행하기](https://jihoop-lang.github.io/jihoop/?example=checked/buffers.jihoop&lang=ko#playground)
+
 ## 반복 범위 정하기
 
-```jihoop
+```jihoop check --checked
 def weighted(data : &mut Bytes) : u64 ! State {
     var total : u64 = 0
     for i, byte in data { total += (i + 1) * (byte as u64) }
@@ -35,7 +37,7 @@ def weighted(data : &mut Bytes) : u64 ! State {
 
 ## UTF-8 읽고 쓰기
 
-```jihoop
+```jihoop check --checked
 def firstInvalid(text : &mut Bytes) : u64 ! State {
     let end = byteCount(text)
     var first : u64 = end
@@ -75,7 +77,7 @@ def firstInvalid(text : &mut Bytes) : u64 ! State {
 `with buf = bytes(text) { ... } else { ... }`는 독립적인 복사본을
 만듭니다. 둘 다 `Alloc`이 필요하며 할당 실패는 두 번째 블록에서 처리합니다.
 
-```jihoop
+```jihoop check --checked
 def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
     with part = window(data, lo, hi) {
         let saved = copyBytes(part)
@@ -94,7 +96,7 @@ def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
 
 ## 겹치지 않는 두 범위 다루기
 
-```jihoop
+```jihoop check --checked
 def repeatPrefix(frame : &mut Bytes, n : u64) : Bool ! State {
     with prefix, rest = splitAt(frame, n) {
         copyInto(rest, prefix)
