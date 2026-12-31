@@ -963,8 +963,8 @@ println(flat)
 println(cells)
 ```
 
-The first line prints `[3, 0, 7, 0, 5, 0]`. With no filters, multiply the
-input lengths to get the result length. All inputs need a fixed length.
+The first line prints `[3, 0, 7, 0, 5, 0]`. For rows of equal width,
+multiply the input lengths to get the unfiltered result length.
 The second line prints `[[0, 0, 3], [0, 2, 7], [1, 1, 5]]`. Each match
 keeps its original row and column.
 
@@ -973,6 +973,24 @@ once for each combination that passed the earlier tests. If any clause
 can skip an item, the result is a read-only slice. See
 [array pairs](../examples/array_pairs.jhp) for a generic `flatten` and a
 search for duplicate names.
+
+To visit each pair once, start the second range just past the first
+index. Here the four rows contribute three, two, one and zero pairs,
+so the result has type `[6][2]i64`.
+
+```jihoop run
+fn pairs(comptime N: i64, comptime T: type, xs: [N]T) -> [N * (N - 1) / 2][2]T =
+    [for i, x in xs for j in i + 1..N => [x, xs[j]]]
+
+println(pairs([7, 8, 9, 10]))
+```
+
+With two `for` clauses, the second range can use the first range's value
+or the index of a fixed array or SIMD vector. Use `0..i` for earlier
+positions. You can add or subtract fixed values as in `i + 1..N`.
+Each endpoint and the row length may change by at most one per row,
+without overflow. A row can have length zero. Negative lengths and an
+empty overall range are rejected. Filters can still leave an empty slice.
 
 ### Pick the values you want
 

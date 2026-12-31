@@ -500,41 +500,123 @@ fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
     array_elements(c, ty, first, spreads)
 }
 
-// A comprehension has a fixed layout before it runs.
-struct ArrayRange { count: i64, offset: *Value }
+// A comprehension has a fixed layout before it runs. For a dependent
+// second range, count bounds one row and total counts the entire result.
+struct ArrayRange {
+    outer: *ArrayGenerator
+    count: i64, total: i64
+    first: i64, offset: *Value
+}
+
+// first is the value at outer position zero, even for a range starting
+// at a negative number. Each step is -1, 0 or 1.
+struct ArrayEndpoint { first: i64, step: i64 }
 
 fn unknown_endpoint(site: *Token) -> never {
     error(site, "array length must be known at compile time. Use a constant bound or a for loop")
 }
 
-fn endpoint_operation(site: *Token, op: *Ins, first: i64, prior: []i64) -> i64 {
-    if op.kind == OP_IMM { return op.x }
-    if !alu(op.kind) { unknown_endpoint(site) }
-    let x = op.x - first
-    let y = op.y - first
-    if x < 0 || x >= prior.len || y < 0 || y >= prior.len { unknown_endpoint(site) }
-    eval_binary(op, prior[x], prior[y])
+fn endpoint_input(site: *Token, slot: i64, first: i64, prior: []ArrayEndpoint, outer: *ArrayGenerator) -> ArrayEndpoint {
+    if outer != null && slot == outer.variable {
+        return ArrayEndpoint { first: outer.first, step: 1 }
+    }
+    let n = slot - first
+    if n < 0 || n >= prior.len { unknown_endpoint(site) }
+    prior[n]
 }
 
-fn fixed_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *Ins, first: i64) -> i64 {
+fn endpoint_operation(site: *Token, op: *Ins, first: i64, prior: []ArrayEndpoint, outer: *ArrayGenerator) -> ArrayEndpoint {
+    if op.kind == OP_IMM { return ArrayEndpoint { first: op.x, step: 0 } }
+    if !alu(op.kind) { unknown_endpoint(site) }
+    let x = endpoint_input(site, op.x, first, prior, outer)
+    let y = endpoint_input(site, op.y, first, prior, outer)
+    if x.step == 0 && y.step == 0 {
+        return ArrayEndpoint { first: eval_binary(op, x.first, y.first), step: 0 }
+    }
+    if op.kind != OP_ADD && op.kind != OP_SUB {
+        error(site, "a dependent array bound supports only addition and subtraction")
+    }
+    let step = if op.kind == OP_ADD { x.step + y.step } else { x.step - y.step }
+    if step < -1 || step > 1 { error(site, "a dependent array bound must change by at most one per row") }
+    // Check each intermediate at both extremes. A wrap anywhere would
+    // invalidate the arithmetic progression, even if the final sum fits.
+    var value = 0
+    var last = 0
+    if !exact_arithmetic(op.kind, x.first, y.first, &value) ||
+        !exact_arithmetic(OP_ADD, value, step * (outer.count - 1), &last) {
+        error(site, "i64 overflow in dependent array bound")
+    }
+    ArrayEndpoint { first: value, step: step }
+}
+
+fn fixed_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *Ins, first: i64,
+    outer: *ArrayGenerator) -> ArrayEndpoint {
     // A fixed .len or a final immediate is known even if its receiver
     // has effects. Keep the original Core for evaluation and verification.
-    if v.is_literal { return v.number }
-    if before != after && after != null && after.kind == OP_IMM && after.dst == v.pos { return after.x }
+    if v.is_literal { return ArrayEndpoint { first: v.number, step: 0 } }
+    if before != after && after != null && after.kind == OP_IMM && after.dst == v.pos {
+        return ArrayEndpoint { first: after.x, step: 0 }
+    }
+    if before == after && outer != null && v.pos == outer.variable {
+        return ArrayEndpoint { first: outer.first, step: 1 }
+    }
     // For arithmetic, require a straight line of fresh, consecutive
-    // slots. Each operand must come from this same endpoint. Never read
-    // an earlier local, follow a branch or fold across a call or store.
+    // slots. Only the immutable outer index can come from an earlier
+    // expression. Never follow a branch or fold across a call or store.
     if after != null && alu(after.kind) && after.dst == v.pos && v.pos >= first {
-        let values = alloc_slice(i64, c.mem, v.pos - first + 1)
+        let values = alloc_slice(ArrayEndpoint, c.mem, v.pos - first + 1)
         var op = if before == null { c.body.first } else { before.next }
         for n in 0..values.len {
             if op == null || op.dst != first + n { break }
-            values[n] = endpoint_operation(site, op, first, values[..n])
+            values[n] = endpoint_operation(site, op, first, values[..n], outer)
             if op == after { return values[n] }
             op = op.next
         }
     }
     unknown_endpoint(site)
+}
+
+// Normalize each row to 0..width. Reconstruct the original induction
+// value after the loop test, even for an inclusive maximum.
+fn fixed_range(c: *Compiler, site: *Token, counter: *ForCounter, fixed: *ArrayRange,
+    a: ArrayEndpoint, b: ArrayEndpoint, simple: bool) {
+    let step = b.step - a.step
+    if step < -1 || step > 1 { error(site, "a dependent range length must change by at most one per row") }
+    if step == 0 && (a.first > b.first || (a.first == b.first && !counter.inclusive)) {
+        error(site, "an array comprehension needs a nonempty range")
+    }
+    var width = 0
+    if !exact_arithmetic(OP_SUB, b.first, a.first, &width) ||
+        (counter.inclusive && !exact_arithmetic(OP_ADD, width, 1, &width)) || width > 0x100000 {
+        error(site, "array comprehension is too large")
+    }
+    fixed.first = a.first
+    if a.first != 0 || a.step != 0 { fixed.offset = counter.start }
+    if step == 0 {
+        fixed.count = width
+        // Keep endpoint effects and verifier obligations. Supply a
+        // constant loop setup after computed or effectful bounds.
+        if fixed.offset != null || counter.inclusive || !simple {
+            counter.start = literal(c, 0)
+            counter.stop = immediate(c, width)
+        }
+    } else {
+        let rows = fixed.outer.count
+        if width < 0 { error(site, "a dependent range needs a nonnegative length in every row") }
+        let last = width + step * (rows - 1)
+        if last < 0 { error(site, "a dependent range needs a nonnegative length in every row") }
+        // Rows and the first width are bounded by 2^20. The sum of
+        // this arithmetic progression fits even before dividing by two.
+        fixed.total = rows * (width + last) / 2
+        if fixed.total == 0 { error(site, "an array comprehension needs a nonempty result") }
+        if fixed.total > 0x100000 { error(site, "array comprehension is too large") }
+        fixed.count = if width > last { width } else { last }
+        counter.start = literal(c, 0)
+        let i = fixed.outer.loop.counter.slot
+        counter.stop = if width == 0 && step == 1 { i }
+        else { binary(c, if step == 1 { OP_ADD } else { OP_SUB }, immediate(c, width), i) }
+    }
+    counter.inclusive = false
 }
 
 fn clear_before_loop(c: *Compiler, slot: i64, before: *Ins) {
@@ -560,6 +642,8 @@ struct ArrayGenerator {
     loop: *Loop
     skip: *Ins
     outer: *ArrayGenerator
+    // Eligible first range value or original collection index.
+    variable: i64, first: i64, count: i64
 }
 
 struct ArrayBuild {
@@ -569,24 +653,28 @@ struct ArrayBuild {
     frontier: i64
     dest: *Value
     guard: *Token
+    triangular: bool
 }
 
-// An inner source runs once for each surviving outer binding. Its length
-// is fixed by its type or constant endpoints, even if its values vary.
+// An inner source runs once for each surviving outer binding. Only the
+// second generator can vary in width, and then it must be the last.
 fn array_generator(c: *Compiler, site: *Token, build: *ArrayBuild) {
     let start = take(c)
+    if build.triangular { error(start, "a dependent range supports two for clauses. Use a separate comprehension") }
     let counter = alloc_one(ForCounter, c.mem)
     let binding = for_names(c, counter)
     let source = c.tok
     var fixed = zeroed(ArrayRange)
+    if build.last != null && build.last.count > 0 { fixed.outer = build.last }
     let items = for_source(c, counter, binding, &fixed)
     let part = alloc_one(ArrayGenerator, c.mem)
     part.outer = build.last
     build.last = part
     if part.outer == null { build.before = c.body.last }
-    // Each factor is at most 2^20, so test every product before the
-    // next multiplication. No intermediate can exceed 2^40.
-    build.count *= fixed.count
+    // A varying width already accounts for the outer rows. For a
+    // rectangle both factors are at most 2^20 before multiplication.
+    if fixed.total != 0 { build.triangular = true; build.count = fixed.total }
+    else { build.count *= fixed.count }
     if build.count > 0x100000 { error(start, "array comprehension is too large") }
     // Each clause skips to its own increment. A shared output cursor
     // starts outside all loops, even when the first guard is innermost.
@@ -598,11 +686,11 @@ fn array_generator(c: *Compiler, site: *Token, build: *ArrayBuild) {
             error(guard, "a filtered comprehension produces a slice. Use a fixed array or an explicit loop in a verified function")
         }
         part.skip = label(c)
-        if build.guard == null {
-            build.guard = guard
-            build.dest = value(c, c.int_ty, slots(c, 1))
-            clear_before_loop(c, build.dest.pos, build.before)
-        }
+    }
+    if build.guard == null && (guard != null || build.triangular) {
+        build.guard = guard
+        build.dest = value(c, c.int_ty, slots(c, 1))
+        clear_before_loop(c, build.dest.pos, build.before)
     }
     let loop = start_iteration(c, counter)
     part.loop = loop
@@ -621,6 +709,11 @@ fn array_generator(c: *Compiler, site: *Token, build: *ArrayBuild) {
     var entry = index
     if items != null { entry = iteration_entry(c, binding, items, source, index) }
     else if fixed.offset != null { entry = value(c, c.int_ty, binary(c, OP_ADD, index.pos, fixed.offset.pos)) }
+    if part.outer == null && (items == null || counter.index_name != null) {
+        part.variable = if items == null { entry.pos } else { index.pos }
+        part.first = fixed.first
+        part.count = fixed.count
+    }
     // The expression must produce a value on every trip. Neither break
     // nor continue may target this generated loop or an enclosing loop.
     c.body.loops = null
@@ -634,7 +727,7 @@ fn array_generator(c: *Compiler, site: *Token, build: *ArrayBuild) {
     while eat(c, "if") {
         branch_condition(c, c.prev, part.skip, null, 0, site.close)
     }
-    if build.guard != null { return }
+    if build.guard != null || build.triangular { return }
     if part.outer == null { build.dest = index }
     else {
         let row = binary(c, OP_MUL, build.dest.pos, immediate(c, fixed.count))
@@ -683,7 +776,7 @@ fn array_comprehension(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
         c.body.borrowed_items = item
     }
     result.mode = VAL
-    if build.guard != null { emit(c, OP_ADD, build.dest.pos, build.dest.pos, immediate(c, 1)) }
+    if build.guard != null || build.triangular { emit(c, OP_ADD, build.dest.pos, build.dest.pos, immediate(c, 1)) }
     var part = build.last
     while part != null {
         if part.skip != null { add_ins(c, part.skip) }
