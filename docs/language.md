@@ -741,6 +741,28 @@ after adding `None` to the import list.
   named functions and its own arguments. To keep a local value from
   an enclosing call, give the function a closure type.
 
+### Take an argument apart in a function expression
+
+A pattern can name the parts of one argument. Give the type of the
+whole argument after the pattern.
+
+```jihoop run
+struct Point { x: i64, y: i64 }
+let sum = fn([x, y]: [2]i64) => x + y
+let product = fn({ x, y }: Point) => x * y
+println(sum([20, 22]), product(Point { x: 6, y: 7 }))
+```
+
+This prints `42 42`. The caller evaluates each argument once. The names
+are read-only inside the function. Use `pair @ [x, y]` to keep the
+original array too.
+
+When the caller supplies the type, write `fn([x, y]) => x + y`.
+For one array or record pattern, you can also write `fn [x, y] => x + y`
+or `fn { x, y } => x * y`. Every possible input must match.
+For example, `[head, ..]` needs a nonempty input. For a slice that
+could be empty, take `xs` and use `if let [head, ..] = xs` in the body.
+
 ### Return a closure
 
 Choose a calculation at runtime and keep it after `offset` returns.
