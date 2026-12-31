@@ -50,34 +50,45 @@ fn parameter_type(c: *Compiler, owner: *Function, name: *Token) -> *Ty {
     return a.ty
 }
 
-fn type_parameters(c: *Compiler, function: bool) -> *TypeBinding {
+fn type_parameters(c: *Compiler, function: bool, record: bool) -> *TypeBinding {
     var head: *TypeBinding = null
     var link = &head
     while !spelled(c.tok, ")") {
+        var length = false
         if function {
             let t = c.tok
             if !spelled(t, "comptime") || t.next.kind != TK_NAME ||
                 !spelled(t.next.next, ":") { break }
             let kind = t.next.next.next
             if !spelled(kind, "type") && !spelled(kind, "i64") { break }
-            take(c)
+            length = spelled(kind, "i64")
+            take(c);
+        } else if eat(c, "comptime") {
+            if !record { error(c.prev, "length parameters require a function or struct") }
+            length = true
         }
         let name = identifier(c)
         if spelled(name, "never") { error(name, "never cannot be a type parameter") }
         let prior = named_parameter(head, name.text)
         if prior != null {
-            if prior.length_name != null || (function && spelled(c.tok, ":") && spelled(c.tok.next, "i64")) {
+            if prior.length_name != null || length {
                 report(name, "duplicate parameter ", name.text)
             }
             report(name, "duplicate type parameter ", name.text)
         }
         let a = alloc_one(TypeBinding, c.mem)
         a.param = new_ty(c, name.text, TY_PARAM, 0)
-        if eat(c, ":") {
-            if function && eat(c, "i64") { a.length_name = name }
-            else { expect(c, "type") }
+        if length {
+            expect(c, ":")
+            expect(c, "i64")
+            a.length_name = name
+            a.dimension = alloc_one(Dimension, c.mem)
+            a.dimension.name = name.text
+            a.dimension.param = a.param
+        } else {
+            if eat(c, ":") { expect(c, "type") }
+            a.ty = a.param
         }
-        if a.length_name == null { a.ty = a.param }
         // Only earlier parameters can appear in a default. Leave the
         // type in the declaration until ordinary inference is finished.
         if function && eat(c, "=") {
@@ -115,7 +126,7 @@ fn same_args(left: *TypeBinding, right: *TypeBinding) -> bool {
     var a = left
     var b = right
     while a != null && b != null {
-        if a.ty != b.ty || a.count != b.count { return false }
+        if a.ty != b.ty || a.count != b.count || a.dimension != b.dimension { return false }
         a = a.next
         b = b.next
     }
@@ -133,8 +144,16 @@ fn applied(c: *Compiler, family: *Ty, args: *TypeBinding) -> *Ty {
     push(name, '(' as i64)
     var a = args
     while a != null {
-        if a.ty == null { report(c.prev, "missing type argument ", a.param.name) }
-        append_string(name, a.ty.name)
+        if a.length_name != null {
+            if a.dimension != null { append_string(name, a.dimension.name) }
+            else {
+                if a.count == 0 { report(c.prev, "cannot infer array length ", a.param.name) }
+                append_int(name, a.count)
+            }
+        } else {
+            if a.ty == null { report(c.prev, "missing type argument ", a.param.name) }
+            append_string(name, a.ty.name)
+        }
         if name.len > 0x100000 { error(c.prev, "expanded type name exceeds 1 MiB") }
         if a.next != null { append(name, ", ", 2) }
         a = a.next
@@ -157,7 +176,17 @@ fn type_application(c: *Compiler, site: *Token, family: *Ty) -> *Ty {
     var a = args
     while !eat(c, ")") {
         if a == null { report(c.tok, "too many type arguments for ", family.name) }
-        a.ty = type_ref(c)
+        if a.length_name != null {
+            // A dimension participates in type identity. Use the checked
+            // signature grammar even at a constructor in an ordinary body.
+            // Keep lexical bindings, including this function's own lengths.
+            let at = c.tok
+            let saved = c.body
+            c.body = null
+            a.count = read_dimension(c, &a.dimension)
+            c.body = saved
+            if a.dimension == null { check_dimension(at, a.count) }
+        } else { a.ty = type_ref(c) }
         a = a.next
         separator(c, ")")
     }
@@ -184,10 +213,9 @@ fn substitute(c: *Compiler, ty: *Ty, args: *TypeBinding) -> *Ty {
     if ty.kind == TY_ARRAY_PATTERN {
         let base = substitute(c, ty.base, args)
         if base == null { return null }
-        if ty.length_body != null { return sized_array(c, base, ty.length_body, args) }
-        let length = binding_for(args, ty.length_param)
-        if length == null || length.count == 0 { return null }
-        return array_type(c, base, length.count, c.prev)
+        let count = resolved_dimension(c, ty.dimension, args)
+        if count == 0 { return null }
+        return array_type(c, base, count, c.prev)
     }
     if callable_type(ty) {
         let result = substitute(c, ty.base, args)
@@ -212,8 +240,13 @@ fn substitute(c: *Compiler, ty: *Ty, args: *TypeBinding) -> *Ty {
         var p = ty.type_args
         var a = concrete
         while p != null {
-            a.ty = substitute(c, p.ty, args)
-            if a.ty == null { return null }
+            if p.length_name != null {
+                a.count = if p.dimension == null { p.count } else { resolved_dimension(c, p.dimension, args) }
+                if a.count == 0 { return null }
+            } else {
+                a.ty = substitute(c, p.ty, args)
+                if a.ty == null { return null }
+            }
             a = a.next
             p = p.next
         }
@@ -241,6 +274,12 @@ fn specialize_fields(c: *Compiler, first: *Field, args: *TypeBinding) -> *Field 
     return head
 }
 
+fn infer_dimension(args: *TypeBinding, dimension: *Dimension, count: i64) {
+    if dimension == null || dimension.param == null { return }
+    let length = binding_for(args, dimension.param)
+    if length != null && length.count == 0 { length.count = count }
+}
+
 // Collect evidence in argument order. The final concrete signature checks
 // every occurrence, including repeated parameters and integer literals.
 fn infer(args: *TypeBinding, pattern: *Ty, got: *Ty) {
@@ -254,10 +293,7 @@ fn infer(args: *TypeBinding, pattern: *Ty, got: *Ty) {
     } else if pattern.kind == TY_ARRAY_PATTERN && got.kind == TY_ARRAY {
         // Only the bare [N] form determines N. Expressions are checked
         // after other arguments have supplied every required length.
-        if pattern.length_param != null {
-            let length = binding_for(args, pattern.length_param)
-            if length != null && length.count == 0 { length.count = got.count }
-        }
+        infer_dimension(args, pattern.dimension, got.count)
         infer(args, pattern.base, got.base)
     } else if (pattern.kind == TY_PTR && got.kind == TY_PTR) ||
         (slice_kind(pattern) && slice_kind(got)) ||
@@ -276,7 +312,8 @@ fn infer(args: *TypeBinding, pattern: *Ty, got: *Ty) {
         var p = pattern.type_args
         var q = got.type_args
         while p != null {
-            infer(args, p.ty, if q.ty == null { q.fallback } else { q.ty })
+            if p.length_name != null { infer_dimension(args, p.dimension, q.count) }
+            else { infer(args, p.ty, if q.ty == null { q.fallback } else { q.ty }) }
             p = p.next
             q = q.next
         }

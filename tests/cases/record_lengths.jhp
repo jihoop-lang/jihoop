@@ -1,0 +1,140 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import std.text { count }
+
+fn both(ctx: *Context, source: str, expected: str) {
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", level, "-e", source],
+            0, exact(expected), exact(""))
+    }
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(message))
+}
+
+// Infer independent dimensions and element types. Only data enters the call.
+pub fn test_matrix(ctx: *Context) {
+    let source: str = "examples/matrix.jhp"
+    for level in ["-O0", "-O3"] {
+        for mode in ["--runtime-checks", "--static-safety"] {
+            expect_command(ctx, [candidate(ctx), "run", "--offline", level, mode, source], 0,
+                exact("[[1, 4], [2, 5], [3, 6]]\n[[true], [false]]\n"), exact(""))
+        }
+    }
+    let core = invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", source])
+    expect_equal(count(core, "fn transpose[2, 3, i64] (6 words) -> Matrix(3, 2, i64)"), 1)
+    expect_equal(count(core, "fn transpose[1, 2, bool] (1 words) -> Matrix(2, 1, bool)"), 1)
+}
+
+// An expected record type supplies the argument list and all field hints.
+pub fn test_context(ctx: *Context) {
+    both(ctx, `struct Row(T, comptime N: i64) { xs: [N]T }
+struct Pair(comptime K: i64, T) { a: Row(T, K), b: Row(T, K + 1) }
+fn width(comptime N: i64, comptime T: type, x: Row(T, N)) -> i64 = N
+fn blank(comptime N: i64, comptime T: type) -> Row(T, N) = zeroed(Row(T, N))
+let p: Pair(2, u8) = Pair { a: Row { xs: [1, 2] }, b: Row { xs: [3, 4, 5] } }
+let z: Row(i64, 2) = blank()
+let f: fn(Row(u8, 3)) -> i64 = &width
+println(width(p.a), f(p.b), size_of(Pair(2, u8)), p.b.xs, z.xs)`, "2 3 5 [3, 4, 5] [0, 0]\n")
+}
+
+// Multiple functions can use N with independent lexical identities.
+pub fn test_specializations(ctx: *Context) {
+    both(ctx, `struct Row(comptime N: i64) { xs: [N]i64 }
+fn longer(comptime N: i64, r: Row(N)) -> Row(N + 1) =
+    Row { xs: [for i in 0..N + 1 => if i < N { r.xs[i] } else { 0 }] }
+fn length(comptime N: i64, r: Row(N)) -> i64 = N
+fn same(comptime N: i64, a: Row(N), b: [N]i64) -> i64 = N
+let a = Row(2) { xs: [4, 5] }
+let b = longer(a)
+let c = longer(b)
+println(length(a), length(b), length(c), same(c, [4, 5, 0, 0]), c.xs)`, "2 3 4 4 [4, 5, 0, 0]\n")
+}
+
+// Distinguish shape, including dimensions that do not affect the ABI.
+pub fn test_mismatches(ctx: *Context) {
+    reject(ctx, `struct M(comptime H: i64, comptime W: i64, T) { xs: [H][W]T }
+fn square(comptime N: i64, comptime T: type, m: M(N, N, T)) = N
+println(square(zeroed(M(2, 3, i64))))`, "expected M(2, 2, i64), found M(2, 3, i64)")
+    reject(ctx, `struct Row(comptime N: i64) { xs: [N]i64 }
+fn same(comptime N: i64, a: Row(N), b: [N]i64) = N
+println(same(zeroed(Row(2)), [1, 2, 3]))`, "expected [2]i64, found [3]i64")
+    reject(ctx, `struct Marker(comptime N: i64) { id: i64 }
+let m: Marker(2) = Marker(3) { id: 1 }`, "expected Marker(2), found Marker(3)")
+    reject(ctx, `struct Row(comptime N: i64) { xs: [N]i64 }
+fn size(comptime N: i64, x: Row(N + 1)) = N
+println(size(zeroed(Row(2))))`, "cannot infer array length N")
+}
+
+// A concrete self pointer terminates layout. A recursive value still cannot fit.
+pub fn test_recursive(ctx: *Context) {
+    both(ctx, `struct Node(comptime N: i64, T) { next: *Node(N, T), xs: [N]T }
+var a = Node(2, i64) { next: null, xs: [1, 2] }
+let b: Node(2, i64) = Node { next: &a, xs: [3, 4] }
+println(b.xs, b.next.xs)`, "[3, 4] [1, 2]\n")
+    reject(ctx, `struct Node(comptime N: i64) { next: Node(N) }
+println(size_of(Node(2)))`, "recursive value needs a pointer to Node(2)")
+    reject(ctx, `struct Node(comptime N: i64) { next: Node(N + 1) }
+println(size_of(Node(2)))`, "type nesting too deep")
+}
+
+// Use forward declarations, imported constants and equal module signatures.
+pub fn test_modules(ctx: *Context) {
+    let main = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/row.jhp"), `pub fn head(r: Row(WIDTH, i64)) -> i64 = r.xs[0]
+pub struct Row(comptime N: i64, T) { xs: [N]T }
+pub const WIDTH = SMALL + SMALL
+const SMALL = 1 + 1`)
+    write(ctx, main, `import "row.jhp" as lib
+import "row.jhp" { Row }
+signature S { fn copy(r: Row(4, i64)) -> Row(4, i64) }
+module M { pub fn copy(r: Row(2 * 2, i64)) -> Row(lib.WIDTH, i64) = r }
+implements S for M
+const WIDTH = 8
+fn main() {
+    let x = Row(lib.WIDTH, i64) { xs: [9, 8, 7, 6] }
+    println(lib.head(M.copy(x)), size_of(Row(WIDTH, i64)))
+}`)
+    expect_command(ctx, [candidate(ctx), "run", "--offline", main], 0, exact("9 64\n"), exact(""))
+    expect_input(ctx, [candidate(ctx), "check", "--offline", "--incremental", main],
+        "\n", 0, exact(""), includes("check passed"))
+}
+
+// Check all lengths as signature constants, including those at local literals.
+pub fn test_limits(ctx: *Context) {
+    let header: str = "struct Row(comptime N: i64) { xs: [N]i64 }"
+    for n in ["0", "-1", "1048577"] {
+        reject(ctx, format(ctx.mem, f"{header}\nprintln(size_of(Row({n})))"), "array length must be between")
+    }
+    reject(ctx, format(ctx.mem, f"{header}\nfn f(n: i64) = size_of(Row(n))"), "expected a fixed array length")
+    reject(ctx, format(ctx.mem, f"{header}\nprintln(size_of(Row(131073)))"), "array exceeds 1 MiB")
+    reject(ctx, format(ctx.mem, f"{header}\nprintln(size_of(Row(1 / 0)))"), "division by zero in comptime")
+    reject(ctx, format(ctx.mem, f"{header}\nprintln(size_of(Row(9223372036854775807 + 2 + 9223372036854775807 + 3)))"),
+        "i64 overflow in constant expression")
+    reject(ctx, "struct Row(comptime N: i64, N) { x: N }", "duplicate parameter N")
+    reject(ctx, "struct Row(comptime N: i64) { x: N }", "an array length cannot be used as a type")
+    reject(ctx, "type Maybe(comptime N: i64) = Some([N]i64) | None", "length parameters require a function or struct")
+    reject(ctx, "union Value(comptime N: i64) { x: [N]i64 }", "length parameters require a function or struct")
+}
+
+// Preserve ordinary record slots and bounds in independently checked specializations.
+pub fn test_proofs(ctx: *Context) {
+    let source: str = `struct Row(comptime N: i64, T) { items: [N]T }
+verified fn width(comptime N: i64, r: Row(N, i64)) -> i64 ensures result == N = r.items.len
+verified fn first(comptime N: i64, r: Row(N, i64)) -> i64 ensures result == r.items[0] = r.items[0]
+fn main() {
+    let a = Row(2, i64) { items: [1, 2] }
+    let b = Row(3, i64) { items: [3, 4, 5] }
+    println(first(a), width(a), first(b), width(b))
+}`
+    both(ctx, source, "1 2 3 3\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, `struct Row(comptime N: i64) { xs: [N]i64 }
+verified fn bad(comptime N: i64, r: Row(N)) -> i64 ensures true = r.xs[N]
+println(bad(zeroed(Row(2))))`, "array index may exceed bounds")
+    reject(ctx, `struct Flag(comptime N: i64) { value: bool }
+verified fn read(x: Flag(2)) -> bool ensures result == x.value = x.value`, "cannot verify Flag(2)")
+}

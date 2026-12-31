@@ -2132,6 +2132,27 @@ println(a, b)
 `transpose`를 보세요. 정수 계약에서도 기존 검증 범위 안에서
 `Fin(N)`, `forall(i, 0, N, ...)`처럼 `N`을 쓸 수 있습니다.
 
+구조체에도 길이 매개변수를 선언할 수 있습니다. 행과 열의 개수는 타입의
+일부입니다. `Matrix(H, W, T)`를 받는 함수는 인자에서 두 길이와 원소 타입을
+모두 추론합니다. 실행할 때 행과 열의 개수를 따로 저장할 필요가 없습니다.
+
+```jihoop run
+struct Matrix(comptime H: i64, comptime W: i64, T) { rows: [H][W]T }
+
+fn area(comptime H: i64, comptime W: i64, comptime T: type, m: Matrix(H, W, T)) -> i64 = H * W
+
+let a = Matrix(2, 3, i64) { rows: [[1, 2, 3], [4, 5, 6]] }
+let b: Matrix(1, 2, u8) = Matrix { rows: [[7, 8]] }
+println(area(a), area(b))
+```
+
+인자는 선언한 순서대로 씁니다. `b`처럼 목적지에 구체적인 구조체 타입이
+있으면 리터럴에서 인자 목록을 생략할 수 있습니다. 길이 인자는 함수 안에서도
+시그니처의 산술 검사 규칙을 따릅니다. 길이는 1부터 1,048,576까지이며
+기존의 1 MiB 크기 제한도 적용합니다. 길이 매개변수는 함수와 구조체에서
+쓸 수 있습니다. [행렬 예제](../../examples/matrix.jhp)에서 결과 타입의
+행과 열을 바꾸는 방법을 확인하세요.
+
 `None |> value_or(42)`에서는 기본값 `42`가 `None`의 타입이 `Option(i64)`임을
 알려 줍니다. `result_or(Err("sold out"), 0)`에서는 오류 메시지로 오류 타입을,
 기본값으로 성공했을 때의 타입을 알아냅니다. 인자를 계산하는 순서는

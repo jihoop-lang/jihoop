@@ -2143,6 +2143,28 @@ See [array dimensions](../examples/array_dimensions.jhp) for `append`
 and `transpose`. Integer contracts can also use `N`, including `Fin(N)`
 and `forall(i, 0, N, ...)`, within their usual proof limits.
 
+A struct can also have length parameters. The dimensions are part of
+the type. A function taking `Matrix(H, W, T)` can infer both lengths and
+the element type from its argument. The matrix stores only its rows.
+
+```jihoop run
+struct Matrix(comptime H: i64, comptime W: i64, T) { rows: [H][W]T }
+
+fn area(comptime H: i64, comptime W: i64, comptime T: type, m: Matrix(H, W, T)) -> i64 = H * W
+
+let a = Matrix(2, 3, i64) { rows: [[1, 2, 3], [4, 5, 6]] }
+let b: Matrix(1, 2, u8) = Matrix { rows: [[7, 8]] }
+println(area(a), area(b))
+```
+
+Supply the arguments in declaration order. You can omit the list on
+a literal when its destination already supplies the concrete struct
+type, as for `b`. Length arguments use checked signature expressions
+even inside a function. They range from 1 to 1,048,576, and the usual
+1 MiB layout limit still applies. Only functions and structs accept
+length parameters. The [matrix example](../examples/matrix.jhp) also
+shows how to swap dimensions in a result type.
+
 In `None |> value_or(42)`, the fallback `42` makes the missing value an
 `Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error
 for one type and the fallback for the other. The compiler checks all
