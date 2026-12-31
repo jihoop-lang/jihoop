@@ -124,6 +124,9 @@ fn aleph_pattern(c: *Compiler, p: *OmReader, site: *Token, pat: *OmPattern) -> *
     om_emit(p, target, choice.subject)
     let after = p.tok.close.next
     let other = if after != p.end && spelled(after, "else") { after } else { p.tok.close }
+    // A for let or an if let without an explicit else may destructure
+    // a single-constructor value. There is no unreachable user branch.
+    no.used = other == p.tok.close
     om_if_rows(p, out, site, target, yes, other, no)
     choice.cases = aleph_term(c, out, p.tok)
     var s = choice.cases
@@ -166,21 +169,37 @@ fn aleph_branch(c: *Compiler, p: *OmReader, line: *AlephLine, open: *Token) {
 }
 
 // A range binds a u64. A buffer binds a byte or UTF-8 scalar, optionally
-// preceded by its byte offset. A scalar can also carry a validity flag.
+// preceded by its byte offset. A list can filter elements by a pattern.
 fn aleph_for_line(c: *Compiler, p: *OmReader, line: *AlephLine) {
     let span = alloc_one(AlephSpan, c.mem)
     line.span = span
-    let first = om_name(p)
-    if om_eat(p, ",") {
-        span.element = om_name(p)
-        if om_eat(p, ",") { span.valid = om_name(p) }
+    var pat = zeroed(OmPattern)
+    var first: *Token = null
+    if om_eat(p, "let") {
+        pat.first = p.tok
+        pat.end = om_find(p.tok, p.end, "in")
+        if pat.end == p.end { error(pat.first, "expected in after the for let pattern") }
+        om_read_pattern(p, &pat)
+        if pat.tag == null { error(pat.first, "expected a constructor pattern after for let") }
+        p.tok = pat.end
+    } else {
+        first = om_name(p)
+        if om_eat(p, ",") {
+            span.element = om_name(p)
+            if om_eat(p, ",") { span.valid = om_name(p) }
+        }
     }
     om_expect(p, "in");
-    let open = om_find(p.tok, p.end, "{")
-    if open == p.end { error(p.tok, "expected a block after the for source") }
+    // A match in the source has its own braces. Only the final block
+    // belongs to the loop.
+    var open = p.tok
+    while open != p.end && om_skip(open) != p.end { open = om_skip(open) }
+    if open == p.end || !spelled(open, "{") { error(p.tok, "expected a block after the for source") }
+    if p.tok == open { error(open, "expected a source after in") }
     var marker = p.tok
     while marker != open && !range_marker(marker) { marker = om_skip(marker) }
     if marker != open {
+        if pat.tag != null { error(pat.first, "for let requires a List") }
         if span.element != null { error(span.element, "use one name for a range, as in for i in 0..n") }
         span.index = first
         span.inclusive = spelled(marker, "..=")
@@ -188,6 +207,7 @@ fn aleph_for_line(c: *Compiler, p: *OmReader, line: *AlephLine) {
         span.end = aleph_expr(c, p, marker.next, open)
     } else {
         if om_at(p, "utf8") && p.tok.next != open && spelled(p.tok.next, "(") {
+            if pat.tag != null { error(pat.first, "for let requires a List") }
             index_checked_primitive(p.tok)
             let paren = p.tok.next
             var input = om_reader(p, paren.next, paren.close)
@@ -196,10 +216,14 @@ fn aleph_for_line(c: *Compiler, p: *OmReader, line: *AlephLine) {
             if input.tok != input.end || paren.close.next != open { error(p.tok, "expected utf8(buffer)") }
         } else {
             if span.valid != null { error(span.valid, "a validity flag requires utf8(buffer)") }
-            if p.tok == open || p.tok.kind != TK_NAME || p.tok.next != open {
-                error(p.tok, "expected a buffer name or a range such as 0..n")
+            // A bare name may designate a live buffer or an ordinary
+            // value. Resolve it in the action scope during checking.
+            if p.tok.kind == TK_NAME && p.tok.next == open { span.buffer = p.tok }
+            line.value = aleph_expr(c, p, p.tok, open)
+            if pat.tag != null {
+                p.tok = open
+                line.pattern = aleph_pattern(c, p, line.site, &pat)
             }
-            span.buffer = p.tok
         }
         if span.element == null { span.element = first }
         else { span.index = first }
@@ -213,7 +237,7 @@ fn aleph_line(c: *Compiler, p: *OmReader) -> *AlephLine {
     line.site = site
     line.until = p.end
     if site.next != p.end && begins_for(site) && site.next.next != p.end &&
-        (spelled(site.next.next, "in") || spelled(site.next.next, ",")) {
+        (spelled(site.next, "let") || spelled(site.next.next, "in") || spelled(site.next.next, ",")) {
         p.tok = site.next
         aleph_for_line(c, p, line)
         return line

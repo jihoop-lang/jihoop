@@ -19,8 +19,7 @@ def main() : Unit ! {IO, State, Div} {
         increment(&mut count)
     }
     println(count)
-    let args = getArgs()
-    forEach(args, println)
+    for arg in getArgs() { println(arg) }
 }
 ```
 
@@ -192,6 +191,33 @@ sums only the rows with two elements. A comprehension with a pattern
 guard uses one checked `foldList`. Try the
 [numbers example](../examples/checked/numbers.jihoop) to read words
 from the command line and print their sum.
+
+## Run an action for each list element
+
+In an action block, `for x in xs { ... }` visits the elements from
+first to last. The source can be a list or a request returning a list.
+The counter's `for arg in getArgs() { println(arg) }` reads the arguments
+once. Each iteration finishes before the next one starts.
+
+Use `for let` to skip elements that fail a pattern. This example ignores
+`"skip"` and prints the running totals `14` and `42`.
+
+```jihoop run --checked
+def main() : Unit ! {IO, State} {
+    let words = ["14", "skip", "28"]
+    let numbers = [for s in words => parseUInt(s)]
+    var total : u64 = 0
+    for let some(n) in numbers {
+        total += n
+        println(total)
+    }
+}
+```
+
+The pattern binds immutable names inside the body. The body returns
+`Unit` and can update outer variables. List iteration needs no `Div` or
+`State` of its own. Here `State` allows the update to `total` and `IO`
+allows printing. The checker verifies the body even for an empty list.
 
 ## Match a list by length
 

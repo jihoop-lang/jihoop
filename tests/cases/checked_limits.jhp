@@ -55,6 +55,95 @@ pub fn test_word_operand_errors(ctx: *Context) {
     check_candidate(ctx, format(ctx.mem, f"def bad(x : u8) : u8 = x << ({count}1)"), 1, includes("chain too deep"))
 }
 
+// A read borrow ends before the body writes the same buffer. The next
+// iteration observes the new index, but the source list stays unchanged.
+pub fn test_list_loop_state(ctx: *Context) {
+    run_both(ctx, `def reversed(b : &Bytes) : List (Option u8) ! State {
+    let last = getByte(b, 1)
+    let missing = getByte(b, 2)
+    let first = getByte(b, 0)
+    [last, missing, first]
+}
+def main() : Unit ! {State, Alloc, IO} {
+    with buf = bytes("AZ") {
+        var i : u64 = 0
+        for let some(byte) in reversed(&buf) {
+            let ok = putByte(buf, i, byte)
+            i += 1
+        }
+        let value = copyBytes(buf)
+        println(value)
+        for x in [i, i + 1] { i += x }
+        println(i)
+    } else { exit(8u8) }
+}`, "ZA\n7\n")
+    check_candidate(ctx, "def f(b : &Bytes) : Unit ! State { for x in [b] {} }",
+        1, includes("a borrowed reference cannot escape"))
+    check_candidate(ctx, "def f(b : &Bytes) : Unit ! State { for x in [1u8] { let ok = putByte(b, 0, x) } }",
+        1, includes("read-only buffer"))
+    check_candidate(ctx, `def f(b : &mut Bytes) : Unit ! State {
+    with w = window(b, 0, 1) { for x in [1u8] { let y = getByte(b, 0) } } else {}
+}`, 1, includes("cannot use a buffer while its window is live"))
+}
+
+// Even empty lists check the body. Neither a name nor a pattern can
+// introduce a mutable element or leave a binding after the loop.
+pub fn test_list_loop_scope(ctx: *Context) {
+    check_candidate(ctx, "def discard[A : Type](xs : List A) : Unit ! {} { for _ in xs {} }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in getArgs() {} }", 1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in nil(Nat) { println(x) } }", 1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) in [some(1)] { while false {} } }",
+        1, includes("missing Div effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] { x } }", 1, includes("Nat != Unit"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) in [some(1)] { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def f() : Unit ! State { for i in [1u8] { i += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] {}; let y = x }", 1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) in [some(1)] {}; let y = x }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! State { var x:u8 = 0; for let some(x) in [some(1)] {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let [x,x] in [[1,2]] {} }",
+        1, includes("duplicate pattern variable x"))
+}
+
+// Distinguish a missing source, a non-list request and a request stored
+// as a list element. Only a source request runs implicitly.
+pub fn test_list_loop_source(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for x in {} }", 1, includes(":1:32: error: expected a source after in"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] }", 1, includes("expected a block after the for source"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let x in [1] {} }", 1, includes("expected a constructor pattern"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) [1] {} }", 1, includes("expected in after the for let"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, x in [1] {} }", 1, includes("use one name for a List"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) in 0..3 {} }", 1, includes("for let requires a List"))
+    check_candidate(ctx, "def f(b : &Bytes) : Unit ! State { for let some(x) in b {} }", 1, includes("for let requires a List"))
+    check_candidate(ctx, "def f() : Unit ! IO { for x in readLine() {} }", 1, includes("expected a List as the for source"))
+    check_candidate(ctx, "def f() : Unit ! IO { for let some(line) in [readLineOption()] {} }",
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, "def f(v : Unit) : Unit ! {} { if let unit = v {} }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { if let unit = unit {} else {} }", 1, includes("unreachable else"))
+    check_candidate(ctx, "def f() : Nat = alephForList", 1, includes("unknown cubical name alephForList"))
+}
+
+// Replay the direct request and element pattern against their explicit
+// bindings. The order of the input remains part of the action description.
+pub fn test_list_loop_proof(ctx: *Context) {
+    replay_candidate_goals(ctx, `def show() : Unit ! IO { for text in getArgs() { println(text) } }
+def ordinary() : Unit ! IO { let args = getArgs(); for x in args { println(x) } }
+pub def once : show ≡ ordinary by refl
+def selected(xs : List (Option Nat)) : Unit ! IO {
+    for let some(succ(n)) in xs { println(n) }
+}
+def explicit(xs : List (Option Nat)) : Unit ! IO {
+    for item in xs { if let some(succ(k)) = item { println(k) } }
+}
+pub def same : selected ≡ explicit by refl`);
+    check_candidate(ctx, `def a() : Unit ! IO { for x in [1, 2] { println(x) } }
+def b() : Unit ! IO { for x in [2, 1] { println(x) } }
+def wrong : a ≡ b by refl`, 1, includes("refl endpoints differ"))
+}
+
 // The subject runs once. Both arms see its writes and can update an outer variable.
 pub fn test_if_let_state(ctx: *Context) {
     run_both(ctx, `def take(n : &mut u8) : Option(u8) ! State {

@@ -19,8 +19,7 @@ def main() : Unit ! {IO, State, Div} {
         increment(&mut count)
     }
     println(count)
-    let args = getArgs()
-    forEach(args, println)
+    for arg in getArgs() { println(arg) }
 }
 ```
 
@@ -193,6 +192,33 @@ def main() : Unit ! IO {
 검사를 마친 `foldList` 호출 하나로 변환됩니다.
 [숫자 예제](../../examples/checked/numbers.jihoop)는 명령줄 인자에서
 양수를 골라 합계도 출력합니다.
+
+## 리스트의 각 원소에 작업 수행하기
+
+작업 블록에서 `for x in xs { ... }`는 첫 원소부터 차례로 순회합니다.
+입력으로 리스트나 리스트를 반환하는 요청을 쓸 수 있습니다. 카운터의
+`for arg in getArgs() { println(arg) }`는 명령줄 인자를 한 번만 읽습니다.
+한 원소의 작업이 끝나면 다음 원소로 넘어갑니다.
+
+`for let`을 쓰면 패턴에 맞지 않는 원소를 건너뜁니다. 다음 예제는
+`"skip"`을 무시하고 누적 합계 `14`와 `42`를 차례로 출력합니다.
+
+```jihoop run --checked
+def main() : Unit ! {IO, State} {
+    let words = ["14", "skip", "28"]
+    let numbers = [for s in words => parseUInt(s)]
+    var total : u64 = 0
+    for let some(n) in numbers {
+        total += n
+        println(total)
+    }
+}
+```
+
+패턴으로 꺼낸 값은 루프 본문에서만 쓸 수 있고 변경할 수 없습니다.
+본문은 `Unit`을 반환하며 바깥 변수를 바꿀 수 있습니다. 리스트 순회 자체에는
+`Div`나 `State`가 필요 없습니다. 위 예제에서는 `total`을 갱신할 때 `State`가,
+출력할 때 `IO`가 필요합니다. 입력이 빈 리스트여도 컴파일러는 본문을 검사합니다.
 
 ## 리스트 길이에 따라 패턴 맞추기
 

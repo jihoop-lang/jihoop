@@ -60,17 +60,11 @@ struct AlephArm {
     result: *Term
 }
 
-// As for let, run a request once and match its result. The fallback has
-// the outer scope and supplies the expected Action type. Only the success
-// leaf is checked under the pattern bindings introduced by the matcher.
-fn aleph_pattern_value(a: *AlephScope, line: *AlephLine, result: *Term) -> *Judgment {
+// The fallback has the outer scope and supplies the expected Action type.
+// Only the success leaf is checked under the pattern bindings.
+fn aleph_match(a: *AlephScope, line: *AlephLine, result: *Term, value: *Judgment) -> *Judgment {
     let q = a.q
     let choice = line.pattern
-    var value = aleph_operand(a, line.value, null)
-    let request = aleph_request(a, line.site, value)
-    if request != null {
-        value = judgment(q.k, k_var(q.k, choice.subject, false), aleph_result(request.ty))
-    }
     var field = choice.fields
     while field != null {
         aleph_fresh_local(a, field.name)
@@ -86,8 +80,17 @@ fn aleph_pattern_value(a: *AlephScope, line: *AlephLine, result: *Term) -> *Judg
     let action = check_expr(q, choice.cases, fallback.ty)
     q.action_arm = outer
     q.locals = saved
-    if request == null { return action }
-    aleph_bind(a, line.site, request, value.val, action)
+    action
+}
+
+fn aleph_pattern_value(a: *AlephScope, line: *AlephLine, result: *Term) -> *Judgment {
+    let q = a.q
+    let value = aleph_operand(a, line.value, null)
+    let request = aleph_request(a, line.site, value)
+    if request == null { return aleph_match(a, line, result, value) }
+    let x = k_var(q.k, line.pattern.subject, false)
+    let bound = judgment(q.k, x, aleph_result(request.ty))
+    aleph_bind(a, line.site, request, x, aleph_match(a, line, result, bound))
 }
 
 fn aleph_while(a: *AlephScope, line: *AlephLine) -> *Judgment {
@@ -104,6 +107,42 @@ fn aleph_while(a: *AlephScope, line: *AlephLine) -> *Judgment {
     f.head
 }
 
+// The private prelude definition is an ordinary structural List match.
+// Only the source can be an implicit request. An element of a List(IO A)
+// remains an IO value until the body explicitly binds or runs it.
+fn aleph_for_list(a: *AlephScope, line: *AlephLine) -> *Judgment {
+    let q = a.q
+    let k = q.k
+    let c = q.compiler
+    let span = line.span
+    if span.index != null { error(span.index, "use one name for a List, as in for x in xs") }
+    var xs = aleph_operand(a, line.value, null)
+    let request = aleph_request(a, line.site, xs)
+    if request != null { xs = judgment(k, k_var(k, null, false), aleph_result(request.ty)) }
+    if !omega_type(c, xs.ty, "List") { error(line.value.site, "expected a List as the for source") }
+    let element = omega_list_constructor(q, line.site, xs.ty, "cons").ty.b
+    let helper = binding(c.src.omega_prelude, "alephForList")
+    if helper == null || helper.public || helper.global == null || helper.global.logic == null {
+        error(line.site, "missing private alephForList definition in the Jihoop prelude")
+    }
+    var f = AlephCall { q, site: line.site, head: use_definition(q, helper.global, null) }
+    aleph_arg(&f, aleph_index(q, a.body.row))
+    aleph_type_arg(&f, element)
+    aleph_witness(&f)
+    aleph_arg(&f, xs)
+    let saved = q.locals
+    aleph_fresh_local(a, span.element)
+    let x = new_local(q, span.element, element)
+    var inner = *a
+    inner.tail = false
+    let body = if line.pattern == null { aleph_block(&inner, line.site, line.branch, a.unit) }
+    else { aleph_match(&inner, line, a.unit, judgment(k, x, element)) }
+    q.locals = saved
+    aleph_arg(&f, judgment(k, k_lambda(k, x, body.val), k_pi(k, x, element, body.ty)))
+    if request == null { return f.head }
+    aleph_bind(a, line.site, request, xs.val, f.head)
+}
+
 // Bounds cannot grow in the loop body. A UTF-8 decoder consumes at least
 // one byte, even after a later byte was replaced by the preceding iteration.
 fn aleph_for(a: *AlephScope, line: *AlephLine) -> *Judgment {
@@ -111,6 +150,16 @@ fn aleph_for(a: *AlephScope, line: *AlephLine) -> *Judgment {
     let k = q.k
     let c = q.compiler
     let span = line.span
+    if line.value != null {
+        let name = span.buffer
+        if name == null || aleph_find(a, name) == null {
+            if name != null && named_assumption(q, name) == null && visible_name(name) == null {
+                error(name, "expected a live buffer or a List in this scope")
+            }
+            return aleph_for_list(a, line)
+        }
+        if line.pattern != null { error(name, "for let requires a List") }
+    }
     let bytes = span.buffer != null
     let op = if span.utf8 { "alephForUtf8" } else if bytes { "alephForBytes" } else { "alephForRange" }
     var f = aleph_op(a, line.site, op, if bytes { ALEPH_STATE } else { 0 }, null)
