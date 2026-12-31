@@ -1,4 +1,5 @@
 import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" as driver
 import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
 import std.text { replace }
 
@@ -155,11 +156,199 @@ pub fn test_proof(ctx: *Context) {
     = [for n in xs[1..] => n]
 fn main() { println(tail([2, 3, 4, 5])) }`
     for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target) }
+    let nested: str = `verified fn pairs(xs: [3]i64) -> [4]i64
+    requires forall(i, 0, 3, 0 <= xs[i] && xs[i] <= 9)
+    ensures result[0] == xs[1] + xs[0] && result[3] == xs[2] + xs[1]
+    = [for x in xs[1..] for y in xs[..2] => x + y]
+println(pairs([1, 2, 3]))`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, nested, target) }
     reject(ctx, replace(ctx.mem, source, "xs[i + 1]", "xs[i]"), "could not prove integer postcondition")
     reject(ctx, `verified fn bad(k: i64, xs: [3]i64) -> i64
     requires 0 <= k && k <= 3
     ensures result == k
     = [for x in xs[..k] => x].len`, "a variable-length comprehension produces a slice")
+}
+
+// Compact the output whether the first, last or several inputs vary.
+pub fn test_rows(ctx: *Context) {
+    check(ctx, `fn show(k: i64) {
+    if k < 0 || k > 2 { return }
+    let rows = [[1, 2], [3, 4]]
+    let a: []i64 = [for row in rows[..k] for x in row => x]
+    let b: []i64 = [for row in rows for x in row[..k] => x]
+    let c: []i64 = [for row in rows[..k] for x in row[..k] => x]
+    println(a, b, c)
+}
+show(2)
+show(1)
+show(0)`,
+        "[1, 2, 3, 4] [1, 2, 3, 4] [1, 2, 3, 4]\n[1, 2] [1, 3] [1]\n[] [] []\n")
+    check(ctx, `let rows = [[7, 8, 0], [0, 0, 0], [9, 10, 11]]
+let widths = [2, 0, 3]
+let flat = [for i, n in widths if 0 <= n && n <= rows[i].len
+    for x in rows[i][..n] => x]
+println(flat)`,
+        "[7, 8, 9, 10, 11]\n")
+}
+
+// Inner bounds run once per surviving outer element, even on an empty row.
+pub fn test_row_order(ctx: *Context) {
+    check(ctx, `fn outer() { print("out "); [0, 1, 2, 3] }
+fn inner(x: i64) { print(f"row{x} "); [x, x + 1, x + 2] }
+fn limit() { print("bound "); 3 }
+let a = [for x in outer()[..limit()] if x > 0 for y in inner(x)[..limit()] if y % 2 != 0 =>
+    { print(f"take{y} "); x * 10 + y }]
+println(a)`,
+        "out bound row1 bound take1 take3 row2 bound take3 [11, 13, 23]\n")
+    check(ctx, `let rows = [[1, 2], [3, 4]]
+var n = 0
+let a: []i64 = [for row in rows[..0] for x in { n += 1; row } => x]
+let b: []i64 = [for row in rows for x in row[1..1] => { n += 1; x }]
+println(a, b, n)`,
+        "[] [] 0\n")
+}
+
+// Changes to later elements in the current row and the next row are visible.
+pub fn test_row_alias(ctx: *Context) {
+    check(ctx, `fn run(m: i64) {
+    if m < 0 || m > 3 { return }
+    var rows = [[1, 2, 3], [4, 5, 6]]
+    let a = [for i in 0..2 for j, x in rows[i][..m] => {
+        if i == 0 && j == 0 { rows[0][2] = 7; rows[1][1] = 8 }
+        x
+    }]
+    println(a)
+}
+run(3)
+run(0)`,
+        "[1, 2, 7, 4, 8, 6]\n[]\n")
+    reject(ctx, `let rows = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+let k = 2
+let a = [for i in 0..2 for row in rows[i][..k] => row[..]]`, "cannot keep a view of a temporary")
+    reject(ctx, `pub fn bad(a: [3][3]i64, n: i64) -> []i64 {
+    if n < 0 || n > a.len { return zeroed([]i64) }
+    [for row in a[..n] for x in row => x]
+}`, "cannot return a view of local storage")
+}
+
+// Reuse the output cursor across patterns, filters and a variable inner offset.
+pub fn test_row_patterns(ctx: *Context) {
+    check(ctx, `import std.option { Some, None }
+type Batch = Values([3]i64) | Skip
+fn run(n: i64) {
+    let rows = [Values([1, 2, 3]), Skip, Values([0, 4, 5])]
+    if n < 0 || n > rows.len { return }
+    let a = [for i, let Values(row @ [k, ..]) in rows[..n]
+        if k >= 0 if k <= row.len
+        for j, x in row[k..] if x % 2 == 0 if let Some(y) = Some(x + 1) => [i, j, y]]
+    println(a)
+}
+run(3)
+run(2)
+run(0)`,
+        "[[0, 0, 3], [2, 0, 1], [2, 1, 5]]\n[[0, 0, 3]]\n[]\n")
+}
+
+// An earlier index bounds an inner slice or an existing triangular range.
+pub fn test_pairs(ctx: *Context) {
+    check(ctx, `fn pairs(k: i64) {
+    let xs = [2, 4, 6]
+    if k < 0 || k > xs.len { return }
+    let a = [for i, x in xs[..k] for y in xs[i + 1..k] => [x, y]]
+    let b = [for i, x in xs[..k] for j in 0..i => [xs[j], x]]
+    println(a, b)
+}
+pairs(0)
+pairs(1)
+pairs(2)
+pairs(3)`,
+        "[] []\n[] []\n[[2, 4]] [[2, 4]]\n[[2, 4], [2, 6], [4, 6]] [[2, 4], [2, 6], [4, 6]]\n")
+}
+
+// A varying middle or last dimension can follow a fixed prefix.
+pub fn test_depth(ctx: *Context) {
+    check(ctx, `fn show(k: i64) {
+    if k < 0 || k > 2 { return }
+    let a = [for i in 0..2 for x in [1, 2][..k] for j in 0..2 => 100 * i + 10 * x + j]
+    let b = [for i in 0..2 for j in 0..2 for x in [1u8, 2][..k] => x]
+    let c = [for x in [1, 2][..k] for i in 0..2 for y in [2, 3][..k] if y > 2 => 100 * x + 10 * i + y]
+    println(a, b, c)
+}
+show(2)
+show(1)
+show(0)`,
+        "[10, 11, 20, 21, 110, 111, 120, 121] [1, 2, 1, 2, 1, 2, 1, 2] [103, 113, 203, 213]\n[10, 11, 110, 111] [1, 1, 1, 1] []\n[] [] []\n")
+}
+
+// A failed question mark leaves both loops and never consumes a partial result.
+pub fn test_early_exit(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+import std.slice { sum }
+fn total(k: i64, skip: i64) -> Option(i64) {
+    if k < 0 || k > 2 { return None }
+    let rows = [[1, 2], [3, 4]]
+    let a = [for row in rows[..k] for x in row[..k] => {
+        print(f"{x} ")
+        (if x == skip { None } else { Some(x) })?
+    }]
+    Some(sum(a))
+}
+println(total(2, 3))
+println(total(2, 0))
+println(total(0, 0))`,
+        "1 2 3 None\n1 2 3 4 Some(10)\nSome(0)\n")
+}
+
+// A fixed storage bound never substitutes for the source and body obligations.
+pub fn test_row_errors(ctx: *Context) {
+    reject(ctx, `pub fn bad(a: [3][2]i64, n: i64) -> i64 {
+    if n < 0 || n > a.len { return 0 }
+    [for i, row in a[..n] for x in row[..i + 1] => x].len
+}`, "could not prove the slice range")
+    reject(ctx, `pub fn bad(a: [2][3]i64, k: i64) -> i64 {
+    if k < 0 || k > 2 { return 0 }
+    [for row in a[..k] for x in row[..k] => 1 / x].len
+}`, "could not prove the divisor is nonzero")
+    reject(ctx, `let k = 2
+let a: [4]i64 = [for row in [[1, 2], [3, 4]][..k] for x in row => x]`, "expected [4]i64, found []i64")
+    reject(ctx, `let k = 2
+var a = [for i in 0..2 for x in [1, 2][..k] => x]
+a[0] = 0`, "assignment needs a writable place")
+}
+
+// Check both count and byte limits, using the known endpoint to tighten capacity.
+pub fn test_capacity(ctx: *Context) {
+    check(ctx, `fn run(n: i64) -> i64 {
+    let xs = zeroed([1025]u8)
+    if n < 1024 || n > xs.len { return 0 }
+    let data = [for x in xs[1024..n] for i in 0..1024 => i]
+    data.len
+}
+println(run(1024), run(1025))`,
+        "0 1024\n")
+    reject(ctx, `pub fn bad(xs: [1025]u8, k: i64) -> i64 {
+    if k < 0 || k > xs.len { return 0 }
+    [for x in xs[..k] for i in 0..1024 => x].len
+}`, "array comprehension is too large")
+    reject(ctx, `pub fn bad(xs: [129]u8, k: i64) -> i64 {
+    if k < 0 || k > xs.len { return 0 }
+    [for x in xs[..k] for i in 0..1024 => i].len
+}`, "array exceeds 1 MiB")
+}
+
+// Two bounded loops cover 16384 possible output slots without unrolling.
+pub fn test_compact(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/bounded.jhp")
+    write(ctx, source, `fn main(argc: i64) -> i64 {
+    let xs = zeroed([128]i64)
+    if argc < 0 || argc > xs.len { return 0 }
+    let result = [for x in xs[..argc] for y in xs[..argc] => x + y + 42]
+    if result.len == 0 { return 0 }
+    result[0]
+}`)
+    let ir = driver.invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", ctx.opt, source])
+    expect(ir.len < 8192)
+    driver.build_targets_with(ctx, source, [ctx.opt], ["--static-safety"])
 }
 
 // Read a fixed payload and a partially filled buffer in the same program.

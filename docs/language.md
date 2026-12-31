@@ -1021,8 +1021,7 @@ Without a filter, a known positive width gives a fixed array. You can
 use literals, integer constants, specialized lengths and the array's
 `.len` as endpoints. An empty range, a runtime endpoint or a filter
 gives a read-only slice of local storage. Use it inside the function.
-Verified functions require a fixed result. Use a single `for` clause
-for a variable-length view.
+Verified functions require a fixed result.
 
 See [a partially filled buffer](../examples/bounded_slices.jhp) for
 the bounds check on `used`. For a slice stored in a local or passed as
@@ -1055,6 +1054,22 @@ can skip an item, the result is a read-only slice. See
 [array pairs](../examples/array_pairs.jhp) for a generic `flatten` and a
 search for duplicate names.
 
+You can also slice the input at any level. Each row can supply a
+different number of values, including zero. Here the guard checks
+each width before using it to slice that row.
+
+```jihoop run
+let rows = [[7, 8, 0], [0, 0, 0], [9, 10, 11]]
+let widths = [2, 0, 3]
+let flat = [for i, n in widths if 0 <= n && n <= rows[i].len
+    for x in rows[i][..n] => x]
+println(flat)
+```
+
+This prints `[7, 8, 9, 10, 11]`. If any input has a variable length,
+the result is a read-only slice. Jihoop reserves enough space for
+the maximum row widths and stores just the selected values in order.
+
 To visit each pair once, start the second range just past the first
 index. Here the four rows contribute three, two, one and zero pairs,
 so the result has type `[6][2]i64`.
@@ -1067,8 +1082,9 @@ println(pairs([7, 8, 9, 10]))
 ```
 
 With two `for` clauses, the second range can use the first range's value
-or the index of a fixed array or SIMD vector. Use `0..i` for earlier
-positions. You can add or subtract fixed values as in `i + 1..N`.
+or the index of a fixed array, a direct view of one or a SIMD vector.
+Use `0..i` for earlier positions. You can add or subtract fixed values
+as in `i + 1..N`.
 Each endpoint and the row length may change by at most one per row,
 without overflow. A row can have length zero. Negative lengths and an
 empty overall range are rejected. Filters can still leave an empty slice.
@@ -1100,9 +1116,9 @@ and the result expression until the closing `]`.
 Try changing `n > 0` to `n > 30`. If nothing passes, the result is
 empty and `sum` returns zero.
 
-The input still has a fixed size. The result is a read-only slice
-(`[]i64` here) with the exact number of matches. Its elements stay in
-order, in space reserved in the current function. Use the slice there.
+The result is a read-only slice (`[]i64` here) with the exact number
+of matches. Its elements stay in order, in space reserved in the
+current function. Use the slice there.
 To return the matches, you can take a writable slice from your caller
 and return `slice.retain(xs, fn n => n % 2 == 0)`. Verified array
 comprehensions require one result per input, so leave the guard out.
