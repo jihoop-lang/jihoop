@@ -752,13 +752,15 @@ created. Both reads then give `40`.
 ### Apply a function to each row
 
 An earlier argument can supply the input type for a generic function
-passed as a runtime function pointer. Here `rows` sets `T` to `i64`, so
-each callback takes a slice of integers. Its result determines `U`.
+passed as a runtime function pointer. Here `rows` gives `H = 3`, `W = 2`
+and `T = i64`. Each callback takes a slice of integers. Its result
+determines `U`. The output has one element per row.
 
 ```jihoop run
 import std.slice
 
-fn map_rows(comptime T: type, comptime U: type, rows: [3][2]T, f: fn([]T) -> U) -> [3]U {
+fn map_rows(comptime H: i64, comptime W: i64, comptime T: type, comptime U: type,
+    rows: [H][W]T, f: fn([]T) -> U) -> [H]U {
     [for row in rows => f(row)]
 }
 
@@ -2015,6 +2017,32 @@ the type arguments explicitly. For example, `map(i64, Some(21), double)`
 leaves the output type to inference. The compiler uses ordinary arguments
 in order, then the callback signatures in order. An expected
 result type can fill remaining gaps.
+
+Use a leading `comptime N: i64` to name a fixed array's length. For example,
+one function can reverse arrays of different lengths and element types.
+
+```jihoop run
+fn reverse(comptime N: i64, comptime T: type, xs: [N]T) -> [N]T =
+    [for i in 0..N => xs[N - 1 - i]]
+
+let a = reverse([1, 2, 3])     // [3]i64
+let b = reverse(u8, [7, 9])    // [2]u8
+println(a, b)
+```
+
+The compiler infers each positive length from a fixed array type in an
+argument, a callback signature or the expected result. Calls omit the
+length, even when supplying `T` explicitly. Repeated occurrences of `N`
+must agree. Slices, filtered comprehensions and SIMD vectors cannot
+supply a length. Each specialization checks its own body and contracts,
+and the length occupies no runtime argument.
+
+Write the length parameter alone in a signature, as in `[N]T` or
+`[H][W]T`. Inside the function, `N` is a constant `i64`. You can build
+`zeroed([N + 1]T)` and omit the result annotation to return the larger
+array. See [array dimensions](../examples/array_dimensions.jhp) for
+`append` and `transpose`. Integer contracts can also use `N`, including
+`Fin(N)` and `forall(i, 0, N, ...)`, within their usual proof limits.
 
 In `None |> value_or(42)`, the fallback `42` makes the missing value an
 `Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error

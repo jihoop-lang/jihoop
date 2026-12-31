@@ -9,13 +9,32 @@ fn register_func(c: *Compiler, f: *Function) {
     c.last_func = f
 }
 
-fn bound_type(bindings: *TypeBinding, name: *u8) -> *Ty {
+fn named_parameter(bindings: *TypeBinding, name: *u8) -> *TypeBinding {
     var a = bindings
     while a != null {
-        if !a.inferred && equal(a.param.name, name) { return a.ty }
+        if !a.inferred && equal(a.param.name, name) { return a }
         a = a.next
     }
     return null
+}
+
+fn bound_type(bindings: *TypeBinding, name: *u8) -> *Ty {
+    let a = named_parameter(bindings, name)
+    if a == null || a.length_name != null { return null }
+    a.ty
+}
+
+fn bound_length(c: *Compiler, name: *Token) -> *TypeBinding {
+    if c.bindings == null || name.kind != TK_NAME || name.resolved != null { return null }
+    let a = named_parameter(c.bindings, name.text)
+    if a == null || a.length_name == null { return null }
+    a
+}
+
+fn binding_for(args: *TypeBinding, param: *Ty) -> *TypeBinding {
+    var a = args
+    while a != null && a.param != param { a = a.next }
+    a
 }
 
 // Each omitted parameter type introduces an independent compile-time type.
@@ -38,19 +57,31 @@ fn type_parameters(c: *Compiler, function: bool) -> *TypeBinding {
         if function {
             let t = c.tok
             if !spelled(t, "comptime") || t.next.kind != TK_NAME ||
-                !spelled(t.next.next, ":") || !spelled(t.next.next.next, "type") { break }
+                !spelled(t.next.next, ":") { break }
+            let kind = t.next.next.next
+            if !spelled(kind, "type") && !spelled(kind, "i64") { break }
             take(c)
         }
         let name = identifier(c)
         if spelled(name, "never") { error(name, "never cannot be a type parameter") }
-        if bound_type(head, name.text) != null { report(name, "duplicate type parameter ", name.text) }
-        if eat(c, ":") { expect(c, "type") }
+        let prior = named_parameter(head, name.text)
+        if prior != null {
+            if prior.length_name != null || (function && spelled(c.tok, ":") && spelled(c.tok.next, "i64")) {
+                report(name, "duplicate parameter ", name.text)
+            }
+            report(name, "duplicate type parameter ", name.text)
+        }
         let a = alloc_one(TypeBinding, c.mem)
         a.param = new_ty(c, name.text, TY_PARAM, 0)
-        a.ty = a.param
+        if eat(c, ":") {
+            if function && eat(c, "i64") { a.length_name = name }
+            else { expect(c, "type") }
+        }
+        if a.length_name == null { a.ty = a.param }
         // Only earlier parameters can appear in a default. Leave the
         // type in the declaration until ordinary inference is finished.
         if function && eat(c, "=") {
+            if a.length_name != null { error(name, "an array length is inferred from a fixed array type") }
             let outer = c.bindings
             c.bindings = head
             a.fallback = type_ref(c)
@@ -72,6 +103,7 @@ fn fresh_args(c: *Compiler, params: *TypeBinding) -> *TypeBinding {
         let a = alloc_one(TypeBinding, c.mem)
         a.param = p.param
         a.inferred = p.inferred
+        a.length_name = p.length_name
         *link = a
         link = &a.next
         p = p.next
@@ -83,7 +115,7 @@ fn same_args(left: *TypeBinding, right: *TypeBinding) -> bool {
     var a = left
     var b = right
     while a != null && b != null {
-        if a.ty != b.ty { return false }
+        if a.ty != b.ty || a.count != b.count { return false }
         a = a.next
         b = b.next
     }
@@ -146,12 +178,15 @@ fn concrete_type(c: *Compiler) -> *Ty {
 fn substitute(c: *Compiler, ty: *Ty, args: *TypeBinding) -> *Ty {
     if args == null || ty == c.str_ty { return ty }
     if ty.kind == TY_PARAM {
-        var a = args
-        while a != null {
-            if ty == a.param { return a.ty }
-            a = a.next
-        }
-        return ty
+        let a = binding_for(args, ty)
+        return if a == null { ty } else { a.ty }
+    }
+    if ty.kind == TY_ARRAY_PATTERN {
+        let length = binding_for(args, ty.length_param)
+        if length == null || length.count == 0 { return null }
+        let base = substitute(c, ty.base, args)
+        if base == null { return null }
+        return array_type(c, base, length.count, c.prev)
     }
     if callable_type(ty) {
         let result = substitute(c, ty.base, args)
@@ -213,14 +248,12 @@ fn infer(args: *TypeBinding, pattern: *Ty, got: *Ty) {
     // error type. Only unpack matching sums, never bind a hint itself.
     if got.kind == TY_HINT && (got.family == null || pattern.family != got.family) { return }
     if pattern.kind == TY_PARAM {
-        var a = args
-        while a != null {
-            if a.param == pattern {
-                if a.ty == null { a.ty = got }
-                return
-            }
-            a = a.next
-        }
+        let a = binding_for(args, pattern)
+        if a != null && a.ty == null { a.ty = got }
+    } else if pattern.kind == TY_ARRAY_PATTERN && got.kind == TY_ARRAY {
+        let length = binding_for(args, pattern.length_param)
+        if length != null && length.count == 0 { length.count = got.count }
+        infer(args, pattern.base, got.base)
     } else if (pattern.kind == TY_PTR && got.kind == TY_PTR) ||
         (slice_kind(pattern) && slice_kind(got)) ||
         (pattern.kind == TY_ARRAY && got.kind == TY_ARRAY && pattern.count == got.count) {
@@ -252,7 +285,7 @@ fn explicit_type(c: *Compiler) -> bool {
     if (spelled(t, "fn") || spelled(t, "cfn")) && spelled(t.next, "(") { return !starts_lambda(t) }
     if spelled(t, "[") && (spelled(t.next, "]") || spelled(t.next, "var")) { return true }
     if spelled(t, "[") && t.close != null && (t.close.next.kind == TK_NAME || spelled(t.close.next, "*")) { return true }
-    if t.kind != TK_NAME || has_local_value(c, t) { return false }
+    if t.kind != TK_NAME || has_local_value(c, t) || bound_length(c, t) != null { return false }
     t = member_name(c, t)
     let g = lookup(c, t)
     if g == null || g.ty == null || g.variant != null || g.init != null {
@@ -273,7 +306,9 @@ fn explicit_type(c: *Compiler) -> bool {
 // remaining arguments from values and concrete callback signatures.
 fn read_types(c: *Compiler, args: *TypeBinding) {
     var a = args
-    while a != null && !a.inferred && explicit_type(c) {
+    while a != null && !a.inferred {
+        if a.length_name != null { a = a.next; continue }
+        if !explicit_type(c) { break }
         a.ty = concrete_type(c)
         a = a.next
         separator(c, ")")
@@ -535,7 +570,7 @@ fn contextual_callback(c: *Compiler, target: *Function, signature: *Ty, types: *
     let args = fresh_args(c, target.params)
     infer_callback_target(c, target, args, signature, types, site)
     var missing = args
-    while missing != null && missing.ty != null { missing = missing.next }
+    while missing != null && (missing.ty != null || missing.count != 0) { missing = missing.next }
     if missing != null && callee != null {
         let extra = copy_evidence(c, callee, types)
         // A written input or result can determine a dependent default.
@@ -627,6 +662,11 @@ fn instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCal
 fn require_type_arguments(args: *TypeBinding, site: *Token) {
     var a = args
     while a != null {
+        if a.length_name != null {
+            if a.count == 0 { report(site, "cannot infer array length ", a.param.name) }
+            a = a.next
+            continue
+        }
         if a.ty == null && a.inferred { report_guided(site, advice.PARAMETER, "cannot infer the type of parameter ", a.param.name) }
         if a.ty == null { report_guided(site, advice.TYPE_ARGUMENT, "cannot infer type argument ", a.param.name) }
         a = a.next

@@ -79,6 +79,7 @@ fn copy_evidence(c: *Compiler, f: *Function, types: *TypeBinding) -> *TypeBindin
     var copy = extra
     while known_arg != null {
         copy.ty = known_arg.ty
+        copy.count = known_arg.count
         copy.inherited = known_arg.inherited
         known_arg = known_arg.next
         copy = copy.next
@@ -102,9 +103,30 @@ struct CallbackHint {
 // Save evidence from callbacks and the destination separately so that
 // it can fill holes without changing an inferred payload type.
 fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
-    name: *Token, open: *Token, result: *Ty) -> *Ty {
+    name: *Token, open: *Token, result: *Ty, rows: *i64) -> *Ty {
     let exact = substitute(c, pattern, types)
     if exact != null { return exact }
+    if pattern.kind == TY_ARRAY_PATTERN || pattern.kind == TY_ARRAY {
+        // Lists give us their own counts. Guide the innermost literals
+        // with a known element type, as for a slice, while inferring each
+        // surrounding row's layout. The formal itself stays a fixed array.
+        var t = c.tok
+        while spelled(t, "(") { t = t.next }
+        if !spelled(t, "[") { return null }
+        var row = pattern
+        var depth = 0
+        while row.kind == TY_ARRAY_PATTERN || row.kind == TY_ARRAY {
+            let base = substitute(c, row.base, types)
+            if base != null {
+                if rows != null { *rows = depth }
+                return slice_type(c, base, false)
+            }
+            if rows == null { break }
+            row = row.base
+            depth += 1
+        }
+        return null
+    }
     if lambda_type(pattern) {
         // In map(xs, f), xs may determine the input of fn(T) -> U
         // before f supplies its result. Preserve the available bindings
@@ -273,13 +295,14 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                 input = runtime_lambda(c, formal.ty, types, f, destination)
             } else {
                 var expected: *Ty = null
-                if formal != null { expected = argument_hint(c, f, formal.ty, hints, name, open, destination) }
+                var rows = 0
+                if formal != null { expected = argument_hint(c, f, formal.ty, hints, name, open, destination, &rows) }
                 if types != null && formal != null && accepts_choice(formal.ty) {
                     let outer = c.body.call_choice
                     c.body.call_choice = true
                     input = choice_expr(c, expected, null)
                     c.body.call_choice = outer
-                } else { input = typed_expr(c, expected) }
+                } else { input = contextual_expr(c, expected, false, null, rows) }
             }
             let a = call_argument(c, start, input, formal, types)
             if formal != null {
@@ -668,6 +691,8 @@ fn local_reference(c: *Compiler, name: *Token, l: *Local, expected: *Ty) -> *Val
 fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
     let l = value_local(c, first)
     if l != null { return local_reference(c, first, l, expected) }
+    let length = bound_length(c, first)
+    if length != null { return value(c, c.int_ty, immediate(c, length_argument(first, length))) }
     let bound = bound_function(c, first)
     if bound != null { return call(c, first, bound, null, expected) }
     let t = reference(c, first)
@@ -937,7 +962,7 @@ fn stage_input(c: *Compiler, stage: *PipelineHint) -> *Ty {
         c.tok = saved
         c.prev = prev
     } else { open = null }
-    return argument_hint(c, f, f.args.ty, types, name, open, stage.result)
+    return argument_hint(c, f, f.args.ty, types, name, open, stage.result, null)
 }
 
 // Read adjacent generic stages once, stopping at a known signature or

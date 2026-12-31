@@ -744,13 +744,15 @@ println(change(&scores[1], fn() => scores[0] + scores[1] + scores[2]))
 ### 행마다 함수 적용하기
 
 제네릭 함수를 런타임 함수 포인터로 넘길 때 앞선 인자에서 입력 타입을
-알아낼 수 있습니다. 여기서는 `rows`를 보고 `T`를 `i64`로 정합니다.
-두 콜백 모두 정수 슬라이스를 받고, 각 콜백의 결과에 따라 `U`가 정해집니다.
+알아낼 수 있습니다. 여기서는 `rows`를 보고 `H = 3`, `W = 2`, `T = i64`로
+정합니다. 두 콜백 모두 정수 슬라이스를 받고, 각 콜백의 결과에 따라 `U`가
+정해집니다. 결과 배열에는 행마다 원소가 하나씩 들어갑니다.
 
 ```jihoop run
 import std.slice
 
-fn map_rows(comptime T: type, comptime U: type, rows: [3][2]T, f: fn([]T) -> U) -> [3]U {
+fn map_rows(comptime H: i64, comptime W: i64, comptime T: type, comptime U: type,
+    rows: [H][W]T, f: fn([]T) -> U) -> [H]U {
     [for row in rows => f(row)]
 }
 
@@ -2003,6 +2005,32 @@ fn main() {
 `map(i64, Some(21), double)`에서는 출력 타입을 추론합니다. 컴파일러는
 일반 인자를 앞에서부터 확인한 뒤 전달한 콜백의 시그니처를 차례로
 살핍니다. 그래도 비어 있는 부분은 기대 결과 타입으로 채울 수 있습니다.
+
+함수 앞에 `comptime N: i64`를 두면 고정 배열의 길이에 이름을 붙일 수
+있습니다. 배열의 길이나 원소 타입이 달라도 같은 함수로 뒤집을 수 있습니다.
+
+```jihoop run
+fn reverse(comptime N: i64, comptime T: type, xs: [N]T) -> [N]T =
+    [for i in 0..N => xs[N - 1 - i]]
+
+let a = reverse([1, 2, 3])     // [3]i64
+let b = reverse(u8, [7, 9])    // [2]u8
+println(a, b)
+```
+
+컴파일러는 인자, 콜백 시그니처, 기대 결과 타입에 나타나는 고정 배열에서
+양의 길이를 추론합니다. `T`를 직접 지정할 때도 길이는 생략합니다.
+`N`이 여러 번 나오면 각 자리에 같은 길이가 와야 합니다. 슬라이스나 조건으로
+거른 배열 컴프리헨션, SIMD 벡터에서는 길이를 추론할 수 없습니다. 컴파일러는
+구체적인 길이와 타입마다 본문과 계약을 검사합니다. 실행 시 길이를 전달하는
+인자 자리는 필요하지 않습니다.
+
+시그니처에서는 `[N]T`, `[H][W]T`처럼 대괄호 안에 길이 매개변수만 씁니다.
+함수 안에서 `N`은 `i64` 상수입니다. `zeroed([N + 1]T)`로 배열을 만들고
+결과 타입을 생략하면 한 칸 더 긴 배열을 돌려줄 수 있습니다.
+[배열 차원 예제](../../examples/array_dimensions.jhp)의 `append`와
+`transpose`를 보세요. 정수 계약에서도 기존 검증 범위 안에서
+`Fin(N)`, `forall(i, 0, N, ...)`처럼 `N`을 쓸 수 있습니다.
 
 `None |> value_or(42)`에서는 기본값 `42`가 `None`의 타입이 `Option(i64)`임을
 알려 줍니다. `result_or(Err("sold out"), 0)`에서는 오류 메시지로 오류 타입을,
