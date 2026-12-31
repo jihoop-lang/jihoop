@@ -1,0 +1,104 @@
+// A standalone, unbound _ belongs to the surrounding stage. In
+// particular, an existing parameter, capture or constant named _ remains
+// a value. Looking ahead must not add a capture to the current function.
+fn unbound_slot(c: *Compiler, t: *Token) -> bool {
+    if !spelled(t, "_") || bound_function(c, t) != null || bound_length(c, t) != null || visible_name(t) != null {
+        return false
+    }
+    var body = c.body
+    while body != null {
+        if find_local(body, t.text) != null { return false }
+        body = body.enclosing
+    }
+    true
+}
+
+// Skip complete nested argument lists, patterns and interpolation groups.
+// Most stages need no syntax-aware scan of the arguments at all.
+fn has_slot(c: *Compiler, first: *Token, close: *Token) -> bool {
+    var t = first
+    while t != null && t != close && t.kind != TK_EOF {
+        if t.kind == TK_NAME && t.text[0] == '_' && unbound_slot(c, t) { return true }
+        if t.close != null { t = t.close }
+        t = t.next
+    }
+    false
+}
+
+// The declared type of a local tuple and a literal's own components can
+// locate the slot without evaluating any earlier spread. Otherwise try
+// counting ordinary arguments from the end of the list instead.
+fn pipeline_width(c: *Compiler, start: *Token, end: *Token) -> i64 {
+    if start == end && start.kind == TK_NAME {
+        let local = lookup_local(c, start.text)
+        if local != null && local.ty.tuple { return local.ty.count }
+    }
+    if start.kind == TK_NAME && spelled(start.next, "(") && start.next.close == end && !has_local_value(c, start) {
+        let b = visible_name(start)
+        if b != null && b.global != null && b.global.func != null {
+            let ty = b.global.func.result
+            if ty != null && ty.tuple { return ty.count }
+        }
+    }
+    if spelled(start, "(") && start.close == end && tuple_start(c, start) {
+        let tail = tuple_tail(c, start.next, end, 1)
+        if tail.fixed { return tail.count }
+    }
+    -1
+}
+
+struct PipelineSlot { site: *Token, formal: *Field }
+
+fn pipeline_slot(c: *Compiler, f: *Function, first: *Token, close: *Token) -> PipelineSlot {
+    var slot = zeroed(PipelineSlot)
+    if f != null { slot.formal = f.args }
+    if close == null || !has_slot(c, first, close) { return slot }
+    var before = 0
+    var after = 0
+    var t = first
+    while t != null && t != close && t.kind != TK_EOF {
+        let spread = spelled(t, "..")
+        let start = if spread { t.next } else { t }
+        if start == close || start.kind == TK_EOF || spelled(start, ",") { break }
+        // An ungrouped lambda body can start on the next line. Its _
+        // parameters and uses do not belong to the outer call.
+        var body = start
+        while starts_lambda(body) {
+            let head = body.next
+            body = if head.close != null { head.close.next.next } else { head.next.next }
+        }
+        if body == close || body.kind == TK_EOF { break }
+        let receiver = unbound_slot(c, start)
+        let end = if receiver { start } else { list_item_end(c, body, close) }
+        if receiver {
+            if spread || (end.next != close && !spelled(end.next, ",") && same_line(end, end.next)) {
+                error(start, "a pipeline slot must be a complete argument")
+            }
+            if slot.site != null { error(start, "a pipeline stage can have only one _ slot") }
+            slot.site = start
+        } else {
+            let width = if spread { pipeline_width(c, start, end) } else { 1 }
+            let n = if slot.site == null { &before } else { &after }
+            if *n >= 0 { *n = if width < 0 { -1 } else { *n + width } }
+        }
+        t = end.next
+        if t != null && spelled(t, ",") { t = t.next }
+    }
+    if slot.site == null || f == null { return slot }
+    if before < 0 && after >= 0 && t == close {
+        // Count back from the last parameter, including trailing callbacks.
+        before = -1 - after
+        var p = f.args
+        while p != null { before += 1; p = p.next }
+        p = f.callbacks
+        while p != null { before += 1; p = p.next }
+    }
+    // The actual call still checks each parameter and all arities. Two
+    // unknown spreads can leave the receiver open until the slot is read.
+    if before < 0 { slot.formal = null }
+    while before > 0 && slot.formal != null {
+        slot.formal = slot.formal.next
+        before -= 1
+    }
+    slot
+}

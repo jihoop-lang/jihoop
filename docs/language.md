@@ -500,9 +500,21 @@ call, indexing, field access, postfix ?
 Binary operators associate to the left. Operands and arguments are
 evaluated from left to right. `&&` and `||` short-circuit. A pipeline
 `x |> f(y) |> g` calls `g(f(x, y))` and evaluates `x` once.
-The first parameter of `f` provides the expected type of `x`, just as
-in an ordinary call. The result annotation can fill a missing type
-argument. It cannot change an already inferred payload type.
+By default the first parameter of `f` provides the expected type of
+`x`. Write `_` as a complete argument to select another parameter.
+
+```jihoop run
+fn subtract(a: i64, b: i64) = a - b
+7 |> subtract(49, _) |> println("answer", _)
+```
+
+This prints `answer 42`. In `x |> f(y, _)`, the second parameter guides
+the type of `x`. Jihoop evaluates and saves `x` before evaluating `y`,
+then calls `f(y, x)`. Each stage accepts one such slot among its ordinary
+arguments. A name already bound to `_` keeps its value. Wildcards in
+patterns and slots in nested pipelines belong to their own expressions.
+The result annotation can fill a missing type argument. It cannot
+change an already inferred payload type.
 
 If `gain` takes an `f32`, `-0.25 |> gain` rounds the input just as
 `gain(-0.25)` does. In `comptime -0.25 |> gain`, the compiler evaluates
@@ -827,7 +839,7 @@ println(answer)
 ```
 
 Try `fn n => n + 1` instead. You should see `22`. The `|>` operator
-passes the value on the left as the first ordinary argument on the right.
+passes the value on the left as the first ordinary argument by default.
 An empty input needs a type here. Try `None |> map(i64, fn n => n * 2)`
 after adding `None` to the import list.
 

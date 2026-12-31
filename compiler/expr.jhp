@@ -304,20 +304,12 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
         callback = f.callbacks
         types = fresh_args(c, f.params)
     }
-    if piped != null {
-        if formal != null && formal.ty.kind == TY_BORROWED {
-            error(name, "write a borrowed closure as a function expression in the argument list")
-        }
-        first = call_argument(c, name, piped, formal, types)
-        count = words(first.v.ty)
-    }
-    var tail = first
     let parens = piped == null || (spelled(c.tok, "(") && !new_line(c))
     let open = c.tok
     var supplied = 0
     var destination: *Ty = null
     let end = if parens { open.close } else { name }
-    // A call just before |> is the next stage's first argument. A final
+    // A call just before |> supplies the next stage's input. A final
     // ? carries the wrapper hint, so a callback can also use its payload.
     // For x + f() + y, the first + can resolve f's type even though
     // another operator follows it. A literal precision cannot do that.
@@ -337,12 +329,31 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             if name.src.index != null { supplied = index_supplied_types(types) }
         }
     }
-    if piped != null && formal != null {
-        pending = first.v.ty.kind == TY_HINT
-        if pending { infer_choice(c, types, formal.ty, first.v.ty) }
-        else { infer(c, types, formal.ty, first.v.ty) }
-        formal = formal.next
+    var slot = zeroed(PipelineSlot)
+    var incoming: *Arg = null
+    if piped != null {
+        slot.formal = formal
+        if parens { slot = pipeline_slot(c, f, c.tok, open.close) }
+        let site = if slot.site == null { name } else { slot.site }
+        if slot.formal != null && slot.formal.ty.kind == TY_BORROWED {
+            error(site, "write a borrowed closure as a function expression in the argument list")
+        }
+        // Snapshot the input before any explicit arguments can change it.
+        // Its type can guide those arguments even when it is passed last.
+        incoming = call_argument(c, site, piped, slot.formal, types)
+        if slot.formal != null {
+            pending = incoming.v.ty.kind == TY_HINT
+            if pending { infer_choice(c, types, slot.formal.ty, incoming.v.ty) }
+            else { infer(c, types, slot.formal.ty, incoming.v.ty) }
+        }
+        if slot.site == null {
+            first = incoming
+            count = words(first.v.ty)
+            if formal != null { formal = formal.next }
+        }
     }
+    var tail = first
+    var remaining = slot.site
     if parens {
         var spread = zeroed(ArgumentSpread)
         while spread.field != null || !eat(c, ")") {
@@ -360,6 +371,10 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                 infer(c, hints, f.result, destination)
             }
             let start = if formal == null { argument_site(c, &spread) } else { positional_site(c, &spread) }
+            if start == slot.site && formal == null {
+                if callback != null { error(start, "a pipeline slot cannot supply a comptime function") }
+                report(start, "no value parameter for this pipeline slot in ", name.text)
+            }
             if formal == null && (spread.group != null || spelled(start, "..")) {
                 if f == null { error(start, "a raw host call needs explicit arguments") }
                 if callback != null { error(start, "a tuple spread cannot supply a comptime function") }
@@ -402,7 +417,17 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                     error(start, "write a borrowed closure as a function expression in the argument list")
                 }
             }
-            if spelled(start, "..") {
+            if incoming != null && start == remaining {
+                take(c);
+                remaining = null
+                // When both adjacent spread widths were unknown, the
+                // receiver can first become known here. A slice still
+                // borrows the original array place, as in an ordinary call.
+                input = if slot.formal == null && formal != null && formal.ty.kind == TY_SLICE &&
+                    piped != null && piped.ty.kind == TY_ARRAY {
+                    piped
+                } else { incoming.v }
+            } else if spelled(start, "..") {
                 input = spread_argument(c, &spread, formal, hints)
             } else if formal != null && lambda_type(formal.ty) && spelled(start, "fn") {
                 // A generic callback result can still be unknown while
@@ -420,12 +445,13 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                     input = quoted_view(c, input)
                 }
             }
-            let a = positional_argument(c, &spread, start, input, formal, types)
+            let prepared = incoming != null && start == slot.site && formal == slot.formal
+            let a = if prepared { incoming } else { positional_argument(c, &spread, start, input, formal, types) }
             if formal != null {
-                if a.v.ty.kind == TY_HINT {
+                if !prepared && a.v.ty.kind == TY_HINT {
                     pending = true
                     infer_choice(c, types, formal.ty, a.v.ty)
-                } else { infer(c, types, formal.ty, a.v.ty) }
+                } else if !prepared { infer(c, types, formal.ty, a.v.ty) }
                 formal = formal.next
             }
             if tail == null { first = a } else { tail.next = a }
@@ -434,6 +460,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             finish_position(c, &spread)
         }
     }
+    if remaining != null { error(remaining, "a pipeline slot must be a complete argument") }
     var param: *Field = null
     var output = c.int_ty
     var k = OP_CALL
@@ -457,7 +484,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
     } else {
         if formal != null || callback != null {
             if name.src.index != null && (first != null || f.params != null) {
-                index_missing_argument(c, name, f, piped != null, supplied, first != null)
+                index_missing_argument(c, name, f, piped != null && slot.site == null, supplied, first != null)
             }
             if formal != null { report(name, "too few arguments to ", name.text) }
             report(name, "missing comptime function ", callback.name.text)
@@ -511,7 +538,8 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
     if proto != null && name.src.index != null {
         index_invocation(c, name, f)
         if name.src.editor_open { index_type(name, output) }
-        index_call(c, name, f, piped != null, supplied)
+        if incoming != null && slot.site != null { index_type(slot.site, incoming.v.ty) }
+        index_call(c, name, f, piped != null && slot.site == null, supplied)
     }
     return value(c, output, ins.dst)
 }
@@ -883,6 +911,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
         return output_call(c, t, null)
     }
     if g == null {
+        if spelled(t, "_") { error_guided(t, advice.NAME, "unknown name _. Use _ as a complete argument in a call after |>") }
         unknown_name(c, t, "unknown name ", if spelled(c.tok, "(") { HINT_CALL } else { HINT_VALUE })
     }
     if g.interface != null { report(t, "expected a value, found signature ", t.text) }
@@ -1124,8 +1153,8 @@ fn operand_context(c: *Compiler, wanted: *Ty) -> *Ty {
     wanted.precision_hint
 }
 
-// In x |> f(y), contextual typing of x comes from f's first ordinary
-// parameter, exactly as in f(x, y). The result context belongs to the
+// In x |> f(y, _), contextual typing of x comes from the parameter at
+// the slot, exactly as in f(y, x). The result context belongs to the
 // entire pipeline. Looking ahead must not evaluate x or any argument.
 fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token, stages: **PipelineHint) -> *Ty {
     let pipe = end.next
@@ -1169,6 +1198,8 @@ fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token, stages: **PipelineHint) 
     return wanted
 }
 
+include "pipeline_slots.jhp"
+
 struct PipelineHint {
     pipe: *Token, name: *Token, func: *Function
     result: *Ty, next: *PipelineHint
@@ -1180,20 +1211,24 @@ fn stage_end(name: *Token) -> *Token {
     name
 }
 
-fn stage_input(c: *Compiler, stage: *PipelineHint) -> *Ty {
+fn stage_input(c: *Compiler, stage: *PipelineHint, subject: *Token) -> *Ty {
     let name = stage.name
     let f = stage.func
     var open = name.next
     let types = fresh_args(c, f.params)
+    var receiver = f.args
     if spelled(open, "(") && same_line(name, open) {
         let saved = c.tok
         let prev = c.prev
         c.tok = open.next
         read_types(c, types)
+        receiver = pipeline_slot(c, f, c.tok, open.close).formal
         c.tok = saved
         c.prev = prev
     } else { open = null }
-    return argument_hint(c, f, f.args.ty, types, name, open, stage.result, null)
+    if subject != null && (receiver == null || accepts_choice(receiver.ty)) { c.body.choice_end = subject }
+    if receiver == null { return null }
+    return argument_hint(c, f, receiver.ty, types, name, open, stage.result, null)
 }
 
 // Read adjacent generic stages once, stopping at a known signature or
@@ -1212,9 +1247,14 @@ fn pipeline_input(c: *Compiler, wanted: *Ty, start: *Token, before: *Token, stag
         let name = function_token(c, pipe.next, false)
         let f = function_named(c, name)
         if f == null || f.args == null { break }
-        if f.params == null { result = f.args.ty; break }
-        if unread && end == before && accepts_choice(f.args.ty) {
-            c.body.choice_end = end
+        if f.params == null {
+            var receiver = f.args
+            let open = name.next
+            if spelled(open, "(") && same_line(name, open) {
+                receiver = pipeline_slot(c, f, open.next, open.close).formal
+            }
+            if receiver != null { result = receiver.ty }
+            break
         }
         let stage = alloc_one(PipelineHint, c.mem)
         stage.pipe = pipe
@@ -1229,7 +1269,7 @@ fn pipeline_input(c: *Compiler, wanted: *Ty, start: *Token, before: *Token, stag
         let stage = pending
         pending = stage.next
         stage.result = result
-        result = stage_input(c, stage)
+        result = stage_input(c, stage, if unread && stage.pipe == before.next { before } else { null })
         stage.next = *stages
         *stages = stage
     }
