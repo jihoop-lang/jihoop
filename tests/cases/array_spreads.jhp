@@ -1,0 +1,152 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" as driver
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import std.text { count, replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(message))
+}
+
+// Both dimensions of the result are fixed at specialization.
+pub fn test_windows(ctx: *Context) {
+    for mode in ["--static-safety", "--runtime-checks"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "examples/array_spreads.jhp"],
+            0, exact("[7, 9, 6, 8]\n[7, 7, 9] 23\n[7, 9, 6] 22\n[9, 6, 8] 23\n[6, 8, 8] 22\n"), exact(""))
+    }
+}
+
+// Snapshot a mutable source and run every call exactly once in source order.
+pub fn test_order(ctx: *Context) {
+    check(ctx, `fn change(a: *[2]i64, trace: *i64) -> [2]i64 {
+    *trace = *trace * 10 + 1
+    a[0][0] += 1
+    a[0]
+}
+fn marker(trace: *i64) -> i64 { *trace = *trace * 10 + 2; 99 }
+var trace = 0
+var a = [1, 2]
+let b = [..a, ..change(&a, &trace), marker(&trace), ..a, ..change(&a, &trace)]
+var copy = [..a]
+copy[1] = 42
+println(b, trace, a, copy)`, "[1, 2, 2, 2, 99, 2, 2, 3, 2] 121 [3, 2] [3, 42]\n")
+}
+
+// Copy a packed span crossing multiple words at an odd starting byte.
+pub fn test_packed(ctx: *Context) {
+    check(ctx, `let bytes = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+let frame = [0, ..bytes, ..bytes, 255]
+let tail = [-2i16, -1, 0, 1, 2]
+let xs = [-3, ..tail, 3]
+fn width(comptime N: i64, x: [N]u8) = N
+println(width(frame), frame)
+println(xs, xs[1] + xs[2])
+println([..i32x4(1, 2, 3, 4), 5, ..i32x4(-6)])
+println([0, ..u8x16(42), 255][16])`,
+        "22 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 255]\n[-3, -2, -1, 0, 1, 2, 3] -3\n[1, 2, 3, 4, 5, -6, -6, -6, -6]\n42\n")
+}
+
+// Constants and quoted prefixes retain their chosen representation.
+pub fn test_constants(ctx: *Context) {
+    check(ctx, `const WORDS = ["a", "b", "ccc"]
+const LABELS = ["..", ..WORDS, "last"]
+const N = [0, ..[1, 2], ..[3, 4], 5]
+const V = [..i16x8(-1), 0]
+let raw: [2]*u8 = ["one", "two"]
+let argv = ["zero", ..raw, null]
+let names = ["tag", ..WORDS, "end"]
+println(LABELS, LABELS[3].len, names[3].len)
+println(argv, N, V)`,
+        "[.., a, b, ccc, last] 3 3\n[zero, one, two, null] [0, 1, 2, 3, 4, 5] [-1, -1, -1, -1, -1, -1, -1, -1, 0]\n")
+}
+
+// A later spread supplies a pending constructor's payload type.
+pub fn test_context(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+let rows: [2][3]u8 = [[1, ..[2, 3]], [..[4, 5], 6]]
+let data = [None, ..[Some(42), None], Some(20)]
+let options: [3]Option(i64) = [Some(3), ..[None, None]]
+let xs = [..[for row in rows => row[0]], ..rows[1]]
+let twice = [..rows, ..rows]
+println(rows, xs, twice[2])
+println(data, options)`, "[[1, 2, 3], [4, 5, 6]] [1, 4, 4, 5, 6] [1, 2, 3]\n[None, Some(42), None, Some(20)] [Some(3), None, None]\n")
+}
+
+// Copy fixed contents while preserving element-level view permissions.
+pub fn test_records(ctx: *Context) {
+    check(ctx, `struct Block(comptime N: i64, T) { data: [N]T }
+fn extend(comptime N: i64, comptime T: type, row: Block(N, T), x: T) -> Block(N + 1, T) =
+    Block { data: [..row.data, x] }
+let item = Block { data: [[1, 2], [3, 4]] }
+let more = extend(item, [5, 6])
+var xs = [7, 8, 9]
+let views: [1][var]i64 = [xs[..]]
+let readonly: [2][]i64 = [..views, xs[1..]]
+xs[1] = 42
+println(more.data, readonly)`, "[[1, 2], [3, 4], [5, 6]] [[7, 42, 9], [42, 9]]\n")
+}
+
+// Do not visit the rest of the array after a failed spread operand.
+pub fn test_propagation(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+fn record(count: *i64) -> i64 { *count += 1; 9 }
+fn add(x: Option([2]i64), count: *i64) = try { [0, ..x?, record(count)] }
+var count = 0
+println(add(None, &count), count)
+println(add(Some([4, 2]), &count), count)`, "None 0\nSome([0, 4, 2, 9]) 1\n")
+}
+
+// An aligned copy spans thousands of elements in one Core instruction.
+pub fn test_compact(ctx: *Context) {
+    let source: str = `fn join(xs: [4096]i64, ys: [4096]i64) -> [8192]i64 = [..xs, ..ys]
+fn main() -> i64 { let a = [for i in 0..4096 => i]; join(a, a)[4097] }`
+    let ir = driver.invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", "-e", source])
+    expect_equal(count(ir, "copy %0 4096"), 1)
+    expect_equal(count(ir, "copy %4096 4096"), 1)
+    expect(ir.len < 2048)
+}
+
+// Replaying the prefix and the last value also detects a swapped spread.
+pub fn test_proof(ctx: *Context) {
+    let source: str = `verified fn extend(comptime N: i64, xs: [N]i64, x: i64) -> [N + 1]i64
+    ensures forall(i, 0, N, result[i] == xs[i])
+    ensures at_index(result, N, x)
+{
+    [..xs, x]
+}
+fn main(argc: i64) -> i64 = extend([argc, 2], 42)[2]`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, replace(ctx.mem, source, "[..xs, x]", "[x, ..xs]"), "counterexample: extend(")
+}
+
+// A runtime count, including a filtered comprehension, is never a static width.
+pub fn test_lengths(ctx: *Context) {
+    reject(ctx, "fn bad(a: []i64) = [..a]", "fixed array or SIMD vector, found []i64")
+    reject(ctx, "fn bad() = [..[for i in 0..5 if i > 0 => i]]", "fixed array or SIMD vector, found []i64")
+    reject(ctx, "fn bad(x: [2]i64) -> [2]i64 = [..x, 1]", "expected [2]i64, found [3]i64")
+    reject(ctx, "fn bad(x: [1048576]u8) = [..x, ..x]", "array length must be between")
+}
+
+// A spread never reinterprets its source bytes as a different element type.
+pub fn test_types(ctx: *Context) {
+    reject(ctx, "fn bad() = [..]", "expected a fixed array or SIMD vector after ..")
+    reject(ctx, "fn bad() = [1, .., 2]", "expected a fixed array or SIMD vector after ..")
+    reject(ctx, "fn bad() = [..42]", "fixed array or SIMD vector, found i64")
+    reject(ctx, "fn bad(a: [1]u8) -> [2]i64 = [..a, 0]", "expected i64, found u8")
+    reject(ctx, "fn bad(a: [2]i64, b: [2]u8) = [..a, ..b]", "expected u8, found i64")
+    reject(ctx, "fn bad(a: [2]i64, b: [2]bool) = [..a, ..b]", "expected i64, found bool")
+}
+
+// A sole spread cannot regain write access or hide an escaping reference.
+pub fn test_borrows(ctx: *Context) {
+    reject(ctx, "fn bad(a: [1][]i64) -> [1][var]i64 = [..a]", "expected [var]i64, found []i64")
+    reject(ctx, "fn bad() -> [1][]i64 { var xs = [1, 2]; let views = [xs[..]]; [..views] }",
+        "cannot return a view of local storage")
+    reject(ctx, "fn bad(p: *i64) -> [2]*i64 { var xs = [0]; let row = [&xs[0]]; [p, ..row] }",
+        "cannot return a pointer to local storage")
+}

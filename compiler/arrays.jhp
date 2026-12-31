@@ -355,6 +355,55 @@ fn text_elements(c: *Compiler, first: *Arg, raw: bool) -> *Ty {
     ty
 }
 
+// A spread contributes a whole fixed sequence. A slice hint guides a
+// nested literal without fixing its length or borrowing the result.
+fn spread_input(c: *Compiler, site: *Token, base: *Ty, hint: ArrayHint) -> *Value {
+    if spelled(c.tok, ",") || spelled(c.tok, "]") || spelled(c.tok, "..") {
+        error(c.tok, "expected a fixed array or SIMD vector after ..")
+    }
+    var v: *Value = null
+    if base != null && base.kind != TY_HINT {
+        v = typed_expr(c, slice_type(c, base, false))
+    } else if hint.item != null {
+        v = contextual_expr(c, hint.item, false, null, hint.indices + 1)
+    } else { v = typed_expr(c, null) }
+    if !fixed_sequence(v.ty) {
+        report(site, "array spread needs a fixed array or SIMD vector, found ", v.ty.name)
+    }
+    v
+}
+
+// Whole sequences must have the same element representation. Never
+// widen a packed byte array to a row of i64s with a bulk copy.
+fn check_element(a: *Arg, base: *Ty) {
+    if !spelled(a.t, "..") { require_value(a.t, base, a.v); return }
+    let item = a.v.ty.base
+    if item != base && !prefer_read_only_slice(item, base) { bad_type(a.t, base, item) }
+}
+
+// Every operand has already been frozen in source order. Reuse normal
+// field transfers for both aligned copies and packed, unaligned spans.
+fn array_elements(c: *Compiler, ty: *Ty, first: *Arg, spreads: bool) -> *Value {
+    if spreads && first.next == null { return value(c, ty, first.v.pos) }
+    let result = if spreads { array_storage(c, ty, null) } else { zero_value(c, ty) }
+    var item = first
+    var n = 0
+    while item != null {
+        let dst = element_place(c, result, n)
+        if spelled(item.t, "..") {
+            dst.ty = item.v.ty
+            transfer_field(c, dst, item.v.pos, true)
+            n += item.v.ty.count
+        } else {
+            if item.v.ty.kind == TY_HINT { item.v = complete_choice(c, item.v, ty.base) }
+            store_value(c, item.t, dst, item.v)
+            n += 1
+        }
+        item = item.next
+    }
+    result
+}
+
 fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
     if begins_for(c.tok) { return array_comprehension(c, site, hint) }
     var base = hint.storage
@@ -364,40 +413,49 @@ fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
     var n = 0
     let inferred = base == null
     var quotes = false
+    var spreads = false
     while !eat(c, "]") {
         let t = c.tok
-        let input = if base == null { contextual_expr(c, hint.item, true, null, hint.indices) }
+        let spread = eat(c, "..")
+        let input = if spread { spread_input(c, t, if quotes { null } else { base }, hint) }
+        else if base == null { contextual_expr(c, hint.item, true, null, hint.indices) }
         else if base.kind == TY_HINT { choice_expr(c, base, null) }
         else { typed_expr(c, if quotes { null } else { base }) }
         let a = argument(c, t, input)
-        let quoted = a.v.text_choice || (a.v.ty.kind == TY_PTR && a.v.quoted != null)
+        let item = if spread { a.v.ty.base } else { a.v.ty }
+        let quoted = !spread && (a.v.text_choice || (item.kind == TY_PTR && a.v.quoted != null))
         if base == null {
-            base = a.v.ty
+            base = item
             quotes = quoted
             if base.kind == TY_NULL || base.kind == TY_UNIT || base.kind == TY_NEVER {
                 error(t, "array needs a concrete element type")
             }
         } else if base.kind == TY_HINT {
-            base = choice_type(c, base, a.v.ty)
-            if base.kind != TY_HINT && a.v.ty.kind == TY_HINT { a.v = complete_choice(c, a.v, base) }
+            base = choice_type(c, base, item)
+            if base.kind != TY_HINT && item.kind == TY_HINT { a.v = complete_choice(c, a.v, base) }
         } else if quotes && !quoted {
-            base = text_elements(c, first, a.v.ty == c.null_ty || a.v.ty == pointer(c, c.byte_ty))
+            base = text_elements(c, first, item == c.null_ty || item == pointer(c, c.byte_ty))
             quotes = false
-        } else if inferred && base == c.int_ty && (fixed_integer(a.v.ty) || a.v.ty.kind == TY_FLOAT) {
-            // A later number can set the type of earlier literals that fit.
-            // A byte already fits the i64 destination and leaves it intact.
+        } else if inferred && base == c.int_ty &&
+            (fixed_integer(item) || item.kind == TY_FLOAT || (spread && item == c.byte_ty)) {
+            // A later number or packed byte spread can set the type of
+            // earlier literals that fit. A single byte can still widen.
             var prior = first
             while prior != null {
-                require_value(prior.t, a.v.ty, prior.v)
+                check_element(prior, item)
                 prior = prior.next
             }
-            base = a.v.ty
+            base = item
         }
-        if inferred && prefer_read_only_slice(base, a.v.ty) { base = a.v.ty }
-        if !quotes && base.kind != TY_HINT { require_value(t, base, a.v) }
+        if inferred && prefer_read_only_slice(base, item) { base = item }
+        if !quotes && base.kind != TY_HINT { check_element(a, base) }
         *link = a
         link = &a.next
-        n += 1
+        if spread {
+            spreads = true
+            n += a.v.ty.count
+            check_dimension(t, n)
+        } else { n += 1 }
         separator(c, "]")
     }
     if first == null { error(site, "empty array literal") }
@@ -405,15 +463,7 @@ fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
     if base.kind == TY_HINT { base = finish_choice_type(c, base) }
     let ty = array_type(c, base, n, site)
     layout(c, ty, site, 0)
-    let result = zero_value(c, ty)
-    n = 0
-    while first != null {
-        if first.v.ty.kind == TY_HINT { first.v = complete_choice(c, first.v, base) }
-        store_value(c, first.t, element_place(c, result, n), first.v)
-        n += 1
-        first = first.next
-    }
-    return result
+    array_elements(c, ty, first, spreads)
 }
 
 // A comprehension has a fixed layout before it runs.
@@ -453,17 +503,19 @@ fn fixed_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *I
     unknown_endpoint(site)
 }
 
-// Each successful trip writes all bytes of one element into a private
-// destination. Only the padding of a partial final word needs clearing.
-// Its slot is known after the element has been typed. Place the clear
-// before the first trip so that it cannot overwrite an earlier element.
+// Every element is fully written into a private destination. Only the
+// padding of a partial final word needs clearing. For a comprehension
+// place the clear before the first trip so it cannot overwrite a value.
 fn array_storage(c: *Compiler, ty: *Ty, before: *Ins) -> *Value {
     let count = words(ty)
     let result = value(c, ty, slots(c, count))
     if ty.size % 8 != 0 {
         let clear = instruction(c, OP_IMM, result.pos + count - 1, 0, 0)
-        clear.next = before.next
-        before.next = clear
+        if before == null { add_ins(c, clear) }
+        else {
+            clear.next = before.next
+            before.next = clear
+        }
     }
     return result
 }

@@ -863,6 +863,30 @@ The first search prints `Some(Lamp { name: Pine, charge: 5 })`.
 The second prints `None`. You can see the difference between a missing
 result and a lamp with no charge.
 
+### Join fixed arrays
+
+Write `..xs` inside an array literal to insert all the elements of `xs`.
+The compiler adds up the lengths. The example prints `[7, 7, 9, 6, 8, 8]`.
+
+```jihoop run
+fn pad(comptime N: i64, xs: [N]i64) -> [N + 2]i64 =
+    [xs[0], ..xs, xs[N - 1]]
+
+let morning = [7, 9]
+let evening = [6, 8]
+println(pad([..morning, ..evening]))
+```
+
+Each expression runs once, from left to right. A later change to the
+source leaves the elements already copied intact. A spread copies one
+level, so spreading a matrix inserts whole rows. The same syntax accepts
+SIMD vectors in lane order. The element type must fit the destination
+without changing the storage layout.
+
+Use a `for` loop for a slice or filtered comprehension whose length is
+known only at runtime. See [three-point windows](../examples/array_spreads.jhp)
+for a generic function that joins arrays of different lengths.
+
 ### Build an array with one expression
 
 The `for` inside `[ ]` makes one element per step. Read the first line
