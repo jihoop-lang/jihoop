@@ -1153,6 +1153,10 @@ tests and the result expression for that item. Here `"oops"` never
 reaches `n > 0`. A name bound by `if let` is available to later tests
 and the result expression until the closing `]`.
 
+You can use a simple binding on its own in a comprehension.
+`[for x in values if let y = x + 1 => y * y]` computes `x + 1` once per
+element. This form keeps every element and still returns a read-only slice.
+
 Try changing `n > 0` to `n > 30`. If nothing passes, the result is
 empty and `sum` returns zero.
 
@@ -2328,6 +2332,16 @@ println(add("20", "22"), add("0", "oops"))
 This prints `42 0`. Each condition keeps the usual operator precedence.
 For instance, `let false = p && q` tests the result of `p && q`.
 
+Use a simple binding to name an intermediate result, as in
+`if let n: i64 = xs.len, n > 0 { println(xs[n - 1]) }`. In `if`, `while`
+and guards on `for` statements and `match` arms, the name is read-only.
+Include a boolean test or a pattern that can fail in the same chain.
+
+In a condition on a sum, a bare name always tests a constructor.
+For instance, `let None = item` tests the tag. A misspelled constructor
+is an error. Use `let copy @ _ = item` to name the entire sum. A visible
+constructor also remains a test if the value has the wrong type.
+
 For a slice, `while let` can borrow a shorter view on each iteration.
 The first call stops at zero and returns `42`. The second input is
 empty, so the first test fails and the result is `0`.
@@ -2404,11 +2418,22 @@ available to later clauses and after the statement. The `else` block
 sees the names from before the first clause.
 
 Start each new binding with `let` or `var`. A `var` makes only its own
-bindings writable. A comma-separated chain needs an `else` and at least
-one `bool` test or a pattern that can fail. The first pattern can always
-match. In `let n @ _ = xs.len, n > 0 else { return }`, the pattern names
-the length before testing it. A bare name like `None` still tests a
-constructor.
+bindings writable. The chain needs an `else` and at least one `bool` test
+or a pattern that can fail. A simple binding can come first.
+
+```jihoop run
+fn last(xs: []i64) {
+    let n = xs.len, n > 0 else { return -1 }
+    xs[n - 1]
+}
+let values = [20, 42]
+println(last(values), last(values[..0]))
+```
+
+This prints `42 -1`. The test establishes that the last index is valid.
+You can also put a binding after the test, as in
+`let n = xs.len, n > 0, var x = xs[n - 1] else { return -1 }`.
+Here the empty slice takes the exit before the subscript runs.
 
 ### Bind the same names in several patterns
 

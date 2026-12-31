@@ -94,16 +94,19 @@ fn condition(c: *Compiler, t: *Token) -> *Value {
 // Return whether this clause can take the failure exit. Only a
 // declaration can ask for writable copies with var.
 fn condition_clause(c: *Compiler, pattern: *LocalPattern, t: *Token, declaration: bool) -> bool {
-    let writable = declaration && spelled(c.tok, "var")
+    let writable = spelled(c.tok, "var")
+    if writable && !declaration {
+        error(c.tok, "conditions bind read-only names. Use let here and make a var copy in the body")
+    }
     if !writable && !spelled(c.tok, "let") {
         binding_test(c, pattern, condition(c, t).pos)
         return true
     }
-    let keyword = take(c)
+    let binder = take(c)
     pattern.writable = writable
     let open = c.tok
     let last = binding_end(open)
-    if last == null { report(open, "expected a binding pattern after ", keyword.text) }
+    if last == null { report(open, "expected a binding pattern after ", binder.text) }
     c.prev = last
     c.tok = last.next
     var hint: *Ty = null
@@ -113,14 +116,21 @@ fn condition_clause(c: *Compiler, pattern: *LocalPattern, t: *Token, declaration
         error(c.tok, "use one = in a pattern, as in if let Some(n) = item")
     }
     let site = c.tok
-    let subject = binding_source(c, open, hint)
+    var subject: *Value = null
+    if last == open && open.kind == TK_NAME && !keyword(open) {
+        let input = named_binding(c, if declaration { binder } else { null }, open, hint)
+        if input.single != null {
+            pattern.single = input.single
+            return false
+        }
+        subject = input.subject
+    } else { subject = binding_source(c, open, hint) }
     let target = alias_target(open)
     if target.kind == TK_NAME && !boolean_pattern(target) && subject.ty.kind != TY_SUM &&
         (target == open || !spelled(target, "_")) {
-        if declaration && last == open { bare_condition_error(open) }
         report_guided(site, advice.LET_CONDITION, "a let condition needs a sum type, found ", subject.ty.name)
     }
-    read_binding(c, pattern, keyword, open, last.next, subject)
+    read_binding(c, pattern, binder, open, last.next, subject)
 }
 
 fn next_condition(c: *Compiler, part: *LocalPattern) -> *Token {
@@ -153,14 +163,22 @@ fn scoped_loop_contract(c: *Compiler, loop: *Loop, t: *Token, frontier: i64, tes
 fn branch_condition(c: *Compiler, t: *Token, other: *Ins, loop: *Loop, frontier: i64, end: *Token) {
     let outer = c.body.locals
     var site = t
+    var simple: *Token = null
+    var fallible = false
     while true {
         var part = zeroed(LocalPattern)
         part.failure = other
-        condition_clause(c, &part, site, false);
+        if condition_clause(c, &part, site, false) { fallible = true }
+        if simple == null && part.single != null { simple = part.single.name }
         if spelled(c.tok, ",") {
             if end != null { error(c.tok, "use another if before each comprehension filter") }
             site = next_condition(c, &part)
             continue
+        }
+        // A comprehension can compute a value once per element. Elsewhere
+        // a bare binding needs a test so it cannot silently select a branch.
+        if end == null && !fallible && simple != null {
+            error(simple, "a simple binding always matches. Add a condition after a comma or use a separate let")
         }
         let annotations = c.tok
         // Count entry only after the last test succeeds, including an
@@ -579,38 +597,40 @@ fn fresh_zero_aggregate(body: *Body, before: *Ins, start: i64, value: *Value) ->
     slot == value.pos + words(value.ty)
 }
 
-fn bare_condition_error(name: *Token) {
-    error(name, "a bare name tests a constructor here. Use n @ _ to bind the whole value")
-}
-
 fn starts_pattern(t: *Token) -> bool {
     spelled(t, "{") || spelled(t, "[") || t.kind == TK_STR || boolean_pattern(t) ||
         integer_pattern_start(t) || pattern_alias(t) || (t.kind == TK_NAME &&
         (spelled(t.next, "(") || spelled(t.next, ".") || pattern_separator(t.next)))
 }
 
-fn bind_local(c: *Compiler, keyword: *Token) {
-    let writable = spelled(keyword, "var")
-    if starts_pattern(c.tok) {
-        bind_pattern(c, keyword)
-        return
-    }
-    let name = identifier(c)
-    var ty: *Ty = null
-    if eat(c, ":") { ty = concrete_type(c) }
-    expect(c, "=")
+// A bare pattern on a sum is always a constructor test, even if the
+// name is misspelled. A visible constructor never becomes a binding
+// just because the initializer has an unexpected type.
+fn tests_constructor(c: *Compiler, name: *Token, ty: *Ty) -> bool {
+    if ty.kind == TY_SUM || ty.kind == TY_HINT || spelled(name, "_") { return true }
+    if name.resolved != null { return name.resolved.variant != null }
+    if c.scope != null { name.scope = c.scope }
+    let b = visible_name(name)
+    b != null && b.global != null && b.global.variant != null
+}
+
+// Prepare an ordinary local before deciding where it comes into scope.
+// A null keyword denotes a read-only condition, where changing let to var
+// would not be a valid correction.
+fn named_binding(c: *Compiler, keyword: *Token, name: *Token, hint: *Ty) -> BindingInput {
+    let writable = keyword != null && spelled(keyword, "var")
+    var ty = hint
     let init = c.tok
     let inferred = ty == null
     let before = c.body.last
     let start = c.body.slots
-    var v = freeze(c, typed_expr(c, ty))
-    // A bare name in a conditional binding tests a nullary constructor.
-    if spelled(c.tok, "else") || spelled(c.tok, ",") {
-        if ty != null { require_type(init, ty, v) }
-        if spelled(c.tok, ",") && v.ty.kind != TY_SUM { bare_condition_error(name) }
-        finish_binding(c, keyword, name, name.next, v)
-        return
+    let input = typed_expr(c, ty)
+    if (keyword == null || spelled(c.tok, "else") || spelled(c.tok, ",")) && tests_constructor(c, name, input.ty) {
+        if ty != null { require_type(init, ty, input) }
+        let source = if input.mode == INDIRECT || keyword != null { freeze(c, input) } else { input }
+        return BindingInput { single: null, subject: source }
     }
+    var v = freeze(c, input)
     // An unannotated mutable C string may be assigned an arbitrary
     // pointer later. Keep its address-only layout. Use var s: str for
     // checked text with a length that can change.
@@ -624,17 +644,35 @@ fn bind_local(c: *Compiler, keyword: *Token) {
         slot = slots(c, words(ty))
         copy_slots(c, slot, v.pos, words(ty))
     }
-    local(c, name, ty, slot, writable)
+    let l = make_local(c, name, ty, slot, writable)
     if !writable {
-        c.body.locals.let_site = keyword
+        l.let_site = keyword
         // Only an immutable descriptor can retain its original bound.
         // A var may be reassigned through an alias on another path.
-        if slice_kind(ty) { c.body.locals.view_extent = v.view_extent }
+        if slice_kind(ty) { l.view_extent = v.view_extent }
         if inferred {
-            c.body.locals.quoted = v.quoted
-            c.body.locals.text_choice = v.text_choice
+            l.quoted = v.quoted
+            l.text_choice = v.text_choice
         }
     }
+    BindingInput { single: l, subject: null }
+}
+
+fn bind_local(c: *Compiler, keyword: *Token) {
+    if starts_pattern(c.tok) {
+        bind_pattern(c, keyword)
+        return
+    }
+    let name = identifier(c)
+    var ty: *Ty = null
+    if eat(c, ":") { ty = concrete_type(c) }
+    expect(c, "=")
+    let input = named_binding(c, keyword, name, ty)
+    if spelled(c.tok, "else") || spelled(c.tok, ",") {
+        finish_binding(c, keyword, name, name.next, input)
+        return
+    }
+    install_local(c, input.single, null, c.body.scope_end)
 }
 
 fn return_value(c: *Compiler, start: *Token, ty: *Ty, v: *Value) {
