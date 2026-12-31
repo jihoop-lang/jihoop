@@ -1,0 +1,93 @@
+# 검사된 바이트 버퍼
+
+[English](../buffers.md)
+
+바이너리 데이터를 다룰 때는 수명이 정해진 `Bytes` 버퍼를 사용하세요.
+[buffers.jihoop](../../examples/checked/buffers.jihoop)은 프레임의 처음
+두 바이트에서 길이를 읽고, 본문만 쓰기 함수에 빌려줍니다. 실행하면
+`ABCD`와 각 바이트를 더한 값 `266`이 차례로 출력됩니다.
+
+```sh
+jihoop run --offline examples/checked/buffers.jihoop
+jihoop build --offline --target jihoox examples/checked/buffers.jihoop -o out/buffers.jx
+```
+
+## 반복 범위 정하기
+
+```jihoop
+def weighted(data : &mut Bytes) : u64 ! State {
+    var total : u64 = 0
+    for i, byte in data { total += (i + 1) * (byte as u64) }
+    total
+}
+```
+
+* `for i in first..end`는 끝값을 제외하고 `first..=last`는 끝값까지
+  포함합니다. 두 경계는 `u64`로 딱 한 번씩 계산합니다. 시작값이 끝값보다
+  크면 본문을 건너뜁니다. `u64`의 최댓값까지 포함해도 반복이 종료됩니다.
+* `for byte in data`는 매 반복을 시작할 때 `u8` 값 하나를 읽습니다.
+  `for i, byte in data`는 0부터 시작하는 `u64` 위치도 제공합니다.
+  현재 위치에 값을 써도 이미 읽은 `byte`는 그대로입니다. 뒤쪽 위치에
+  쓰면 그 위치에 도달했을 때 바뀐 값을 읽습니다.
+* 반복 자체는 유한합니다. 경계나 본문에서 `Div`가 필요한 연산을 할 때만
+  이 효과를 선언하세요. 버퍼를 읽으려면 `State`가 필요합니다. 반복 변수는
+  본문 안에서만 쓸 수 있으며 값을 바꿀 수 없습니다.
+
+## 바이트 범위 빌려주기
+
+`with buf = alloc(n) { ... } else { ... }`는 0으로 채운 저장 공간을,
+`with buf = bytes(text) { ... } else { ... }`는 독립적인 복사본을
+만듭니다. 둘 다 `Alloc`이 필요하며 할당 실패는 두 번째 블록에서 처리합니다.
+
+```jihoop
+def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
+    with part = window(data, lo, hi) {
+        let saved = copyBytes(part)
+        some(saved)
+    } else { none(String) }
+}
+```
+
+`window`는 `lo <= hi <= byteCount(data)`일 때 `[lo, hi)` 범위를
+빌립니다. 빈 범위도 허용합니다. 범위를 검사하려면 `State`가 필요합니다.
+데이터는 복사하지 않으며 쓰기는 원본에 반영됩니다. 범위를 빌려준 동안에는
+원래 이름으로 읽는 것도 금지됩니다. 빌린 범위의 일부를 다시 빌려주거나
+`&mut part`로 전달할 수 있습니다. 독립적인 복사본은 반환할 수 있지만
+빌린 범위는 성공 블록 밖으로 나갈 수 없습니다. 실패 블록과 전체 블록 뒤에서는
+원본을 사용할 수 있습니다.
+
+## 여러 바이트를 한 번에 읽고 쓰기
+
+위치는 바이트 단위로 지정하며 정렬할 필요가 없습니다. 모든 연산에
+`State`가 필요합니다. 16, 32, 64비트 중 원하는 폭을 고르고 바이트
+순서는 `LE`(리틀 엔디언) 또는 `BE`(빅 엔디언)로 지정하세요.
+
+| 식 | 성공 | 범위를 벗어난 경우 |
+| --- | --- | --- |
+| `getByte(buf, i)` | `Option(u8)` 타입의 `some(byte)` | `none` |
+| `getU16BE(buf, i)` | `Option(u16)` 타입의 `some(word)` | `none` |
+| `getU64LE(buf, i)` | `Option(u64)` 타입의 `some(word)` | `none` |
+| `putByte(buf, i, x)` | `true` | `false` |
+| `putU32LE(buf, i, x)` | `true` | `false` |
+
+쓰기 전에 전체 범위를 검사합니다. 빌린 범위의 끝을 넘어가면 원본에 공간이
+남아 있어도 한 바이트도 바꾸지 않고 실패합니다.
+
+## 순회 성능 비교하기
+
+Linux x86-64에서 Jihoop v0.29.0을 별도 경로에 준비합니다. 이전 버전의
+`out/jihoop`과 `lib/`가 있어야 합니다. 현재 저장소에서 실행하세요.
+
+```sh
+out/jihoop bench/buffers.jhp -- ../baseline --repeats 15 --json out/buffers.json
+```
+
+[벤치마크](../../bench/buffers.jhp)는 두 컴파일러로 같은 네이티브
+반복문을 빌드하고 새 컴파일러로 검사된 반복문 두 가지를 빌드합니다.
+모두 `-O3`를 사용합니다. CPU를 고정하고 첫 실행을 제외한 다음 실행
+순서를 바꿔 가며 매번 출력이 정확한지 검사합니다. 시작, 할당, 순회,
+출력에 든 시간을 함께 잽니다. 4 MiB에서는 `getByte`로 인덱스를
+조회하는 대조군도 측정합니다. 64 MiB에서는 직접 순회하는 세 가지
+경우만 측정합니다. JSON에는 측정값과 컴파일러, 소스, 실행 파일의 해시가
+담깁니다. 작은 시간 차이를 해석할 때는 먼저 네이티브 실행 파일의 해시가
+같은지 확인하세요.
