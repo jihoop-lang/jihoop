@@ -1051,7 +1051,7 @@ A function signature or loop annotation allows 256 body expansions in total,
 including nested expansions. Ordinary formula depth and search limits apply.
 
 Endpoints can use literals, inferred lengths, fixed array lengths and
-enclosing finite indices with `+`, `-`, `*` and parentheses. For example,
+enclosing finite indices with `+`, `-`, `*`, `/`, `%` and parentheses. For example,
 `forall(i, 0, N - M, result[i] == xs[M + i])` checks the middle of an
 array after removing `M` elements from each end of an input of length
 `N + M`. Each intermediate result must fit `i64`.
@@ -1092,10 +1092,18 @@ as the offset into the second part.
 
 In a fixed-array subscript, combine integer literals, inferred lengths
 such as `N`, fixed array lengths such as `xs.len` and finite indices with
-`+`, `-`, `*` and parentheses. Each intermediate result must fit `i64`.
+`+`, `-`, `*`, `/`, `%` and parentheses. Each intermediate result must fit `i64`.
 For example, `xs[N - 1]` selects the last element of `xs: [N]i64`.
 For a runtime position, use `at_index(xs, position, value)`. A slice
 quantifier still uses the bound index directly in a slice subscript.
+
+For a flat position `k` in a grid with `W` columns, write `a[k / W][k % W]`.
+The [pairs example](../examples/verified_pairs.jhp) uses `i * (i - 1) / 2 + j`
+to locate a pair in a triangular traversal. In fixed subscripts and finite
+endpoints, division truncates toward zero and a nonzero remainder has the
+sign of the dividend. Both operators reject a zero divisor and the smallest
+`i64` divided by `-1`. These operators require fixed operands and do not
+extend to general symbolic arithmetic.
 
 ### Verify a grid by row and column
 
