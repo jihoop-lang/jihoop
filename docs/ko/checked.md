@@ -37,7 +37,7 @@ x86-64 또는 AArch64 Linux에서 저장소 루트로 이동한 뒤 저장소에
 ./bootstrap/stage1
 out/jihoop check --offline examples/checked/counter.jihoop
 out/jihoop run --offline examples/checked/counter.jihoop -- "two words" "" Jihoop
-out/jihoop test --offline checked_sources checked_buffers checked_jobs
+out/jihoop test --offline checked_sources checked_buffers checked_utf8 checked_jobs
 ```
 
 카운터는 `42`, `two words`, 빈 줄, `Jihoop`를 차례로 출력합니다. 빈 줄은
@@ -122,6 +122,8 @@ def main() : Unit ! {Alloc, State, IO} {
 | `byteCount(buf)` | 바이트 수를 나타내는 `u64` |
 | `getByte(buf, i)` | `Option(u8)`. 범위를 벗어나면 `none` |
 | `putByte(buf, i, x)` | 쓰면 `true`, 범위를 벗어나면 `false` |
+| `validUtf8(buf)` | 전체가 유효한 UTF-8이면 `true` |
+| `putUtf8(buf, i, code)` | UTF-8로 쓴 바이트 수를 나타내는 `u64`. 스칼라 값이나 범위가 잘못되면 0 |
 | `sliceBytes(buf, start, end)` | `start`부터 `end` 직전까지의 복사본을 담은 `Option(String)`. 잘못된 범위에는 `none` |
 | `copyBytes(buf)` | 모든 바이트를 복사한 독립적인 `String` |
 | `copyInto(dst, src)` | `src` 전체를 다른 버퍼에 복사합니다. 공간이 부족하면 `false` |

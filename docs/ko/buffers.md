@@ -33,6 +33,42 @@ def weighted(data : &mut Bytes) : u64 ! State {
   이 효과를 선언하세요. 버퍼를 읽으려면 `State`가 필요합니다. 반복 변수는
   본문 안에서만 쓸 수 있으며 값을 바꿀 수 없습니다.
 
+## UTF-8 읽고 쓰기
+
+```jihoop
+def firstInvalid(text : &mut Bytes) : u64 ! State {
+    let end = byteCount(text)
+    var first : u64 = end
+    for offset, scalar, valid in utf8(text) {
+        if !valid && first == end { first = offset }
+    }
+    first
+}
+```
+
+이 함수는 처음 잘못된 UTF-8이 나타나는 바이트 위치를 반환합니다.
+전체가 올바르면 길이를 반환합니다. 유효한지만 확인하려면 첫 오류에서
+검사를 멈추고 `Bool`을 반환하는 `validUtf8(text)`를 사용하세요.
+빈 입력과 NUL은 유효합니다.
+
+* `for scalar in utf8(text)`는 유니코드 스칼라 값을 `u32`로 읽습니다.
+  `for offset, scalar in utf8(text)`는 바이트 위치도 `u64`로 알려줍니다.
+  세 번째 이름을 추가하면 원래 입력의 U+FFFD와 디코딩 오류를 구분하는
+  `Bool`을 받습니다.
+* 잘못된 인코딩을 만나면 U+FFFD와 `valid == false`를 전달한 뒤 한
+  바이트만 전진합니다. 중간에 잘린 인코딩, 필요 이상으로 길게 인코딩한
+  값, 서로게이트 코드 포인트, U+10FFFF보다 큰 값을 모두 거부합니다.
+  빌린 범위의 끝을 넘어 읽지 않습니다. 스트림의 마지막 문자가 끊겼다면
+  해당 바이트를 보관했다가 다음 입력과 합쳐서 읽으세요. 화면에 보이는 글자
+  하나가 여러 스칼라 값으로 이루어질 수 있습니다.
+* `putUtf8(text, offset, scalar)`는 지정한 바이트 위치에 인코딩 전체를
+  쓰고 크기를 `u64`로 반환합니다. 스칼라 값이 잘못됐거나 공간이 부족하면
+  버퍼를 그대로 두고 0을 반환합니다. 뒤쪽 바이트의 위치는 바뀌지 않습니다.
+
+이 연산에는 `State`가 필요합니다. 반복 본문을 실행하기 전에 인코딩의
+길이를 기억하고 다음 바이트는 쓰기가 끝난 뒤에 읽습니다. 반복이 유한해서
+`Div`를 추가할 필요가 없습니다.
+
 ## 바이트 범위 빌려주기
 
 `with buf = alloc(n) { ... } else { ... }`는 0으로 채운 저장 공간을,

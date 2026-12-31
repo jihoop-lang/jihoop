@@ -37,7 +37,7 @@ with the bundled seed.
 ./bootstrap/stage1
 out/jihoop check --offline examples/checked/counter.jihoop
 out/jihoop run --offline examples/checked/counter.jihoop -- "two words" "" Jihoop
-out/jihoop test --offline checked_sources checked_buffers checked_jobs
+out/jihoop test --offline checked_sources checked_buffers checked_utf8 checked_jobs
 ```
 
 The counter prints `42`, `two words`, a blank line and `Jihoop`. The blank
@@ -120,6 +120,8 @@ rejects a reference that escapes.
 | `byteCount(buf)` | Length in bytes as `u64` |
 | `getByte(buf, i)` | `Option(u8)`, with `none` for an invalid offset |
 | `putByte(buf, i, x)` | `true` on a write, `false` for an invalid offset |
+| `validUtf8(buf)` | `true` when all bytes form valid UTF-8 |
+| `putUtf8(buf, i, code)` | UTF-8 byte count as `u64`, or zero if the scalar or byte range is invalid |
 | `sliceBytes(buf, start, end)` | `Option(String)` containing a copy of the half-open range `[start, end)`, or `none` for an invalid range |
 | `copyBytes(buf)` | An independent `String` containing every byte |
 | `copyInto(dst, src)` | Copies all of `src` to a distinct buffer. Returns `false` if it does not fit |
