@@ -282,13 +282,15 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     return hint
 }
 
+include "partial.jhp"
+
 fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty) -> *Value {
     if proto != null && proto.c_format != null { return cc_format_import(c, name, proto.c_format, piped) }
-    lower_call(c, name, proto, piped, expected_result, null)
+    lower_call(c, name, proto, piped, expected_result, null, null)
 }
 
 fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty,
-    deferred: *Cleanup) -> *Value {
+    deferred: *Cleanup, request: *PartialCall) -> *Value {
     var f = proto
     if f != null && f.startup { error(name, "_start can only be entered by the kernel") }
     var first: *Arg = null
@@ -327,6 +329,14 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
         if types != null {
             read_types(c, types)
             if name.src.index != null { supplied = index_supplied_types(types) }
+        }
+    }
+    var partial: *PartialCall = null
+    if piped == null && f != null {
+        partial = begin_partial(c, name, f, open, destination, request)
+        if partial != null {
+            if deferred != null { error(name, "defer needs a complete call with no missing arguments") }
+            destination = partial.result
         }
     }
     var slot = zeroed(PipelineSlot)
@@ -371,25 +381,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             }
             if f != null && f.callbacks != null && formal == null {
                 if callback == null { report(c.tok, "too many arguments to ", name.text) }
-                var fn_name = c.tok
-                var target: *Function = null
-                if spelled(fn_name, "fn") {
-                    target = lambda_function(c, callback.ty, types, true, f, destination)
-                } else {
-                    fn_name = function_token(c, identifier(c), true)
-                    target = contextual_callback(c, function_named(c, fn_name), callback.ty,
-                        hints, f, destination, fn_name)
-                }
-                if target == null || is_template(target) {
-                    report(fn_name, "expected a concrete function, found ", fn_name.text)
-                }
-                function_result(c, target, fn_name);
-                infer_callback(c, types, callback, target, fn_name)
-                if fn_name.src.index != null { index_call(c, fn_name, target, false, 0) }
-                let b = alloc_one(BoundCallback, c.mem)
-                b.parameter = callback
-                b.target = target
-                b.site = fn_name
+                let b = callback_argument(c, callback, types, hints, f, destination)
                 *link = b
                 link = &b.next
                 callback = callback.next
@@ -406,7 +398,9 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                     error(start, "write a borrowed closure as a function expression in the argument list")
                 }
             }
-            if incoming != null && start == remaining {
+            if partial != null && spread.group == null && unbound_slot(c, start) {
+                input = partial_input(c, partial, formal, types)
+            } else if incoming != null && start == remaining {
                 let chosen = pipeline_value(c, incoming.v, &spread)
                 remaining = null
                 // When both adjacent spread widths were unknown, the
@@ -437,6 +431,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             let inferred = start == slot.site && slot.formal != null
             let prepared = incoming != null && !slot.spread && inferred
             let a = if prepared { incoming } else { positional_argument(c, &spread, start, input, formal, types) }
+            if partial != null { partial_operand(c, partial, a) }
             if formal != null {
                 if !inferred && a.v.ty.kind == TY_HINT {
                     pending = true
@@ -519,6 +514,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
         param = f.args
         output = function_result(c, f, name)
     }
+    if partial != null { return finish_partial(c, name, f, first, supplied, partial) }
     let ins = prepare_core_call(c, name, f, first, param, output, count, k, proto == null)
     if deferred == null { add_ins(c, ins) }
     else {
@@ -903,7 +899,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
         return output_call(c, t, null)
     }
     if g == null {
-        if spelled(t, "_") { error_guided(t, advice.NAME, "unknown name _. Use _ as a complete argument in a call after |>") }
+        if spelled(t, "_") { error_guided(t, advice.NAME, "unknown name _. Use _ as a complete argument in a named call or pipeline") }
         unknown_name(c, t, "unknown name ", if spelled(c.tok, "(") { HINT_CALL } else { HINT_VALUE })
     }
     if g.interface != null { report(t, "expected a value, found signature ", t.text) }

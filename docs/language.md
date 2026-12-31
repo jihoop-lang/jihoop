@@ -865,6 +865,41 @@ after adding `None` to the import list.
   named functions and its own arguments. To keep a local value from
   an enclosing call, give the function a closure type.
 
+### Leave arguments open
+
+Use an unbound `_` for each argument you want to supply later. The
+result is a function whose inputs follow the underscores from left to
+right.
+
+```jihoop run
+import std.option { Some, map, value_or }
+
+fn add(a: i64, b: i64) = a + b
+let suffix = add(40, _)
+println(suffix(2), add(_, _)(20, 22))
+println(Some(40) |> map(add(_, 2)) |> value_or(0))
+```
+
+This prints `42 42` and then `42`. In `40 |> add(_, 2)` the pipeline
+fills the slot immediately. In `Some(40) |> map(add(_, 2))` the nested
+call creates a callback and the pipeline supplies the first argument
+of `map`. The spread slot `.._` belongs only to a pipeline stage.
+
+Jihoop evaluates the fixed arguments once, from left to right, when
+creating the function. In `let f = add(next(), _)`, even if you call
+`f` twice, `next()` runs once. A bare scalar literal such as `2` can
+go directly into the function code. Saving a local or a call result
+uses a closure whose capacity Jihoop infers. You can also give it a
+type such as `fn[1](i64) -> i64`.
+
+Stored closures copy arrays and cannot save pointers or slices. A
+partial call supplied directly to a `comptime` callback can borrow a
+slice for that call. Use this syntax with named Jihoop functions that
+take ordinary arguments. For a borrowed closure parameter or a target
+that itself takes a `comptime` callback, write a function expression.
+An existing name `_` keeps its value. Wildcards in patterns stay local
+to their patterns.
+
 ### Take an argument apart in a function expression
 
 A pattern can name the parts of one argument. Give the type of the
@@ -3211,9 +3246,9 @@ The fallback also selects `u8` after an earlier `?`. For example, if
 
 Declare one or more `comptime` function parameters after the ordinary
 parameters. In [map](../lib/std/option.jhp) the parameter
-`comptime f: fn(T) -> U` can change the element type. Pass a function expression or the
-name of a function with a matching signature. You can forward that name
-to another function taking a compile-time callback.
+`comptime f: fn(T) -> U` can change the element type. Pass a function
+expression, a partial call or a function name with a matching signature.
+You can forward that name to another function taking a compile-time callback.
 
 An expected result can also fill a gap in a generic callback's signature.
 In `let total: Option(i64) = None |> map(slice.sum)`, the result tells
