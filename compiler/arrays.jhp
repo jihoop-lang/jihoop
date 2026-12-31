@@ -671,7 +671,7 @@ struct ArrayRange {
     outer: *ArrayGenerator
     count: i64, total: i64
     bounded_view: bool
-    first: i64, offset: *Value
+    first: i64, offset: *Value, stride: i64
 }
 
 // first is the value at outer position zero, even for a range starting
@@ -706,13 +706,21 @@ fn endpoint_input(slot: i64, first: i64, prior: []ArrayEndpoint, source: Endpoin
 }
 
 fn endpoint_operation(site: *Token, op: *Ins, first: i64, prior: []ArrayEndpoint, source: EndpointSource,
-    result: *ArrayEndpoint) -> bool {
+    result: *ArrayEndpoint, stride: bool) -> bool {
     if op.kind == OP_IMM { *result = ArrayEndpoint { first: op.x, step: 0 }; return true }
     var x = zeroed(ArrayEndpoint)
     var y = zeroed(ArrayEndpoint)
     if !alu(op.kind) || !endpoint_input(op.x, first, prior, source, &x) ||
         !endpoint_input(op.y, first, prior, source, &y) { return false }
     if x.step == 0 && y.step == 0 {
+        if stride && (op.kind == OP_ADD || op.kind == OP_SUB || op.kind == OP_MUL) {
+            var value = 0
+            if !exact_arithmetic(op.kind, x.first, y.first, &value) {
+                error(site, "i64 overflow in range step")
+            }
+            *result = ArrayEndpoint { first: value, step: 0 }
+            return true
+        }
         // A slice can still use runtime bounds. Leave any invalid
         // division to its ordinary check, even on an untaken path.
         if site == null && integer_division(op) &&
@@ -737,32 +745,45 @@ fn endpoint_operation(site: *Token, op: *Ins, first: i64, prior: []ArrayEndpoint
     true
 }
 
-// Numeric ranges require a known bound. For an optional slice bound
-// (no site), -1 means unknown and cannot be a valid array position.
-fn fixed_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *Ins, first: i64,
-    source: EndpointSource) -> ArrayEndpoint {
+// A step must be constant throughout. Bounds may have a known final
+// value even when evaluating them has effects. Preserve the original
+// instructions in both cases, including any verification obligations.
+fn known_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *Ins, first: i64,
+    source: EndpointSource, result: *ArrayEndpoint, stride: bool) -> bool {
     // A fixed .len or a final immediate is known even if its receiver
     // has effects. Keep the original Core for evaluation and verification.
-    if v.is_literal { return ArrayEndpoint { first: v.number, step: 0 } }
-    if before != after && after != null && after.kind == OP_IMM && after.dst == v.pos && v.pos >= first {
-        return ArrayEndpoint { first: after.x, step: 0 }
+    if !stride {
+        if v.is_literal { *result = ArrayEndpoint { first: v.number, step: 0 }; return true }
+        if before != after && after != null && after.kind == OP_IMM && after.dst == v.pos && v.pos >= first {
+            *result = ArrayEndpoint { first: after.x, step: 0 }
+            return true
+        }
+        if before == after && v.pos == source.slot { *result = source.value; return true }
     }
-    if before == after && v.pos == source.slot { return source.value }
     // For arithmetic, require a straight line of fresh, consecutive
     // slots. Never follow a branch or fold across a call or store.
     // Without an earlier input the first instruction must be a constant.
     // Avoid allocating a value table for a call, load or copied local.
     var op = if before == null { c.body.first } else { before.next }
-    if after != null && alu(after.kind) && after.dst == v.pos && v.pos >= first &&
+    if after != null && (alu(after.kind) || (stride && after.kind == OP_IMM)) && after.dst == v.pos && v.pos >= first &&
         op != null && op.dst == first && (op.kind == OP_IMM || (source.slot >= 0 && alu(op.kind))) {
         let values = alloc_slice(ArrayEndpoint, c.mem, v.pos - first + 1)
         for n in 0..values.len {
             if op == null || op.dst != first + n { break }
-            if !endpoint_operation(site, op, first, values[..n], source, &values[n]) { break }
-            if op == after { return values[n] }
+            if !endpoint_operation(site, op, first, values[..n], source, &values[n], stride) { break }
+            if op == after { *result = values[n]; return true }
             op = op.next
         }
     }
+    false
+}
+
+// Numeric ranges require a known bound. For an optional slice bound
+// (no site), -1 means unknown and cannot be a valid array position.
+fn fixed_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *Ins, first: i64,
+    source: EndpointSource) -> ArrayEndpoint {
+    var result = zeroed(ArrayEndpoint)
+    if known_endpoint(c, site, v, before, after, first, source, &result, false) { return result }
     if site == null { return ArrayEndpoint { first: -1, step: 0 } }
     error(site, "array length must be known at compile time. Use a constant bound or a for loop")
 }
@@ -771,6 +792,21 @@ fn fixed_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *I
 // value after the loop test, even for an inclusive maximum.
 fn fixed_range(c: *Compiler, site: *Token, counter: *ForCounter, fixed: *ArrayRange,
     a: ArrayEndpoint, b: ArrayEndpoint, simple: bool) {
+    if counter.stride != 0 {
+        if a.step != 0 || b.step != 0 {
+            error(site, "a stepped comprehension needs fixed endpoints independent of the outer loop")
+        }
+        fixed.count = stepped_count(a.first, b.first, counter.stride, counter.inclusive)
+        if fixed.count == 0 { error(site, "an array comprehension needs a nonempty range") }
+        if fixed.count > 0x100000 { error(site, "array comprehension is too large") }
+        fixed.offset = counter.start
+        fixed.stride = counter.stride
+        counter.start = literal(c, 0)
+        counter.stop = immediate(c, fixed.count)
+        counter.stride = 0
+        counter.inclusive = false
+        return
+    }
     let step = b.step - a.step
     if step < -1 || step > 1 { error(site, "a dependent range length must change by at most one per row") }
     if step == 0 && (a.first > b.first || (a.first == b.first && !counter.inclusive)) {
@@ -808,6 +844,27 @@ fn fixed_range(c: *Compiler, site: *Token, counter: *ForCounter, fixed: *ArrayRa
         else { binary(c, if step == 1 { OP_ADD } else { OP_SUB }, immediate(c, width), i) }
     }
     counter.inclusive = false
+}
+
+// Keep the destination counter contiguous. When a progression crosses
+// most of the signed word, its displacement alone can exceed i64. Two
+// equal half steps each fit, and both sums stay between the endpoints.
+fn range_entry(c: *Compiler, fixed: *ArrayRange, index: *Value) -> *Value {
+    if fixed.offset == null { return index }
+    let base = fixed.offset.pos
+    let stride = fixed.stride
+    if stride == 0 { return value(c, c.int_ty, binary(c, OP_ADD, index.pos, base)) }
+    var distance = 0
+    if exact_arithmetic(OP_MUL, fixed.count - 1, stride, &distance) {
+        let offset = binary(c, OP_MUL, index.pos, immediate(c, stride))
+        return value(c, c.int_ty, binary(c, OP_ADD, base, offset))
+    }
+    let half = binary(c, OP_MUL, index.pos, immediate(c, stride / 2))
+    var entry = binary(c, OP_ADD, binary(c, OP_ADD, base, half), half)
+    if stride % 2 != 0 {
+        entry = binary(c, if stride > 0 { OP_ADD } else { OP_SUB }, entry, index.pos)
+    }
+    value(c, c.int_ty, entry)
 }
 
 fn clear_before_loop(c: *Compiler, slot: i64, before: *Ins) {
@@ -919,9 +976,9 @@ fn array_generator(c: *Compiler, site: *Token, build: *ArrayBuild) {
         if !build.cursor { build.source_length = items.pos + 1 }
         branch(c, OP_FALSE, binary(c, OP_LT, index.pos, items.pos + 1), loop.after)
     }
-    var entry = index
-    if fixed.offset != null { entry = value(c, c.int_ty, binary(c, OP_ADD, index.pos, fixed.offset.pos)) }
-    if part.outer == null && (items == null || counter.index_name != null) {
+    let entry = range_entry(c, &fixed, index)
+    // Dependent bounds currently accept only a unit outer progression.
+    if part.outer == null && fixed.stride == 0 && (items == null || counter.index_name != null) {
         part.variable = if items == null { entry.pos } else { index.pos }
         part.first = fixed.first
         part.count = fixed.count

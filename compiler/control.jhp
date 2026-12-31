@@ -357,7 +357,7 @@ fn begin_loop(c: *Compiler, counter: *ForCounter) -> *Loop {
     // The back edge of a closed range already establishes i <= last.
     // Check it just once at entry. Leave the explicit header comparison
     // in verified loops so infer_for and replay see the normal Core shape.
-    if counter != null && counter.inclusive && !symbolic_lowering(c.body.func) {
+    if counter != null && counter.inclusive && counter.stride == 0 && !symbolic_lowering(c.body.func) {
         branch(c, OP_FALSE, binary(c, OP_LE, counter.slot, counter.stop), l.after)
     }
     add_ins(c, l.before)
@@ -368,7 +368,8 @@ fn begin_loop(c: *Compiler, counter: *ForCounter) -> *Loop {
 // A closed range can end at the largest i64. Test before incrementing
 // on every exit from the body, including a continue at the last value.
 fn next_iteration(c: *Compiler, l: *Loop) {
-    if l.counter != null {
+    if l.counter != null && l.counter.stride != 0 { step_iteration(c, l) }
+    else if l.counter != null {
         let i = l.counter.slot
         if l.counter.inclusive { branch(c, OP_FALSE, binary(c, OP_LT, i, l.counter.stop), l.after) }
         emit(c, OP_ADD, i, i, immediate(c, 1))
@@ -407,6 +408,8 @@ include "loop_expr.jhp"
 
 include "for_patterns.jhp"
 
+include "range_steps.jhp"
+
 include "fold_expr.jhp"
 
 fn range_marker(t: *Token) -> bool { spelled(t, "..") || spelled(t, "..=") }
@@ -418,6 +421,7 @@ fn for_source(c: *Compiler, counter: *ForCounter, element: ForBinding, fixed: *A
     let before = c.body.last
     let start_slot = c.body.slots
     let source = quoted_view(c, expr(c, 1))
+    if spelled(c.tok, "by") { error(c.tok, "by requires a numeric range, as in 0..n by 2") }
     // A group creates its shared counter after evaluating every source.
     // A single fixed input can bound the rest, in either order.
     if counter == null || spelled(c.tok, ",") {
@@ -446,7 +450,23 @@ fn for_source(c: *Compiler, counter: *ForCounter, element: ForBinding, fixed: *A
         if spelled(c.tok, ",") { lockstep_error(site) }
         if range_marker(c.tok) { error(c.tok, "a for range takes just two endpoints, as in 0..n") }
         counter.stop = stop.pos
-        if counter.start.is_literal && stop.is_literal && counter.start.number >= 0 &&
+        let last = c.body.last
+        if eat(c, "by") {
+            let step = range_step(c)
+            if step != 1 { counter.stride = step }
+            if fixed == null && symbolic_lowering(c.body.func) {
+                let input = endpoint_source(null, null)
+                var a = zeroed(ArrayEndpoint)
+                var b = zeroed(ArrayEndpoint)
+                if known_endpoint(c, null, counter.start, before, middle, start_slot, input, &a, false) &&
+                    known_endpoint(c, null, stop, middle, last, stop_slot, input, &b, false) {
+                    // A candidate unroll limit must be positive even
+                    // for a provably empty range. Replay checks the exit.
+                    let trips = stepped_count(a.first, b.first, step, counter.inclusive)
+                    counter.trips = if trips == 0 { 1 } else { trips }
+                }
+            }
+        } else if counter.start.is_literal && stop.is_literal && counter.start.number >= 0 &&
             stop.number >= counter.start.number {
             let distance = stop.number - counter.start.number
             if distance <= MAX_PROOF_UNROLL {
@@ -456,10 +476,10 @@ fn for_source(c: *Compiler, counter: *ForCounter, element: ForBinding, fixed: *A
         if fixed != null {
             let input = endpoint_source(fixed.outer, null)
             let a = fixed_endpoint(c, site, counter.start, before, middle, start_slot, input)
-            let b = fixed_endpoint(c, end, stop, middle, c.body.last, stop_slot, input)
-            let simple = counter.start.is_literal && stop.is_literal && middle.next == c.body.last
+            let b = fixed_endpoint(c, end, stop, middle, last, stop_slot, input)
+            let simple = counter.start.is_literal && stop.is_literal && middle.next == last
             fixed_range(c, site, counter, fixed, a, b, simple)
-        } else if counter.inclusive && stop.is_literal && stop.number < 9223372036854775807 &&
+        } else if counter.stride == 0 && counter.inclusive && stop.is_literal && stop.number < 9223372036854775807 &&
             !symbolic_lowering(c.body.func) {
             // A representable exclusive endpoint needs just one test.
             counter.stop = immediate(c, stop.number + 1)
@@ -513,9 +533,8 @@ fn start_iteration(c: *Compiler, counter: *ForCounter) -> *Loop {
     counter.slot = slots(c, 1)
     copy_slots(c, counter.slot, counter.start.pos, 1)
     let l = begin_loop(c, counter)
-    if !counter.inclusive || symbolic_lowering(c.body.func) {
-        let test = if counter.inclusive { OP_LE } else { OP_LT }
-        branch(c, OP_FALSE, binary(c, test, counter.slot, counter.stop), l.after)
+    if counter.stride != 0 || !counter.inclusive || symbolic_lowering(c.body.func) {
+        branch(c, OP_FALSE, binary(c, range_test(counter), counter.slot, counter.stop), l.after)
     }
     return l
 }

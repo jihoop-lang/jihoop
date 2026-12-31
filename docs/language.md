@@ -208,6 +208,34 @@ The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
   condition. In either loop, `break` exits the innermost loop and
   `continue` skips to its next iteration. A `for` loop advances for you.
 
+### Count by a fixed step
+
+Add `by` after a numeric range to change the step. A positive step counts
+up and a negative step counts down. For example, `for i in 7..=2 by -2`
+visits 7, 5 and 3. Even with `..=`, the loop visits the endpoint only
+when a step lands on it. If the step points away from the endpoint,
+the loop is empty. The counter stops before it could wrap at either
+end of `i64`.
+
+```jihoop run
+let odds: [4]i64 = [for i in 7..=1 by -2 => i]
+let total = fold s = 0 for i in 0..10 by 2 => s + i
+println(odds, total)
+```
+
+This prints `[7, 5, 3, 1] 20`. The step must be a nonzero `i64` known
+at compile time. Use a literal, a `const`, a fixed array length or
+arithmetic on these values. Use `comptime` for a compile-time call.
+For a step stored in a local `let` or `var`, use `while`.
+See [every other measurement](../examples/stepped_ranges.jhp)
+for a loop over slice indices and a fixed array in reverse order.
+
+For a stepped range in a comprehension, the number of visits before
+filtering sets the array length or slice capacity. It must be positive.
+With multiple `for` clauses, a range with a step other than 1 needs
+fixed endpoints independent of earlier indices. Its index cannot
+determine a later range bound either.
+
 ### Read several sources together
 
 Separate sources with commas to take one element from each at the same
