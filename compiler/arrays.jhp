@@ -26,17 +26,20 @@ fn fixed_sequence(ty: *Ty) -> bool { ty.kind == TY_ARRAY || ty.kind == TY_VECTOR
 
 // Only concrete arrays are interned on the element type. In particular,
 // two parameters spelled N in different templates are independent.
-fn array_pattern(c: *Compiler, base: *Ty, param: *Ty) -> *Ty {
-    let name = join(c.mem, "[", join(c.mem, param.name, join(c.mem, "]", base.name)))
+fn array_pattern(c: *Compiler, site: *Token, base: *Ty, param: *Ty, formula: *Body) -> *Ty {
+    let size = if param != null { param.name }
+    else { index_title(c.mem, site.src, index_offset(site) + 1, index_offset(site.close)) }
+    let name = join(c.mem, "[", join(c.mem, size, join(c.mem, "]", base.name)))
     let ty = new_ty(c, name, TY_ARRAY_PATTERN, 0)
     ty.length_param = param
+    ty.length_body = formula
     ty.base = base
     ty
 }
 
 fn length_argument(site: *Token, a: *TypeBinding) -> i64 {
     if a.count == 0 {
-        error(site, "use a length parameter alone inside brackets and compute other lengths in the function body")
+        error(site, "a closure capacity in a signature needs a concrete length")
     }
     index_reference(site, a.length_name)
     a.count
@@ -79,35 +82,104 @@ fn length_name(c: *Compiler) -> i64 {
     return 0
 }
 
+// A dependent size is a checked constant expression with i64 inputs.
+// Bind declarations once, before entering any caller's scope, and retain
+// only the immutable Core body across specializations and incremental checks.
+struct LengthInput { param: *Ty, slot: i64, used: bool, next: *LengthInput }
+
+fn length_operand(c: *Compiler) -> *Value {
+    if c.body.length_inputs != null {
+        let a = bound_length(c, c.tok)
+        var p = c.body.length_inputs
+        while a != null && p != null {
+            if a.param == p.param {
+                index_reference(take(c), a.length_name)
+                p.used = true
+                return value(c, c.int_ty, p.slot)
+            }
+            p = p.next
+        }
+    }
+    value(c, c.int_ty, immediate(c, length_name(c)))
+}
+
+fn sized_array(c: *Compiler, base: *Ty, body: *Body, args: *TypeBinding) -> *Ty {
+    let inputs = alloc_slice(i64, c.mem, body.inputs)
+    var p = body.length_inputs
+    while p != null {
+        if p.used {
+            let a = binding_for(args, p.param)
+            if a == null || a.count == 0 { return null }
+            let slot = p.slot
+            if slot < 0 || slot >= inputs.len { fatal("invalid array length input") }
+            inputs[slot] = a.count
+        }
+        p = p.next
+    }
+    let saved = c.body
+    c.body = body
+    let n = interpret_words(c, body.result_site, c.int_ty, -1, inputs.data)[0]
+    c.body = saved
+    array_type(c, base, n, body.result_site)
+}
+
 // Reuse the ordinary expression parser and constant evaluator. The temporary
 // body has no runtime slots, but keeps the enclosing constant's dependencies.
-fn evaluate_length(c: *Compiler, site: *Token) -> *i64 {
+fn evaluate_length(c: *Compiler, site: *Token, formula: **Body) -> *i64 {
     let saved = c.body
     c.body = alloc_one(Body, c.mem)
     c.body.length_expr = true
     c.body.signature_length = saved == null || saved.signature_length
     if saved != null { c.body.initializer = saved.initializer }
+    if formula != null && saved == null {
+        var a = c.bindings
+        while a != null {
+            if a.length_name != null && a.count == 0 {
+                let p = alloc_one(LengthInput, c.mem)
+                p.param = a.param
+                p.slot = slots(c, 1)
+                p.next = c.body.length_inputs
+                c.body.length_inputs = p
+            }
+            a = a.next
+        }
+    }
+    let inputs = c.body.slots
     let v = freeze(c, typed_expr(c, c.int_ty))
     require_type(site, c.int_ty, v)
+    var p = c.body.length_inputs
+    while p != null {
+        if formula != null && p.used {
+            c.body.inputs = inputs
+            c.body.result_site = site
+            return_value(c, site, c.int_ty, v)
+            *formula = c.body
+            c.body = saved
+            return null
+        }
+        p = p.next
+    }
     let n = constant_words(c, site, v)
     c.body = saved
     return n
 }
 
-fn array_length(c: *Compiler) -> i64 {
+fn array_length(c: *Compiler, formula: **Body) -> i64 {
     let site = c.tok
     if site.next != null && spelled(site.next, "]") {
         if site.kind == TK_NUM { return take(c).number }
         if site.kind == TK_NAME && c.body != null { return length_name(c) }
     }
-    evaluate_length(c, site)[0]
+    let n = evaluate_length(c, site, formula)
+    if n == null { return 0 }
+    n[0]
 }
 
 // Keep early evaluation separate from ordinary constant lowering, including
 // in an incremental session that has already lowered an imported constant.
 fn signature_constant(c: *Compiler, g: *Global) {
     c.tok = length_initializer(g)
-    g.length_value = evaluate_length(c, g.token)
+    g.length_value = evaluate_length(c, g.token, null)
     if c.tok != g.definition.end { error(c.tok, "expected an integer expression for a type signature") }
     if g.value != null || g.literal != null { check_length_value(c, g) }
 }

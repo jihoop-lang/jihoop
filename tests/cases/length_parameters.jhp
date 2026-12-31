@@ -112,7 +112,92 @@ println(size([for i in 0..3 if i > 0 => i]))`, "cannot infer array length N")
     reject(ctx, "fn f(comptime N: i64 = 2, x: [N]u8) = x", "an array length is inferred")
     reject(ctx, "fn f(comptime N: i64, N: i64) = N", "duplicate parameter N")
     reject(ctx, "fn f(comptime N: i64, x: N) = x", "an array length cannot be used as a type")
-    reject(ctx, "fn f(comptime N: i64, x: [N + 1]i64) = x", "use a length parameter alone")
+    reject(ctx, "fn f(comptime N: i64, x: [N + 1]i64) = x\nprintln(f([1, 2]))", "cannot infer array length N")
+    reject(ctx, `fn make(comptime N: i64) -> [N + 1]i64 = zeroed([N + 1]i64)
+let xs: [4]i64 = make()`, "cannot infer array length N")
+    reject(ctx, "fn f(comptime N: i64, x: [N]i64, g: fn[N + 1](i64)) = N", "a closure capacity in a signature")
+}
+
+// An expression constrains a shape, even when the bare length appears later.
+pub fn test_formulas(ctx: *Context) {
+    both(ctx, `fn concat(comptime N: i64, comptime M: i64, comptime T: type, a: [N]T, b: [M]T) -> [N + M]T {
+    var xs = zeroed([N + M]T)
+    for i, x in a { xs[i] = x }
+    for i, x in b { xs[N + i] = x }
+    xs
+}
+fn offset(comptime N: i64, xs: [N]i64, ys: [N + 1]i64) -> [N]i64 =
+    [for i in 0..N => xs[i] + ys[i + 1]]
+fn later(comptime N: i64, xs: [2 * (N + 1)]u8, ys: [N]u8) -> [N]u8 = ys
+println(concat([1, 2], [3, 4]), concat([1u8], [20, 30, 40]))
+println(offset([1, 2], [3, 4, 5]), later([1, 2, 3, 4], [7]))`,
+        "[1, 2, 3, 4] [1, 20, 30, 40]\n[5, 7] [7]\n")
+    reject(ctx, `fn zip(comptime N: i64, a: [N]i64, b: [N + 1]i64) = N
+println(zip([1, 2], [3, 4]))`, "expected [3]i64, found [2]i64")
+}
+
+// Resolve forward names in the declaring module, including a global shadowed by N.
+pub fn test_formula_imports(ctx: *Context) {
+    let main = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/rows.jhp"), `import "size.jhp" as width
+pub fn grow(comptime N: i64, xs: [N]i64) -> [N + EXTRA + width.N]u8 =
+    zeroed([N + EXTRA + width.N]u8)
+const EXTRA = N - 5
+pub const N = 7`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/size.jhp"), "pub const N = 1")
+    write(ctx, main, `import "rows.jhp" as rows
+const EXTRA = 100
+const N = 90
+fn main() {
+    let a: [5]u8 = rows.grow([1, 2])
+    let b: [7]u8 = rows.grow([1, 2, 3, 4])
+    println(a.len, b.len, rows.N, N, EXTRA)
+}`)
+    expect_command(ctx, [candidate(ctx), "run", "--offline", main], 0, exact("5 7 7 90 100\n"), exact(""))
+    expect_input(ctx, [candidate(ctx), "check", "--offline", "--incremental", main],
+        "\n", 0, exact(""), includes("check passed"))
+}
+
+// Check expressions inside an explicit callback type and a comptime parameter.
+pub fn test_formula_callbacks(ctx: *Context) {
+    both(ctx, `pure fn grow(comptime N: i64, xs: [N]i64) -> [N + 1]i64 = zeroed([N + 1]i64)
+fn apply(comptime N: i64, xs: [N]i64, comptime f: fn([N]i64) -> [N + 1]i64) -> [N + 1]i64 = f(xs)
+fn call(comptime N: i64, xs: [N]i64, f: fn([N]i64) -> [N + 1]i64) -> [N + 1]i64 = f(xs)
+const table = grow([1])
+let g: fn([3]i64) -> [4]i64 = &grow
+println(g([1, 2, 3]), apply([1], grow), call(table, &grow))`, "[0, 0, 0, 0] [0, 0] [0, 0, 0]\n")
+}
+
+// Check name and operand types immediately. Evaluate signed arithmetic per use.
+pub fn test_formula_errors(ctx: *Context) {
+    reject(ctx, "fn f(comptime N: i64, x: [N]u8) -> [N == 2]u8 = x", "expected i64, found bool")
+    reject(ctx, "fn f(comptime N: i64, x: [N]u8, n: i64) -> [N + n]u8 = x", "expected a fixed array length")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [N + EXTRA]u8 = x
+const EXTRA = width()
+fn width() = 3`, "expected a fixed array length")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [N + X]u8 = x
+const X = Y + 1
+const Y = X + 2`, "cycle evaluating constant X")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [N - 1]u8 = x
+println(f([1u8]))`, "array length must be between")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [N + (1 << 17)]i64 = x
+println(f([1u8]))`, "array exceeds 1 MiB")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [1 / (N - 1)]u8 = x
+println(f([1u8]))`, "division by zero in comptime")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [9223372036854775807 + N + 9223372036854775807 + 3]u8 = x
+println(f([1u8]))`, "i64 overflow in constant expression")
+}
+
+// Replay concrete output layouts and still check every generated subscript.
+pub fn test_formula_proofs(ctx: *Context) {
+    let source: str = `verified fn grow(comptime N: i64, xs: [N]i64) -> [N + 1]i64
+    ensures result.len == N + 1 = [for i in 0..N + 1 => if i < N { xs[i] } else { 0 }]
+fn main() { println(grow([1, 2]), grow([3, 4, 5])) }`
+    both(ctx, source, "[1, 2, 0] [3, 4, 5, 0]\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, `verified fn grow(comptime N: i64, xs: [N]i64) -> [N + 1]i64
+    ensures result.len == N + 1 = [for i in 0..N + 1 => xs[i]]
+println(grow([1, 2]))`, "array index may exceed bounds")
 }
 
 // Specialized array types keep the ordinary layout and lifetime rules.

@@ -2058,12 +2058,18 @@ must agree. Slices, filtered comprehensions and SIMD vectors cannot
 supply a length. Each specialization checks its own body and contracts,
 and the length occupies no runtime argument.
 
-Write the length parameter alone in a signature, as in `[N]T` or
-`[H][W]T`. Inside the function, `N` is a constant `i64`. You can build
-`zeroed([N + 1]T)` and omit the result annotation to return the larger
-array. See [array dimensions](../examples/array_dimensions.jhp) for
-`append` and `transpose`. Integer contracts can also use `N`, including
-`Fin(N)` and `forall(i, 0, N, ...)`, within their usual proof limits.
+Use a bare dimension such as `[N]T` or `[H][W]T` to determine each
+length. Once known, the length is a constant `i64`. A second argument
+of type `[N + 1]T` needs one extra element. A function that joins
+`[N]T` and `[M]T` can return `[N + M]T`. The compiler checks these
+expressions after inference. A parameter of type `[N + 1]T` alone
+cannot determine `N`. Ordinary array size limits and checked signature
+arithmetic still apply. Closure capacities in signatures must already
+be concrete.
+
+See [array dimensions](../examples/array_dimensions.jhp) for `append`
+and `transpose`. Integer contracts can also use `N`, including `Fin(N)`
+and `forall(i, 0, N, ...)`, within their usual proof limits.
 
 In `None |> value_or(42)`, the fallback `42` makes the missing value an
 `Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error
