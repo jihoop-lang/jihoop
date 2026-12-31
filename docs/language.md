@@ -1156,6 +1156,21 @@ and the result expression until the closing `]`.
 Try changing `n > 0` to `n > 30`. If nothing passes, the result is
 empty and `sum` returns zero.
 
+Use the result as the input to another comprehension. Here a negative
+number marks a missing reading. Remove the gaps first, then compare
+neighboring valid readings.
+
+```jihoop run
+let readings = [8, -1, 4, 5, -2]
+let valid = [for x in readings if x >= 0 => x]
+let changes = [for i, x in valid if i > 0 => x - valid[i - 1]]
+println(valid, changes)
+```
+
+This prints `[8, 4, 5] [-4, 1]`. The first comprehension finishes before
+the second starts. The index `i` counts positions in `valid`, so the
+first change is `4 - 8`. Each comprehension reserves its own space.
+
 The result is a read-only slice (`[]i64` here) with the exact number
 of matches. Its elements stay in order, in space reserved in the
 current function. Use the slice there.

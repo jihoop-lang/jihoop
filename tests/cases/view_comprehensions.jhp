@@ -304,6 +304,137 @@ println(run(1025), run(1024), run(12))`,
 }`, "a variable-length comprehension produces a slice")
 }
 
+// Finish the first comprehension before starting the next one. Indices
+// in the second stage now refer to positions among the selected values.
+pub fn test_chain_order(ctx: *Context) {
+    check(ctx, `let out = [for i, y in [for x in [1, 2, 3] if { print(f"test{x} "); x != 2 } =>
+    { print(f"keep{x} "); x * 10 }] =>
+    { print(f"map{i} "); y + i }]
+println(out)`,
+        "test1 keep1 test2 test3 keep3 map0 map1 [10, 31]\n")
+    check(ctx, `let xs = [10, -1, 20, 30]
+let chosen = [for x in xs if x > 0 => x]
+let alias = chosen
+let squares: []i64 = [for x in alias => x * x]
+let selected = [for i, x in squares if x >= 400 => [i, x]]
+println(chosen, squares, selected)`,
+        "[10, 20, 30] [100, 400, 900] [[1, 400], [2, 900]]\n")
+}
+
+// A later stage can slice a variable-length result after checking its length.
+pub fn test_chain_ranges(ctx: *Context) {
+    check(ctx, `fn run(k: i64) {
+    let xs = [2, 4, 6, 8]
+    if k < 0 || k > xs.len { return }
+    let data = [for n in xs[..k] => n + 1]
+    let kept = [for n in data if n > 3 => n]
+    let all: []i64 = [for x in kept[..] => x * 2]
+    println(all)
+    if kept.len < 2 { return }
+    let first: [2]i64 = [for n in kept[..2] => n]
+    println(first)
+}
+run(4)
+run(2)
+run(0)`,
+        "[10, 14, 18]\n[5, 7]\n[10]\n[]\n")
+    check(ctx, `let none = [for n in [1, 2] if false => n]
+var count = 0
+let empty = [for n in none => { count += 1; n }]
+let repeated = [for x in empty for y in [1, 2] => { count += 1; x + y }]
+println(empty, repeated, count)`,
+        "[] [] 0\n")
+    reject(ctx, `pub fn bad(xs: [4]i64) -> i64 {
+    let selected = [for n in xs if n > 0 => n]
+    [for n in selected[..2] => n].len
+}`, "could not prove the slice range")
+    reject(ctx, `let values = [for x in [1, 2] if true => x]
+let bad: [2]i64 = [for x in values => x]`, "expected [2]i64, found []i64")
+}
+
+// Rebuild an inner selection for each surviving row and flatten it in order.
+pub fn test_chain_rows(ctx: *Context) {
+    check(ctx, `fn collect(rows: [3][3]i64) {
+    let chosen = [for row in rows if row[0] > 0 => row]
+    let hits = [for i, row in chosen
+        for j, x in [for n in row if n % 2 == 0 => n]
+        => [i, j, x]]
+    println(hits)
+}
+collect([[1, 2, 4], [-1, 0, 0], [3, 7, 6]])
+collect([[-1, 2, 3], [-1, 0, 0], [-1, 0, 0]])`,
+        "[[0, 0, 2], [0, 1, 4], [1, 0, 6]]\n[]\n")
+    check(ctx, `fn show(k: i64) {
+    if k < 0 || k > 4 { return }
+    let xs = [1, 2, 3, 4]
+    let choices = [for x in xs[..k] if x > 1 => x]
+    let pairs = [for i, x in choices for y in choices[i + 1..] => [x,y]]
+    println([for pair in pairs => pair[0] * pair[1]])
+}
+show(4)
+show(1)`,
+        "[6, 8, 12]\n[]\n")
+    reject(ctx, `pub fn bad(k: i64) -> i64 {
+    let selected = [for i in 0..1025 if i == k => i as u8]
+    [for x in selected for j in 0..1024 => x].len
+}`, "array comprehension is too large")
+    reject(ctx, `let data = [1, 2, 3]
+let rows = [for i in 0..3 if i > 0 => data[..i]]
+let bad = [for row in rows for x in row => x]`, "Use a for loop for a slice")
+}
+
+// Keep the borrowed elements alive without exposing temporary rows or the result buffer.
+pub fn test_chain_storage(ctx: *Context) {
+    check(ctx, `fn run(k: i64) {
+    var rows = [[1, 2], [3, 4], [5, 6]]
+    if k < 0 || k > rows.len { return }
+    let selected = [for i, row in rows[..k] if i != 0 => rows[i][..]]
+    let again = [for row in selected => row[..]]
+    rows[1][0] = 42
+    println(again)
+}
+run(3)
+run(0)`,
+        "[[42, 4], [5, 6]]\n[]\n")
+    reject(ctx, `let values = [for x in [1, 2] if true => [x, x + 1]]
+let bad = [for row in values => row[..]]`, "cannot keep a view of a temporary")
+    reject(ctx, `pub fn bad(xs: [4]i64) -> []i64 {
+    let selected = [for n in xs if n > 0 => n]
+    [for n in selected => n]
+}`, "cannot return a view of local storage")
+    reject(ctx, `let values = [for x in [1, 2] if true => x]
+let copy = values
+copy[0] = 3`, "assignment needs a writable place")
+    reject(ctx, `var values = [for x in [1, 2] if true => x]
+let bad = [for x in values => x]`, "Use a for loop for a slice")
+    reject(ctx, `fn id(xs: []i64) -> []i64 = xs
+let selected = [for x in [1, 2, 3] if x > 0 => x]
+let bad = [for x in id(selected) => x]`, "Use a for loop for a slice")
+}
+
+// Prove the new guards independently of the previous filter.
+pub fn test_chain_checks(ctx: *Context) {
+    check(ctx, `let readings = [8, -1, 4, 5, -2]
+let valid = [for x in readings if x >= 0 => x]
+let changes = [for i, x in valid if i > 0 => x - valid[i - 1]]
+println(valid, changes)`,
+        "[8, 4, 5] [-4, 1]\n")
+    check(ctx, `import std.option { Some, None }
+let samples = [Some(3), Some(0), None, Some(6)]
+let valid = [for let Some(n) in samples => n]
+let ratios = [for n in valid if n != 0 => 12 / n]
+println(ratios)`,
+        "[4, 2]\n")
+    reject(ctx, `pub fn bad(xs: [4]i64) -> i64 {
+    let selected = [for n in xs if n > 0 => n]
+    [for i, n in selected => n - selected[i - 1]].len
+}`, "could not prove the index is in bounds")
+    reject(ctx, `pub fn bad(rows: [4]i64) -> i64 {
+    let selected = [for n in rows if n >= 0 => n]
+    [for n in selected => 10 / n].len
+}`, "could not prove the divisor is nonzero")
+}
+
 // Verify ordinary checked loads from the copied descriptor and its subview.
 pub fn test_proof(ctx: *Context) {
     let source: str = `verified fn tail(xs: [4]i64) -> [2]i64
