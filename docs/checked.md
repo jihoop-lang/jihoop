@@ -105,6 +105,25 @@ use `&Bytes` and pass `&buf` as in [inspect.jihoop](../examples/checked/inspect.
 For a writer, use `&mut Bytes` and pass `&mut buf`.
 See [how to choose the borrow mode](buffers.md#choose-the-borrow-mode).
 
+## Choose between actions
+
+An `else if` chain runs the first branch whose condition is true.
+This loop prints `first`, `second` and `last` on separate lines.
+
+```jihoop run --checked
+def main() : Unit ! IO {
+    for n in 0..3 {
+        if n == 0 { println("first") }
+        else if n == 1 { println("second") }
+        else { println("last") }
+    }
+}
+```
+
+Each branch has its own local names. You can omit the last `else` when
+the result is `Unit`. If the chain supplies a value such as a byte,
+provide that value on every path, including the last `else`.
+
 ## Give a list its element type
 
 An annotation on a `let` binding or the result of an action supplies the element
