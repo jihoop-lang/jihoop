@@ -1742,6 +1742,33 @@ You can also group cases like `Red | Blue`, `1 | 3 | 5` or `"yes" | "y"`.
 An unguarded arm covers every listed case. List each pattern only once
 per arm and keep a top-level `_` in its own arm.
 
+### Match nested values
+
+Here each reading is optional. Choose the first available one, or use
+zero if both are missing.
+
+```jihoop run
+import std.option { Option, Some, None }
+
+fn first(pair: [2]Option(i64)) = match pair {
+    [Some(x), ..] | [.., Some(x)] => x
+    [None(), None()] => 0
+}
+
+println(first([Some(20), Some(22)]), first([None, Some(42)]), first([None, None]))
+```
+
+This prints `20 42 0`. The first matching alternative supplies `x`. When
+both readings are present, the first one wins. Inside a pattern a bare
+name binds a value. Write `None()` or a qualified name like `opt.None`
+to test a constructor with no payload.
+
+You can also match a struct, a vector or a constructor containing more
+patterns, such as `Some({ point: [x, y], .. })`. The compiler checks which
+combinations remain. For example, `[A(), A()]` and `[B(), B()]` leave out
+both mixed pairs. Field order, binding names and equivalent placements of
+`..` do not affect this check.
+
 ### Open a single case
 
 Which score is the first to reach the minimum? Use `if let` to name

@@ -7,6 +7,9 @@ struct LocalPattern {
     failure: *Ins
     test: *Ins
     writable: bool
+    item: *MatchPattern
+    path: *PatternPath
+    seen: *u8
 }
 
 fn binding_end(open: *Token) -> *Token {
@@ -29,13 +32,37 @@ fn binding_test(c: *Compiler, pattern: *LocalPattern, test: i64) {
     pattern.test = c.body.last
 }
 
+// In a match, the coverage checker needs to distinguish tests on different
+// fields of the same type. Plain binders add no tests and need no path.
+fn bind_child(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64, field: *Field, index: i64) {
+    let parent = pattern.path
+    let t = c.tok
+    if pattern.item != null && (t.kind != TK_NAME || spelled(t.next, "(") || spelled(t.next, ".")) {
+        let path = alloc_one(PatternPath, c.mem)
+        path.parent = parent
+        path.field = field
+        path.index = index
+        path.depth = depth + 1
+        pattern.path = path
+    }
+    bind_parts(c, pattern, input, depth + 1)
+    pattern.path = parent
+}
+
 fn bind_variant(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64) {
     let name = reference(c, identifier(c))
     let ty = input.ty
     if ty.kind != TY_SUM { report(name, "a constructor pattern needs a sum type, found ", ty.name) }
     let v = pattern_variant(ty, lookup(c, name))
-    if v == null { unknown_pattern(c, name, ty, null, "unknown constructor in pattern: ") }
-    if ty.count > 1 {
+    let root = depth == 0 && pattern.item != null
+    if v == null { unknown_pattern(c, name, ty, if root { pattern.seen } else { null }, "unknown constructor in pattern: ") }
+    if root {
+        pattern.item.site = name
+        pattern.item.key = v.index
+    } else if pattern.item != null && ty.count > 1 {
+        constrain_pattern(c, pattern, pattern_interval(0, ty.count - 1), pattern_interval(v.index, v.index))
+    }
+    if ty.count > 1 || root {
         if pattern.failure == null { error(name, "this constructor can fail to match. Add else { return ... } or use if let") }
         // The tag is the first word. A nested sum may have a very large
         // payload, only parts of which the pattern actually needs.
@@ -62,7 +89,7 @@ fn bind_variant(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64)
         // still needs a private copy, even from a let subject.
         let part = if input.mode == VAL && !pattern.writable { value(c, p.ty, input.pos + p.offset / 8) }
         else { field_place(c, input, p) }
-        bind_parts(c, pattern, part, depth + 1)
+        bind_child(c, pattern, part, depth, p, 0)
         p = p.next
         separator(c, ")")
     }
@@ -154,6 +181,7 @@ fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
     } else {
         obj = quoted_view(c, freeze(c, source))
         if !slice_kind(obj.ty) { report(open, "an array pattern needs an array, vector, slice or str, found ", obj.ty.name) }
+        if pattern.item != null { error(open, "use if let to test the length of a borrowed slice") }
         match_length(c, pattern, open, obj.pos + 1, shape)
     }
     var i = 0
@@ -165,15 +193,16 @@ fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
         } else {
             if !eat(c, "_") {
                 var part: *Value = null
+                var position = i
                 if fixed_sequence(obj.ty) {
-                    let index = if suffix { obj.ty.count - shape.count + i } else { i }
-                    part = element_place(c, obj, index)
+                    if suffix { position += obj.ty.count - shape.count }
+                    part = element_place(c, obj, position)
                 } else {
                     let len = obj.pos + 1
                     let index = if suffix { from_end(c, len, shape.count - i) } else { literal(c, i) }
                     part = slice_element_place(c, obj, c.tok, index, len)
                 }
-                bind_parts(c, pattern, part, depth + 1)
+                bind_child(c, pattern, part, depth, null, position)
             }
             i += 1
         }
@@ -207,7 +236,7 @@ fn bind_parts(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
         if seen[f.index] != 0 { report(name, "duplicate field in pattern: ", name.text) }
         seen[f.index] = 1
         let part = field_place(c, source, f)
-        if eat(c, ":") { bind_parts(c, pattern, part, depth + 1) }
+        if eat(c, ":") { bind_child(c, pattern, part, depth, f, 0) }
         else { bind_part(c, pattern, name, part) }
         separator(c, "}")
     }
@@ -242,7 +271,7 @@ fn install_bindings(c: *Compiler, pattern: *LocalPattern, start: *Token, end: *T
             report(name, "duplicate binding ", name.text)
         }
         push_local(c, name, arg.v.ty, arg.v.pos, pattern.writable)
-        if name.src.index != null { index_local(name, arg.v.ty, pattern.writable, start, end) }
+        if name.src.index != null && start != null { index_local(name, arg.v.ty, pattern.writable, start, end) }
         arg = arg.next
     }
 }

@@ -44,36 +44,24 @@ fn check_alternative(c: *Compiler, shared: *AlternativeBindings) {
     }
 }
 
-fn bind_payload(c: *Compiler, subject: *Value, v: *Field, start: *Token, end: *Token,
-    shared: *AlternativeBindings) {
-    var p = v.payload
-    if p == null { return }
-    expect(c, "(")
-    let outer = c.body.locals
-    while p != null {
-        let name = identifier(c)
-        if !spelled(name, "_") {
-            let src = subject.pos + p.offset / 8
-            if shared != null && shared.site != null {
-                bind_alternative(c, shared, name, p.ty, src)
-            } else {
-                let prior = lookup_local(c, name.text)
-                if prior != null && (outer == null || prior.depth > outer.depth) {
-                    report(name, "duplicate binding ", name.text)
-                }
-                var dst = src
-                if shared != null {
-                    dst = slots(c, words(p.ty))
-                    copy_slots(c, dst, src, words(p.ty))
-                }
-                push_local(c, name, p.ty, dst, false)
-                if name.src.index != null && start != null { index_local(name, p.ty, false, start, end) }
-            }
+// A shared guard or body must receive each value at the same location,
+// independent of which path through the subject provided the binding.
+fn match_bindings(c: *Compiler, pattern: *LocalPattern, shared: *AlternativeBindings) {
+    if shared != null {
+        var arg = pattern.first
+        while arg != null {
+            let v = arg.v
+            if shared.site == null {
+                let slot = slots(c, words(v.ty))
+                copy_slots(c, slot, v.pos, words(v.ty))
+                arg.v = value(c, v.ty, slot)
+            } else { bind_alternative(c, shared, arg.t, v.ty, v.pos) }
+            arg = arg.next
         }
-        p = p.next
-        separator(c, ")")
+        if shared.site != null { return }
     }
-    expect(c, ")")
+    // match_expr records the precise scope once it has parsed the body.
+    install_bindings(c, pattern, null, null)
 }
 
 struct MatchCoverage {
@@ -82,6 +70,9 @@ struct MatchCoverage {
     seen: *u8
     numbers: *IntegerCoverage
     texts: *patterns.Map(*Token, bool)
+    structural: bool
+    partial: **PatternRegion
+    work: i64
 }
 
 fn match_coverage(c: *Compiler, t: *Token, ty: *Ty) -> MatchCoverage {
@@ -96,8 +87,13 @@ fn match_coverage(c: *Compiler, t: *Token, ty: *Ty) -> MatchCoverage {
         cases.texts = patterns.new(*Token, bool, c.mem, text_hash, same_literal)
     } else if ty == pointer(c, c.byte_ty) {
         error(t, "match a str value. For a NUL-terminated pointer use match str(p) { ... }")
-    } else if ty.kind == TY_SUM { cases.total = ty.count }
-    else { error(t, "match expects a sum type, bool or integer, or str") }
+    } else if ty.kind == TY_SUM {
+        cases.total = ty.count
+        cases.structural = true
+    } else if (ty.kind == TY_RECORD && !ty.overlap) || fixed_sequence(ty) {
+        cases.total = 1
+        cases.structural = true
+    } else { error(t, "match expects a sum type, bool or integer, str, struct, array or vector") }
     if cases.numbers == null && cases.texts == null { cases.seen = alloc(c.mem, cases.total) }
     cases
 }
@@ -109,8 +105,16 @@ fn missing_pattern(c: *Compiler, t: *Token, ty: *Ty, cases: *MatchCoverage) {
         error_guided(t, advice.MISSING_CASE, "non-exhaustive integer match, add a final _ => ... arm")
     }
     if ty == c.bool_ty { report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", if seen[0] == 0 { "false" } else { "true" }) }
+    if ty.kind != TY_SUM {
+        missing_product(c, t, ty, cases, 0)
+        error_guided(t, advice.MISSING_CASE, "non-exhaustive match, add a final _ => ... arm")
+    }
     var missing = ty.fields
     while seen[missing.index] != 0 { missing = missing.next }
+    if cases.partial != null && cases.partial[missing.index] != null {
+        missing_product(c, t, ty, cases, missing.index)
+        report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing a case inside ", missing.name.text)
+    }
     report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", missing.name.text)
 }
 
@@ -118,11 +122,14 @@ struct MatchPattern {
     site: *Token
     key: i64
     span: *PatternSpan
-    variant: *Field
+    limits: *PatternLimit
+    prior: *PatternRegion
+    undo: *MatchPattern
     next: *MatchPattern
 }
 
 include "pattern_ranges.jhp"
+include "pattern_products.jhp"
 
 // The integer checker handles an arm together once it knows whether
 // any alternative is a range. Other patterns can claim a key immediately.
@@ -137,18 +144,11 @@ fn pattern_test(c: *Compiler, subject: *Value, cases: *MatchCoverage, item: *Mat
     if cases.numbers != null {
         return integer_pattern(c, subject, cases.numbers, item)
     }
-    var name = c.tok
-    if ty == c.bool_ty {
-        if eat(c, "true") { item.key = 1 }
-        else if !eat(c, "false") {
-            if name.kind == TK_NAME { unknown_pattern(c, name, ty, cases.seen, "expected true, false or _, found ") }
-            error(name, "expected true, false or _ in this match")
-        }
-    } else {
-        name = reference(c, identifier(c))
-        item.variant = pattern_variant(ty, lookup(c, name))
-        if item.variant == null { unknown_pattern(c, name, ty, cases.seen, "unknown constructor in pattern: ") }
-        item.key = item.variant.index
+    let name = c.tok
+    if eat(c, "true") { item.key = 1 }
+    else if !eat(c, "false") {
+        if name.kind == TK_NAME { unknown_pattern(c, name, ty, cases.seen, "expected true, false or _, found ") }
+        error(name, "expected true, false or _ in this match")
     }
     if cases.seen[item.key] != 0 { report(name, "duplicate pattern for ", name.text) }
     cases.seen[item.key] = 1
@@ -176,29 +176,43 @@ fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *I
     var join: *Ins = null
     var count = 0
     while true {
-        let ok = pattern_test(c, subject, cases, item)
-        // A delimiter link looks past the payload in constant time.
+        var ok = 0
         var after = c.tok
-        if item.variant != null && item.variant.payload != null && spelled(after, "(") && after.close != null {
-            after = after.close.next
+        if cases.structural {
+            item.site = c.tok
+            let last = binding_end(c.tok)
+            if last == null { error(c.tok, "expected a constructor, record or array pattern") }
+            after = last.next
+        } else {
+            ok = pattern_test(c, subject, cases, item)
+            after = c.tok
         }
         if spelled(after, "||") { error(after, "use | between match alternatives") }
         let more = spelled(after, "|")
         if more && join == null {
             join = label(c)
-            if item.variant != null {
+            if cases.structural {
                 shared = alloc_one(AlternativeBindings, c.mem)
                 if c.body.locals != null { shared.depth = c.body.locals.depth }
             }
         }
         let miss = if more { label(c) } else { next }
-        branch(c, OP_FALSE, ok, miss)
-        if item.span != null {
-            let upper = integer_operation(c, item.span.op, subject.ty, subject.pos, item.span.stop)
-            branch(c, OP_FALSE, upper, miss)
+        if cases.structural {
+            var pattern = zeroed(LocalPattern)
+            pattern.failure = miss
+            pattern.item = item
+            pattern.seen = cases.seen
+            bind_parts(c, &pattern, subject, 0)
+            if c.tok != after { error(c.tok, "unexpected token in match pattern") }
+            match_bindings(c, &pattern, shared)
+            if shared != null { check_alternative(c, shared) }
+        } else {
+            branch(c, OP_FALSE, ok, miss)
+            if item.span != null {
+                let upper = integer_operation(c, item.span.op, subject.ty, subject.pos, item.span.stop)
+                branch(c, OP_FALSE, upper, miss)
+            }
         }
-        if item.variant != null { bind_payload(c, subject, item.variant, null, null, shared) }
-        if shared != null { check_alternative(c, shared) }
         count += 1
         if !more { break }
         expect(c, "|")
@@ -214,6 +228,7 @@ fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *I
         item = item.next
     }
     if join != null { add_ins(c, join) }
+    if cases.structural { return product_coverage(c, cases, &first) }
     if cases.numbers != null { return integer_coverage(c, cases, &first) }
     if spelled(c.tok, "if") {
         release_patterns(cases, &first)
