@@ -279,6 +279,32 @@ def main() : Unit ! IO {
 각 `for`는 검사를 마친 `foldList` 호출 하나로 변환됩니다. 안쪽 호출은
 바깥쪽 호출이 모아 둔 리스트 앞에 결과를 바로 붙입니다.
 
+## 같은 위치의 원소끼리 묶기
+
+입력을 쉼표로 구분하면 여러 리스트를 함께 순회합니다. 가장 짧은 리스트의
+길이만큼 원소를 묶습니다. 다음 예제는 `8`, `14`, `20`을 출력합니다.
+마지막 점수에는 짝이 되는 가중치가 없습니다.
+
+```jihoop run --checked
+def points(scores : List Nat, weights : List Nat) =
+    [for score in scores, weight in weights => score * weight]
+
+theorem totals : points [8,7,10,5] [1,2,2] ≡ [8,14,20] by refl
+
+def main() : Unit ! IO {
+    for n in points([8,7,10,5], [1,2,2]) { println(n) }
+}
+```
+
+타입이 서로 다른 리스트를 세 개 이상 묶어도 됩니다. 각 입력 식에는
+그룹을 시작하기 전에 보이던 이름만 쓸 수 있습니다. 현재 원소로 다른
+입력을 만들려면 그룹 뒤에 `for`를 하나 더 쓰세요.
+
+`[for i, let some(n) in readings, w in weights if w > 0 => [i,n*w]]`에서
+`i`는 0부터 시작하는 공통 `Nat` 인덱스입니다. 패턴이나 조건이 맞지 않으면
+그 위치의 원소를 모두 건너뜁니다. 다음 측정값에는 원래 위치의 가중치를
+적용합니다.
+
 ## 리스트 내포식에서 원래 위치 유지하기
 
 `[for i, x in xs => ...]`에서 `i`는 리스트 `xs`에서 원소 `x`가 있던

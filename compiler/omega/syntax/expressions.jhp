@@ -296,6 +296,9 @@ struct OmGenerator {
     index: *Token
     name: *Token
     input: *OmTokens
+    names: *OmName
+    columns: i64
+    bindings: *OmTokens
     guards: *OmGuard
     previous: *OmGenerator
 }
@@ -389,7 +392,8 @@ fn om_guarded_step(p: *OmReader, g: *OmGenerator, rest: *Token, next: *OmTokens)
     om_write(p, step, site, "fn")
     om_emit(p, step, rest)
     om_write(p, step, site, "=>")
-    om_join(step, om_guarded_body(p, g.guards, rest, next, null))
+    let body = om_guarded_body(p, g.guards, rest, next, null)
+    om_join(step, om_generator_body(p, g, body))
     step
 }
 
@@ -440,6 +444,86 @@ fn om_for_index(p: *OmReader) -> *Token {
     index
 }
 
+fn om_for_item(p: *OmReader, pattern: *OmPattern) -> *Token {
+    if om_eat(p, "let") {
+        om_for_pattern(p, pattern)
+        return om_fresh(p, pattern.first)
+    }
+    if p.tok == p.end || om_at(p, ",") || om_at(p, "in") || om_at(p, "=>") {
+        error(p.tok, "expected an element name or let pattern after the comma")
+    }
+    om_name(p)
+}
+
+fn om_next_input(p: *OmReader, pattern: *OmPattern) -> *Token {
+    let item = om_for_item(p, pattern)
+    if om_at(p, ",") { error(item, "put the shared index before the first element") }
+    om_expect(p, "in");
+    item
+}
+
+fn om_projection(p: *OmReader, out: *OmTokens, name: *Token, field: *u8, pair: *Token) {
+    om_write(p, out, name, "let")
+    om_emit(p, out, name)
+    om_write(p, out, name, "=")
+    om_write(p, out, name, field)
+    om_write(p, out, name, "(")
+    om_emit(p, out, pair)
+    om_write(p, out, name, ")")
+    om_write(p, out, name, ";")
+}
+
+// Commas form one generator. Each new input pairs the preceding row
+// with one element. Name that row once so unpacking a long group takes
+// just two projections per comma. Match the columns in source order.
+fn om_generator_input(p: *OmReader, g: *OmGenerator, item: *Token, pat: *OmPattern, input: *OmTokens) {
+    let site = if g.input == null { g.site } else { item }
+    if g.input == null {
+        if g.index != null { om_pattern_name(p, g.index, &g.names) }
+        g.name = item
+        g.input = input
+    } else {
+        // Keep the projection block below the limit of 128 bindings.
+        if g.columns >= 64 { error(site, "too many inputs in one List generator") }
+        let pair = om_fresh(p, site)
+        let bindings = om_output(p)
+        om_projection(p, bindings, g.name, "fst", pair)
+        om_projection(p, bindings, item, "snd", pair)
+        om_join(bindings, g.bindings)
+        g.bindings = bindings
+        g.name = pair
+        let rows = om_output(p)
+        om_write(p, rows, site, "$zipLists")
+        om_write(p, rows, site, "(")
+        om_join(rows, g.input)
+        om_write(p, rows, site, ",")
+        om_join(rows, input)
+        om_write(p, rows, site, ")")
+        g.input = rows
+    }
+    g.columns += 1
+    if pat.tag == null { om_pattern_name(p, item, &g.names); return }
+    om_binding_names(p, pat, &g.names)
+    let guard = alloc_one(OmGuard, p.mem)
+    guard.site = site
+    guard.until = site
+    guard.pattern = *pat
+    guard.condition = om_output(p)
+    om_emit(p, guard.condition, item)
+    guard.previous = g.guards
+    g.guards = guard
+}
+
+fn om_generator_body(p: *OmReader, g: *OmGenerator, body: *OmTokens) -> *OmTokens {
+    if g.bindings == null { return body }
+    let out = om_output(p)
+    om_write(p, out, g.site, "{")
+    om_join(out, g.bindings)
+    om_join(out, body)
+    om_write(p, out, g.site, "}")
+    out
+}
+
 // A comprehension binding scopes over the following clauses, never
 // over its own annotation or value. Bind a pattern subject to one
 // fresh name so annotations use the ordinary checked let rules.
@@ -478,34 +562,22 @@ fn om_generator(p: *OmReader, previous: *OmGenerator) -> *OmGenerator {
     g.site = om_take(p)
     g.previous = previous
     g.index = om_for_index(p)
-    if om_eat(p, "let") {
-        // Match a fresh element as the first guard of this generator.
-        g.name = om_fresh(p, g.site)
-        g.guards = alloc_one(OmGuard, p.mem)
-        g.guards.site = g.site
-        om_for_pattern(p, &g.guards.pattern)
-        g.guards.condition = om_output(p)
-        om_emit(p, g.guards.condition, g.name)
-    } else { g.name = om_name(p) }
-    om_expect(p, "in");
-    if p.tok == p.end || om_at(p, "=>") || om_generator_start(p.tok, p.end) {
-        error(p.tok, "expected a list expression after in")
-    }
     p.before_guard = true
     p.let_clauses = true
-    g.input = om_infix(p, 0)
-    if p.tok != p.end && range_marker(p.tok) { error(p.tok, "a checked comprehension takes a List") }
-    // Both names are new in this generator. Its own source still
-    // sees any outer variables with the same names.
-    if g.index != null {
-        var names: *OmName = null
-        om_pattern_name(p, g.index, &names)
-        if g.guards == null { om_pattern_name(p, g.name, &names) }
-        else { om_binding_names(p, &g.guards.pattern, &names) }
-        om_shadow(p, g.index)
+    while true {
+        var pattern = zeroed(OmPattern)
+        let item = om_next_input(p, &pattern)
+        if p.tok == p.end || om_at(p, ",") || om_at(p, "=>") || om_generator_start(p.tok, p.end) {
+            error(p.tok, "expected a list expression after in")
+        }
+        let source = om_infix(p, 0)
+        if p.tok != p.end && range_marker(p.tok) { error(p.tok, "a checked comprehension takes a List") }
+        om_generator_input(p, g, item, &pattern, source)
+        if !om_eat(p, ",") { break }
     }
-    om_shadow(p, g.name)
-    if g.guards != null { om_if_shadow(p, &g.guards.pattern) }
+    // None of the group's names is in scope in any of its inputs.
+    var name = g.names
+    while name != null { om_shadow(p, name.name); name = name.next }
     var depth = p.depth
     while om_at(p, "if") || om_at(p, "let") {
         let last = g.guards
@@ -552,7 +624,7 @@ fn om_comprehension(p: *OmReader, open: *Token) -> *OmTokens {
     if q.tok == q.end { error(arrow, "expected a list element after =>") }
     let body = om_expr(&q, q.tok, q.end)
     let last = g.guards
-    if g.index != null || g.previous != null ||
+    if g.index != null || g.previous != null || g.bindings != null ||
         (last != null && (last.pattern.tag != null || last.binding != null || last.previous != null)) {
         return om_guarded_list(&q, g, body)
     }

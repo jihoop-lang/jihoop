@@ -276,6 +276,32 @@ Each source must be a pure `List` expression. In a comprehension with
 several `for` clauses, each clause uses one checked `foldList`. The
 inner fold prepends its results to the outer fold's accumulated list.
 
+## Pair elements at the same position
+
+Separate inputs with a comma to move through them together. The
+shortest list determines the number of rows. This example prints
+`8`, `14` and `20`. There is no weight for the last score.
+
+```jihoop run --checked
+def points(scores : List Nat, weights : List Nat) =
+    [for score in scores, weight in weights => score * weight]
+
+theorem totals : points [8,7,10,5] [1,2,2] ≡ [8,14,20] by refl
+
+def main() : Unit ! IO {
+    for n in points([8,7,10,5], [1,2,2]) { println(n) }
+}
+```
+
+A group can have more than two inputs of different types. Each source
+uses the names visible before the group. To read the current elements
+in another source, start a nested `for` after the group.
+
+In `[for i, let some(n) in readings, w in weights if w > 0 => [i,n*w]]`,
+the shared `Nat` index starts at zero. A failed pattern or guard skips
+the whole row. The next reading still uses the weight at its original
+position.
+
 ## Keep source positions in a comprehension
 
 In `[for i, x in xs => ...]`, `i` is the zero-based position of `x` in
