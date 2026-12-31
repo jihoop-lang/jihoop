@@ -2407,3 +2407,28 @@ Nested blocks handle their own failures. Write `try { ... }?` to pass
 the result on to the next enclosing scope. A `defer` inside the block runs
 on both exits. A `return` still exits the function, and `break` and
 `continue` still target the surrounding loop.
+
+### Recover with a fallback
+
+Add `catch` to get the value directly. Only a failed `?` runs the fallback.
+Here `parse_int` returns a `Result` and `percent` returns an `Option`.
+
+```jihoop run
+import std.input { parse_int }
+import std.option { Option, Some, None }
+
+fn percent(n: i64) -> Option(u8) = if 0 <= n <= 100 { Some(n as u8) } else { None }
+fn progress(text: str) -> u8 = try { percent(parse_int(text)?)? } catch { 50 }
+
+println(progress("0"), progress("42"), progress("-1"), progress("unknown"))
+```
+
+This prints `0 42 50 50`. An unnamed handler ignores the reason for
+failure, so it can handle both `None` and `Err`. If every failure carries
+the same type of error, use `catch problem { ... }` to read it. The
+[complete example](../examples/try_catch.jhp) reports the first error
+from two inputs.
+
+The handler runs after the inner block's deferred calls. It can see
+outer names and its own error binding. A `?` in the handler goes to the
+next enclosing `try` or function.

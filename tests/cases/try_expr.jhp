@@ -179,3 +179,118 @@ let totals = [for [count, price] in batch.rows => try { parse_int(count)? * pars
 for i, let Ok(n) in totals { println(i, n) }
 println([for let Ok(n) in totals if n < 40 => n])`, "0 42\n2 32\n[32]\n")
 }
+
+// Recover from missing values and errors. A second failure in the handler belongs to the outer scope.
+pub fn test_catch(ctx: *Context) {
+    check(ctx, `import std.input { parse_int }
+import std.option { Option, Some, None }
+import std.result { Result, Ok, Err }
+
+fn find(n: i64) -> Option(i64) = if n > 0 { Some(n) } else { None }
+fn read(n: i64) -> Result(i64, i64) = if n > 0 { Ok(n) } else { Err(-n) }
+
+fn mixed(text: str) = try { find(parse_int(text)?)? * 2 } catch { -1 }
+fn same(a: i64, b: i64) = try { read(a)? * read(b)? } catch err { 100 + err }
+fn fallible(x: i64) -> Result(i64, i64) {
+    let value = try { find(x)? } catch { read(x + 1)? }
+    Ok(value)
+}
+fn nested(x: i64) = try { try { find(x)? } catch { read(x + 1)? } }
+fn multiple(n: i64) = try { Ok(read(n)? * 2) } catch e { Err(e) }
+fn direct(s: str) -> i64 { try { return parse_int(s)? } catch { 0 } }
+fn main() {
+    println(mixed("21"), mixed("-1"), mixed("invalid"))
+    println(same(6, 7), same(-1, 0), same(6, -7))
+    println(fallible(42), fallible(-3), fallible(0))
+    println(nested(42), nested(-3), nested(0))
+    println(multiple(21), multiple(-12))
+    println(direct("42"), direct("hi"))
+}
+`, "42 -1 -1\n42 101 107\nOk(42) Err(2) Ok(1)\nOk(42) Err(2) Ok(1)\nOk(42) Err(12)\n42 0\n")
+}
+
+// Verify the named error path, including the actual value passed to the handler.
+pub fn test_catch_proof(ctx: *Context) {
+    let source: str = `type Checked = Ok(i64) | Err(i64)
+verified fn bounded(n: i64) -> i64
+    ensures 1 <= result <= 42
+{
+    try {
+        let x = (if 0 <= n < 42 { Ok(n) } else { Err(1) })?
+        x + 1
+    } catch err { err }
+}
+fn main(argc: i64) -> i64 = bounded(argc)
+`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    reject(ctx, replace(ctx.mem, source, "Err(1)", "Err(0)"), "counterexample: bounded(")
+}
+
+// Store one error before cleanup and run the handler once, outside all inner scopes.
+pub fn test_catch_cleanup(ctx: *Context) {
+    check(ctx, `import std.result { Result, Ok, Err }
+fn mark(p: *i64, n: i64) { *p = *p * 10 + n }
+fn load(n: i64) -> Result(i64, [2]i64) = if n > 0 { Ok(n) } else { Err([-n, 2]) }
+fn total(n: i64, trace: *i64) -> i64 {
+    let e = 9
+    let x = try {
+        defer mark(trace, 1)
+        let first = load(n)?
+        defer mark(trace, 2)
+        load(first - 1)?
+    } catch e {
+        mark(trace, 3)
+        e[0] + e[1]
+    }
+    x + e
+}
+for n in [43, 1, -1] {
+    var trace = 0
+    println(total(n, &trace), trace)
+}`, "51 21\n11 213\n12 13\n")
+}
+
+// An anonymous fallback can discard different error types. A named one gets a concrete shared payload.
+pub fn test_catch_types(ctx: *Context) {
+    check(ctx, `import std.result { Result }
+type Local = Err(i64) | Ok(i64)
+fn total(a: Local, b: Result(i64, i64)) = try { a? + b? } catch e { -e }
+fn ignore(a: Result(i64, u8), b: Result(i64, bool)) = try { a? + b? } catch _ { -1 }
+println(total(Local.Err(2), Result(i64, i64).Ok(7)), total(Local.Ok(2), Result(i64, i64).Err(7)))
+println(ignore(Result(i64, u8).Ok(2), Result(i64, bool).Err(true)))`, "-2 -7\n-1\n")
+}
+
+// Preserve contextual numeric types through a handler, even in a constant or pipeline input.
+pub fn test_catch_context(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+fn bump(n: u8) = n + 1u8
+const A: u8 = try { Some(42)? } catch { 0 }
+const B: u8 = try { None? } catch { 11 }
+fn read(x: Option(u8)) = try { x? }
+catch { 255 }
+fn catch(n: i64) { println(n) }
+println(A, B, read(None), try { Some(41u8)? } catch { 7 } |> bump)
+try { Some(1)? }
+catch(42)`, "42 11 255 42\n42\n")
+}
+
+// Reject bindings that cannot be available at every failure point and errors that escape.
+pub fn test_catch_errors(ctx: *Context) {
+    reject(ctx, `fn bad() = try { 42 } catch { 0 }`, "a catch block needs a ?")
+    reject(ctx, `import std.option { Some }
+fn bad() = try { Some(42)? } catch err { 1 }`, "None has no error value")
+    reject(ctx, `import std.result { Result }
+fn f(a: Result(i64, i64), b: Result(i64, u8)) = try { a? + b? } catch e { 0 }`,
+        ":2:71: error: a named catch needs the same error type")
+    reject(ctx, `import std.result { Result }
+fn f(a: Result(i64, i64)) = try { let x = a?; x } catch e { x }`, "unknown name x")
+    reject(ctx, `import std.result { Result }
+fn f(a: Result(i64, i64)) { let x = try { a? } catch e { e }; x + e }`, "unknown name e")
+    reject(ctx, `import std.result { Result }
+fn f(a: Result(i64, i64)) = try { a? } catch e { e += 1; e }`, "'e' is read-only")
+    reject(ctx, `import std.result { Result }
+fn f(a: Result(i64, i64)) = try { a? } catch e { false }`, "expected i64, found bool")
+    reject(ctx, `import std.result { Result }
+fn f() -> *i64 { var n = 1; let a = Result(i64, *i64).Err(&n); try { a?; null } catch e { e } }`,
+        "cannot return a pointer to local storage")
+}

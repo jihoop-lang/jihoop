@@ -2399,3 +2399,27 @@ for [count, price] in rows {
 바깥에 실패를 넘길 수도 있습니다. 블록 안의 `defer`는 성공하든 실패하든
 실행합니다. `return`은 여전히 함수를 끝내고 `break`와 `continue`는
 가장 가까운 반복문에 적용됩니다.
+
+### 실패했을 때 대체값 쓰기
+
+`catch`를 붙이면 성공한 값을 바로 받습니다. `?`에서 실패했을 때만 대체값을
+계산합니다. 아래에서 `parse_int`는 `Result`를, `percent`는 `Option`을 돌려줍니다.
+
+```jihoop run
+import std.input { parse_int }
+import std.option { Option, Some, None }
+
+fn percent(n: i64) -> Option(u8) = if 0 <= n <= 100 { Some(n as u8) } else { None }
+fn progress(text: str) -> u8 = try { percent(parse_int(text)?)? } catch { 50 }
+
+println(progress("0"), progress("42"), progress("-1"), progress("unknown"))
+```
+
+출력은 `0 42 50 50`입니다. 이름 없이 `catch`를 쓰면 실패 이유를 구분하지
+않으므로 `None`과 `Err`를 함께 처리할 수 있습니다. 모든 실패에서 같은 타입의
+오류가 넘어오면 `catch problem { ... }`으로 그 값을 읽을 수 있습니다.
+[전체 예제](../../examples/try_catch.jhp)는 두 입력 중 먼저 발생한 오류를 보여 줍니다.
+
+안쪽 블록의 `defer` 호출이 끝난 뒤에 `catch`를 실행합니다. 이때 바깥에서
+선언한 이름과 오류에 붙인 이름을 쓸 수 있습니다. `catch` 안에서 다시 `?`를
+쓰면 바깥의 `try`나 함수에 실패를 넘깁니다.
