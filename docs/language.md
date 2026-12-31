@@ -1371,6 +1371,43 @@ the matches to the front. Use the returned slice for the new length.
 If the test writes through another view, `retain` keeps the value it
 passed to the test. Changes to later elements are visible on their turn.
 
+### Fold an iteration into one result
+
+A `fold` expression can combine a slice of any length without building
+another collection. This example prints `42 0` and then `6`.
+
+```jihoop run
+fn positives(xs: []i64) -> i64 {
+    fold total = 0 for x in xs if x > 0 => total + x
+}
+
+let xs = [12, -4, 30]
+println(positives(xs), positives(xs[..0]))
+println(fold n = 0 for i in 0..4 for j in 0..i => n + 1)
+```
+
+Jihoop evaluates the initial value once, then the first group of
+sources from left to right. These expressions see the surrounding
+names. The accumulator is read-only in guards, nested sources and steps.
+The expression after `=>` supplies its next value for each match.
+If nothing matches, the result is the initial value. You can specify
+its type, as in `fold total: i64 = 0`. Put parentheses around the
+fold to apply another operation to its result.
+
+Use the same indices, patterns, `for let` and comma-separated guards
+as in a `for` statement. Arrays, SIMD vectors, slices and text can run
+in lockstep (`for x in xs, y in ys`) up to the shortest length. Each
+additional `for` starts a fresh iteration for every surviving outer
+item. The [readings example](../examples/folds.jhp) shows both forms.
+Use a statement loop for a custom iterator.
+
+A view in the accumulator must stay valid across iterations. Borrow
+the original row by index to keep a view of it. In a verified integer
+function, small fixed inputs can unroll automatically. For a dynamic
+input, write a bound such as
+`for x in xs unroll 3 => n + 1`. The verifier checks it against all
+visits, including skipped items. Calls to `std.slice.fold` still work.
+
 ### Keep a new slice
 
 What if you only learn the length at runtime and want to keep the input?

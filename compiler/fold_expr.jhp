@@ -1,0 +1,144 @@
+// Leave calls, members, declarations and bare values named fold alone.
+fn begins_fold(t: *Token) -> bool {
+    if !spelled(t, "fold") || t.next == null || !same_line(t, t.next) || t.next.kind != TK_NAME { return false }
+    let after = t.next.next
+    after != null && (spelled(after, "=") || spelled(after, ":"))
+}
+
+// A header can cross lines and contain commas. Both the declaration
+// scan and operand lookahead visit only ungrouped tokens. A nested
+// fold or expression lambda consumes its own arrow.
+fn fold_depth(depth: i64, t: *Token) -> i64 {
+    if begins_fold(t) { return depth + 1 }
+    if depth == 0 { return 0 }
+    if spelled(t, "=>") { return depth - 1 }
+    if starts_lambda(t) { return depth + 1 }
+    // Delimiter links are still under construction during collection.
+    if spelled(t, "fn") && t.next.close == null &&
+        (spelled(t.next, "(") || spelled(t.next, "[") || spelled(t.next, "{")) {
+        let end = entry_group_end(t.next)
+        if end.next != null && spelled(end.next, "=>") { return depth + 1 }
+    }
+    depth
+}
+
+// The accumulator has one concrete representation, including when the
+// first test fails. Context selects unsuffixed literals and constructors.
+fn fold_seed(c: *Compiler, expected: *Ty) -> *Value {
+    var ty: *Ty = null
+    if eat(c, ":") { ty = concrete_type(c) }
+    expect(c, "=")
+    let start = c.tok
+    var seed = typed_expr(c, if ty == null { expected } else { ty })
+    if ty == null {
+        if seed.quoted != null && !slice_kind(seed.ty) && (expected == null || expected.kind != TY_PTR) {
+            seed = quoted_view(c, seed)
+        }
+        ty = seed.ty
+        if expected != null && expected.kind != TY_HINT {
+            let numeric = fixed_integer(expected) || expected == c.byte_ty || expected.kind == TY_FLOAT
+            if ty == c.null_ty || (ty == c.int_ty && seed.literals != null && numeric) { ty = expected }
+        }
+    }
+    if ty == c.unit || ty == c.never || ty == c.null_ty || ty.kind == TY_HINT {
+        error(start, "fold needs a concrete initial value. Give the accumulator a type")
+    }
+    let state = value(c, ty, slots(c, words(ty)))
+    state.mode = LOCAL
+    store_value(c, start, state, seed)
+    state
+}
+
+// Count a round after every source length test and before matching or
+// filtering. Replay checks the bound at the loop exit just as for unroll.
+fn fold_contract(c: *Compiler, l: *Loop, start: *Token, test: *Ins, outer: *Local) {
+    let frontier = l.counter.slot + 1
+    if spelled(c.tok, "unroll") {
+        if !symbolic_lowering(c.body.func) { error(c.tok, "unroll requires a verified integer function") }
+        scoped_loop_contract(c, l, start, frontier, test, outer)
+    } else if symbolic_lowering(c.body.func) {
+        let law = c.body.func.contract_item.contract.integer
+        let n = l.counter.trips
+        if n < 1 || n > MAX_PROOF_UNROLL || (law != null && law.sorting) {
+            error(start, "a verified fold needs a small fixed input or an explicit unroll bound")
+        }
+        let spec = record_int_loop(c, l, start, frontier, test)
+        spec.limit = n
+    }
+}
+
+fn fold_step(c: *Compiler, state: *Value, frontier: i64) {
+    expect(c, "=>")
+    let site = c.tok
+    let next = freeze(c, typed_expr(c, state.ty))
+    if next.ty == c.never { return }
+    store_value(c, site, state, next)
+    check_iteration_borrow(c, site, state.ty, next.pos, frontier)
+}
+
+// Enter each nested source once per surviving outer row. Take a new
+// snapshot of the accumulator at each level so a captured value from
+// an outer guard or source stays unchanged while inner steps run.
+fn fold_group(c: *Compiler, name: *Token, state: *Value, prior: i64) {
+    let start = take(c)
+    let counter = alloc_one(ForCounter, c.mem)
+    var input = for_inputs(c, counter, null)
+    let items = input.items
+    if items != null && items.ty.kind == TY_RECORD {
+        error(input.site, "fold needs a range, array, SIMD vector, slice or text. Use a for loop for an iterator")
+    }
+    let l = start_iteration(c, counter)
+    if input.next != null { lockstep_checks(c, &input, l) }
+    // The first sources live through the whole fold. Even the sources
+    // of a nested group can be overwritten on the next outer iteration.
+    let first = prior == 0
+    let frontier = if first { counter.slot + 1 } else { prior }
+    let test = c.body.last
+    let saved = c.body.locals
+    let snapshot = slots(c, words(state.ty))
+    copy_slots(c, snapshot, state.pos, words(state.ty))
+    push_local(c, name, state.ty, snapshot, false)
+    let acc = c.body.locals
+    if first && name.src.index != null { index_local(name, state.ty, false, c.tok, null) }
+    let i = value(c, c.int_ty, counter.slot)
+    let index = if items == null { input.binding.name } else { counter.index_name }
+    if index != null { install_local(c, make_local(c, index, i.ty, i.pos, false), c.tok, null) }
+    let outer = c.body.locals
+    var skip: *Ins = null
+    if items != null { skip = bind_inputs(c, counter, &input, i, null, null) }
+    if eat(c, "if") {
+        if skip == null { skip = label(c) }
+        branch_condition(c, c.tok, skip, null, 0, null)
+        if spelled(c.tok, "if") { error(c.tok, "separate conditions in a fold with a comma") }
+    }
+    let current = lookup_local(c, name.text)
+    if current != acc { error(current.name, "use a different name for the fold accumulator") }
+    fold_contract(c, l, start, test, outer)
+    if begins_for(c.tok) {
+        c.depth += 1
+        if c.depth > 128 { error(c.tok, "expression nesting too deep") }
+        fold_group(c, name, state, frontier)
+        c.depth -= 1
+    } else { fold_step(c, state, frontier) }
+    if name.src.index != null {
+        index_condition_end(c.body.locals, if first { saved } else { acc }, null, null, index_scope(start, c.tok))
+    }
+    restore_locals(c.body, saved)
+    if skip != null { add_ins(c, skip) }
+    next_iteration(c, l)
+    add_ins(c, l.after)
+}
+
+fn fold_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
+    if bit_program(c.body.func) { error(t, "fold is unavailable in bit-vector verification") }
+    let name = identifier(c)
+    if spelled(name, "_") { error(name, "give the fold accumulator a name") }
+    let state = fold_seed(c, expected)
+    if !begins_for(c.tok) { error(c.tok, "expected for after the initial fold value") }
+    let outer = c.body.loops
+    c.body.loops = null
+    fold_group(c, name, state, 0)
+    c.body.loops = outer
+    state.mode = VAL
+    return state
+}
