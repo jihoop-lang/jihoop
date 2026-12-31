@@ -230,6 +230,15 @@ checker symbolically executes every listed function. Calls normally
 target an earlier declaration. A function with a `decreases` line can
 also call itself after proving progress from its entry arguments.
 
+For a bounded loop the reader counts each successful entry, including
+one that ends with `break` or `return`. By default, the first `unless`
+that targets the loop exit tests entry. When several conditions must
+hold, `guard` on the `loop` line names the instruction that completes
+the test. The reader checks that it belongs to this loop and branches
+to its exit. Use a current `jproof` for files with `guard`. Regenerate
+older proofs of chained conditions if the first test alone can pass
+after the final iteration.
+
 When several postconditions contain alternatives, a `reduce-call` line
 in the obligations selects a shorter derivation for one call. The checker
 substitutes the actual arguments and reconstructs the comparisons. An
