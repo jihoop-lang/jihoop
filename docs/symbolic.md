@@ -1015,6 +1015,13 @@ Records must have the same declaration and type arguments, and every
 field in the comparison must be visible. Each operand can contain
 up to 32 signed words in total.
 
+Use `..` to spread a fixed array into a contract literal. For example,
+the [split example](../examples/verified_split.jhp) checks a function
+that divides a `[2 * N]i64` into two rows of length `N`. The contract
+`ensures [..result[0], ..result[1]] == xs` puts the rows back together
+and compares every element with the input. Each spread opens one
+dimension, so `[..result]` still has two rows.
+
 ## Quantify over a fixed range
 
 The [maximum example](../examples/verified_quantifiers.jhp) uses both clauses
