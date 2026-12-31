@@ -1338,6 +1338,12 @@ out/jihoop run examples/integers_verified.jhp
 [홀짝성 예제](../../examples/verified_rounding.jhp)는 이렇게 얻은 증명서를
 모든 부호 있는 정수 입력에 관한 정리에서 재사용합니다.
 
+변수를 없애는 순서에 따라 어떤 범위를 더 좁힐 수 있는지가 달라집니다.
+`x <= 2`와 `x > 2*y`에서 `x`를 먼저 없애면 `2*y <= 1`입니다.
+`y`가 정수이므로 `y <= 0`이고 따라서 `3*x + 4*y <= 6`입니다.
+두 변수가 있는 작은 문제에서는 증명기가 두 순서를 모두 시도할 수 있습니다.
+검사기는 어느 순서에서 얻은 증명서든 같은 규칙으로 검사합니다.
+
 ```sh
 out/jihoop check --vc-proof out/round.jvc examples/verified_rounding.jhp
 out/jproof out/round.jvc

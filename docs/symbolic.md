@@ -1366,6 +1366,12 @@ and `1 - 2*x >= 0`. Rounding yields `2*x - 2 >= 0` and `-2*x >= 0`.
 Their sum would imply `-2 >= 0`. The [parity example](../examples/verified_rounding.jhp)
 uses the resulting certificate in a theorem about all signed inputs.
 
+The order of elimination can affect which bounds get rounded. With
+`x <= 2` and `x > 2*y`, eliminating `x` gives `2*y <= 1`. For integer
+`y`, this implies `y <= 0`, so `3*x + 4*y <= 6`. For small problems
+with two variables, the prover can try both orders. The checker verifies
+the resulting cuts in exactly the same way.
+
 ```sh
 out/jihoop check --vc-proof out/round.jvc examples/verified_rounding.jhp
 out/jproof out/round.jvc
