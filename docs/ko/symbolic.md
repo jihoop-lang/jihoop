@@ -1010,7 +1010,7 @@ verified fn max3(a: [3]i64) -> i64
 verified fn prepend(comptime N: i64, xs: [N]i64, x: i64) -> [N + 1]i64
     ensures result[0] == x
     ensures forall(i, 0, N, result[i + 1] == xs[i])
-= [for i in 0..N + 1 => if i == 0 { x } else { xs[i - 1] }]
+= [x, ..xs]
 
 println(prepend([20, 22], 10))
 ```
@@ -1018,6 +1018,9 @@ println(prepend([20, 22], 10))
 출력은 `[10, 20, 22]`입니다. 이 호출에서 `N`은 2이므로 `result[1]`과
 `result[2]`를 각각 확인합니다. `i + 1`을 `i + 2`로 바꾸면 마지막 비교에서
 `result[3]`을 가리켜 배열 범위를 벗어나므로 계약을 거부합니다.
+[배열 이어 붙이기 검증](../../examples/verified_concat.jhp) 예제에서는
+첫 배열의 길이로 두 번째 배열의 시작 위치를 구하고
+`[..left, ..right]`의 두 부분을 각각 검사합니다.
 
 고정 배열의 첨자 식에는 정수 리터럴, `N`처럼 추론한 길이, `xs.len` 같은
 고정 배열의 길이, 유한 범위 양화사에 묶인 인덱스를 쓸 수 있습니다.

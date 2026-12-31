@@ -1033,7 +1033,7 @@ To describe inserting an element at the front, compare each input at
 verified fn prepend(comptime N: i64, xs: [N]i64, x: i64) -> [N + 1]i64
     ensures result[0] == x
     ensures forall(i, 0, N, result[i + 1] == xs[i])
-= [for i in 0..N + 1 => if i == 0 { x } else { xs[i - 1] }]
+= [x, ..xs]
 
 println(prepend([20, 22], 10))
 ```
@@ -1041,6 +1041,9 @@ println(prepend([20, 22], 10))
 This prints `[10, 20, 22]`. For this call, `N` is 2 and the two comparisons
 select `result[1]` and `result[2]`. Changing `i + 1` to `i + 2` selects
 `result[3]` on the last comparison, so the checker rejects the contract.
+For two arrays, [verified concatenation](../examples/verified_concat.jhp)
+checks both parts of `[..left, ..right]` using the first array's length
+as the offset into the second part.
 
 In a fixed-array subscript, combine integer literals, inferred lengths
 such as `N`, fixed array lengths such as `xs.len` and finite indices with
