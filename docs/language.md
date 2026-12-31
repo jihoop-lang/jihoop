@@ -1952,6 +1952,33 @@ the missing case `Sample(true, 79, _)`. You can use the same tests in
 example, `let ['J', 'H', '0'..='9', ..body] = text else { return }`
 checks three bytes before making the rest of the string available as `body`.
 
+You can use `|` inside a constructor argument, a record field or a single
+sequence element. Here a packet contains a turn and a version number.
+Read the distance for either direction in versions 1 and 2.
+
+```jihoop run
+type Turn = Left(i64) | Right(i64)
+type Message = Packet(Turn, u8) | End
+
+fn distance(msg: Message) = match msg {
+    Packet(Left(n) | Right(n), 1 | 2) => n
+    _ => 0
+}
+
+println(distance(Packet(Left(20), 1)), distance(Packet(Right(22), 2)),
+    distance(Packet(Right(10), 3)))
+```
+
+This prints `20 22 0`. The comma separates two independent choices.
+Each side of the first `|` binds `n` as an `i64`. The second `|` tests the
+version. The same rules apply in bindings, loops and comprehensions.
+For example, `[0 | 1, value]` tests the first element and names the
+second. Use `{ code: 1 | 2, .. }` to test a field.
+
+Each alternative must handle some input left by earlier patterns.
+When checking coverage, Jihoop considers up to 1,024 combinations in
+one nested pattern. Split large groups into separate matches if needed.
+
 ### Name a matched value
 
 Use `name @ pattern` to keep the value that matched a pattern. Here a

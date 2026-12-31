@@ -1941,6 +1941,33 @@ println(accept(Sample(true, 80, 42)), accept(Sample(false, 90, 7)))
 예를 들어 `let ['J', 'H', '0'..='9', ..body] = text else { return }`은
 앞의 세 바이트를 검사한 뒤 남은 문자열을 `body`에 담습니다.
 
+생성자의 인자 하나, 구조체의 필드 하나, 배열이나 슬라이스의 원소
+하나에도 `|`를 쓸 수 있습니다. 아래 패킷에는 회전 방향과 버전 번호가
+들어 있습니다. 버전이 1이나 2이면 어느 방향이든 이동 거리를 꺼냅니다.
+
+```jihoop run
+type Turn = Left(i64) | Right(i64)
+type Message = Packet(Turn, u8) | End
+
+fn distance(msg: Message) = match msg {
+    Packet(Left(n) | Right(n), 1 | 2) => n
+    _ => 0
+}
+
+println(distance(Packet(Left(20), 1)), distance(Packet(Right(22), 2)),
+    distance(Packet(Right(10), 3)))
+```
+
+출력은 `20 22 0`입니다. 쉼표 앞뒤의 패턴을 따로 검사합니다.
+첫 번째 `|` 양쪽에서 `n`에 `i64` 값을 바인딩하고 두 번째 `|`에서는
+버전을 검사합니다. 바인딩, 반복문, 배열 내포식에서도 같은 규칙을
+씁니다. `[0 | 1, value]`는 첫 원소를 검사한 뒤 두 번째 원소에
+`value`라는 이름을 붙입니다. 필드는 `{ code: 1 | 2, .. }`로 검사합니다.
+
+각 패턴에는 앞선 패턴이 처리하지 않은 값이 하나 이상 있어야 합니다.
+빠진 경우를 확인할 때 중첩된 패턴 하나에서 최대 1,024가지 조합을
+검사합니다. 이 한도를 넘으면 검사를 여러 `match`로 나누세요.
+
 ### 패턴에 맞은 값에 이름 붙이기
 
 `이름 @ 패턴`으로 패턴에 맞은 값에 이름을 붙일 수 있습니다. 아래 예제는
