@@ -925,6 +925,32 @@ The result uses the same fixed layout as an array literal. In a verified
 integer function, up to 64 iterations use the existing bounded loop
 checker. See [a checked reversal](../examples/learn/reverse.jhp).
 
+### Combine several inputs
+
+Repeat `for` to put the elements of several rows in one array. The
+rightmost loop runs fastest. The inner input can use earlier bindings.
+
+```jihoop run
+let grid = [[3, 0, 7], [0, 5, 0]]
+let flat: [6]i64 = [for row in grid for x in row => x]
+let cells = [for i, row in grid
+    for j, x in row if x != 0
+    => [i, j, x]]
+println(flat)
+println(cells)
+```
+
+The first line prints `[3, 0, 7, 0, 5, 0]`. With no filters, multiply the
+input lengths to get the result length. All inputs need a fixed length.
+The second line prints `[[0, 0, 3], [0, 2, 7], [1, 1, 5]]`. Each match
+keeps its original row and column.
+
+You can put `if`, `if let` or `for let` at any level. Each inner input runs
+once for each combination that passed the earlier tests. If any clause
+can skip an item, the result is a read-only slice. See
+[array pairs](../examples/array_pairs.jhp) for a generic `flatten` and a
+search for duplicate names.
+
 ### Pick the values you want
 
 Put `if` before `=>` to keep only the values that pass a test. Here

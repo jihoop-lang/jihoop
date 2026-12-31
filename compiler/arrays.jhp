@@ -503,49 +503,79 @@ fn fixed_endpoint(c: *Compiler, site: *Token, v: *Value, before: *Ins, after: *I
     unknown_endpoint(site)
 }
 
+fn clear_before_loop(c: *Compiler, slot: i64, before: *Ins) {
+    let clear = instruction(c, OP_IMM, slot, 0, 0)
+    if before == null || before == c.body.last { add_ins(c, clear) }
+    else {
+        clear.next = before.next
+        before.next = clear
+    }
+}
+
 // Every element is fully written into a private destination. Only the
 // padding of a partial final word needs clearing. For a comprehension
 // place the clear before the first trip so it cannot overwrite a value.
 fn array_storage(c: *Compiler, ty: *Ty, before: *Ins) -> *Value {
     let count = words(ty)
     let result = value(c, ty, slots(c, count))
-    if ty.size % 8 != 0 {
-        let clear = instruction(c, OP_IMM, result.pos + count - 1, 0, 0)
-        if before == null { add_ins(c, clear) }
-        else {
-            clear.next = before.next
-            before.next = clear
-        }
-    }
+    if ty.size % 8 != 0 { clear_before_loop(c, result.pos + count - 1, before) }
     return result
 }
 
-fn array_comprehension(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
+struct ArrayGenerator {
+    loop: *Loop
+    skip: *Ins
+    outer: *ArrayGenerator
+}
+
+struct ArrayBuild {
+    last: *ArrayGenerator
+    before: *Ins
+    count: i64
+    frontier: i64
+    dest: *Value
+    guard: *Token
+}
+
+// An inner source runs once for each surviving outer binding. Its length
+// is fixed by its type or constant endpoints, even if its values vary.
+fn array_generator(c: *Compiler, site: *Token, build: *ArrayBuild) {
     let start = take(c)
     let counter = alloc_one(ForCounter, c.mem)
     let binding = for_names(c, counter)
     let source = c.tok
     var fixed = zeroed(ArrayRange)
     let items = for_source(c, counter, binding, &fixed)
-    // A guard keeps a dense prefix in the same fixed storage. Only a
-    // successful trip writes an element and advances the prefix length.
+    let part = alloc_one(ArrayGenerator, c.mem)
+    part.outer = build.last
+    build.last = part
+    if part.outer == null { build.before = c.body.last }
+    // Each factor is at most 2^20, so test every product before the
+    // next multiplication. No intermediate can exceed 2^40.
+    build.count *= fixed.count
+    if build.count > 0x100000 { error(start, "array comprehension is too large") }
+    // Each clause skips to its own increment. A shared output cursor
+    // starts outside all loops, even when the first guard is innermost.
     var guard: *Token = null
-    var skip: *Ins = null
-    var kept = 0
     if spelled(binding.keyword, "let") { guard = binding.keyword }
     else if spelled(c.tok, "if") { guard = c.tok }
     if guard != null {
         if symbolic_lowering(c.body.func) {
             error(guard, "a filtered comprehension produces a slice. Use a fixed array or an explicit loop in a verified function")
         }
-        skip = label(c)
-        kept = immediate(c, 0)
-    } else { expect(c, "=>") }
-    let before = c.body.last
+        part.skip = label(c)
+        if build.guard == null {
+            build.guard = guard
+            build.dest = value(c, c.int_ty, slots(c, 1))
+            clear_before_loop(c, build.dest.pos, build.before)
+        }
+    }
     let loop = start_iteration(c, counter)
+    part.loop = loop
+    if build.frontier == 0 && fixed.count > 1 { build.frontier = counter.slot + 1 }
     if symbolic_lowering(c.body.func) {
         let law = c.body.func.contract_item.contract.integer
-        if fixed.count > MAX_PROOF_UNROLL || (law != null && law.sorting) {
+        if build.count > MAX_PROOF_UNROLL || (law != null && law.sorting) {
             error(site, "use an explicit for loop with an invariant for this verified array")
         }
         // The existing verifier checks each iteration, including the
@@ -557,8 +587,6 @@ fn array_comprehension(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
     var entry = index
     if items != null { entry = iteration_entry(c, binding, items, source, index) }
     else if fixed.offset != null { entry = value(c, c.int_ty, binary(c, OP_ADD, index.pos, fixed.offset.pos)) }
-    let saved = c.body.locals
-    let outer = c.body.loops
     // The expression must produce a value on every trip. Neither break
     // nor continue may target this generated loop or an enclosing loop.
     c.body.loops = null
@@ -568,54 +596,71 @@ fn array_comprehension(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
         push_local(c, position, index.ty, index.pos, false)
         if position.src.index != null { index_local(position, index.ty, false, scope, site.close) }
     }
-    bind_iteration(c, counter, binding, entry, site.close, skip);
-    var dest = index
-    if guard != null {
-        // Each failed test skips the rest of this trip. Bindings from
-        // successful patterns stay in scope through the remaining tests.
-        while eat(c, "if") {
-            branch_condition(c, c.prev, skip, null, 0, site.close)
-        }
-        expect(c, "=>")
-        dest = value(c, c.int_ty, kept)
+    bind_iteration(c, counter, binding, entry, site.close, part.skip);
+    while eat(c, "if") {
+        branch_condition(c, c.prev, part.skip, null, 0, site.close)
     }
+    if build.guard != null { return }
+    if part.outer == null { build.dest = index }
+    else {
+        let row = binary(c, OP_MUL, build.dest.pos, immediate(c, fixed.count))
+        build.dest = value(c, c.int_ty, binary(c, OP_ADD, row, index.pos))
+    }
+}
+
+fn array_comprehension(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
+    let saved = c.body.locals
+    let outer = c.body.loops
+    let depth = c.depth
+    var build = zeroed(ArrayBuild)
+    build.count = 1
+    array_generator(c, site, &build)
+    while begins_for(c.tok) {
+        c.depth += 1
+        if c.depth > 128 { error(c.tok, "expression nesting too deep") }
+        array_generator(c, site, &build)
+    }
+    expect(c, "=>")
     let body = c.tok
     var base = hint.storage
     var element = freeze(c, contextual_expr(c, hint.item, false, null, hint.indices))
     if base == null && element.quoted != null { element = quoted_view(c, element) }
     restore_locals(c.body, saved)
     c.body.loops = outer
+    c.depth = depth
     expect(c, "]")
     if base == null { base = element.ty }
     if base == c.null_ty || base == c.unit || base == c.never {
         error(body, "array needs a concrete element type")
     }
-    let ty = array_type(c, base, fixed.count, site)
+    let ty = array_type(c, base, build.count, site)
     layout(c, ty, site, 0)
-    let result = array_storage(c, ty, before)
+    let result = array_storage(c, ty, build.before)
     result.mode = LOCAL
-    store_value(c, body, index_array(c, result, site, dest), element)
-    if base.has_view && fixed.count > 1 {
+    store_value(c, body, index_array(c, result, site, build.dest), element)
+    if base.has_view && build.frontier != 0 {
         let item = alloc_one(BorrowedItem, c.mem)
         item.store = c.body.last
         item.site = body
         item.ty = base
         item.start = element.pos
-        item.frontier = counter.slot + 1
+        item.frontier = build.frontier
         item.next = c.body.borrowed_items
         c.body.borrowed_items = item
     }
     result.mode = VAL
-    if guard != null {
-        emit(c, OP_ADD, kept, kept, immediate(c, 1))
-        add_ins(c, skip)
+    if build.guard != null { emit(c, OP_ADD, build.dest.pos, build.dest.pos, immediate(c, 1)) }
+    var part = build.last
+    while part != null {
+        if part.skip != null { add_ins(c, part.skip) }
+        next_iteration(c, part.loop)
+        add_ins(c, part.loop.after)
+        part = part.outer
     }
-    next_iteration(c, loop)
-    add_ins(c, loop.after)
-    if guard != null {
+    if build.guard != null {
         let data = value(c, pointer(c, base), array_start(c, result, site))
-        c.body.last.token = guard
-        return pack_slice(c, data, kept, false)
+        c.body.last.token = build.guard
+        return pack_slice(c, data, build.dest.pos, false)
     }
     return result
 }
