@@ -149,6 +149,33 @@ def main() : Unit ! IO {
 The same type applies to every branch of a `match`. Try replacing `42`
 with `256`. The compiler points to the literal that does not fit in a byte.
 
+## Spread elements into a list
+
+Inside a list literal, `..xs` inserts all the elements of `xs` in order.
+You can spread several lists, including at the beginning or end. This
+program prints the numbers from `0` through `5`, one per line.
+
+```jihoop run --checked
+def join(xs : List Nat, ys : List Nat) : List Nat =
+    [0, ..xs, 3, ..ys]
+
+theorem order : join [1,2] [4,5] ≡ [0,1,2,3,4,5] by refl
+
+def main() : Unit ! IO {
+    for n in join([1,2], [4,5]) { println(n) }
+}
+```
+
+All elements must share one type. In `[1, ..[2u8]]`, the spread gives
+`1` the type `u8`. For an empty result such as `[..[], ..[]]`, supply a
+type like `List Nat`.
+
+A final spread supplies the tail directly, so `[..xs]` is `xs` and
+`[x, ..xs]` is `x :: xs`. Earlier spreads use `appendList`. The
+[tree example](../examples/checked/mirror.jihoop) uses
+`[..inorder l, x, ..inorder r]` to put the root between the two subtrees.
+In a pattern, `..tail` still comes last.
+
 ## Transform a list
 
 Write `[for x in xs => f(x)]` to apply `f` to each element in order.
