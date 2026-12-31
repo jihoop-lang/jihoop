@@ -143,11 +143,23 @@ fn call_argument(c: *Compiler, site: *Token, input: *Value, formal: *Field, type
     return argument(c, site, input)
 }
 
-fn subslice(c: *Compiler, obj: *Value, site: *Token, lo: *Value) -> *Value {
+// A const or a specialized length produces an immediate. Never read a
+// definition from before the endpoint, even for a local initialized to
+// a literal. The endpoint and its ordinary checks remain in the program.
+fn slice_endpoint(c: *Compiler, v: *Value, first: i64) -> i64 {
+    if v.is_literal { return v.number }
+    let op = c.body.last
+    if v.pos >= first && op != null && op.kind == OP_IMM && op.dst == v.pos { return op.x }
+    -1
+}
+
+fn subslice(c: *Compiler, obj: *Value, site: *Token, lo: *Value, first: i64) -> *Value {
     if obj.ty.kind == TY_VECTOR { error(site, "cannot slice a SIMD vector") }
     let array = obj.ty.kind == TY_ARRAY
+    let low = if array { slice_endpoint(c, lo, first) } else { -1 }
     let len = if array { literal(c, obj.ty.count) } else { value(c, c.int_ty, obj.pos + 1) }
     let inclusive = spelled(c.prev, "..=")
+    let middle = c.body.slots
     var hi = len
     if !spelled(c.tok, "]") {
         hi = freeze(c, expr(c, 1))
@@ -156,6 +168,7 @@ fn subslice(c: *Compiler, obj: *Value, site: *Token, lo: *Value) -> *Value {
         error(c.tok, "give the last index after ..= or use .. to take the rest")
     }
     expect(c, "]")
+    var high = if array { slice_endpoint(c, hi, middle) } else { -1 }
     if inclusive {
         // The last index must be an element. Check it before adding
         // one so that even a maximum i64 input cannot wrap around.
@@ -168,10 +181,21 @@ fn subslice(c: *Compiler, obj: *Value, site: *Token, lo: *Value) -> *Value {
         }
         if hi.is_literal { hi = literal(c, hi.number + 1) }
         else { hi = value(c, c.int_ty, binary(c, OP_ADD, hi.pos, immediate(c, 1))) }
+        high = if high >= 0 && high < obj.ty.count { high + 1 } else { -1 }
     } else {
         slice_bound(c, check_endpoint(c, site, hi, len), obj)
     }
-    return slice_between(c, obj, site, lo, hi)
+    let result = slice_between(c, obj, site, lo, hi)
+    if array {
+        // The ordinary checks establish 0 <= lo <= hi <= count.
+        // A zero-length result still needs addressable storage when
+        // a comprehension returns a slice of the mapped values.
+        let start = if low >= 0 { low } else { 0 }
+        let limit = if high >= 0 && high <= obj.ty.count { high } else { obj.ty.count }
+        result.view_capacity = if limit > start { limit - start } else { 1 }
+        result.exact_view = low >= 0 && high > low && high <= obj.ty.count
+    }
+    return result
 }
 
 // The caller has checked the upper endpoint against the source length.
@@ -201,9 +225,10 @@ fn subscript(c: *Compiler, input_value: *Value, site: *Token) -> *Value {
     // variable or change the descriptor through an alias.
     let view = slice_kind(input_value.ty)
     let obj = if view { freeze(c, input_value) } else { input_value }
+    let first = c.body.slots
     let index = if range_marker(c.tok) { literal(c, 0) } else { freeze(c, expr(c, 1)) }
     require_type(site, c.int_ty, index)
-    if range_marker(c.tok) { take(c); return subslice(c, quoted_view(c, obj), site, index) }
+    if range_marker(c.tok) { take(c); return subslice(c, quoted_view(c, obj), site, index, first) }
     expect(c, "]")
     // Keep access to the trailing zero on a C string. A str always
     // takes the checked slice path, including one built from a literal.

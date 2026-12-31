@@ -958,8 +958,8 @@ Each earlier spread must have a length of its own, and the remaining
 length must be positive. For `[..zeros(), ..zeros()]`, give the first
 call a type in a separate binding, such as `let prefix: [2]u8 = zeros()`.
 
-Use a `for` loop for a slice or filtered comprehension whose length is
-known only at runtime. See [three-point windows](../examples/array_spreads.jhp)
+You cannot spread a slice of runtime length into a fixed array.
+See [three-point windows](../examples/array_spreads.jhp)
 for a generic function that joins arrays of different lengths.
 
 ### Build an array with one expression
@@ -978,10 +978,11 @@ The output is `[1, 4, 9]` followed by `[2, 5, 10]`. Try starting at
 the second calculation. For an index, try
 `[for i, x in squares => x + i]`. It gives `[1, 5, 11]`.
 
-An array comprehension takes a fixed array, a SIMD vector or a nonempty
-range with compile-time bounds. You can combine integer literals, `const`
-names and fixed array lengths with `i64` arithmetic. For example, an array
-of four readings has three differences between consecutive readings.
+An array comprehension takes a fixed array, a direct view of one, a SIMD
+vector or a nonempty range with compile-time bounds. You can combine
+integer literals, `const` names and fixed array lengths with `i64` arithmetic.
+For example, an array of four readings has three differences between
+consecutive readings.
 
 ```jihoop run
 let xs = [7, 10, 12, 11]
@@ -994,11 +995,39 @@ For a numeric bound that needs a function call or a branch, use
 [`const` or `comptime`](#compile-time-execution). A number stored in a
 local `let` or `var` cannot determine the array length.
 
-Each expression runs once per element in order. A runtime-sized slice
-needs a `for` loop or a [slice operation](#count-and-combine-values).
-The result uses the same fixed layout as an array literal. In a verified
-integer function, up to 64 iterations use the existing bounded loop
-checker. See [a checked reversal](../examples/learn/reverse.jhp).
+Each expression runs once per element in order. A fixed result uses
+the same layout as an array literal. In a verified integer function,
+up to 64 iterations use the existing bounded loop checker.
+See [a checked reversal](../examples/learn/reverse.jhp).
+
+### Read part of an array
+
+Slice the array directly in the `for` clause. This lets the compiler
+reserve space even when the number of elements depends on the input.
+
+```jihoop run
+let xs = [3, 7, 0, 9]
+let tail: [3]i64 = [for x in xs[1..] => x]
+let used = 3
+let kept = [for i, x in xs[..used] if x > 0 => [i, x]]
+println(tail, kept)
+```
+
+This prints `[7, 0, 9] [[0, 3], [1, 7]]`. Indices start at zero in the
+view. Jihoop evaluates the array and both endpoints once and checks
+the range as usual. A write to a later element is visible on its turn.
+
+Without a filter, a known positive width gives a fixed array. You can
+use literals, integer constants, specialized lengths and the array's
+`.len` as endpoints. An empty range, a runtime endpoint or a filter
+gives a read-only slice of local storage. Use it inside the function.
+Verified functions require a fixed result. Use a single `for` clause
+for a variable-length view.
+
+See [a partially filled buffer](../examples/bounded_slices.jhp) for
+the bounds check on `used`. For a slice stored in a local or passed as
+a slice parameter, use a `for` loop or a
+[slice operation](#count-and-combine-values).
 
 ### Combine several inputs
 

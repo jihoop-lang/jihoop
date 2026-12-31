@@ -1,0 +1,168 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import std.text { replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    for mode in ["--static-safety", "--runtime-checks"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "-e", source],
+            0, exact(answer), exact(""))
+    }
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--static-safety", "--lib", "-e", source],
+        1, exact(""), includes(message))
+}
+
+// A direct, nonempty view keeps a fixed result, even in a generic function.
+pub fn test_fixed(ctx: *Context) {
+    check(ctx, `const END = 3
+const xs = [1, 3, 5, 7]
+const first: [2]i64 = [for x in xs[..2] => x + 1]
+fn tail(comptime N: i64, comptime T: type, a: [N]T) -> [N - 1]T =
+    [for x in a[1..N] => x]
+let all: [2]i64 = [for x in [2, 4][..] => x]
+let middle: [3]i64 = [for i, n in xs[1..=END] => n + i]
+let last: [1]i64 = [for n in (xs[3..xs.len]) => n]
+println(first, all, middle, last, tail([1u8, 2, 3]))`,
+        "[2, 4] [2, 4] [3, 6, 9] [7] [2, 3]\n")
+}
+
+// Positions start at zero inside the view, irrespective of its lower bound.
+pub fn test_variable(ctx: *Context) {
+    check(ctx, `fn show(xs: [4]i64, lo: i64, hi: i64) {
+    if lo < 0 || lo > hi || hi > xs.len { return }
+    let whole: []i64 = [for i, n in xs[lo..hi] => i + n]
+    let kept: []i64 = [for i, n in xs[lo..hi] if n > 3 if i % 2 == 0 => i + n]
+    println(whole, kept)
+}
+let xs = [2, 4, 6, 8]
+show(xs, 1, 4)
+show(xs, 2, 2)
+show(xs, 0, 4)`,
+        "[4, 7, 10] [4, 10]\n[] []\n[2, 5, 8, 11] [8]\n")
+}
+
+// Evaluate the owner and both endpoints once, then read each element in order.
+pub fn test_order(ctx: *Context) {
+    check(ctx, `fn owner(log: *i64) -> i64 { *log = *log * 10 + 1; 1 }
+fn low(log: *i64) -> i64 { *log = *log * 10 + 2; 2 }
+fn high(log: *i64) -> i64 { *log = *log * 10 + 5; 5 }
+fn read() {
+    var log = 0
+    var rows = [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10]]
+    let data = [for i, n in rows[owner(&log)][low(&log)..high(&log)] => {
+        if i == 0 { rows[1][3] = 42 }
+        log = log * 10 + i
+        n
+    }]
+    println(data, log, rows[1])
+}
+read()`, "[8, 42, 10] 125012 [6, 7, 8, 42, 10]\n")
+}
+
+// A write to a later element remains visible. Reassigning the length does not resize the view.
+pub fn test_alias(ctx: *Context) {
+    check(ctx, `fn run(k: i64) {
+    if k < 0 || k > 4 { return }
+    var xs = [1, 2, 3, 4]
+    var limit = k
+    let a = [for i, n in xs[..limit] if { limit = 0; true } => {
+        if i == 0 { xs[2] = 42 }
+        n
+    }]
+    println(a, limit)
+}
+run(4)
+run(0)`, "[1, 2, 42, 4] 0\n[] 0\n")
+}
+
+// Use a closed endpoint and both kinds of pattern filter.
+pub fn test_patterns(ctx: *Context) {
+    check(ctx, `import std.option { Some, None }
+fn show(k: i64) {
+    let xs = [Some(1), None, Some(3), Some(4)]
+    if k < 1 || k >= xs.len { return }
+    let a = [for i, let Some(n) in xs[1..=k] if n > 2 => i + n]
+    let b = [for i, n in xs[k..] if let Some(x) = n => i + x]
+    println(a, b)
+}
+show(3)
+show(1)`, "[4, 6] [4]\n[] [4, 6]\n")
+}
+
+// Never read the source or evaluate the mapping for an empty interval.
+pub fn test_empty(ctx: *Context) {
+    check(ctx, `let xs = [1, 2, 3]
+var visits = 0
+let a: []i64 = [for n in xs[..0] => { visits += 1; n }]
+let b: []i64 = [for n in xs[2..2] if n > 1 => { visits += 1; n }]
+let c: []i64 = [for n in xs[3..] => { visits += 1; n }]
+println(a, b, c, visits)`, "[] [] [] 0\n")
+}
+
+// Each positive fixed width contributes to the nested output shape.
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `let grid = [[0, 1, 2], [3, 4, 5], [6, 7, 8]]
+let a: [4]i64 = [for row in grid[1..] for x in row[1..] => x]
+let b = [for i, row in grid[1..] for j, x in row[1..] if x % 2 == 0 => [i, j, x]]
+println(a, b)`, "[4, 5, 7, 8] [[0, 0, 4], [1, 1, 8]]\n")
+}
+
+// A descriptor from a caller or a join carries no array capacity.
+pub fn test_sources(ctx: *Context) {
+    reject(ctx, `fn bad(xs: []i64) = [for n in xs => n]`, "Use a for loop for a slice")
+    reject(ctx, `fn bad(b: bool) {
+    let xs = [1, 2, 3]
+    let ys = [for n in (if b { xs[1..] } else { xs[..] }) => n]
+}`, "Use a for loop for a slice")
+    reject(ctx, `fn bad(k: i64) -> [2]i64 {
+    let xs = [1, 2, 3]
+    if k < 0 || k > 3 { return [0, 0] }
+    [for n in xs[..k] => n]
+}`, "expected [2]i64, found []i64")
+    reject(ctx, `let k = 2
+let xs: [2]i64 = [for n in [1, 2, 3][..k] => n]`, "expected [2]i64, found []i64")
+}
+
+// The result cannot expose private storage or an element reused by the next trip.
+pub fn test_lifetime(ctx: *Context) {
+    check(ctx, `let xs = [[1, 2], [3, 4], [5, 6]]
+let views = [for i, row in xs[1..] => xs[i + 1][..]]
+println(views)`, "[[3, 4], [5, 6]]\n")
+    reject(ctx, `let rows = [[1, 2], [3, 4], [5, 6]]
+let bad = [for row in rows[1..] => row[..]]`, "cannot keep a view of a temporary")
+    reject(ctx, `fn bad(k: i64) -> []i64 {
+    if k < 0 || k > 3 { return zeroed([]i64) }
+    [for x in [1, 2, 3][..k] => x]
+}`, "cannot return a view of local storage")
+    reject(ctx, `var ys = [for n in [1, 2, 3][..0] => n]
+ys[0] = 3`, "assignment needs a writable place")
+}
+
+// A capacity limits the destination. The source and the body keep all their checks.
+pub fn test_bounds(ctx: *Context) {
+    reject(ctx, `pub fn bad(k: i64) -> i64 = [for n in [1, 2, 3][..k] => n].len`, "could not prove the slice range")
+    reject(ctx, `let xs = [for n in [1, 2, 3][2..1] => n]`, "slice range out of bounds")
+    reject(ctx, `let xs = [for n in [1, 2, 3][..=9223372036854775807] => n]`, "slice range out of bounds")
+    reject(ctx, `pub fn bad(xs: [3]i64) -> [2]i64 = [for n in xs[1..] => 10 / n]`, "could not prove the divisor is nonzero")
+}
+
+// Prove the offset and each mapped value with ordinary checked slice loads.
+pub fn test_proof(ctx: *Context) {
+    let source: str = `verified fn tail(xs: [4]i64) -> [3]i64
+    ensures forall(i, 0, 3, result[i] == xs[i + 1])
+    = [for n in xs[1..] => n]
+fn main() { println(tail([2, 3, 4, 5])) }`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target) }
+    reject(ctx, replace(ctx.mem, source, "xs[i + 1]", "xs[i]"), "could not prove integer postcondition")
+    reject(ctx, `verified fn bad(k: i64, xs: [3]i64) -> i64
+    requires 0 <= k && k <= 3
+    ensures result == k
+    = [for x in xs[..k] => x].len`, "a variable-length comprehension produces a slice")
+}
+
+// Read a fixed payload and a partially filled buffer in the same program.
+pub fn test_example(ctx: *Context) {
+    check(ctx, read(ctx, "examples/bounded_slices.jhp"), "[9, 8, 7]\n[[0, 4], [2, 6], [3, 9]]\n[]\n")
+}
