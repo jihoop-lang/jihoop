@@ -1071,6 +1071,25 @@ println(order_pair([[1, 2], [42, 7]]))
 배열 안에서 0부터 셉니다. 모든 행을 검사하려면
 `forall(i, 0, rows.len, sorted(rows[i]))`를 쓰세요.
 
+`Fin` 인자로 실행 중에 행을 고를 수도 있습니다. 아래 예제의 첫 번째 행은
+정렬되어 있지 않습니다. `i`가 가리키는 행만 정렬되어 있으면 되므로
+출력은 `42`입니다.
+
+```jihoop run
+verified fn last(rows: [2][3]i64, i: Fin(2)) -> i64
+    requires sorted(rows[i])
+    ensures at_index(rows[i], 2, result)
+    ensures rows[i][0] <= result
+= rows[i][2]
+
+println(last([[3, 2, 1], [20, 22, 42]], 1))
+```
+
+`search_result`에서도 같은 방식으로 행을 고릅니다. 다른 행에 같은 값이
+있더라도 선택한 행에 없으면 검색 결과는 −1입니다. 사후조건에서는
+`Fin` 반환값으로 행을 고를 수도 있습니다. `permutation`이 참조하는
+함수 진입 시점의 구간은 고정되어 있어야 합니다.
+
 ## 고정 범위 양화사
 
 [최댓값 예제](../../examples/verified_quantifiers.jhp)에서는 다음 두 조건을 함께

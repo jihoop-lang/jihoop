@@ -1099,6 +1099,24 @@ or `search_result(old(batch.items), key, result)`. The index starts at
 zero within the selected array. To check every row, use
 `forall(i, 0, rows.len, sorted(rows[i]))`.
 
+A `Fin` argument can choose the row at runtime. Here the first row is
+unsorted. Only the row named by `i` must be sorted, so this prints `42`.
+
+```jihoop run
+verified fn last(rows: [2][3]i64, i: Fin(2)) -> i64
+    requires sorted(rows[i])
+    ensures at_index(rows[i], 2, result)
+    ensures rows[i][0] <= result
+= rows[i][2]
+
+println(last([[3, 2, 1], [20, 22, 42]], 1))
+```
+
+The same selection works in `search_result`. A miss means the key is
+absent from that row, even if another row contains it. A `Fin` result
+can also select the row in a postcondition. The entry range for a
+`permutation` must be fixed.
+
 ## Quantify over a fixed range
 
 The [maximum example](../examples/verified_quantifiers.jhp) uses both clauses
