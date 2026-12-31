@@ -39,6 +39,34 @@ struct OmegaBlock {
     scratch: bool
 }
 
+// A self-build may be driven by a compiler installed with an older
+// standard library. Keep emission on this checkout's Arena. An implicit
+// format() call would link an allocator from the other installation.
+// A # consumes one integer. An @ splices a compiler-selected operator,
+// literal or completed fragment once, without parsing its contents.
+fn native_fragment(a: *Arena, pattern: str, numbers: []i64, text: str) -> str {
+    let out = buffer(a)
+    var n = 0
+    var inserted = false
+    for ch in pattern {
+        if ch == '#' {
+            if n >= numbers.len { fatal("missing number in native fragment") }
+            append_int(out, numbers[n])
+            n += 1
+        } else if ch == '@' {
+            if inserted || text.len == 0 { fatal("missing text in native fragment") }
+            string_bytes.append(out, text)
+            inserted = true
+        } else { push(out, ch) }
+    }
+    if n != numbers.len || inserted != (text.len != 0) { fatal("unused operand in native fragment") }
+    str(string_bytes.view(out))
+}
+
+fn native_numbers(a: *Arena, pattern: str, numbers: []i64) -> str {
+    native_fragment(a, pattern, numbers, "")
+}
+
 fn omega_line(b: *Buffer, s: str) {
     string_bytes.append(b, s)
     push(b, 10)
@@ -83,11 +111,11 @@ fn omega_lookup(b: *OmegaBlock, t: *Term) -> i64 {
 }
 
 fn omega_node(b: *OmegaBlock, id: i64, size: i64) -> i64 {
-    omega_let(b, format(b.mem, f"node(a, {id}, {size})"))
+    omega_let(b, native_numbers(b.mem, "node(a, #, #)", [id, size]))
 }
 
 fn omega_set(b: *OmegaBlock, dst: i64, field: i64, value: i64) {
-    omega_line(b.code, format(b.mem, f"setField(v{dst}, {field}, v{value})"))
+    omega_line(b.code, native_numbers(b.mem, "setField(v#, #, v#)", [dst, field, value]))
 }
 
 // An eliminator is a recursive function of its scrutinee. Sharing the
@@ -140,7 +168,7 @@ fn omega_closure(b: *OmegaBlock, f: *OmegaFunction) -> i64 {
 
 fn omega_call(b: *OmegaBlock, f: *OmegaFunction, arg: i64) -> i64 {
     let env = omega_closure(b, f)
-    omega_let(b, format(b.mem, f"resumeOmega(a, omega{f.id}(a, v{env}, v{arg}))"))
+    omega_let(b, native_numbers(b.mem, "resumeOmega(a, omega#(a, v#, v#))", [f.id, env, arg]))
 }
 
 // A closed run of byte constructors has a compact counted representation.
@@ -217,11 +245,11 @@ fn omega_cell(b: *OmegaBlock, t: *Term) -> i64 {
         var it = t
         while it.kind == K_CELL && it.symbol == succ { n += 1; it = it.b.a }
         if it.kind == K_CELL && it.symbol == omega_global(c, "zero") {
-            return omega_let(b, format(b.mem, f"nat(a, {n})"))
+            return omega_let(b, native_numbers(b.mem, "nat(a, #)", [n]))
         }
         if n > 0 {
             let tail = omega_value(b, it)
-            return omega_let(b, format(b.mem, f"successors(a, {n}, v{tail})"))
+            return omega_let(b, native_numbers(b.mem, "successors(a, #, v#)", [n, tail]))
         }
     }
     var size = 0
@@ -257,14 +285,14 @@ fn omega_in_branch(k: *Kernel, t: *Term, branch: *Term) -> *Term {
 fn omega_case(b: *OmegaBlock, t: *Term, application: *Term) -> i64 {
     let test = omega_value(b, t.a)
     let result = omega_slot(b)
-    omega_line(b.code, format(b.mem, f"var v{result} = 0"))
+    omega_line(b.code, native_numbers(b.mem, "var v# = 0", [result]))
     var i = 0
     var arm = t.b
     let outer = b.values
     while arm != null {
-        omega_line(b.code, format(b.mem, f"if v{test} == {i} {{"))
+        omega_line(b.code, native_numbers(b.mem, "if v# == # {", [test, i]))
         let slot = omega_value(b, omega_in_branch(b.program.k, application, arm.a))
-        omega_line(b.code, format(b.mem, f"v{result} = v{slot}"))
+        omega_line(b.code, native_numbers(b.mem, "v# = v#", [result, slot]))
         append_string(b.code, "}\n")
         // Inside another branch the previous branch's locals are out of scope.
         b.values = outer
@@ -278,14 +306,14 @@ fn omega_integer(b: *OmegaBlock, t: *Term) -> i64 {
     let k = b.program.k
     if t.kind == K_INTEGER {
         let word = embedded_operand(k, t)
-        if word != null { return omega_let(b, format(b.mem, f"mathWord(a.heap, {word.n})")) }
+        if word != null { return omega_let(b, native_numbers(b.mem, "mathWord(a.heap, #)", [word.n])) }
         var digits = zeroed([MATH_DIGITS]u8)
         let text = integer_decimal(t, &digits[0])
-        return omega_let(b, format(b.mem, f"mathDecimal(a.heap, \"{text}\")"))
+        return omega_let(b, native_fragment(b.mem, "mathDecimal(a.heap, \"@\")", zeroed([]i64), str(string_bytes.from_c(text))))
     }
     if t.kind == K_EMBED {
         let slot = omega_value(b, t.a)
-        return omega_let(b, format(b.mem, f"mathWord(a.heap, v{slot})"))
+        return omega_let(b, native_numbers(b.mem, "mathWord(a.heap, v#)", [slot]))
     }
     if t.n >= OP_EQ && t.n <= OP_GE {
         // Comparisons of two exact embeddings need no heap allocation.
@@ -294,42 +322,42 @@ fn omega_integer(b: *OmegaBlock, t: *Term) -> i64 {
         if x != null && y != null {
             let left = omega_value(b, x)
             let right = omega_value(b, y)
-            return omega_let(b, format(b.mem, f"(v{left} {integer_sign(t.n)} v{right}) as i64"))
+            return omega_let(b, native_fragment(b.mem, "(v# @ v#) as i64", [left, right], str(string_bytes.from_c(integer_sign(t.n)))))
         }
     }
     let left = omega_value(b, t.a)
     let right = omega_value(b, t.b)
-    if t.n == OP_MUL { return omega_let(b, format(b.mem, f"mathMultiply(a.heap, v{left}, v{right})")) }
+    if t.n == OP_MUL { return omega_let(b, native_numbers(b.mem, "mathMultiply(a.heap, v#, v#)", [left, right])) }
     if t.n == OP_ADD || t.n == OP_SUB {
         let sign = if t.n == OP_ADD { 1 } else { -1 }
-        return omega_let(b, format(b.mem, f"mathAdd(a.heap, v{left}, v{right}, {sign})"))
+        return omega_let(b, native_numbers(b.mem, "mathAdd(a.heap, v#, v#, #)", [left, right, sign]))
     }
-    omega_let(b, format(b.mem, f"(mathOrder(v{left}, v{right}) {integer_sign(t.n)} 0) as i64"))
+    omega_let(b, native_fragment(b.mem, "(mathOrder(v#, v#) @ 0) as i64", [left, right], str(string_bytes.from_c(integer_sign(t.n)))))
 }
 
 fn omega_word(b: *OmegaBlock, t: *Term) -> i64 {
     let left = omega_value(b, t.a)
     let mask = bits_mask(t.data)
-    if t.n == OP_EXTRACT { return omega_let(b, format(b.mem, f"v{left} & {mask}")) }
+    if t.n == OP_EXTRACT { return omega_let(b, native_numbers(b.mem, "v# & #", [left, mask])) }
     let right = omega_value(b, t.b)
     if t.n == OP_DIV || t.n == OP_MOD {
         if t.b.kind == K_BITS && t.b.n == 0 { error(b.program.site, "unsigned division by zero in Jihoop program") }
         if t.b.kind != K_BITS {
             if b.program.source.target == UEFI {
-                omega_line(b.code, format(b.mem, f"if v{right} == 0 {{ return efi.INVALID_PARAMETER }}"))
-            } else { omega_line(b.code, format(b.mem, f"if v{right} == 0 {{ zeroDivisor() }}")) }
+                omega_line(b.code, native_numbers(b.mem, "if v# == 0 { return efi.INVALID_PARAMETER }", [right]))
+            } else { omega_line(b.code, native_numbers(b.mem, "if v# == 0 { zeroDivisor() }", [right])) }
         }
     }
     let op = integer_sign(t.n)
-    let result = omega_let(b, format(b.mem, f"((v{left} as u64) {op} (v{right} as u64)) as i64"))
+    let result = omega_let(b, native_fragment(b.mem, "((v# as u64) @ (v# as u64)) as i64", [left, right], str(string_bytes.from_c(op))))
     if t.n >= OP_EQ || mask == -1 { return result }
-    omega_let(b, format(b.mem, f"v{result} & {mask}"))
+    omega_let(b, native_numbers(b.mem, "v# & #", [result, mask]))
 }
 
 fn omega_term(b: *OmegaBlock, t: *Term) -> i64 {
     let kind = t.kind
     if kind == K_BITS || kind == K_WORD || kind == K_TAG {
-        return omega_let(b, format(b.mem, f"{t.n}"))
+        return omega_let(b, native_numbers(b.mem, "#", [t.n]))
     }
     if kind == K_BITS_OP { return omega_word(b, t) }
     if kind == K_CELL && t.symbol == omega_global(b.program.source, "unit") { return omega_let(b, "-1") }
@@ -346,9 +374,9 @@ fn omega_term(b: *OmegaBlock, t: *Term) -> i64 {
     }
     if kind == K_INTEGER_OP || kind == K_INTEGER || kind == K_EMBED { return omega_integer(b, t) }
     if kind == K_REPEAT {
-        if sequence_terminated(t) { return omega_let(b, format(b.mem, f"nat(a, {t.n})")) }
+        if sequence_terminated(t) { return omega_let(b, native_numbers(b.mem, "nat(a, #)", [t.n])) }
         let rest = omega_value(b, t.b)
-        return omega_let(b, format(b.mem, f"successors(a, {t.n}, v{rest})"))
+        return omega_let(b, native_numbers(b.mem, "successors(a, #, v#)", [t.n, rest]))
     }
     if kind == K_OCTETS { return omega_bytes(b, t) }
     if kind == K_CELL { return omega_cell(b, t) }
@@ -374,7 +402,7 @@ fn omega_term(b: *OmegaBlock, t: *Term) -> i64 {
     if kind == K_APP {
         let f = omega_value(b, t.a)
         let x = omega_value(b, t.b)
-        return omega_let(b, format(b.mem, f"apply(a, v{f}, v{x})"))
+        return omega_let(b, native_numbers(b.mem, "apply(a, v#, v#)", [f, x]))
     }
     if kind == K_PAIR {
         let dst = omega_node(b, 0, 2)
@@ -385,7 +413,7 @@ fn omega_term(b: *OmegaBlock, t: *Term) -> i64 {
     if kind == K_FST || kind == K_SND {
         let x = omega_value(b, t.a)
         let field = if kind == K_FST { 0 } else { 1 }
-        return omega_let(b, format(b.mem, f"field(v{x}, {field})"))
+        return omega_let(b, native_numbers(b.mem, "field(v#, #)", [x, field]))
     }
     // Types and evidence can occur in pairs or arguments. Any computation
     // inspecting an unreduced path (at, transport, composition) is rejected
