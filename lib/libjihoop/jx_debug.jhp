@@ -1,0 +1,208 @@
+// Symbolize a Jihoop JX64 image without mapping or executing it. This
+// reader accepts the DWARF 4 subset emitted by compiler/tinyasm/dwarf.jhp.
+// Every name and path borrows bytes from the caller's image.
+import "jx.jhp" as jx
+
+pub struct Location {
+    name: str
+    start: i64
+    size: i64
+    path: str
+    line: i64
+    column: i64
+}
+
+struct Reader { bytes: []u8, at: i64, bad: bool }
+
+fn take(r: *Reader, count: i64) -> str {
+    let first = r.at
+    let last = first + count
+    if r.bad || first < 0 || last < first || last > r.bytes.len {
+        r.bad = true
+        return ""
+    }
+    let result = str(r.bytes[first..last])
+    r.at = last
+    result
+}
+
+fn byte(r: *Reader) -> i64 {
+    if r.bad || r.at < 0 || r.at >= r.bytes.len {
+        r.bad = true
+        return 0
+    }
+    let b = r.bytes[r.at] as i64
+    r.at += 1
+    b
+}
+
+fn word(r: *Reader) -> i64 {
+    var n = 0
+    for i in 0..4 { n = n | (byte(r) << (i * 8)) }
+    n
+}
+
+fn text(r: *Reader) -> str {
+    let first = r.at
+    while byte(r) != 0 {}
+    let last = r.at - 1
+    if r.bad || first < 0 || last < first || last >= r.bytes.len { return "" }
+    str(r.bytes[first..last])
+}
+
+// Addresses, source positions and line deltas fit in 32 bits. Bound the
+// encoded length before shifts and allow negative signed line changes.
+fn leb(r: *Reader, signed: bool) -> i64 {
+    var n = 0
+    for i in 0..5 {
+        let b = byte(r)
+        n = n | ((b & 127) << (7 * i))
+        if b < 128 {
+            if signed && (b & 64) != 0 { n -= 1 << (7 * (i + 1)) }
+            if n < -2147483648 || n > 2147483647 { r.bad = true }
+            return n
+        }
+    }
+    r.bad = true
+    0
+}
+
+// A compiler file table stores full names, with zero for the directory,
+// modification time and size. Scan twice at most, once to validate and
+// once to recover a matching name. Do not rescan it for each line row.
+fn file_table(bytes: str, index: i64, path: *str) -> i64 {
+    var r = Reader { bytes, at: 0, bad: false }
+    var count = 0
+    while !r.bad {
+        let file = text(&r)
+        if file.len == 0 {
+            if !r.bad && r.at == bytes.len { return count }
+            return -1
+        }
+        if take(&r, 3) != "\0\0\0" { return -1 }
+        count += 1
+        if count == index { *path = file }
+    }
+    -1
+}
+
+fn locate(data: str, image: jx.Image, pc: i64, result: *Location) -> bool {
+    var r = Reader { bytes: data, at: 0, bad: false }
+    if word(&r) != data.len - 4 || take(&r, 2) != "\x04\0" { return false }
+    let size = word(&r)
+    // Unit size, operations per unit, is_stmt, line base, line range,
+    // opcode base, 12 operand counts and the empty directory table.
+    let header: str = "\x01\x01\x01\xfb\x0e\x0d\x00\x01\x01\x01\x01\x00\x00\x00\x01\x00\x00\x01\x00"
+    if size < header.len || take(&r, header.len) != header { return false }
+    let files = take(&r, size - header.len)
+    let count = file_table(files, 0, &result.path)
+    if count <= 0 || r.bad { return false }
+    let limit = image.text.address + image.text.size
+    var previous = image.text.address
+    var selected = 0
+    while r.at < data.len {
+        if take(&r, 3) != "\x00\x09\x02" { return false } // DW_LNE_set_address
+        let start = word(&r)
+        if word(&r) != 0 || start < previous || start >= limit { return false }
+        var address = start
+        var file = 1
+        var line = 1
+        var column = 0
+        // A sequence ends at the first address outside its function.
+        // A row may cover many instructions, but never padding or another
+        // function. Only commit a candidate from the matching sequence.
+        var candidate = 0
+        var row = 0
+        var col = 0
+        while true {
+            let op = byte(&r)
+            if op == 0 {
+                if take(&r, 2) != "\x01\x01" || address <= start { return false }
+                if start <= pc && pc < address {
+                    if start != result.start || address != start + result.size { return false }
+                    selected = candidate
+                    result.line = row
+                    result.column = col
+                }
+                previous = address
+                break
+            }
+            if op == 2 { address += leb(&r, false) }
+            else if op == 3 { line += leb(&r, true) }
+            else if op == 4 { file = leb(&r, false) }
+            else if op == 5 { column = leb(&r, false) }
+            else if op >= 13 {
+                address += (op - 13) / 14
+                line += (op - 13) % 14 - 5
+            } else if op != 1 && op != 10 { return false } // copy or prologue end
+            if r.bad || address > limit || line <= 0 || line > 2147483647 ||
+                file <= 0 || file > count { return false }
+            if (op == 1 || op >= 13) && address <= pc {
+                candidate = file
+                row = line
+                col = column
+            }
+        }
+    }
+    selected == 0 || file_table(files, selected, &result.path) == count
+}
+
+fn resolve(bytes: []u8, pc: i64, symbol: str) -> Location {
+    let missing = zeroed(Location)
+    let image = jx.inspect(bytes)
+    let code = image.text
+    if image.entry == 0 || image.debug.len == 0 { return missing }
+    if symbol == "" && (pc < code.address || pc >= code.address + code.size) { return missing }
+    var r = Reader { bytes: image.debug, at: 0, bad: false }
+    var names: str = ""
+    var lines: str = ""
+    while r.at < r.bytes.len {
+        let length = byte(&r)
+        let name = take(&r, length)
+        let size = word(&r)
+        let payload = take(&r, size)
+        if r.bad || length == 0 { return missing }
+        if name == ".names" {
+            if names != "" || size == 0 { return missing }
+            names = payload
+        } else if name == ".debug_line" {
+            if lines != "" || size == 0 { return missing }
+            lines = payload
+        }
+    }
+    var result = zeroed(Location)
+    r = Reader { bytes: names, at: 0, bad: false }
+    var previous = 0
+    while r.at < names.len {
+        let offset = word(&r)
+        let size = word(&r)
+        let name = text(&r)
+        if r.bad || name.len == 0 || offset < previous || size > code.size - offset { return missing }
+        previous = offset + size
+        let start = code.address + offset
+        if size == 0 { continue }
+        if (symbol == "" && start <= pc && pc < start + size) || name == symbol {
+            if result.start != 0 { return missing }
+            result.name = name
+            result.start = start
+            result.size = size
+        }
+    }
+    if result.start == 0 { return missing }
+    let address = if symbol == "" { pc } else { result.start }
+    if lines != "" && !locate(lines, image, address, &result) { return missing }
+    result
+}
+
+// Resolve an absolute instruction address in the loaded text segment.
+// A zero start means no match. A named adapter may have no source line.
+pub fn lookup(bytes: []u8, address: i64) -> Location {
+    resolve(bytes, address, "")
+}
+
+// Look up the start of a uniquely named function. Private declarations
+// and specializations can repeat a name. Use lookup in that case.
+pub fn function(bytes: []u8, name: str) -> Location {
+    if name == "" { return zeroed(Location) }
+    resolve(bytes, 0, name)
+}

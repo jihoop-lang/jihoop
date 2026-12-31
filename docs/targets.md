@@ -259,6 +259,25 @@ header and locate the debug area. An entry address of zero indicates an
 invalid image. See the [image checks](testing.md) and
 [Jihoox tests](../tests/cases/jihoox.jhp).
 
+### Find source code from a JX64 address
+
+Build a systems program with `-g`. Pass the image bytes to
+[`libjihoop.jx_debug`](../lib/libjihoop/jx_debug.jhp) on the host or in
+the guest. No debugger is needed.
+
+```sh
+out/jihoop build --offline --target jihoox -g -O0 examples/tree.jhp -o out/tree.jx
+```
+
+`function(bytes, "main")` finds a unique function by name. Here it
+returns `examples/tree.jhp:14:4`. For an exception, pass the absolute
+instruction pointer from the console to `lookup(bytes, rip)`. An inlined
+expression may show its caller's function name with the callee's source
+position. A zero `start` means no match. Adapters can lack a source
+position and 0.29.0 images have a zero column. Lines and UTF-8 byte
+columns start at one. Returned names and paths borrow the image bytes.
+Treat them as untrusted diagnostic text.
+
 ## x86-64 UEFI
 
 ### Checked firmware
