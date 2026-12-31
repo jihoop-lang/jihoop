@@ -398,6 +398,21 @@ theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
 [배열 뒤집기](../../examples/learn/reverse.jhp)에서 같은 입력을 정리와
 프로그램에 넣어 보세요.
 
+다차원 배열은 각 차원에 맞는 인덱스로 읽습니다.
+
+```jihoop check
+def row(xs: [2][3]i64, i: Fin(2)) -> [3]i64 { xs[i] }
+theorem corner() -> row([[1, 2, 3], [4, 5, 42]], 1)[2] == 42 by refl
+theorem direct(xs: [2][3]i64, i: Fin(2), j: Fin(3)) ->
+    row(xs, i)[j] == xs[i][j] by refl
+```
+
+모든 행의 모양이 같아야 하며 전체 원소 수는 32개까지입니다. 증명에서
+위 배열은 행 순서로 펼친 `[6]Int64`와 같은 곱 타입입니다. 부호 있는 정수
+함수의 모델에는 펼친 배열도 넘길 수 있습니다. 양쪽 모두 여러 차원을 명시하면
+각 차원의 길이가 일치해야 합니다. [배열 예제](../../examples/proof_grid.jhp)에서는
+정의를 직접 실행하고 두 행을 두 번 바꾸면 원래 배열이 된다는 사실도 증명합니다.
+
 `[3]Int64`를 풀어 쓰면 `Sigma(x: Int64, Sigma(y: Int64, Int64))`이고,
 `a[2]`는 `snd(snd(a))`입니다. 원소가 하나뿐인 `[x]`와 `x`는 같은 정수를
 뜻합니다. `permutation(result, old(a))`가 있으면 `int_spec`과

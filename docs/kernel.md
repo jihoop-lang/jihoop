@@ -407,6 +407,22 @@ words of a `[4]i64` array. In a proof, `fst(i)` alone loses the bound.
 The [reversal](../examples/learn/reverse.jhp)
 uses the same input in the theorem and the program.
 
+For a grid, use a separate index for each dimension.
+
+```jihoop check
+def row(xs: [2][3]i64, i: Fin(2)) -> [3]i64 { xs[i] }
+theorem corner() -> row([[1, 2, 3], [4, 5, 42]], 1)[2] == 42 by refl
+theorem direct(xs: [2][3]i64, i: Fin(2), j: Fin(3)) ->
+    row(xs, i)[j] == xs[i][j] by refl
+```
+
+Each row must have the same shape. The limit is 32 words across all
+dimensions. In a proof, the grid uses the same row-major product as
+`[6]Int64`. You can still give the flat product to a signed function
+model. If both sides specify nested dimensions, their axes must agree.
+The [grid example](../examples/proof_grid.jhp) also runs the definitions
+and proves that swapping the two rows twice leaves the grid unchanged.
+
 The type `[3]Int64` expands to `Sigma(x: Int64, Sigma(y: Int64, Int64))`.
 The projection `a[2]` expands to `snd(snd(a))`. A singleton is just a
 word, so `[x]` and `x` denote the same word. With `permutation(result, old(a))`, give `int_spec` and `certificate`
