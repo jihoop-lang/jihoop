@@ -142,7 +142,14 @@ array word with the one in the function's certificate.
 ```jihoop check
 fn get(comptime N: i64, xs: [N]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
 theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
+theorem third(xs: [4]i64) -> get(xs, 2) == xs[2] by contract
 ```
+
+Here `2` is checked against `Fin(4)`. It gives the same pair and proof
+as `(2, refl)`. This also works for a return value such as
+`def second: Fin(3) { 1 }`. The numeral must fit the bound, which must
+reduce to a constant. For a variable index or an unknown upper bound,
+provide the pair `(i, h)` with `h: 0 <= i < n`.
 
 In a `fn` result, the binder in `Sigma(y: T, P)` is local to `P`. The
 body returns a `T` and the compiler must prove `P` for that value. Write

@@ -141,7 +141,14 @@ println(clamp(2, -5), clamp(2, 100))
 ```jihoop check
 fn get(comptime N: i64, xs: [N]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
 theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
+theorem third(xs: [4]i64) -> get(xs, 2) == xs[2] by contract
 ```
+
+여기서 `2`는 `Fin(4)`에 맞는지 확인한 뒤 `(2, refl)`과 같은 쌍과 증명으로
+바뀝니다. 반환값에도 `def second: Fin(3) { 1 }`처럼 쓸 수 있습니다.
+상한을 상수로 계산할 수 있고 숫자가 그 범위에 들어야 합니다. 인덱스가
+변수이거나 상한이 아직 정해지지 않았다면 `h: 0 <= i < n`을 증명해서
+`(i, h)`를 넘기세요.
 
 `fn`의 반환 타입 `Sigma(y: T, P)`에서 이름 `y`는 `P` 안에서만 쓸 수 있습니다.
 본문은 `T` 값을 반환하며 컴파일러는 그 값이 `P`를 만족하는지 증명합니다.
