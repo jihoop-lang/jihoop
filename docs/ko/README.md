@@ -1,5 +1,15 @@
 # jihoop 문서
 
+## 현재 작업 트리
+
+- [Jihoop Aleph](aleph.md)에서 함수와 증명, 프로그램을 모두 `def`로 작성합니다.
+  카운터를 실행하고 버퍼를 빌려 쓰고 경로를 증명한 뒤 Jihoox와 UEFI용으로 빌드해 보세요.
+
+## 이전 Jihoop 배포판
+
+이후 목차에서는 이전 문법과 `learn`, `doc`, `search` 등 예전 도구를 다룹니다.
+Aleph를 사용할 때는 이 저장소의 마크다운 파일을 직접 여세요.
+
 터미널에서 `jihoop learn --ko`를 실행하면 한 줄씩 고쳐 보는 실습이
 시작됩니다. 브라우저에서 바로 [첫 프로그램과 증명](start.md)을 열어
 신호등의 규칙을 확인해 봐도 좋아요.
@@ -35,7 +45,7 @@ jihoop doc --ko "증명 전술"
 
 ## 자주 쓰는 명령
 
-아래 명령은 이 소스로 빌드한 컴파일러 기준입니다. `jihoop repl`에서 `:save`로 저장한 선언은
+아래 명령은 이전 배포판 기준입니다. `jihoop repl`에서 `:save`로 저장한 선언은
 같은 디렉터리에서 새 세션을 열어 `:load`로 불러오세요.
 테스트 예제의 `math`는 프로젝트에 있는 그룹 이름으로 바꾸세요.
 
@@ -111,4 +121,4 @@ jihoop doc --ko "증명 전술"
 | [result.jhp](../../examples/result.jhp) | 결과 타입이 다른 함수들을 오류와 함께 연결하기 |
 | [univalence.jhp](../../examples/univalence.jhp) | 런타임 표현이 다른 두 타입 사이의 운반 |
 | [tactics.jhp](../../examples/tactics.jhp) | 신호등의 색이 세 번 뒤에 되돌아온다는 증명 |
-| [compiler/main.jhp](../../compiler/main.jhp) | 완전한 자체 호스팅 프로그램 |
+| [compiler/main.jhp](../../compiler/main.jhp) | 저장소에 포함된 시드로 빌드하는 컴파일러의 진입점 |

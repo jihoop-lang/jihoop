@@ -1,0 +1,184 @@
+// A row annotates the result of a def. Keep it on the definition while
+// parsing. After elaboration the two indices of AlephAction carry it.
+const ALEPH_IO = 1
+const ALEPH_STATE = 2
+const ALEPH_ALLOC = 4
+const ALEPH_DIV = 8
+const ALEPH_HARDWARE = 16
+const ALEPH_FILES = 32
+
+struct AlephBody {
+    site: *Token
+    row: i64
+    first: *AlephLine
+}
+
+struct AlephLine {
+    site: *Token
+    until: *Token
+    name: *Token
+    region: *Token
+    from_text: bool
+    annotation: *Syntax
+    value: *Syntax
+    assignment: *Token
+    branch: *AlephLine
+    other: *AlephLine
+    control: bool
+    next: *AlephLine
+}
+
+fn definition_with_effects(keyword: *Token, p: *OmReader) -> bool {
+    spelled(keyword, "def") && om_at(p, "!")
+}
+
+fn aleph_effect(site: *Token) -> i64 {
+    if spelled(site, "IO") { return ALEPH_IO }
+    if spelled(site, "State") { return ALEPH_STATE }
+    if spelled(site, "Alloc") { return ALEPH_ALLOC }
+    if spelled(site, "Div") { return ALEPH_DIV }
+    if spelled(site, "Hardware") { return ALEPH_HARDWARE }
+    if spelled(site, "Files") { return ALEPH_FILES }
+    report(site, "unknown effect ", site.text)
+    0
+}
+
+fn aleph_row(c: *Compiler) -> i64 {
+    if !eat(c, "{") { return aleph_effect(identifier(c)) }
+    var row = 0
+    while !eat(c, "}") {
+        let site = identifier(c)
+        let bit = aleph_effect(site)
+        if (bit & row) != 0 { report(site, "duplicate effect ", site.text) }
+        row = row | bit
+        if !spelled(c.tok, "}") { expect(c, ",") }
+    }
+    row
+}
+
+// Parse the same expressions as in a pure def. A private end token keeps
+// a missing operand from consuming a token belonging to the next statement.
+fn aleph_expr(c: *Compiler, p: *OmReader, start: *Token, end: *Token) -> *Syntax {
+    if start == end { error(start, "expected an expression") }
+    let tokens = om_expr(p, start, end)
+    let stop = entry_token(c.mem, end, TK_EOF, "", null)
+    tokens.tail.next = stop
+    let saved = c.tok
+    let previous = c.prev
+    c.tok = tokens.head
+    let result = pure_expr(c)
+    if c.tok != stop { error(c.tok, "unexpected token in expression") }
+    c.tok = saved
+    c.prev = previous
+    result
+}
+
+fn aleph_branch(c: *Compiler, p: *OmReader, line: *AlephLine, open: *Token) {
+    line.control = true
+    line.until = open
+    if line.region == null { line.value = aleph_expr(c, p, line.site.next, open) }
+    var block = om_reader(p, open.next, open.close)
+    line.branch = aleph_lines(c, &block)
+    p.tok = open.close.next
+    if line.region != null && !om_at(p, "else") { error(p.tok, "handle allocation failure with else") }
+    if !spelled(line.site, "while") && om_eat(p, "else") {
+        let alt = om_expect(p, "{")
+        var other = om_reader(p, alt.next, alt.close)
+        line.other = aleph_lines(c, &other)
+        p.tok = alt.close.next
+    }
+    if p.tok != p.end { error(p.tok, "unexpected token after control block") }
+}
+
+fn aleph_line(c: *Compiler, p: *OmReader) -> *AlephLine {
+    let line = alloc_one(AlephLine, c.mem)
+    let site = p.tok
+    line.site = site
+    line.until = p.end
+    if om_eat(p, "with") {
+        line.region = om_name(p)
+        om_expect(p, "=");
+        line.from_text = om_eat(p, "bytes")
+        if !line.from_text { om_expect(p, "alloc"); }
+        let size = om_expect(p, "(")
+        line.value = aleph_expr(c, p, size.next, size.close)
+        p.tok = size.close.next
+        let open = om_expect(p, "{")
+        aleph_branch(c, p, line, open)
+        return line
+    }
+    if om_at(p, "while") || om_at(p, "if") {
+        let open = om_find(site.next, p.end, "{")
+        if open != p.end {
+            aleph_branch(c, p, line, open)
+            return line
+        }
+        if om_at(p, "while") { error(site, "expected a block after the while condition") }
+    }
+    if om_eat(p, "let") || om_eat(p, "var") {
+        line.name = om_name(p)
+        if om_eat(p, ":") {
+            let eq = om_find(p.tok, p.end, "=")
+            line.annotation = aleph_expr(c, p, p.tok, eq)
+            p.tok = eq
+        }
+        om_expect(p, "=");
+    } else if !om_eat(p, "return") && site.kind == TK_NAME {
+        var op = site.next
+        if op != p.end && spelled(op, ".") && op.next != p.end && spelled(op.next, "*") {
+            op = op.next.next
+        }
+        if op != p.end && (spelled(op, "=") || spelled(op, "+=") || spelled(op, "-=")) {
+            line.name = site
+            line.assignment = op
+            p.tok = op.next
+        }
+    }
+    line.value = aleph_expr(c, p, p.tok, p.end)
+    line
+}
+
+fn aleph_lines(c: *Compiler, p: *OmReader) -> *AlephLine {
+    var first: *AlephLine = null
+    var link = &first
+    var count = 0
+    while p.tok != p.end {
+        let end = om_statement_end(p.tok, p.end, false)
+        if p.tok == end { error(end, "empty statement") }
+        var line = om_reader(p, p.tok, end)
+        *link = aleph_line(c, &line)
+        count += 1
+        if count > 128 { error(p.tok, "too many statements in one block") }
+        p.tok = end
+        om_eat(p, ";")
+        if spelled((*link).site, "return") && p.tok != p.end { error(p.tok, "unreachable statement after return") }
+        link = &(*link).next
+    }
+    first
+}
+
+fn aleph_body(c: *Compiler, site: *Token, end: *Token) -> *AlephBody {
+    let body = alloc_one(AlephBody, c.mem)
+    body.site = site
+    body.row = aleph_row(c)
+    var p = zeroed(OmReader)
+    p.mem = c.mem
+    var serial = 0
+    p.serial = &serial
+    let eq = eat(c, "=")
+    if c.tok == end { error(site, "an effectful def needs a body") }
+    if spelled(c.tok, "{") {
+        let open = c.tok
+        if open.close.next != end { error(open.close.next, "unexpected token after effect block") }
+        p.tok = open.next
+        p.end = open.close
+    } else {
+        if !eq { error(c.tok, "expected = or a block after the effect row") }
+        p.tok = c.tok
+        p.end = end
+    }
+    om_standard_tags(&p)
+    body.first = aleph_lines(c, &p)
+    c.tok = end
+    body
+}

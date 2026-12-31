@@ -1,0 +1,175 @@
+// Extract only fully checked, closed entry actions. Bind introduces a
+// native local, not a heap-allocated command node. In particular a load
+// copies a word at that point in the control flow. Remembering the slot
+// of the mutable location itself would lose the snapshot across a store.
+fn aleph_arguments(b: *OmegaBlock, t: *Term, count: i64) -> *Term {
+    var it = t.b
+    var n = 0
+    while it != null { it = it.b; n += 1 }
+    if n != count { error(b.program.site, "incompatible Aleph action signature") }
+    t.b
+}
+
+fn aleph_emit_case(b: *OmegaBlock, t: *Term, application: *Term) -> i64 {
+    let test = omega_value(b, t.a)
+    let dst = omega_slot(b)
+    omega_line(b.code, format(b.mem, f"var v{dst} = 0"))
+    let outer = b.values
+    var arm = t.b
+    var index = 0
+    while arm != null {
+        omega_line(b.code, format(b.mem, f"if v{test} == {index} {{"))
+        let value = aleph_emit(b, omega_in_branch(b.program.k, application, arm.a))
+        omega_line(b.code, format(b.mem, f"v{dst} = v{value}"))
+        append_string(b.code, "}\n")
+        b.values = outer
+        index += 1
+        arm = arm.b
+    }
+    dst
+}
+
+fn aleph_emit_loop(b: *OmegaBlock, args: *Term) -> i64 {
+    let outer = b.values
+    let scope = omega_slot(b)
+    let out = b.code
+    append_string(out, "if true {\n")
+    let heap = b.program.source.target != UEFI
+    if heap {
+        omega_line(out, format(b.mem, f"let outer{scope} = enterLoop(a)"))
+        omega_line(out, format(b.mem, f"defer leaveLoop(a, outer{scope})"))
+    }
+    append_string(out, "while true {\n")
+    if heap { append_string(out, "nextIteration(a)\n") }
+    let test = aleph_emit(b, args.a)
+    omega_line(out, format(b.mem, f"if v{test} == 0 {{ break }}"))
+    aleph_emit(b, args.b.a);
+    append_string(out, "}\n}\n")
+    b.values = outer
+    omega_let(b, "-1")
+}
+
+fn aleph_emit_region(b: *OmegaBlock, args: *Term, text: bool) -> i64 {
+    let input = omega_value(b, args.a)
+    let open = if text { "openTextBytes" } else { "openBytes" }
+    let loan = omega_let(b, format(b.mem, f"{open}(a.heap, v{input})"))
+    let result = omega_slot(b)
+    omega_line(b.code, format(b.mem, f"var v{result} = 0"))
+    omega_line(b.code, format(b.mem, f"if v{loan} != null {{"))
+    omega_line(b.code, format(b.mem, f"defer closeBytes(v{loan})"))
+    let body = args.b.a
+    if body.kind != K_LAM { error(b.program.site, "expected a scoped buffer continuation") }
+    let outer = b.values
+    let locals = b.locals
+    b.locals = omega_local(b.mem, body.x, loan, locals)
+    let ok = aleph_emit(b, body.a)
+    omega_line(b.code, format(b.mem, f"v{result} = v{ok}"))
+    b.locals = locals
+    b.values = outer
+    append_string(b.code, "} else {\n")
+    let failed = aleph_emit(b, args.b.b.a)
+    omega_line(b.code, format(b.mem, f"v{result} = v{failed}"))
+    append_string(b.code, "}\n")
+    b.values = outer
+    result
+}
+
+fn aleph_emit(b: *OmegaBlock, t: *Term) -> i64 {
+    let p = b.program
+    let c = p.source
+    spend(p.k)
+    let head = omega_function_head(t)
+    if head.kind == K_CASE { return aleph_emit_case(b, head, t) }
+    if t.kind != K_CELL || t.symbol.higher.symbol != aleph_global(c, "AlephAction") {
+        error(p.site, "cannot extract this residual Aleph action")
+    }
+    let op = t.symbol
+    if op == aleph_global(c, "alephDone") {
+        let args = aleph_arguments(b, t, 3)
+        return omega_value(b, args.b.b.a)
+    }
+    if op == aleph_global(c, "alephBind") {
+        let args = aleph_arguments(b, t, 7).b.b.b.b.b
+        let first = aleph_emit(b, args.a)
+        let cont = args.b.a
+        if cont.kind != K_LAM { error(p.site, "expected an Aleph continuation") }
+        let saved = b.locals
+        let outer = b.values
+        b.locals = omega_local(b.mem, cont.x, first, saved)
+        let result = aleph_emit(b, cont.a)
+        b.locals = saved
+        b.values = outer
+        return result
+    }
+    if op == aleph_global(c, "alephIO") {
+        let request = omega_value(b, aleph_arguments(b, t, 4).b.b.b.a)
+        let value = omega_let(b, format(b.mem, f"performIO(a, io, v{request}, apply)"))
+        omega_line(b.code, format(b.mem, f"if io.stopped {{ return v{value} }}"))
+        return value
+    }
+    if op == aleph_global(c, "alephLocal") {
+        let initial = omega_value(b, aleph_arguments(b, t, 4).b.b.b.a)
+        let place = omega_slot(b)
+        omega_line(b.code, format(b.mem, f"var v{place} = v{initial}"))
+        return place
+    }
+    if op == aleph_global(c, "alephLoad") {
+        let place = omega_value(b, aleph_arguments(b, t, 4).b.b.b.a)
+        return omega_let(b, format(b.mem, f"v{place}"))
+    }
+    if op == aleph_global(c, "alephStore") {
+        let args = aleph_arguments(b, t, 5).b.b.b
+        let place = omega_value(b, args.a)
+        let value = omega_value(b, args.b.a)
+        omega_line(b.code, format(b.mem, f"v{place} = v{value}"))
+        return omega_let(b, "-1")
+    }
+    if op == aleph_global(c, "alephWhile") {
+        return aleph_emit_loop(b, aleph_arguments(b, t, 4).b.b)
+    }
+    if op == aleph_global(c, "alephRevision") {
+        aleph_arguments(b, t, 2);
+        return omega_let(b, "system.header.revision as i64")
+    }
+    if op == aleph_global(c, "alephFirmwareWrite") {
+        let text = omega_bytes(b, aleph_arguments(b, t, 3).b.b.a)
+        if text < 0 { error(p.site, "firmwareWrite needs a closed string") }
+        return omega_let(b, format(b.mem, f"efi.write(system.con_out, v{text}) as i64"))
+    }
+    if op == aleph_global(c, "alephReadFile") {
+        let name = omega_value(b, aleph_arguments(b, t, 3).b.b.a)
+        return omega_let(b, format(b.mem, f"readFileBytes(a, v{name})"))
+    }
+    if op == aleph_global(c, "alephCreateFile") {
+        let args = aleph_arguments(b, t, 4).b.b
+        let name = omega_value(b, args.a)
+        let data = omega_value(b, args.b.a)
+        return omega_let(b, format(b.mem, f"createFileBytes(v{name}, v{data})"))
+    }
+    if op == aleph_global(c, "alephWith") || op == aleph_global(c, "alephWithText") {
+        return aleph_emit_region(b, aleph_arguments(b, t, 6).b.b.b, op == aleph_global(c, "alephWithText"))
+    }
+    if op == aleph_global(c, "alephGetByte") || op == aleph_global(c, "alephPutByte") {
+        let write = op == aleph_global(c, "alephPutByte")
+        let args = aleph_arguments(b, t, if write { 5 } else { 4 }).b.b
+        let bytes = omega_value(b, args.a)
+        let index = omega_value(b, args.b.a)
+        if !write { return omega_let(b, format(b.mem, f"readByte(a, v{bytes}, v{index})")) }
+        let value = omega_value(b, args.b.b.a)
+        return omega_let(b, format(b.mem, f"writeByte(v{bytes}, v{index}, v{value})"))
+    }
+    if op == aleph_global(c, "alephCopyBytes") || op == aleph_global(c, "alephByteCount") {
+        let bytes = omega_value(b, aleph_arguments(b, t, 3).b.b.a)
+        if op == aleph_global(c, "alephByteCount") { return omega_let(b, format(b.mem, f"v{bytes}.data.len")) }
+        return omega_let(b, format(b.mem, f"fromBytes(a, str(v{bytes}.data))"))
+    }
+    if op == aleph_global(c, "alephSliceBytes") {
+        let args = aleph_arguments(b, t, 5).b.b
+        let bytes = omega_value(b, args.a)
+        let start = omega_value(b, args.b.a)
+        let end = omega_value(b, args.b.b.a)
+        return omega_let(b, format(b.mem, f"sliceBytes(a, v{bytes}, v{start}, v{end})"))
+    }
+    error(p.site, "unsupported Aleph action")
+    0
+}

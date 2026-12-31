@@ -1,0 +1,139 @@
+// Mutable locations are block-scoped. An ordinary reference to a name
+// denotes its current value. Only a matching &mut argument receives the
+// location, and only for one complete call.
+struct AlephVar {
+    name: *Token
+    place: *Judgment
+    next: *AlephVar
+}
+
+fn aleph_word(site: *Token, ty: *Term) {
+    if ty.kind != K_BITS_TYPE && ty.kind != K_WORD_TYPE &&
+        (ty.kind != K_DATA || ty.data.kind != TY_BOOL) {
+        error(site, "a mutable location needs a machine integer or Bool")
+    }
+}
+
+fn aleph_ref_domain(q: *Logic, body: *AlephBody, s: *Syntax) -> *Term {
+    aleph_missing(s.site, body.row, ALEPH_STATE)
+    if s.a.kind == S_NAME && s.a.name == null && s.a.a == null && spelled(s.a.site, "Bytes") {
+        return aleph_call(q, s.site, "AlephBytes").head.val
+    }
+    let ty = pure_type(q, s.a)
+    aleph_word(s.site, ty.val)
+    var ref = aleph_call(q, s.site, "AlephRef")
+    aleph_arg(&ref, ty)
+    ref.head.val
+}
+
+fn aleph_find(a: *AlephScope, name: *Token) -> *AlephVar {
+    var v = a.vars
+    while v != null {
+        if equal(name.text, v.name.text) { return v }
+        v = v.next
+    }
+    null
+}
+
+fn aleph_var(a: *AlephScope, name: *Token, place: *Judgment) {
+    if spelled(name, "_") { error(name, "a mutable location needs a name") }
+    let v = alloc_one(AlephVar, a.q.k.mem)
+    v.name = name
+    v.place = place
+    v.next = a.vars
+    a.vars = v
+}
+
+fn aleph_local(a: *AlephScope, site: *Token, value: *Judgment) -> *Judgment {
+    aleph_word(site, value.ty)
+    var f = aleph_op(a, site, "alephLocal", ALEPH_STATE, value.ty)
+    aleph_arg(&f, value)
+    f.head
+}
+
+fn aleph_load(a: *AlephScope, site: *Token, v: *AlephVar) -> *Judgment {
+    var f = aleph_op(a, site, "alephLoad", ALEPH_STATE, v.place.ty.a.a)
+    aleph_arg(&f, v.place)
+    f.head
+}
+
+fn aleph_store(a: *AlephScope, line: *AlephLine) -> *Judgment {
+    let q = a.q
+    let v = aleph_find(a, line.name)
+    if v == null { error(line.name, "assignment needs a mutable location") }
+    if aleph_type(q.compiler, v.place.ty, "AlephBytes") { error(line.name, "use putByte to write a buffer") }
+    let ty = v.place.ty.a.a
+    let op = line.assignment
+    var rhs = line.value
+    if !spelled(op, "=") {
+        if ty.kind == K_WORD_TYPE {
+            error(op, "signed arithmetic produces MathInt. Use an unsigned word for wrapping updates")
+        }
+        let token = proof_token(q, op, if spelled(op, "+=") { "+" } else { "-" })
+        token.kind = TK_PUNCT
+        rhs = syntax(q.compiler, S_OP, token)
+        rhs.a = syntax(q.compiler, S_NAME, line.name)
+        rhs.b = line.value
+    }
+    let value = check_expr(q, rhs, ty)
+    var f = aleph_op(a, op, "alephStore", ALEPH_STATE, ty)
+    aleph_arg(&f, v.place)
+    aleph_arg(&f, value)
+    f.head
+}
+
+// The local with the synthetic name cannot be referenced by source text.
+// No raw location can go through a polymorphic function or a partial call.
+fn aleph_borrow(a: *AlephScope, s: *Syntax) -> *Syntax {
+    if s.kind != S_CALL || s.a.kind != S_NAME { return s }
+    var arg = s.b
+    while arg != null && arg.kind != S_BORROW { arg = arg.next }
+    if arg == null { return s }
+    let q = a.q
+    let g = lookup(q.compiler, s.site)
+    if g == null || g.logic == null || g.logic.action == null ||
+        named_assumption(q, s.site) != null || shadowed_qualifier(q, s.a) {
+        error(arg.site, "&mut requires a named effectful def")
+    }
+    let call = syntax(q.compiler, S_CALL, s.site)
+    *call = *s
+    var link = &call.b
+    arg = s.b
+    var param = g.logic.params
+    var used: *OmName = null
+    while arg != null {
+        if param == null { error(arg.site, "too many arguments to a mutable call") }
+        if arg.kind == S_BORROW {
+            if param.a == null || param.a.kind != S_BORROW { error(arg.site, "parameter does not take &mut") }
+            if arg.a.kind != S_NAME || arg.a.a != null || arg.a.name != null {
+                error(arg.site, "borrow a single mutable name")
+            }
+            let name = arg.a.site
+            let v = aleph_find(a, name)
+            if v == null { error(name, "cannot borrow an immutable value as mutable") }
+            var prior = used
+            while prior != null {
+                if equal(prior.name.text, name.text) {
+                    error_with_note(name, "overlapping mutable borrows", prior.name, "first borrowed here")
+                }
+                prior = prior.next
+            }
+            let slot = alloc_one(OmName, q.k.mem)
+            slot.name = name
+            slot.next = used
+            used = slot
+            let temp = proof_token(q, name, join(q.k.mem, "$aleph$", name.text))
+            assume(q, temp, v.place)
+            *link = syntax(q.compiler, S_NAME, temp)
+        } else {
+            *link = syntax(q.compiler, arg.kind, arg.site)
+            **link = *arg
+        }
+        link = &(*link).next
+        arg = arg.next
+        param = param.next
+    }
+    if param != null { error(s.site, "a mutable call must supply all parameters") }
+    *link = null
+    call
+}

@@ -2,6 +2,7 @@
 // entry point owns one arena. Closures, data and continuations all share
 // that lifetime, so a read can resume code that captured an earlier input.
 import "../std/arena.jhp" as memory
+import "../std/file.jhp" as file
 import "../std/bytes.jhp" { IntBuffer, format_int, length }
 import "../std/number.jhp" { NumberBuffer, format_u64 }
 import "../std/string.jhp" { from_c, view }
@@ -9,6 +10,7 @@ import "../std/io.jhp" { fatal, write_all }
 import "platform.jhp" { os_read }
 pub import "omega_integer.jhp" { mathWord, mathDecimal, mathOrder, mathAdd, mathMultiply }
 import "omega_integer.jhp" { renderInteger }
+pub import "aleph_bytes.jhp" *
 
 pub struct Arena {
     heap: *memory.Arena
@@ -282,6 +284,83 @@ fn readValue(a: *Arena, input: *Reader, optional: bool) -> i64 {
     some
 }
 
+pub fn readByte(a: *Arena, bytes: *ScopedBytes, offset: i64) -> i64 {
+    let data = bytes.data
+    if offset < 0 || offset >= data.len { return EMPTY }
+    let byte = data[offset]
+    let some = node(a, 1, 1)
+    setField(some, 0, byte as i64)
+    some
+}
+
+pub fn sliceBytes(a: *Arena, bytes: *ScopedBytes, start: i64, end: i64) -> i64 {
+    let data = bytes.data
+    if start < 0 || start > end || end > data.len { return EMPTY }
+    let text = fromBytes(a, str(data[start..end]))
+    let some = node(a, 1, 1)
+    setField(some, 0, text)
+    some
+}
+
+// A string may combine native byte runs with single constructor nodes.
+// Use the same projections as the kernel's String eliminator. Only a
+// path is NUL-terminated. Payloads keep embedded zero bytes.
+const FILE_LIMIT = 16777216
+
+fn materialize(heap: *memory.Arena, text: i64, path: bool) -> *memory.Buffer {
+    let data = memory.buffer(heap)
+    let limit = if path { 4095 } else { FILE_LIMIT }
+    var s = text
+    while tag(s) == 1 {
+        let x = field(s, 0)
+        if data.len >= limit || (path && x == 0) { return null }
+        memory.push(data, x)
+        s = field(s, 1)
+    }
+    if s != EMPTY { impossible() }
+    if path {
+        if data.len == 0 { return null }
+        memory.push(data, 0)
+    }
+    data
+}
+
+pub fn readFileBytes(a: *Arena, name: i64) -> i64 {
+    let scratch = memory.arena()
+    defer memory.release(scratch)
+    let path = materialize(scratch, name, true)
+    if path == null { return EMPTY }
+    let data = file.read(scratch, path.data, FILE_LIMIT)
+    if data == null { return EMPTY }
+    let some = node(a, 1, 1)
+    setField(some, 0, fromBytes(a, str(view(data))))
+    some
+}
+
+pub fn createFileBytes(name: i64, contents: i64) -> i64 {
+    let scratch = memory.arena()
+    defer memory.release(scratch)
+    let path = materialize(scratch, name, true)
+    if path == null { return 0 }
+    let data = materialize(scratch, contents, false)
+    if data == null { return 0 }
+    file.write_new(path.data, data.data, data.len) as i64
+}
+
+pub fn openTextBytes(heap: *memory.Arena, text: i64) -> *ScopedBytes {
+    let scratch = memory.arena()
+    defer memory.release(scratch)
+    let data = materialize(scratch, text, false)
+    if data == null { return null }
+    let bytes = openBytes(heap, data.len)
+    if bytes == null { return null }
+    let target = bytes.data
+    let source = view(data)
+    if source.len != target.len { impossible() }
+    for i in 0..target.len { target[i] = source[i] }
+    bytes
+}
+
 fn write(fd: i64, p: *u8, n: i64) {
     if !write_all(fd, p, n) { fatal("Omega output failed") }
 }
@@ -350,26 +429,60 @@ fn writeNumber(op: i64, n: i64) {
     write(1, text, length(text))
 }
 
+// Input buffering and argv live for the whole invocation. A block can
+// perform several independent requests, including inside a loop.
+pub struct Requests {
+    input: Reader
+    root: *memory.Arena
+    args: []str
+    argv: i64
+    stopped: bool
+}
+
+pub fn requests(a: *Arena, args: []str) -> *Requests {
+    let r = memory.alloc_one(Requests, a.heap)
+    r.input.line = memory.buffer(a.heap)
+    r.root = a.heap
+    r.args = args
+    r
+}
+
+// Only scalar locations can outlive an iteration. Values built by folds,
+// closures and input operations inside a loop can be reclaimed together.
+pub fn enterLoop(a: *Arena) -> *memory.Arena {
+    let outer = a.heap
+    a.heap = memory.arena()
+    outer
+}
+
+pub fn nextIteration(a: *Arena) { memory.reset_arena(a.heap) }
+
+pub fn leaveLoop(a: *Arena, outer: *memory.Arena) {
+    memory.release(a.heap)
+    a.heap = outer
+}
+
 // A request with a response resumes the native closure exactly once.
-pub fn runIO(a: *Arena, action: i64, args: []str, comptime apply: fn(*Arena, i64, i64) -> i64) -> i64 {
-    var input = zeroed(Reader)
-    input.line = memory.buffer(a.heap)
-    var argv = 0
+pub fn performIO(a: *Arena, r: *Requests, action: i64, comptime apply: fn(*Arena, i64, i64) -> i64) -> i64 {
     var current = action
     while true {
         let op = tag(current)
-        if op == PURE { return 0 }
         let x = field(current, 0)
+        if op == PURE { return x }
         if op == READ_TEXT || op == READ_MAYBE {
-            current = apply(a, x, readValue(a, &input, op == READ_MAYBE))
+            current = apply(a, x, readValue(a, &r.input, op == READ_MAYBE))
             continue
         }
         if op == READ_ARGS {
-            if argv == 0 { argv = arguments(a, args) }
-            current = apply(a, x, argv)
+            if r.argv == 0 {
+                var root = zeroed(Arena)
+                root.heap = r.root
+                r.argv = arguments(&root, r.args)
+            }
+            current = apply(a, x, r.argv)
             continue
         }
-        if op == EXIT_STATUS { return x & 255 }
+        if op == EXIT_STATUS { r.stopped = true; return x & 255 }
         if op == WRITE_TEXT || op == WRITE_ERROR { writeText(if op == WRITE_TEXT { 1 } else { 2 }, x) }
         else if op == WRITE_NAT || op == WRITE_UINT || op == WRITE_INT { writeNumber(op, x) }
         else if op == WRITE_MATH {
@@ -379,4 +492,10 @@ pub fn runIO(a: *Arena, action: i64, args: []str, comptime apply: fn(*Arena, i64
         else { fatal("unknown Omega IO constructor") }
         current = field(current, 1)
     }
+}
+
+pub fn runIO(a: *Arena, action: i64, args: []str, comptime apply: fn(*Arena, i64, i64) -> i64) -> i64 {
+    let r = requests(a, args)
+    let result = performIO(a, r, action, apply)
+    if r.stopped { result } else { 0 }
 }

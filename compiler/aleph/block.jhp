@@ -1,0 +1,155 @@
+struct AlephRead {
+    load: *Judgment
+    x: *Term
+    next: *AlephRead
+}
+
+// A lexical prefilter can conservatively include a shadowed occurrence.
+// Skip the nested block, whose statements take their own snapshots.
+fn aleph_mentions(line: *AlephLine, name: *Token) -> bool {
+    var token = line.site
+    while token != line.until {
+        if token.kind == TK_NAME && equal(token.text, name.text) { return true }
+        token = token.next
+    }
+    false
+}
+
+// The load belongs inside a while test, so the next iteration observes
+// stores from the body. A borrowed buffer is never copied implicitly.
+fn aleph_snapshots(a: *AlephScope, line: *AlephLine) -> *AlephRead {
+    var reads: *AlephRead = null
+    var v = a.vars
+    while v != null {
+        if aleph_type(a.q.compiler, v.place.ty, "AlephBytes") || !aleph_mentions(line, v.name) {
+            v = v.next
+            continue
+        }
+        let r = alloc_one(AlephRead, a.q.k.mem)
+        r.load = aleph_load(a, line.site, v)
+        r.x = new_local(a.q, v.name, aleph_result(r.load.ty))
+        r.next = reads
+        reads = r
+        v = v.next
+    }
+    reads
+}
+
+fn aleph_with_reads(a: *AlephScope, site: *Token, reads: *AlephRead, action: *Judgment) -> *Judgment {
+    var result = action
+    var r = reads
+    while r != null {
+        result = aleph_bind(a, site, r.load, r.x, result)
+        r = r.next
+    }
+    result
+}
+
+fn aleph_branch_value(a: *AlephScope, line: *AlephLine, result: *Term) -> *Judgment {
+    let q = a.q
+    let cond = check_expr(q, line.value, k_data(q.k, q.compiler.bool_ty))
+    let yes = aleph_block(a, line.site, line.branch, result)
+    let no = aleph_block(a, line.site, line.other, result)
+    require_same(q.k, line.site, yes.ty, no.ty, "incompatible branch effects")
+    judgment(q.k, boolean_case(q, cond.val, yes.val, no.val), yes.ty)
+}
+
+fn aleph_while(a: *AlephScope, line: *AlephLine) -> *Judgment {
+    let q = a.q
+    let saved = q.locals
+    var f = aleph_op(a, line.site, "alephWhile", ALEPH_DIV, null)
+    let reads = aleph_snapshots(a, line)
+    let test = check_expr(q, line.value, k_data(q.k, q.compiler.bool_ty))
+    aleph_arg(&f, aleph_with_reads(a, line.site, reads, aleph_done(a, line.site, test)))
+    q.locals = saved
+    var body = *a
+    body.tail = false
+    aleph_arg(&f, aleph_block(&body, line.site, line.branch, a.unit))
+    f.head
+}
+
+fn aleph_value(a: *AlephScope, line: *AlephLine, hint: *Term) -> *Judgment {
+    let q = a.q
+    if line.assignment != null { return aleph_store(a, line) }
+    if line.control {
+        var scope = *a
+        scope.tail = a.tail && line.next == null
+        if line.region != null { return aleph_region(&scope, line, hint) }
+        return aleph_branch_value(&scope, line, hint)
+    }
+    let op = aleph_builtin(a, line.value)
+    if op != null { return op }
+    let saved = q.locals
+    let expr = aleph_borrow(a, line.value)
+    // A literal needs its local expected width. A call may instead have
+    // type Action(row, T) or IO(T), inspected before comparing T with hint.
+    let wanted = if expr.kind == S_WORD || expr.kind == S_OP || expr.kind == S_PAIR ||
+        expr.kind == S_LAMBDA { hint } else { null }
+    let value = check_expr(q, expr, wanted)
+    q.locals = saved
+    value
+}
+
+fn aleph_steps(a: *AlephScope, site: *Token, line: *AlephLine, result: *Term) -> *Judgment {
+    let q = a.q
+    if line == null { return aleph_finish(a, site, omega_member(q, "unit"), result) }
+    if spelled(line.site, "return") && !a.tail { error(line.site, "return is only supported in tail position") }
+    if a.depth > 160 { error(site, "effect block is too deeply nested") }
+    a.depth += 1
+    let saved = q.locals
+    let bind = line.name != null && line.assignment == null
+    let final = line.next == null && !bind
+    var hint: *Term = null
+    if line.annotation != null { hint = pure_type(q, line.annotation).val }
+    if !bind { hint = if final { result } else { a.unit } }
+    var reads: *AlephRead = null
+    var value: *Judgment = null
+    if line.control && spelled(line.site, "while") {
+        value = aleph_while(a, line)
+    } else {
+        reads = aleph_snapshots(a, line)
+        value = aleph_value(a, line, hint)
+    }
+    q.locals = saved
+    if final {
+        let action = aleph_finish(a, line.site, value, result)
+        return aleph_with_reads(a, line.site, reads, action)
+    }
+    if bind && (named_assumption(q, line.name) != null || aleph_find(a, line.name) != null) {
+        error(line.name, "duplicate local in effect block")
+    }
+    var first = aleph_request(a, line.site, value)
+    let mutable = spelled(line.site, "var")
+    if mutable {
+        if first != null { error(line.site, "bind the action with let before initializing a mutable location") }
+        if hint != null { require_same(q.k, line.name, value.ty, hint, "wrong initial value") }
+        first = aleph_local(a, line.site, value)
+    }
+    var rest: *Judgment = null
+    if first == null {
+        if !bind { error(line.site, "unused pure value in effect block") }
+        if hint != null { require_same(q.k, line.name, value.ty, hint, "wrong type of let binding") }
+        assume(q, line.name, value)
+        rest = aleph_steps(a, line.site, line.next, result)
+    } else {
+        let ty = aleph_result(first.ty)
+        if !mutable && hint != null {
+            require_same(q.k, line.site, ty, hint, "wrong action result (bind a value with let)")
+        }
+        let x = k_var(q.k, line.name, false)
+        let local = judgment(q.k, x, ty)
+        if mutable { aleph_var(a, line.name, local) }
+        else if bind { assume(q, line.name, local) }
+        rest = aleph_bind(a, line.site, first, x, aleph_steps(a, line.site, line.next, result))
+    }
+    q.locals = saved
+    aleph_with_reads(a, line.site, reads, rest)
+}
+
+fn aleph_block(a: *AlephScope, site: *Token, line: *AlephLine, result: *Term) -> *Judgment {
+    var inner = *a
+    let saved = a.q.locals
+    let action = aleph_steps(&inner, site, line, result)
+    a.q.locals = saved
+    action
+}

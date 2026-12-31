@@ -1,36 +1,46 @@
-# jihoop 0.29.0
+# Jihoop Aleph
 
-[Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
+[Korean](README.ko.md) · [Aleph guide](docs/aleph.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
-Write a program and prove its properties in the same file. **This checkout
-requires proofs by default.** Every concrete function must pass, including
-private helpers, imported implementations and the entry point. The compiler
-rejects unsupported operations and incomplete proofs. A build must also
-validate the optimized program and the exact executable bytes.
+Aleph uses **one declaration, `def`**, for functions, proofs and programs.
+A path states what to prove. An effect annotation states what an action may do.
 
-Try a [proved sort](examples/verified_sort.jhp), a small calculation and a
-[Jihoox](docs/targets.md#x86-64-jihoox) command on x86-64 or AArch64 Linux.
+```jihoop
+def flip(b : Bool) : Bool = !b
+def twice(b : Bool) : Path(Bool, flip(flip(b)), b) = by decide
+def main() : Unit ! IO { println(flip(false)) }
+```
+
+## Start here
+
+On x86-64 or AArch64 Linux, build the compiler and proof checker from the
+bundled seed. Run these commands from the repository root.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check --explain examples/verified_sort.jhp
-out/jihoop run -e 'println(6 * 7)'
-out/jihoop check --target jihoox --core-proof out/status.jpc examples/static_bounds.jhp
-out/jihoop build -O3 --target jihoox examples/static_bounds.jhp -o out/status.jihoox
-out/jproof out/status.jihoox out/status.jpc
+out/jihoop check --offline examples/aleph/counter.aleph
+out/jihoop run --offline examples/aleph/counter.aleph -- Aleph
+out/jihoop test --offline aleph
 ```
 
-The pinned seed builds both tools. The mandatory verifier currently blocks
-self-hosting, the native test harness and the full Jihoox kernel. See
-[proof requirements and current limits](docs/safety.md) for supported
-targets, examples and what the checker establishes. There is no runtime
-opt-out.
+The [counter](examples/aleph/counter.aleph) prints `42` and `Aleph` on
+separate lines. The [Aleph guide](docs/aleph.md) shows how to borrow a
+buffer, replay a proof with `jproof`, inspect a Jihoox executable and build
+a UEFI application.
 
-> The sections below and the wider manual also document the 0.29.0 release.
-> Examples using unchecked arithmetic, general I/O, foreign code or raw
-> memory can fail under the mandatory policy in this checkout.
+In the [bootstrap experiment](examples/aleph/bootstrap/README.md), an Aleph
+translator emits C for its own source. The resulting executable translates
+a second program.
 
-## Start here
+This prototype checks source terms in the cubical kernel. Native execution
+still trusts the compiler and runtime. Building the full compiler requires
+the seed, and porting the Jihoox kernel to Aleph remains open.
+
+## Jihoop 0.29.0 reference
+
+> The remaining sections cover earlier Jihoop workflows. Some examples use
+> older syntax, tools and executable verification options. Use the
+> [Aleph guide](docs/aleph.md) for commands supported by this checkout.
 
 [Start in your browser](https://jihoop-lang.github.io/jihoop/#learn) · [Six challenges](https://jihoop-lang.github.io/jihoop/#challenges)
 

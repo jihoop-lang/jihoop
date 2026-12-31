@@ -1,0 +1,116 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { check_candidate }
+
+// Expected widths reach the operands of a pure expression in each binding position.
+pub fn test_width(ctx: *Context) {
+    let source: str = `def answer() : u64 ! {} { return 40 + 2 }
+def main() : Unit ! {State, IO} {
+    let a : u64 = 39 + 2
+    var b : u8 = 255 + 1
+    println(b as u64)
+    b = 10 - 7
+    let c = answer()
+    println(a)
+    println(b as u64)
+    println(c)
+}`
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "-e", source], 0, exact("0\n41\n3\n42\n"), exact(""))
+    check_candidate(ctx, "def f(): Unit ! State { var n : u8 = 256 + 1 }", 1, includes("outside unsigned word type"))
+}
+
+// An input-dependent function choice applies its argument only to the chosen arm.
+pub fn test_choose(ctx: *Context) {
+    let source: str = `def yes(s : String) : Unit ! IO { println("yes " ++ s) }
+def no(s : String) : Unit ! IO { println("no " ++ s) }
+def main() : Unit ! IO {
+    let x = readLine()
+    let f = if x == "go" then yes else no
+    f(x)
+}`
+    for opt in ["-O0", "-O3"] {
+        let exe = candidate(ctx)
+        expect_input(ctx, [exe, "run", "--offline", str(opt), "-e", source], "go\n", 0, exact("yes go\n"), exact(""))
+        expect_input(ctx, [exe, "run", "--offline", str(opt), "-e", source], "stay\n", 0, exact("no stay\n"), exact(""))
+    }
+    check_candidate(ctx, `def log(s : String) : Unit ! IO { println(s) }
+def bad() : Unit ! State { let callback = log; callback("hidden") }`, 1, includes("missing IO"))
+}
+
+// A closure can retain an independent copy across region exit. Calling
+// its returned IO description still requires the IO effect at the call.
+pub fn test_capture(ctx: *Context) {
+    let helper: str = `def capture(buf : &mut Bytes) : Unit -> IO(String) ! State {
+    let text = copyBytes(buf)
+    return λ k ⇒ pure(text)
+}
+def build(s : String) : Unit -> IO(String) ! {Alloc, State} {
+    with buf = bytes(s) {
+        capture(&mut buf)
+    } else { λ k ⇒ pure("failed") }
+}
+`
+    let entry: str = `def main() : Unit ! {IO, State, Alloc} {
+    let f = build("first")
+    let g = build("second")
+    let x = f(unit)
+    let y = g(unit)
+    println(x)
+    println(y)
+}`
+    let source = format(ctx.mem, f"{helper}{entry}")
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", str(opt), "-e", source],
+            0, exact("first\nsecond\n"), exact(""))
+    }
+    check_candidate(ctx, format(ctx.mem, f"{helper}def bad(): Unit ! {{State, Alloc}} {{ let f = build(\"abc\"); let s = f(unit) }}"),
+        1, includes("missing IO"))
+    check_candidate(ctx, "def bad(b: &mut Bytes): Unit -> String ! State { return λ k ⇒ b }",
+        1, includes("cannot escape"))
+    check_candidate(ctx, `def copy(b: &mut Bytes): String ! State { copyBytes(b) }
+def bad(b: &mut Bytes): Unit -> String ! State { return λ k ⇒ copy(&mut b) }`,
+        1, includes("direct argument"))
+}
+
+// Reborrow a place twice in sequence. A snapshot closure retains the value
+// it observed before either update. Simultaneous loans must be distinct.
+pub fn test_reborrow(ctx: *Context) {
+    let source: str = `def bump(x : &mut u64) : Unit ! State { x += 1 }
+def twice(x : &mut u64) : Unit ! State { bump(&mut x); bump(&mut x) }
+def main() : Unit ! {IO, State} {
+    var n : u64 = 4
+    let snapshot : Unit -> u64 = λ k ⇒ n
+    twice(&mut n)
+    println(snapshot(unit))
+    println(n)
+}`
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "-O3", "-e", source],
+        0, exact("4\n6\n"), exact(""))
+    check_candidate(ctx, `def pair(x: &mut Bytes, y: &mut Bytes): Unit ! State {}
+def bad(b: &mut Bytes): Unit ! State { pair(&mut b, (&mut b)) }`, 1, includes("overlapping mutable borrows"))
+    check_candidate(ctx, "def bad(x: &mut u64, x: &mut u64): Unit ! State {}", 1, includes("duplicate"))
+}
+
+// Half-open ranges preserve empty slices and reject unsigned wraparound.
+pub fn test_slices(ctx: *Context) {
+    let source: str = `def main() : Unit ! {Alloc, State, IO} {
+    with b = bytes("abc") {
+        let first = sliceBytes(b, 0, 2)
+        let changed = putByte(b, 1, 120)
+        let second = sliceBytes(b, 0, 2)
+        let empty = sliceBytes(b, 3, 3)
+        let beyond = sliceBytes(b, 0, 4)
+        let reversed = sliceBytes(b, 2, 1)
+        let high = sliceBytes(b, 0, 18446744073709551615u64)
+        println(valueOr(first, "?"))
+        println(valueOr(second, "?"))
+        println(valueOr(empty, "?"))
+        println(valueOr(beyond, "outside"))
+        println(valueOr(reversed, "reversed"))
+        println(valueOr(high, "high"))
+    } else { exit(1u8) }
+}`
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", str(opt), "-e", source],
+            0, exact("ab\nax\n\noutside\nreversed\nhigh\n"), exact(""))
+    }
+}

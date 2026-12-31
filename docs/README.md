@@ -1,5 +1,16 @@
 # jihoop documentation
 
+## This checkout
+
+- [Jihoop Aleph](aleph.md) uses `def` for functions, proofs and programs.
+  Run a counter, borrow bytes, check a path and build for Jihoox or UEFI.
+
+## Earlier Jihoop releases
+
+The rest of this index covers older syntax and tools, including the
+`learn`, `doc` and `search` commands. For Aleph, open the Markdown files
+directly in this checkout.
+
 Start with `jihoop learn` for six short exercises in your terminal.
 In your browser, try [your first program and proof](start.md) with a traffic light.
 
@@ -25,7 +36,7 @@ with `./bootstrap/stage1` or `out/jihoop` assume a source checkout.
 
 ## Common commands
 
-These commands use the compiler from this checkout. In `jihoop repl`, use `:save`
+These commands use the earlier toolchain. In `jihoop repl`, use `:save`
 to write a new file. Use `:load` in a fresh session in the same directory.
 In the test example, replace `math` with a group from your project.
 
@@ -103,4 +114,4 @@ The [libmath guide](https://jihoop-lang.github.io/libmath/docs/) lives with its 
 | [result.jhp](../examples/result.jhp) | Chaining fallible functions with different result types |
 | [univalence.jhp](../examples/univalence.jhp) | Transport between two different runtime representations |
 | [tactics.jhp](../examples/tactics.jhp) | Proving that a traffic light returns to its starting color after three ticks |
-| [compiler/main.jhp](../compiler/main.jhp) | A complete self-hosted program |
+| [compiler/main.jhp](../compiler/main.jhp) | Compiler entry built by the bundled seed |
