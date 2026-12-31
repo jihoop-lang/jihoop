@@ -1,0 +1,109 @@
+// Core words never contain interpreter addresses. A word with a backing
+// stores a byte offset, and an ordinary integer can never supply a backing.
+// Only the evaluator can read the bytes, after checking the entire span.
+struct EvalView {
+    bytes: []u8
+    element: *Ty
+}
+
+fn eval_pointer_error(i: *Ins) -> never {
+    error(i.token, "pointer operations are unavailable in comptime")
+}
+
+// A union or a partial field access can otherwise expose the offset of
+// a view as an ordinary number. Whole-word copies carry their tags along.
+fn eval_plain(i: *Ins, refs: **EvalView, start: i64, count: i64) {
+    if refs == null { return }
+    var n = 0
+    while n < count {
+        if refs[start + n] != null { eval_pointer_error(i) }
+        n += 1
+    }
+}
+
+fn eval_offset(e: *Evaluation, i: *Ins, refs: **EvalView, x: i64, y: i64) -> i64 {
+    let source = refs[i.x]
+    // text_equal uses identity only to skip a byte comparison. Always
+    // take the byte path so that equal offsets never imply equal strings.
+    if i.view_access && i.kind == OP_NE {
+        refs[i.dst] = null
+        return 1
+    }
+    if source == null || refs[i.y] != null { eval_pointer_error(i) }
+    refs[i.dst] = source
+    if i.view_access && i.kind == OP_AND && e.compiler.pointer_bytes == 4 && y == 4294967295 { return x }
+    if i.kind != OP_ADD || !i.view_access { eval_pointer_error(i) }
+    if x < 0 || x > source.bytes.len || y < 0 || y > source.bytes.len - x {
+        error_guided(i.token, advice.INDEX, "slice offset out of bounds in comptime")
+    }
+    x + y
+}
+
+fn eval_view_load(e: *Evaluation, i: *Ins, frame: [var]i64, refs: **EvalView) {
+    if i.x < 0 || i.x >= frame.len { fatal("invalid comptime view slot") }
+    if !i.view_access || refs[i.x] == null { eval_pointer_error(i) }
+    let source = refs[i.x]
+    let src = source.bytes
+    let offset = frame[i.x]
+    let size = i.y
+    // Text comparisons may load overlapping chunks of literal bytes.
+    if i.memory == null {
+        if source.element != e.compiler.byte_ty || size > 8 { eval_pointer_error(i) }
+    } else if i.memory != source.element || i.memory.size != size || size <= 0 || offset % size != 0 {
+        eval_pointer_error(i)
+    }
+    if offset < 0 || offset > src.len || size <= 0 || size > src.len - offset {
+        error_guided(i.token, advice.INDEX, "slice read out of bounds in comptime")
+    }
+    let count = (size + 7) / 8
+    if !consume_fuel(e, count) { return }
+    let dest = eval_span(frame, i.dst, count)
+    if dest.len == 0 { fatal("empty comptime view load") }
+    dest[dest.len - 1] = 0
+    let bytes = dest.data as *u8
+    for n, byte in src[offset..][..size] { bytes[n] = byte }
+    for n in 0..dest.len { refs[i.dst + n] = null }
+}
+
+fn eval_view_bound(i: *Ins, frame: [var]i64, refs: **EvalView) {
+    if !i.view_access && (i.extra == null || !i.extra.pattern_length) { eval_pointer_error(i) }
+    let x = i.x
+    let y = i.y
+    if x < 0 || x >= frame.len || y < 0 || y >= frame.len { fatal("invalid comptime slice bound") }
+    let n = frame[x]
+    let limit = frame[y]
+    eval_plain(i, refs, x, 1)
+    eval_plain(i, refs, y, 1)
+    if n >= 0 && (n < limit || (i.kind == OP_END && n == limit)) { return }
+    if i.kind == OP_INDEX { error_guided(i.token, advice.INDEX, "slice index out of bounds in comptime") }
+    if i.extra != null && i.extra.pattern_length { error(i.token, "slice length does not match the pattern in comptime") }
+    error_guided(i.token, advice.SLICE_END, "slice range out of bounds in comptime")
+}
+
+// Only a direct read-only slice or str parameter may borrow the caller's
+// bytes. The callee cannot return a backing, even hidden inside a record.
+fn eval_view_args(i: *Ins, args: [var]i64, refs: **EvalView) -> **EvalView {
+    if refs == null { return null }
+    var p = i.func.args
+    var start = 0
+    var borrowed: **EvalView = null
+    for n in 0..args.len {
+        let source = refs[i.x + n]
+        if source == null { continue }
+        while p != null && start < n {
+            start += words(p.ty)
+            p = p.next
+        }
+        if i.func.contract_item != null || p == null || start != n || n + 1 >= args.len ||
+            (p.ty.kind != TY_SLICE && p.ty.kind != TY_STR) || p.ty.base.has_address {
+            eval_pointer_error(i)
+        }
+        let width = p.ty.base.size
+        let offset = args[n]
+        let count = args[n + 1]
+        if p.ty.base != source.element || width <= 0 || offset < 0 || offset > source.bytes.len || offset % width != 0 ||
+            count < 0 || count > (source.bytes.len - offset) / width { eval_pointer_error(i) }
+        borrowed = refs + i.x
+    }
+    borrowed
+}
