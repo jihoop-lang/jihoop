@@ -83,20 +83,22 @@ fn lockstep_error(site: *Token) {
     error(site, "lockstep iteration needs arrays, SIMD vectors, slices or text. Use a separate loop for ranges or iterators")
 }
 
-fn for_inputs(c: *Compiler, counter: *ForCounter) -> ForInput {
+fn for_inputs(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> ForInput {
     var first = zeroed(ForInput)
     first.binding = for_names(c, counter)
     first.site = c.tok
-    first.items = for_source(c, counter, first.binding, null)
+    first.items = for_source(c, counter, first.binding, fixed)
     if !spelled(c.tok, ",") { return first }
-    if first.items == null || first.items.ty.kind == TY_RECORD { lockstep_error(first.site) }
     var part = &first
     var shortest = -1
     var variable = false
     while true {
-        let n = input_length(part.items)
-        if n < 0 { variable = true }
-        else if shortest < 0 || n < shortest { shortest = n }
+        var n = input_length(part.items)
+        if n < 0 {
+            variable = true
+            if fixed != null && part.items.view_extent != null { n = part.items.view_extent.capacity }
+        }
+        if n >= 0 && (shortest < 0 || n < shortest) { shortest = n }
         if !eat(c, ",") { break }
         if c.tok.kind == TK_NAME && spelled(c.tok.next, ",") {
             error(c.tok, "put the shared index before the first element, as in for i, x in xs, y in ys")
@@ -107,11 +109,31 @@ fn for_inputs(c: *Compiler, counter: *ForCounter) -> ForInput {
         part.site = c.tok
         part.items = for_source(c, null, part.binding, null)
     }
-    // Prefer the tightest static limit. With only dynamic inputs the
-    // first descriptor already supplies a nonnegative loop bound.
-    if shortest >= 0 { counter.stop = immediate(c, shortest) }
+    if fixed != null {
+        if shortest < 0 {
+            error(first.site, "a lockstep comprehension needs at least one fixed length or bounded array view. Use a for loop for unbounded inputs")
+        }
+        fixed.count = shortest
+        fixed.bounded_view = variable || shortest == 0
+        if fixed.bounded_view && symbolic_lowering(c.body.func) {
+            error(first.site, "a variable-length comprehension produces a slice. Use a fixed array or an explicit loop in a verified function")
+        }
+    }
+    // Keep the setup together, even when a later source was itself a
+    // comprehension. A statement needs no static capacity.
+    counter.start = literal(c, 0)
+    counter.stop = if shortest >= 0 { immediate(c, shortest) } else { first.items.pos + 1 }
     counter.trips = if variable { 0 } else { shortest }
     first
+}
+
+fn input_filter(first: *ForInput) -> *Token {
+    var part = first
+    while part != null {
+        if spelled(part.binding.keyword, "let") { return part.binding.keyword }
+        part = part.next
+    }
+    null
 }
 
 // Check every remaining length before the first access. All exits
@@ -126,6 +148,24 @@ fn lockstep_checks(c: *Compiler, first: *ForInput, loop: *Loop) {
         }
         part = part.next
     }
+}
+
+// The final index is the shortest actual length. When one varying
+// descriptor always fits all other sources, preserve its length word
+// so indexing either the result or that input can reuse the same proof.
+fn lockstep_length(first: *ForInput, capacity: i64, index: i64) -> i64 {
+    var length = 0
+    var part = first
+    while part != null {
+        let items = part.items
+        if input_length(items) < 0 {
+            if items.view_extent == null || items.view_extent.capacity > capacity { return index }
+            if length != 0 && length != items.pos + 1 { return index }
+            length = items.pos + 1
+        }
+        part = part.next
+    }
+    if length == 0 { index } else { length }
 }
 
 // A local array needs one checked subscript. Let the pattern snapshot

@@ -18,7 +18,7 @@ fn reject(ctx: *Context, source: str, message: str) {
 pub fn test_scores(ctx: *Context) {
     for mode in ["--static-safety", "--runtime-checks"] {
         expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "examples/lockstep.jhp"],
-            0, exact("42\n"), exact(""))
+            0, exact("[8, 14, 20] 42\n"), exact(""))
     }
 }
 
@@ -258,6 +258,239 @@ println(count([1,2], [10,20,30]))`
     reject(ctx, replace(ctx.mem, invariant, "n == i", "n == y"), "expected an i64 local: y")
 }
 
+// The smallest exact count sets the fixed array type, including for
+// specialized, compile-time and byte-valued expressions.
+pub fn test_fixed_arrays(ctx: *Context) {
+    check(ctx, `fn pair(comptime N: i64, comptime T: type, xs: [N]T, ys: [N]T) -> [N][2]T =
+    [for x in xs, y in ys => [x, y]]
+let xs = [1, 2, 3]
+let result: [2]i64 = [for x in xs[1..], y in xs[..] => x + y]
+println(pair([1, 2, 3], [4, 5, 6]), pair([1u8, 2], [8u8, 9]), result)`,
+        "[[1, 4], [2, 5], [3, 6]] [[1, 8], [2, 9]] [3, 5]\n")
+    check(ctx, `let a: [3]i32 = [for x in i32x4(3, 4, 5, 6), y in [7i32, 8, 9] => x + y]
+let b: [2]u8 = [for c in "hi", n in u8x16(1) => c + n]
+println(a, b)`,
+        "[10, 12, 14] [105, 106]\n")
+    check(ctx, `let chars: [2]u8 = [for c in "abc", d in "de" => d]
+let codes = [for i, c in "한", n in [1, 2, 3, 4] => [i, c, n]]
+println(chars, codes)`,
+        "[100, 101] [[0, 237, 1], [1, 149, 2], [2, 156, 3]]\n")
+    check(ctx, `const zipped = [for x in [1, 2, 3], y in [10, 20] => x + y]
+println(zipped)`,
+        "[11, 22]\n")
+    reject(ctx, `fn bad(a: [2]i64, b: [3]i64) -> [3]i64 = [for x in a, y in b => x + y]`, "expected [3]i64, found [2]i64")
+}
+
+// A single bounded source gives the whole group a capacity, even
+// between arbitrary slice parameters or after an unknown length.
+pub fn test_group_capacity(ctx: *Context) {
+    check(ctx, `pub fn show(xs: []i64, labels: str) {
+    let ys = [10, 20, 30]
+    let rows: [][3]i64 = [for i, x in xs, y in ys, byte in labels => [i, x + y, byte]]
+    let sums = [for y in ys, x in xs if x > 1 => x + y]
+    println(rows, sums)
+}
+show([1, 2, 3, 4], "abcdef")
+show([4, 5], "x")
+show([7, 8], "")`,
+        "[[0, 11, 97], [1, 22, 98], [2, 33, 99]] [22, 33]\n[[0, 14, 120]] [14, 25]\n[] [17, 28]\n")
+    check(ctx, `pub fn show(xs: []i64, ys: []i64, k: i64) {
+    let z = [1, 2, 3, 4]
+    if k < 0 || k > z.len { return }
+    let picked = z[..k]
+    let rows = [for i, x in xs, y in ys, p in picked => [i, x + y + p]]
+    let packed = [0, ..[for row in rows => row[1]], 42]
+    println(rows, packed)
+}
+show([1, 2, 3], [10, 20, 30, 40], 0)
+show([1, 2, 3], [10, 20, 30, 40], 2)
+show([1, 2, 3], [10], 4)`,
+        "[] [0, 42]\n[[0, 12], [1, 24]] [0, 12, 24, 42]\n[[0, 12]] [0, 12, 42]\n")
+    check(ctx, `pub fn show(xs: [4]i64, ys: [4]i64) {
+    let a = [for x in xs if x > 0 => x]
+    let b = [for y in ys if y > 0 => y]
+    let left = [for x in a, y in [7, 8] => x + y]
+    let right = [for i, x in [7, 8], y in a => x + y + i]
+    let both = [for i, x in a, y in b => [i, x + y]]
+    println(left, right, both)
+}
+show([1, 2, 3, 4], [10, -1, -2, -3])
+show([1, -2, -3, -4], [10, 20, 30, 40])
+show([-1, -2, -3, -4], [10, 20, 30, 40])`,
+        "[8, 10] [8, 11] [[0, 11]]\n[8] [8] [[0, 11]]\n[] [] []\n")
+    reject(ctx, `fn bad(a: []i64, b: [3]i64) -> [3]i64 = [for x in a, y in b => x + y]`, "expected [3]i64, found []i64")
+    reject(ctx, `fn bad(a: []i64, b: []i64) -> i64 = [for x in a, y in b => x + y].len`, "at least one fixed length or bounded array view")
+    reject(ctx, `fn bad(a: str, b: str) -> i64 = [for x in a, y in b => x == y].len`, "at least one fixed length or bounded array view")
+    reject(ctx, `fn bad(a: []i64) -> i64 {
+    var v = [1, 2, 3][..]
+    [for x in v, y in a => x + y].len
+}`, "at least one fixed length or bounded array view")
+    reject(ctx, `fn bad(a: [1025]u8, b: [1025]u8) = [for x in a, y in b for i in 0..1024 => x]`, "array comprehension is too large")
+}
+
+// Reuse one captured length only if it always fits every other input.
+// With independent lengths the output may be shorter than either.
+pub fn test_group_bounds(ctx: *Context) {
+    check(ctx, `pub fn show(xs: [4]i64) {
+    let a = [for x in xs if x > 0 => x]
+    let both = [for x in [10, 20, 30, 40, 50], y in a => x + y]
+    for i, n in a { println(n, both[i]) }
+}
+show([1, 2, -3, 4])`,
+        "1 11\n2 22\n4 34\n")
+    check(ctx, `pub fn show(xs: []i64) {
+    let ys = [1, 2, 3, 4]
+    let zipped = [for x in xs, y in ys => x + y]
+    for i, n in zipped { println(i, n - xs[i], n - ys[i]) }
+}
+show([10, 20])`,
+        "0 1 10\n1 2 20\n")
+    reject(ctx, `pub fn bad(xs: [4]i64, ys: [4]i64) {
+    let a = [for x in xs if x > 0 => x]
+    let b = [for y in ys if y > 0 => y]
+    let both = [for x in a, y in b => x + y]
+    for i, n in a { println(both[i]) }
+}`, "could not prove the index is in bounds")
+    reject(ctx, `pub fn bad(xs: [4]i64) -> i64 {
+    let filtered = [for x in xs if x > 0 => x]
+    let zipped = [for x in filtered, y in [2, 3] => x + y]
+    if filtered.len > 2 { return zipped[2] }
+    0
+}`, "memory access exceeds the allocation bounds")
+    reject(ctx, `pub fn bad(xs: []i64) -> i64 {
+    let ys = [for i, x in xs, y in [3, 4, 5] => xs[i + 1] - y]
+    ys.len
+}`, "could not prove the index is in bounds")
+    reject(ctx, `pub fn bad(xs: []i64) -> i64 {
+    let ys = [for i, x in xs, y in [3, 4, 5] => 12 / x]
+    ys.len
+}`, "could not prove the divisor is nonzero")
+}
+
+// All sources run once before any pattern or guard, including when a
+// source is empty. A captured slice still aliases its original array.
+pub fn test_group_storage(ctx: *Context) {
+    check(ctx, `fn source(trace: *i64, mark: i64) -> [2]i64 { *trace = *trace * 10 + mark; [mark, mark + 1] }
+var trace = 0
+let data = [for i, x in source(&trace, 1), y in source(&trace, 2)
+    if { trace = trace * 10 + 3; true } => { trace = trace * 10 + 4; x + y + i }]
+println(data, trace)`,
+        "[3, 6] 123434\n")
+    check(ctx, `fn produce(count: *i64) -> [2]i64 { *count += 1; [1, 2] }
+var count = 0
+let out = [for c in "", y in produce(&count) => { count += 1; y }]
+println(out, count)`,
+        "[] 1\n")
+    check(ctx, `let xs = [1, 2]
+let empty = [for x in xs[..0], y in xs => x + y]
+let more: [2]i64 = [7, ..empty, 9]
+println(more)`,
+        "[7, 9]\n")
+    check(ctx, `fn show() {
+    var xs = [1, 2, 3]
+    let ys = [10, 20]
+    var v = xs[..]
+    let out = [for i, x in v, y in { v = xs[..1]; ys } => {
+            if i == 0 { xs[1] = 42 }
+            x + y
+        }]
+    println(out, xs, v)
+}
+show()`,
+        "[11, 62] [1, 42, 3] [1]\n")
+    check(ctx, `var xs = [[1, 2], [3, 4], [5, 6]]
+let ids = [1, 2]
+let rows = [for i, row in xs, n in ids => xs[i][..]]
+xs[1][0] = 42
+println(rows)`,
+        "[[1, 2], [42, 4]]\n")
+    reject(ctx, `let xs = [1, 2, 3]
+let rows = [for x in xs, y in xs if y != 0 => x + y]
+rows[0] = 7`, "assignment needs a writable place")
+    reject(ctx, `let xs = [for x in [1, 2], row in [[3, 4], [5, 6]] => row[..]]`, "cannot keep a view of a temporary")
+    reject(ctx, `fn bad(xs: [2]i64, ys: [2][2]i64) -> [2][]i64 =
+    [for i, x in xs, row in ys => ys[i][..]]`, "cannot return a view of local storage")
+    reject(ctx, `fn bad(xs: []i64, ys: [2]i64) -> []i64 = [for x in xs, y in ys => x + y]`, "cannot return a view of local storage")
+}
+
+// A later refutable pattern alone is enough to pack the result.
+pub fn test_group_patterns(ctx: *Context) {
+    check(ctx, `import std.option { Some, None }
+let a = [Some(1), None, Some(3), Some(4)]
+let b = [Some(10), Some(20), None, Some(40)]
+let data = [for i, let Some(x) in a, let Some(y) in b if x > 1 => [i, x + y]]
+let second = [for i, n in [7, 8, 9], let Some(x) in a => [i, n, x]]
+println(data, second)`,
+        "[[3, 44]] [[0, 7, 1], [2, 9, 3]]\n")
+    check(ctx, `import std.option { Some, None }
+let xs = [Some(2), None, Some(4), Some(5)]
+let ys = [1, 2, 3, 4]
+var visits = 0
+let result = [for i, let Some(x) in xs, y in ys if { visits += 1; y > 1 }
+    if let Some(z) = Some(x + y) if z < 9 => [i, z]]
+println(result, visits)`,
+        "[[2, 7]] 3\n")
+    check(ctx, `let x = [8, 2, 10]
+let same = [for i, x in [1, 2, 3], let ^x in x => [i, x]]
+println(same)`,
+        "[[1, 2]]\n")
+    reject(ctx, `let failed = [for x in [1], x in [2] => x]`, "duplicate binding x")
+    reject(ctx, `let failed = [for x in [[1, 2]], y in x => y]`, "unknown name x")
+    reject(ctx, `let rows = [for x in [1], y in [2] => x + y]
+println(y)`, "unknown name y")
+    reject(ctx, `let rows = [for x in [1], y in [2] if y => x + y]`, "expected bool, found i64")
+    reject(ctx, `for x in [1] {
+    let rows = [for x in [1], y in [2] if { break; true } => x + y]
+}`, "loop control outside a loop")
+}
+
+// Each new for starts another loop. Commas only group the current one.
+pub fn test_group_nesting(ctx: *Context) {
+    check(ctx, `let rows = [[1, 2, 3], [4, 5, 6]]
+let weights = [1, 10]
+let sums = [for i, row in rows, w in weights for j, x in row, y in [4, 5] => [i, j, x * w + y]]
+let flat = [for n in [10, 20] for x in [1, 2], y in [2, 3] if y > 2 => n + x + y]
+println(sums, flat)`,
+        "[[0, 0, 5], [0, 1, 7], [1, 0, 44], [1, 1, 55]] [15, 25]\n")
+    check(ctx, `pub fn show(xs: []i64) {
+    let ys = [1, 2, 3, 4]
+    let out = [for i, x in xs, y in ys for j in 0..i => [i, j, x + y]]
+    println(out)
+}
+show([10, 20, 30])
+show([10])`,
+        "[[1, 0, 22], [2, 0, 33], [2, 1, 33]]\n[]\n")
+    check(ctx, `pub fn show(xs: []i64, ys: [3]i64) {
+    let out = [for i, x in xs, y in [for z in ys if z > 0 => z] if x > 0 => [i, x + y]]
+    println(out)
+}
+show([1, 2, 3, 4], [10, -20, 30])`,
+        "[[0, 11], [1, 32]]\n")
+    reject(ctx, `fn bad(n: i64) = [for x in 0..n, y in [1, 2] => x + y]`, "lockstep iteration needs arrays")
+    reject(ctx, `let failed = [for x in [1, 2], y in 0..2 => x + y]`, "lockstep iteration needs arrays")
+    reject(ctx, `struct R { step: i64 }
+fn bad(value: R) = [for x in value, y in [1, 2] => x + y]`, "lockstep iteration needs arrays")
+}
+
+pub fn test_group_proof(ctx: *Context) {
+    let fixed: str = `verified fn pair(xs: [3]i64, ys: [2]i64) -> [2][2]i64
+    ensures result[0] == [xs[0], ys[0]]
+    ensures result[1] == [xs[1], ys[1]] {
+    [for x in xs, y in ys => [x, y]]
+}
+println(pair([1, 2, 3], [10, 20]))`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, fixed, target) }
+    reject(ctx, replace(ctx.mem, fixed, "ys[0]", "ys[1]"), "could not prove integer postcondition")
+    reject(ctx, `verified fn bad(xs: []i64, ys: [2]i64) -> i64
+    ensures result == 2 {
+    [for x in xs, y in ys => x + y].len
+}`, "a variable-length comprehension produces a slice")
+    reject(ctx, `verified fn bad(xs: [2]i64, ys: [2]i64) -> i64
+    ensures result == 2 {
+    [for x in xs, let 1 in ys => x].len
+}`, "a filtered comprehension produces a slice")
+}
+
 // Resolve the second source against the outer x. Both elements become
 // available in the guard and body, and disappear after the loop.
 pub fn test_editor(ctx: *Context) {
@@ -268,6 +501,7 @@ pub fn test_editor(ctx: *Context) {
         "    println(i, x, y)",
         "}",
         "println(x)",
+        "let data = [for i, x in [1, 2], y in x if y > 0 => x + y + i]",
     ]
     let c = l.session(ctx)
     l.open(c, uri, join(ctx.mem, lines, "\n"))
@@ -277,6 +511,11 @@ pub fn test_editor(ctx: *Context) {
     l.query(c, 4, "definition", uri, 4, 8)
     l.query(c, 5, "completion", uri, 1, l.index(lines[1], "y >"))
     l.rename(c, 6, uri, 2, l.index(lines[2], "y)"), "value")
+    let group = lines[5]
+    l.query(c, 7, "definition", uri, 5, l.index(group, "x if"))
+    l.query(c, 8, "definition", uri, 5, l.index(group, "x +"))
+    l.query(c, 9, "definition", uri, 5, l.index(group, "y +"))
+    l.rename(c, 10, uri, 5, l.index(group, "y >"), "score")
     l.run(c)
     l.counts(c, uri, [0])
     expect_equal(l.range(l.result(c, 1)), l.span(0, 4, 5))
@@ -286,4 +525,10 @@ pub fn test_editor(ctx: *Context) {
     expect_equal(l.range(l.result(c, 4)), l.span(0, 4, 5))
     for name in ["i", "x", "y"] { expect(l.has_label(l.result(c, 5), name)) }
     expect_equal(l.count(l.changes(c, 6, uri)), 3)
+    let gx = l.index(group, "x in")
+    let gy = l.index(group, "y in")
+    expect_equal(l.range(l.result(c, 7)), l.span(0, 4, 5))
+    expect_equal(l.range(l.result(c, 8)), l.span(5, gx, gx + 1))
+    expect_equal(l.range(l.result(c, 9)), l.span(5, gy, gy + 1))
+    expect_equal(l.count(l.changes(c, 10, uri)), 3)
 }

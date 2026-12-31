@@ -1123,6 +1123,35 @@ A slice read from a `var`, a field, a function parameter, a call result,
 a captured binding or a runtime branch has no known capacity. Use a
 `for` loop or a [slice operation](#count-and-combine-values) there.
 
+### Pair elements at the same index
+
+Separate inputs with commas inside one `for` to stop at the shortest
+input. Here `weights` gives the result room for up to three elements,
+even though the length of `scores` is unknown.
+
+```jihoop run
+fn show(scores: []i64) {
+    let weights = [2, 1, 3]
+    let points = [for score in scores, weight in weights => score * weight]
+    println(points)
+}
+show([7, 8, 3, 9])
+show([4])
+```
+
+The first call prints `[14, 8, 9]`. The last score has no weight. The
+second call prints `[8]`. The result is a read-only local slice. At
+least one input must have a known length or capacity. It can come
+anywhere in the group. If all lengths are exact and positive and there
+is no filter, the result is a fixed array, as in
+[weighted scores](../examples/lockstep.jhp).
+
+As in a [for loop](#read-several-sources-together), each group reads
+its inputs once from left to right before matching any patterns.
+An `if` guard or a `let` pattern on any input can skip the whole row.
+The index in `[for i, x in xs, y in ys if x < y => i]` still refers
+to the original position in both inputs.
+
 ### Combine several inputs
 
 Repeat `for` to put the elements of several rows in one array. The
