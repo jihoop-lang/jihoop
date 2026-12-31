@@ -121,8 +121,15 @@ jihoop build light.jhp -o light
 ```
 
 The first command checks the source. The next compiles and runs it.
-The last two build and run a native executable on x86-64 or AArch64 Linux.
-You can read this lesson offline with `jihoop doc start`.
+The last two build and run a native executable on Linux or macOS.
+On Windows, use `jihoop build light.jhp -o light.exe` and `.\light.exe`
+in PowerShell. You can read this
+lesson offline with `jihoop doc start`.
+
+For a second project, try `jihoop init --checked hello`, then
+`jihoop -C hello ci --offline`. Read `hello/src/main.jihoop` to see the
+console effect in the type of `main`. The [checked guide](checked.md)
+shows how to give each action just the effects it needs.
 
 ## Where to go next
 

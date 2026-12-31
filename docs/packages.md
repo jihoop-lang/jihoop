@@ -1,9 +1,11 @@
 # Projects and packages
 
-Use the [Linux bootstrap](bootstrap.md) for this checkout. Its [proof requirements](safety.md)
-apply to all imported implementations, including local dependencies. This guide
-also documents the 0.29.0 release. A single source file can still be compiled
-without a project or any libraries.
+Use [jihoop](../README.md#get-the-compiler) on Linux, macOS or Windows. A single
+source file can still be compiled without a project or any libraries.
+
+For a `.jihoop` application, a proof and a [pure manifest](project.md),
+run `jihoop init --checked hello` and `jihoop -C hello ci --offline`.
+The walkthrough below creates a systems program in a `.jhp` file.
 
 ## Installed libraries
 
@@ -67,14 +69,14 @@ jihoop fetch
 jihoop init hello
 cd hello
 jihoop run
-jihoop test --list
-jihoop build --project
+jihoop test
+jihoop build
 out/hello
 ```
 
-Both runs print `Hello, jihoop!`. You can list the generated [test](testing.md).
-Compiling its harness, `build.jhp` or [the CI task](tasks.md) currently fails
-on unproved pointer operations in a dependency of `std.task`.
+Both runs print `Hello, jihoop!`. The generated [test](testing.md) checks that
+greeting. `jihoop ci` checks, tests and builds the application using the
+[steps in `ci.jhp`](tasks.md).
 
 Use `jihoop init` without a directory to start in the current directory.
 It keeps existing files and refuses to replace `project.jhp`.
@@ -96,8 +98,8 @@ pub fn project() = Package {
 ```
 
 The compiler reads literal Jihoop declarations without running the module.
-Compiling `project.jhp` itself with `check --lib` currently fails on the
-unsupported types in `std.package`. The version describes this package. Git selectors determine
+Use `jihoop check --lib project.jhp` to type-check it even before fetching
+dependencies. The version describes this package. Git selectors determine
 which dependencies to fetch. The entry is relative to the project directory.
 
 With no source argument, `run`, `build`, `check` and `emit-core` search
@@ -112,9 +114,9 @@ declared entry directly.
 jihoop check
 jihoop emit-core
 jihoop run -- one two
-jihoop build --project -O3
-jihoop build --project --target wasm32
-jihoop build --project --target aarch64 -o hello.arm64
+jihoop build -O3
+jihoop build --target wasm32
+jihoop build --target aarch64 -o hello.arm64
 ```
 
 On native hosts, the default output is `out/NAME` under the project directory.
@@ -150,6 +152,7 @@ println(arithmetic.double(21))
 
 The result is `42`. Try passing `4611686018427387904` to `double`. The
 compiler rejects the call because the result would overflow `i64`.
+Update the greeting test to expect `"42\n"` before running `jihoop ci`.
 The [complete example](../examples/packages/project.jhp)
 in this checkout also works with
 `out/jihoop run --offline examples/packages/src/main.jhp` from the
@@ -157,9 +160,9 @@ repository root. Path dependencies are read in place. Edits take effect
 on the next run. Relative dependency paths are always relative to the
 declaring manifest, including when `add` runs in a subdirectory.
 
-In `examples/packages/`, `jihoop build --project --offline` checks both the
-library and the application and produces `out/answer`. The `info` target
-and `ci` still require the build and CI tasks described above.
+In `examples/packages/`, run `jihoop build info` to see the name and
+version imported from `project.jhp`. Run `jihoop ci --offline` to exercise
+the library and the application together.
 
 An alias starts with an ASCII letter or underscore and may also contain
 digits and hyphens. Package names may additionally start with a digit.
