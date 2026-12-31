@@ -1,4 +1,4 @@
-# Jihoop 0.30.0
+# Jihoop 0.31.0
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -242,7 +242,7 @@ x86-64 Linux to AArch64 Linux. Run
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
 Build a user program for Jihoox with
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`.
-Jihoop 0.30.0 produces JX64 executables. The `v0.28.0` source tag produces
+Jihoop 0.31.0 produces JX64 executables. The `v0.28.0` source tag produces
 ELF for Jihoox. Build the matching compiler with `./bootstrap/stage1`
 and use the library from the same checkout.
 At the Jihoox prompt, try `kernel.inspect("/bin/jihoop").format` to
