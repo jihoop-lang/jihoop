@@ -229,10 +229,13 @@ local branches that fit a signed byte and adjusts calls, relocations and
 debug addresses to the final offsets. At `-O3`, several return paths can
 share a long sequence of register restores.
 
-At both optimization levels, [memory copies](../compiler/native.jhp) of
-16, 24 or 32 bytes can use unaligned SSE2 loads and stores. A 24-byte
-record uses a 16-byte move and an 8-byte move. The emitter reads the
-whole value before writing the destination.
+At both optimization levels, [record copies](../compiler/native.jhp)
+from 16 through 64 bytes in multiples of eight can use unaligned SSE2.
+For 56 bytes the emitter reads three 16-byte chunks and one 8-byte
+word before writing the destination. This preserves the original value
+even if the two ranges overlap. At `-O3`, when the following store is
+the temporary's only use and its address never escapes, the copy can
+stay entirely in registers.
 
 [Instruction selection](../compiler/opt/x86.jhp) folds scaled array indices
 and field displacements into memory operands. It can copy a short test to

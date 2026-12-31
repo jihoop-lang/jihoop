@@ -22,19 +22,32 @@ fn slot_address(b: *Buffer, base: i64, reg: i64, pos: i64) {
     mem_op(b, 0x8d, reg, RBP, base + pos * 8)
 }
 
-fn transfer(b: *Buffer, count: i64) {
-    // Small records such as a slice or a decoded UTF-8 scalar can start at
-    // any alignment. Read the whole value before writing it. XMM0, XMM1
-    // and RCX are scratch on all x86-64 targets.
-    if count == 16 || count == 24 || count == 32 {
-        le(b, 0x06100f, 3) // movups xmm0, [rsi]
-        if count == 24 { mem_op(b, 0x8b, RCX, RSI, 16) }
-        if count == 32 { le(b, 0x104e100f, 4) } // movups xmm1, [rsi + 16]
-        le(b, 0x07110f, 3) // movups [rdi], xmm0
-        if count == 24 { mem_op(b, 0x89, RCX, RDI, 16) }
-        if count == 32 { le(b, 0x104f110f, 4) } // movups [rdi + 16], xmm1
-        return
+// XMM0..3 and RCX are scratch on all x86-64 targets. Both addresses
+// use low registers other than RCX. Read the complete record first so
+// assignments see a snapshot even with overlapping, unaligned pointers.
+fn short_record(count: i64) -> bool {
+    count >= 16 && count <= 64 && (count & 7) == 0
+}
+
+fn record_half(b: *Buffer, base: i64, count: i64, load_op: bool) {
+    var pos = 0
+    while pos + 16 <= count {
+        push(b, 0x0f)
+        push(b, if load_op { 0x10 } else { 0x11 }) // movups
+        encode_memory(b, pos / 16, base, pos)
+        pos += 16
     }
+    if pos < count { mem_op(b, if load_op { 0x8b } else { 0x89 }, RCX, base, pos) }
+}
+
+fn transfer(b: *Buffer, count: i64) {
+    if short_record(count) {
+        record_half(b, RSI, count, true)
+        record_half(b, RDI, count, false)
+    } else { copy_forward(b, count) }
+}
+
+fn copy_forward(b: *Buffer, count: i64) {
     mov_imm(b, RCX, count)
     push(b, 0xf3)
     push(b, 0xa4)
@@ -131,7 +144,9 @@ fn emit_copy(b: *Buffer, base: i64, dst: i64, src: i64, count: i64) {
     } else {
         slot_address(b, base, RSI, src)
         slot_address(b, base, RDI, dst)
-        transfer(b, count * 8)
+        // Core frame copies retain their original forward order.
+        if dst > src && dst < src + count { copy_forward(b, count * 8) }
+        else { transfer(b, count * 8) }
     }
 }
 
