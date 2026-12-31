@@ -105,6 +105,29 @@ use `&Bytes` and pass `&buf` as in [inspect.jihoop](../examples/checked/inspect.
 For a writer, use `&mut Bytes` and pass `&mut buf`.
 See [how to choose the borrow mode](buffers.md#choose-the-borrow-mode).
 
+## Give a list its element type
+
+An annotation on a `let` binding or the result of an action supplies the element
+type of a list literal. Here `List(u8)` gives `[]` its type and makes `42`
+a byte. The program prints `42` and then `0`.
+
+```jihoop run --checked
+def first(ready : Bool) : u8 ! {} {
+    let values : List(u8) = if ready then [42] else []
+    valueOr(headList(values), 0u8)
+}
+
+def main() : Unit ! IO {
+    let a = first(true)
+    let b = first(false)
+    println(a)
+    println(b)
+}
+```
+
+The same type applies to every branch of a `match`. Try replacing `42`
+with `256`. The compiler points to the literal that does not fit in a byte.
+
 ## Copy bytes out of a scope
 
 Save this program as `out/prefix.jihoop` and run

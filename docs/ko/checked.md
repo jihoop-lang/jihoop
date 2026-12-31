@@ -106,6 +106,29 @@ Jihoox 진입점의 효과를 늘리면 서비스 요청도 늘어날 수 있어
 `&mut Bytes`로 선언하고 `&mut buf`를 넘깁니다. 자세한 내용은
 [대여 방식 고르기](buffers.md#대여-방식-고르기)를 참고하세요.
 
+## 리스트의 원소 타입 지정하기
+
+`let`이나 작업의 결과에 타입을 적으면 리스트 리터럴의 원소 타입이 정해집니다.
+아래 예제에서는 `List(u8)` 덕분에 빈 리스트 `[]`의 타입을 알 수 있고
+`42`도 바이트로 읽습니다. 실행하면 `42`와 `0`이 차례로 출력됩니다.
+
+```jihoop run --checked
+def first(ready : Bool) : u8 ! {} {
+    let values : List(u8) = if ready then [42] else []
+    valueOr(headList(values), 0u8)
+}
+
+def main() : Unit ! IO {
+    let a = first(true)
+    let b = first(false)
+    println(a)
+    println(b)
+}
+```
+
+`match`에서도 모든 분기에 같은 타입이 적용됩니다. `42`를 `256`으로
+바꿔 보세요. 한 바이트에 담을 수 없는 값을 적은 위치에 오류가 표시됩니다.
+
 ## 버퍼 밖으로 값 복사하기
 
 다음 프로그램을 `out/prefix.jihoop`로 저장하고 `out/jihoop out/prefix.jihoop`를
