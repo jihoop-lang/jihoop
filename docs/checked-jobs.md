@@ -30,7 +30,8 @@ def greet(name : String) : TaskResult ! {Files, Clock, Tasks} {
 
 | Operation | Result | Required effects |
 | --- | --- | --- |
-| `jxRequiredServices(path)` | `Option(u32)` | `Files` |
+| `jxCurrentServices()` | `Option(u32)` | `IO` |
+| `jxRequiredServices(name)` | `Option(u32)` | `Files` |
 | `monotonicNanos()`, `unixNanos()` | `Option(u64)` | `Clock` |
 | `sleepMillis(ms)` | `Bool` | `Clock` |
 | `captureTask(program, args, input, ms)` | `TaskResult` | `Files`, `Clock`, `Tasks` |
@@ -54,6 +55,38 @@ Clock calls return `none` when a reading is unavailable. Use monotonic
 time for intervals. A sleep needs an unsigned delay of at most
 2,147,483,647 milliseconds and reports success as a Boolean. Clocks
 and child jobs require a native target.
+
+## Compare services by name
+
+[`std.checked.jihoox`](../lib/std/checked/jihoox.jhp) represents a set of
+five services with the `Services` type. Constructing a value grants no
+authority.
+
+```jihoop
+import std.checked.jihoox as jx
+
+def main() : Unit ! IO {
+    let launcher = jx.named([jx.console, jx.files, jx.tasks])
+    let child = jx.named([jx.console, jx.files])
+    println(jx.includes(child, child))
+    println(jx.canLaunch(child, child))
+    println(jx.canLaunch(launcher, child))
+}
+```
+
+The output is `true`, `false`, `true`. The first check tests the subset
+relation. `canLaunch` also checks that the parent has both `files` and
+`tasks`. The [proof module](../lib/std/checked/jihoox_laws.jhp) exports
+`launchInherited` for reasoning about chains of launches.
+
+- `jx.current()` reads the running process's actual grant as
+  `Option(Services)`. Like argument access, it needs `IO`. Outside Jihoox
+  it returns `none` and makes no assumptions about host permissions.
+- `jx.requested(name)` needs `Files` to read an executable's request.
+  Replacing or removing the file leaves the live grant unchanged.
+- Use `jx.has(grant, jx.threads)` to test one service, `jx.mask(grant)`
+  to read the ABI word and `jx.decode(word)` to reject reserved bits
+  with `none`. An empty set (`0u32`) is a valid grant.
 
 ## Handle each outcome
 

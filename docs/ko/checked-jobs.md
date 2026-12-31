@@ -30,7 +30,8 @@ def greet(name : String) : TaskResult ! {Files, Clock, Tasks} {
 
 | 연산 | 결과 | 필요한 효과 |
 | --- | --- | --- |
-| `jxRequiredServices(path)` | `Option(u32)` | `Files` |
+| `jxCurrentServices()` | `Option(u32)` | `IO` |
+| `jxRequiredServices(name)` | `Option(u32)` | `Files` |
 | `monotonicNanos()`, `unixNanos()` | `Option(u64)` | `Clock` |
 | `sleepMillis(ms)` | `Bool` | `Clock` |
 | `captureTask(program, args, input, ms)` | `TaskResult` | `Files`, `Clock`, `Tasks` |
@@ -53,6 +54,37 @@ Jihoop은 `main`에 선언한 효과로 JX64의 서비스 요청을 결정합니
 재려면 단조 시계를 쓰세요. 대기 시간은 최대 2,147,483,647밀리초이며
 성공 여부는 불리언으로 반환합니다. 시계와 자식 실행에는 네이티브
 대상이 필요합니다.
+
+## 이름으로 서비스 비교하기
+
+[`std.checked.jihoox`](../../lib/std/checked/jihoox.jhp)의 `Services`는
+다섯 서비스의 조합을 표현합니다. 값을 만들어도 실행 권한은 바뀌지 않습니다.
+
+```jihoop
+import std.checked.jihoox as jx
+
+def main() : Unit ! IO {
+    let launcher = jx.named([jx.console, jx.files, jx.tasks])
+    let child = jx.named([jx.console, jx.files])
+    println(jx.includes(child, child))
+    println(jx.canLaunch(child, child))
+    println(jx.canLaunch(launcher, child))
+}
+```
+
+결과는 `true`, `false`, `true`입니다. `includes`는 부분집합 관계를
+검사합니다. `canLaunch`는 부모가 실행에 필요한 `files`와 `tasks`를
+모두 가졌는지도 확인합니다. [증명 모듈](../../lib/std/checked/jihoox_laws.jhp)의
+`launchInherited`는 이 조건이 후손에게도 유지됨을 증명합니다.
+
+- `jx.current()`는 실행 중인 프로세스의 실제 권한을 `Option(Services)`로
+  돌려줍니다. 인수를 읽을 때처럼 `IO`가 필요합니다. Jihoox 외의 환경에서는
+  `none`이므로 호스트 권한을 추정하지 않습니다.
+- `jx.requested(name)`은 `Files`로 실행 파일의 요청을 읽습니다. 파일이
+  없어지거나 바뀌어도 현재 프로세스가 받은 권한에는 영향이 없습니다.
+- `jx.has(grant, jx.threads)`로 개별 서비스를 확인하세요. `jx.mask(grant)`는
+  ABI 비트 값을 반환하고 `jx.decode(word)`는 예약 비트가 있으면 `none`을
+  반환합니다. 서비스가 하나도 없는 `0u32`는 유효한 값입니다.
 
 ## 결과별로 처리하기
 
