@@ -1638,6 +1638,34 @@ A guard can use the pattern's bindings and must give a `bool`. You can
 guard any pattern, including `_`. Only unguarded arms count toward
 coverage. After an unguarded arm, repeating its pattern is an error.
 
+### Share an arm across patterns
+
+Use `|` to give several patterns the same guard and body. Add up the
+positive travel times, whether the trip was on foot or by train.
+
+```jihoop run
+type Leg = Walk(i64) | Train(str, i64) | Cancelled
+
+var minutes = 0
+for leg in [Walk(20), Train("A", 22), Cancelled, Train("B", -1)] {
+    match leg {
+        Walk(n) | Train(_, n) if n > 0 => minutes += n
+        _ => continue
+    }
+}
+println(minutes)
+```
+
+The result is `42`. Each alternative binds `n` as an `i64`. The train
+pattern ignores the line name. Alternatives must bind the same names
+with the same types, even if the fields appear in a different order.
+After a pattern matches, the guard runs once. If it fails, the next arm
+gets a turn.
+
+You can also group cases like `Red | Blue`, `1 | 3 | 5` or `"yes" | "y"`.
+An unguarded arm covers every listed case. List each pattern only once
+per arm and keep a top-level `_` in its own arm.
+
 ### Open a single case
 
 Which score is the first to reach the minimum? Use `if let` to name
@@ -1662,8 +1690,9 @@ prints `no score`. Change `10` to `9` and predict the next result.
 
 - The expression after `=` runs once. Only the matching block can use
   `score`. The `else` is optional. Use `match` to check every case.
-- Use the same constructor patterns as in `match`. For example,
+- Use one constructor pattern. For example,
   `if let Pair(x, _) = p { println(x) }` ignores the second value.
+  Use `match` for alternatives or guards.
 - `while let` repeats the test before every iteration. With `read_int`
   and `Ok` from [`std.input`](api.md#read-a-number-or-a-line),
   `while let Ok(n) = read_int() { println(n) }` echoes integers up to

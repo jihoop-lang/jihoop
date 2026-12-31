@@ -1,0 +1,244 @@
+// Pattern tests run in source order. Each alternative branches to one
+// guard and one body, even when the payloads have different layouts.
+import "../lib/std/hashmap.jhp" as patterns
+
+fn pattern_variant(ty: *Ty, g: *Global) -> *Field {
+    if g == null || g.variant == null || (g.ty != ty && g.ty != ty.family) { return null }
+    return find_field(ty.fields, g.variant.name.text)
+}
+
+// The first alternative declares the payload locals in shared slots.
+// Use their consecutive depths to track which names a later pattern has
+// supplied, without rescanning the other alternatives for each binding.
+struct AlternativeBindings {
+    depth: i64
+    site: *Token
+    used: **Token
+}
+
+fn bind_alternative(c: *Compiler, shared: *AlternativeBindings, name: *Token, ty: *Ty, src: i64) {
+    let local = lookup_local(c, name.text)
+    if local == null || local.depth <= shared.depth {
+        report(name, "first alternative does not bind ", name.text)
+    }
+    let index = local.depth - shared.depth - 1
+    if shared.used[index] == shared.site { report(name, "duplicate binding ", name.text) }
+    shared.used[index] = shared.site
+    if local.ty != ty { bad_type(name, local.ty, ty) }
+    if name.src.index != null { index_reference(name, local.name) }
+    copy_slots(c, local.slot, src, words(ty))
+}
+
+fn check_alternative(c: *Compiler, shared: *AlternativeBindings) {
+    var l = c.body.locals
+    if l == null || l.depth == shared.depth { return }
+    if shared.site == null {
+        shared.used = alloc_array(*Token, c.mem, l.depth - shared.depth)
+        return
+    }
+    while l != null && l.depth > shared.depth {
+        if shared.used[l.depth - shared.depth - 1] != shared.site {
+            report(shared.site, "alternative must also bind ", l.name.text)
+        }
+        l = l.next
+    }
+}
+
+fn bind_payload(c: *Compiler, subject: *Value, v: *Field, start: *Token, end: *Token,
+    shared: *AlternativeBindings) {
+    var p = v.payload
+    if p == null { return }
+    expect(c, "(")
+    let outer = c.body.locals
+    while p != null {
+        let name = identifier(c)
+        if !spelled(name, "_") {
+            let src = subject.pos + p.offset / 8
+            if shared != null && shared.site != null {
+                bind_alternative(c, shared, name, p.ty, src)
+            } else {
+                let prior = lookup_local(c, name.text)
+                if prior != null && (outer == null || prior.depth > outer.depth) {
+                    report(name, "duplicate binding ", name.text)
+                }
+                var dst = src
+                if shared != null {
+                    dst = slots(c, words(p.ty))
+                    copy_slots(c, dst, src, words(p.ty))
+                }
+                push_local(c, name, p.ty, dst, false)
+                if name.src.index != null && start != null { index_local(name, p.ty, false, start, end) }
+            }
+        }
+        p = p.next
+        separator(c, ")")
+    }
+    expect(c, ")")
+}
+
+struct MatchCoverage {
+    total: i64
+    count: i64
+    seen: *u8
+    numbers: *patterns.Map(i64, bool)
+    texts: *patterns.Map(*Token, bool)
+}
+
+fn match_coverage(c: *Compiler, t: *Token, ty: *Ty) -> MatchCoverage {
+    var cases = zeroed(MatchCoverage)
+    if ty == c.bool_ty { cases.total = 2 }
+    else if numeric(ty) {
+        cases.numbers = patterns.new(i64, bool, c.mem, integer_hash, integer_equal)
+        // Larger domains always need a default within the source size limit.
+        if ty.size <= 2 { cases.total = 1 << (ty.size * 8) }
+    } else if ty == c.str_ty {
+        cases.texts = patterns.new(*Token, bool, c.mem, text_hash, same_literal)
+    } else if ty == pointer(c, c.byte_ty) {
+        error(t, "match a str value. For a NUL-terminated pointer use match str(p) { ... }")
+    } else if ty.kind == TY_SUM { cases.total = ty.count }
+    else { error(t, "match expects a sum type, bool or integer, or str") }
+    if cases.numbers == null && cases.texts == null { cases.seen = alloc(c.mem, cases.total) }
+    cases
+}
+
+fn missing_pattern(c: *Compiler, t: *Token, ty: *Ty, cases: *MatchCoverage) {
+    let seen = cases.seen
+    if seen == null {
+        if cases.texts != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive string match, add a final _ => ... arm") }
+        error_guided(t, advice.MISSING_CASE, "non-exhaustive integer match, add a final _ => ... arm")
+    }
+    if ty == c.bool_ty { report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", if seen[0] == 0 { "false" } else { "true" }) }
+    var missing = ty.fields
+    while seen[missing.index] != 0 { missing = missing.next }
+    report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", missing.name.text)
+}
+
+struct MatchPattern {
+    site: *Token
+    key: i64
+    variant: *Field
+    next: *MatchPattern
+}
+
+// Parse only literal patterns. The same range and suffix checks as a
+// normal operand apply, and duplicate detection uses the value, not the
+// original spelling (so 10 and 0xa are the same pattern).
+fn integer_pattern(c: *Compiler, ty: *Ty, item: *MatchPattern) -> i64 {
+    let site = c.tok
+    let negative = eat(c, "-")
+    let t = take(c)
+    let n = if negative { -t.number } else { t.number }
+    var v: *Value = null
+    if t.kind == TK_SIZED { v = sized_literal(c, t, negative) }
+    else if t.kind == TK_BYTE && !negative { v = value(c, c.byte_ty, immediate(c, n)) }
+    else if t.kind == TK_NUM || t.kind == TK_WIDE {
+        if t.number < 0 && !negative && wide_unsigned(ty) { v = value(c, ty, immediate(c, n)) }
+        else {
+            if (t.number < 0 && !negative) || (negative && t.kind == TK_WIDE) {
+                report(site, "pattern does not fit ", ty.name)
+            }
+            v = literal(c, n)
+            if !assignable(ty, v) { report(site, "pattern does not fit ", ty.name) }
+        }
+    } else { error(site, "expected an integer literal or _ in this match") }
+    require_type(site, ty, v)
+    item.key = n
+    return v.pos
+}
+
+// Claim each pattern immediately so duplicates within one arm are
+// errors, even when the entire arm has a guard.
+fn pattern_test(c: *Compiler, subject: *Value, cases: *MatchCoverage, item: *MatchPattern) -> i64 {
+    let ty = subject.ty
+    item.site = c.tok
+    if cases.texts != null {
+        if item.site.kind != TK_STR { error(item.site, "expected a string literal or _ in this match") }
+        if !patterns.put(cases.texts, item.site, true) { error(item.site, "duplicate string pattern") }
+        return literal_test(c, subject, take(c))
+    }
+    if cases.numbers != null {
+        let tag = integer_pattern(c, ty, item)
+        if !patterns.put(cases.numbers, item.key, true) { error(item.site, "duplicate integer pattern") }
+        return binary(c, OP_EQ, subject.pos, tag)
+    }
+    var name = c.tok
+    if ty == c.bool_ty {
+        if eat(c, "true") { item.key = 1 }
+        else if !eat(c, "false") {
+            if name.kind == TK_NAME { unknown_pattern(c, name, ty, cases.seen, "expected true, false or _, found ") }
+            error(name, "expected true, false or _ in this match")
+        }
+    } else {
+        name = reference(c, identifier(c))
+        item.variant = pattern_variant(ty, lookup(c, name))
+        if item.variant == null { unknown_pattern(c, name, ty, cases.seen, "unknown constructor in pattern: ") }
+        item.key = item.variant.index
+    }
+    if cases.seen[item.key] != 0 { report(name, "duplicate pattern for ", name.text) }
+    cases.seen[item.key] = 1
+    binary(c, OP_EQ, subject.pos, immediate(c, item.key))
+}
+
+// A guard may fail. Restore exactly the entries claimed by this arm.
+fn release_patterns(cases: *MatchCoverage, first: *MatchPattern) {
+    var p = first
+    while p != null {
+        if cases.numbers != null { patterns.erase(cases.numbers, p.key); }
+        else if cases.texts != null { patterns.erase(cases.texts, p.site); }
+        else { cases.seen[p.key] = 0 }
+        p = p.next
+    }
+}
+
+fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *Ins) -> bool {
+    if eat(c, "_") {
+        if spelled(c.tok, "|") { error(c.prev, "use _ in its own match arm") }
+        return !spelled(c.tok, "if")
+    }
+    var first = zeroed(MatchPattern)
+    var item = &first
+    var shared: *AlternativeBindings = null
+    var join: *Ins = null
+    var count = 0
+    while true {
+        let ok = pattern_test(c, subject, cases, item)
+        // A delimiter link looks past the payload in constant time.
+        var after = c.tok
+        if item.variant != null && item.variant.payload != null && spelled(after, "(") && after.close != null {
+            after = after.close.next
+        }
+        if spelled(after, "||") { error(after, "use | between match alternatives") }
+        let more = spelled(after, "|")
+        if more && join == null {
+            join = label(c)
+            if item.variant != null {
+                shared = alloc_one(AlternativeBindings, c.mem)
+                if c.body.locals != null { shared.depth = c.body.locals.depth }
+            }
+        }
+        let miss = if more { label(c) } else { next }
+        branch(c, OP_FALSE, ok, miss)
+        if item.variant != null { bind_payload(c, subject, item.variant, null, null, shared) }
+        if shared != null { check_alternative(c, shared) }
+        count += 1
+        if !more { break }
+        expect(c, "|")
+        if spelled(c.tok, "_") { error(c.tok, "use _ in its own match arm") }
+        if spelled(c.tok, "=>") || spelled(c.tok, "if") || spelled(c.tok, "|") ||
+            spelled(c.tok, "}") || spelled(c.tok, ",") {
+            error(c.tok, "expected a pattern after |")
+        }
+        branch(c, OP_JUMP, 0, join)
+        add_ins(c, miss)
+        if shared != null { shared.site = c.tok }
+        item.next = alloc_one(MatchPattern, c.mem)
+        item = item.next
+    }
+    if join != null { add_ins(c, join) }
+    if spelled(c.tok, "if") {
+        release_patterns(cases, &first)
+        return false
+    }
+    cases.count += count
+    cases.count == cases.total
+}

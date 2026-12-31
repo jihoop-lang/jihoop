@@ -127,7 +127,7 @@ fn branch_condition(c: *Compiler, t: *Token, other: *Ins, loop: *Loop, frontier:
     let last = c.prev
     c.tok = bindings
     c.prev = name
-    bind_payload(c, subject, v, start, if end == null { start.close } else { end })
+    bind_payload(c, subject, v, start, if end == null { start.close } else { end }, null)
     if c.tok != equals { error(c.tok, "expected = after the pattern") }
     c.tok = start
     c.prev = last
@@ -228,87 +228,12 @@ fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     return check_choice(c, joined)
 }
 
-fn bind_payload(c: *Compiler, subject: *Value, v: *Field, start: *Token, end: *Token) {
-    var p = v.payload
-    if p == null { return }
-    expect(c, "(")
-    var outer = c.body.locals
-    while p != null {
-        let name = identifier(c)
-        if !spelled(name, "_") {
-            let prior = lookup_local(c, name.text)
-            if prior != null && (outer == null || prior.depth > outer.depth) {
-                report(name, "duplicate binding ", name.text)
-            }
-            push_local(c, name, p.ty, subject.pos + p.offset / 8, false)
-            if name.src.index != null && start != null { index_local(name, p.ty, false, start, end) }
-        }
-        p = p.next
-        separator(c, ")")
-    }
-    expect(c, ")")
-}
-
-fn pattern_variant(ty: *Ty, g: *Global) -> *Field {
-    if g == null || g.variant == null || (g.ty != ty && g.ty != ty.family) { return null }
-    return find_field(ty.fields, g.variant.name.text)
-}
-
-import "../lib/std/hashmap.jhp" as patterns
-
-// A guard can fail, so it cannot cover this literal. An earlier
-// unguarded occurrence still makes a guarded arm unreachable.
-fn fresh_literal_pattern(comptime K: type, c: *Compiler, cases: *patterns.Map(K, bool), key: K) -> bool {
-    if spelled(c.tok, "if") { return !name_or(patterns.get(cases, key), false) }
-    patterns.put(cases, key, true)
-}
-
-// Parse only literal patterns. The same range and suffix checks as a
-// normal operand apply, and duplicate detection uses the value, not the
-// original spelling (so 10 and 0xa are the same pattern).
-fn integer_pattern(c: *Compiler, ty: *Ty, cases: *patterns.Map(i64, bool)) -> i64 {
-    let site = c.tok
-    let negative = eat(c, "-")
-    let t = take(c)
-    let n = if negative { -t.number } else { t.number }
-    var v: *Value = null
-    if t.kind == TK_SIZED { v = sized_literal(c, t, negative) }
-    else if t.kind == TK_BYTE && !negative { v = value(c, c.byte_ty, immediate(c, n)) }
-    else if t.kind == TK_NUM || t.kind == TK_WIDE {
-        if t.number < 0 && !negative && wide_unsigned(ty) { v = value(c, ty, immediate(c, n)) }
-        else {
-            if (t.number < 0 && !negative) || (negative && t.kind == TK_WIDE) {
-                report(site, "pattern does not fit ", ty.name)
-            }
-            v = literal(c, n)
-            if !assignable(ty, v) { report(site, "pattern does not fit ", ty.name) }
-        }
-    } else { error(site, "expected an integer literal or _ in this match") }
-    require_type(site, ty, v)
-    if !fresh_literal_pattern(c, cases, n) { error(site, "duplicate integer pattern") }
-    return v.pos
-}
+include "patterns.jhp"
 
 fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     let subject = quoted_view(c, freeze(c, expr(c, 1)))
-    let ty = subject.ty
-    var total = ty.count
-    var texts: *patterns.Map(*Token, bool) = null
-    var numbers: *patterns.Map(i64, bool) = null
-    var seen: *u8 = null
-    if ty == c.bool_ty { total = 2 }
-    else if numeric(ty) {
-        numbers = patterns.new(i64, bool, c.mem, integer_hash, integer_equal)
-        // Larger domains always need a default within the source size limit.
-        total = if ty.size <= 2 { 1 << (ty.size * 8) } else { 0 }
-    } else if ty == c.str_ty {
-        texts = patterns.new(*Token, bool, c.mem, text_hash, same_literal)
-    } else if ty == pointer(c, c.byte_ty) {
-        error(t, "match a str value. For a NUL-terminated pointer use match str(p) { ... }")
-    } else if ty.kind != TY_SUM { error(t, "match expects a sum type, bool or integer, or str") }
-    if numbers == null && texts == null { seen = alloc(c.mem, total) }
+    var cases = match_coverage(c, t, subject.ty)
     expect(c, "{")
-    var count = 0
     var complete = false
     let done = label(c)
     var result = value(c, c.never, 0)
@@ -317,41 +242,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         if complete { error(c.tok, "unreachable match arm") }
         let before = c.body.last
         let next = label(c)
-        let wildcard = eat(c, "_")
-        var index = 0
-        if !wildcard && texts != null {
-            let token = c.tok
-            if token.kind != TK_STR { error(token, "expected a string literal or _ in this match") }
-            take(c)
-            if !fresh_literal_pattern(c, texts, token) { error(token, "duplicate string pattern") }
-            let test = literal_test(c, subject, token)
-            branch(c, OP_FALSE, test, next)
-        } else if !wildcard {
-            var tag = 0
-            var v: *Field = null
-            if numbers != null {
-                tag = integer_pattern(c, ty, numbers)
-            } else {
-                var name = c.tok
-                if ty == c.bool_ty {
-                    if eat(c, "true") { index = 1 }
-                    else if !eat(c, "false") {
-                        if name.kind == TK_NAME { unknown_pattern(c, name, ty, seen, "expected true, false or _, found ") }
-                        error(name, "expected true, false or _ in this match")
-                    }
-                } else {
-                    name = reference(c, identifier(c))
-                    v = pattern_variant(ty, lookup(c, name))
-                    if v == null { unknown_pattern(c, name, ty, seen, "unknown constructor in pattern: ") }
-                    index = v.index
-                }
-                if seen[index] != 0 { report(name, "duplicate pattern for ", name.text) }
-                tag = immediate(c, index)
-            }
-            let ok = binary(c, OP_EQ, subject.pos, tag)
-            branch(c, OP_FALSE, ok, next)
-            if v != null { bind_payload(c, subject, v, null, null) }
-        }
+        complete = match_patterns(c, subject, &cases, next)
         if c.body.debug != null && c.body.last != before { debug_dispatch(c, before, t) }
         // Evaluate the guard only after the pattern succeeds, with its
         // payload in scope. Both failures continue at the next pattern.
@@ -359,12 +250,6 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         if guard != null {
             let test = condition(c, guard)
             branch(c, OP_FALSE, test.pos, next)
-        } else if wildcard {
-            complete = true
-        } else if texts == null {
-            if seen != null { seen[index] = 1 }
-            count += 1
-            complete = count == total
         }
         expect(c, "=>")
         var arm = c.tok
@@ -387,16 +272,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         restore_locals(c.body, outer)
         separator(c, "}")
     }
-    if !complete {
-        if seen == null {
-            if texts != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive string match, add a final _ => ... arm") }
-            error_guided(t, advice.MISSING_CASE, "non-exhaustive integer match, add a final _ => ... arm")
-        }
-        if ty == c.bool_ty { report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", if seen[0] == 0 { "false" } else { "true" }) }
-        var missing = ty.fields
-        while seen[missing.index] != 0 { missing = missing.next }
-        report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", missing.name.text)
-    }
+    if !complete { missing_pattern(c, t, subject.ty, &cases) }
     add_ins(c, done)
     return check_choice(c, result)
 }
