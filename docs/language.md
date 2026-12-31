@@ -1246,7 +1246,7 @@ println(total)
 
 The five moves score `42`. The change takes the score down to `22`.
 An unrecognized command takes the `_` branch. Every string match needs
-a final wildcard. Two spellings of the same bytes, like `"A"` and
+a final wildcard without a guard. Two spellings of the same bytes, like `"A"` and
 `"\x41"`, count as the same pattern.
 
 - `let name: str = "Ada"` gives you a read-only view of three bytes.
@@ -1554,10 +1554,35 @@ fn label(n) = match n {
 println(label(0), label(1), label(12))
 ```
 
-The compiler checks that each literal fits the input type and rejects
-duplicates, even when written differently (`1` and `0x01`). A byte
+The compiler checks that each literal fits the input type. Two spellings
+of the same number (`1` and `0x01`) count as the same pattern. A byte
 subject can also use a pattern like `'a'`. A final `_` becomes unnecessary
 if every value of a small integer type is covered.
+
+### Add a guard to a match arm
+
+A ticket costs seven credits. A group can buy one to six tickets.
+Put `if` after a pattern to check the number before computing the price.
+
+```jihoop run
+import std.input { parse_int, Ok, Err }
+
+fn price(text) = match parse_int(text) {
+    Ok(n) if 1 <= n <= 6 => n * 7
+    Ok(_) => 0
+    Err(_) => -1
+}
+
+println(price("6"), price("9"), price("?"))
+```
+
+This prints `42 0 -1`. The guard runs only when the pattern matches.
+For `"9"`, the guard is false, so the next arm handles the same `Ok(9)`.
+For `"?"`, the parser returns an error and the guard never runs.
+
+A guard can use the pattern's bindings and must give a `bool`. You can
+guard any pattern, including `_`. Only unguarded arms count toward
+coverage. After an unguarded arm, repeating its pattern is an error.
 
 ### Open a single case
 

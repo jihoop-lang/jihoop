@@ -255,6 +255,13 @@ fn pattern_variant(ty: *Ty, g: *Global) -> *Field {
 
 import "../lib/std/hashmap.jhp" as patterns
 
+// A guard can fail, so it cannot cover this literal. An earlier
+// unguarded occurrence still makes a guarded arm unreachable.
+fn fresh_literal_pattern(comptime K: type, c: *Compiler, cases: *patterns.Map(K, bool), key: K) -> bool {
+    if spelled(c.tok, "if") { return !name_or(patterns.get(cases, key), false) }
+    patterns.put(cases, key, true)
+}
+
 // Parse only literal patterns. The same range and suffix checks as a
 // normal operand apply, and duplicate detection uses the value, not the
 // original spelling (so 10 and 0xa are the same pattern).
@@ -277,7 +284,7 @@ fn integer_pattern(c: *Compiler, ty: *Ty, cases: *patterns.Map(i64, bool)) -> i6
         }
     } else { error(site, "expected an integer literal or _ in this match") }
     require_type(site, ty, v)
-    if !patterns.put(cases, n, true) { error(site, "duplicate integer pattern") }
+    if !fresh_literal_pattern(c, cases, n) { error(site, "duplicate integer pattern") }
     return v.pos
 }
 
@@ -309,22 +316,22 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         if complete { error(c.tok, "unreachable match arm") }
         let before = c.body.last
         let next = label(c)
-        if eat(c, "_") {
-            complete = true
-        } else if texts != null {
+        let wildcard = eat(c, "_")
+        var index = 0
+        if !wildcard && texts != null {
             let token = c.tok
             if token.kind != TK_STR { error(token, "expected a string literal or _ in this match") }
-            if !patterns.put(texts, token, true) { error(token, "duplicate string pattern") }
-            let test = literal_test(c, subject, take(c))
+            take(c)
+            if !fresh_literal_pattern(c, texts, token) { error(token, "duplicate string pattern") }
+            let test = literal_test(c, subject, token)
             branch(c, OP_FALSE, test, next)
-        } else {
+        } else if !wildcard {
             var tag = 0
             var v: *Field = null
             if numbers != null {
                 tag = integer_pattern(c, ty, numbers)
             } else {
                 var name = c.tok
-                var index = 0
                 if ty == c.bool_ty {
                     if eat(c, "true") { index = 1 }
                     else if !eat(c, "false") {
@@ -338,26 +345,37 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
                     index = v.index
                 }
                 if seen[index] != 0 { report(name, "duplicate pattern for ", name.text) }
-                seen[index] = 1
                 tag = immediate(c, index)
             }
-            count += 1
-            complete = count == total
             let ok = binary(c, OP_EQ, subject.pos, tag)
             branch(c, OP_FALSE, ok, next)
             if v != null { bind_payload(c, subject, v, null, null) }
         }
         if c.body.debug != null && c.body.last != before { debug_dispatch(c, before, t) }
+        // Evaluate the guard only after the pattern succeeds, with its
+        // payload in scope. Both failures continue at the next pattern.
+        let guard = if eat(c, "if") { c.tok } else { null }
+        if guard != null {
+            let test = condition(c, guard)
+            branch(c, OP_FALSE, test.pos, next)
+        } else if wildcard {
+            complete = true
+        } else if texts == null {
+            if seen != null { seen[index] = 1 }
+            count += 1
+            complete = count == total
+        }
         expect(c, "=>")
         var arm = c.tok
         var hint = branch_hint(c, expected, result)
         if result.text_choice { hint = null }
         let output = match_arm(c, hint)
         if arm.src.index != null && c.body.locals != outer {
-            let end = index_scope(arm, c.tok)
+            let start = if guard == null { arm } else { guard }
+            let end = index_scope(start, c.tok)
             var l = c.body.locals
             while l != outer {
-                if index_name(l.name) { index_local_scope(l.name, l.ty, false, arm, end, facts.VARIABLE) }
+                if index_name(l.name) { index_local_scope(l.name, l.ty, false, start, end, facts.VARIABLE) }
                 l = l.next
             }
         }
