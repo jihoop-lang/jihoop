@@ -4,6 +4,7 @@
 struct EvalView {
     bytes: []u8
     element: *Ty
+    tags: **EvalView
 }
 
 fn eval_pointer_error(i: *Ins) -> never {
@@ -21,7 +22,24 @@ fn eval_plain(i: *Ins, refs: **EvalView, start: i64, count: i64) {
     }
 }
 
-fn eval_offset(e: *Evaluation, i: *Ins, refs: **EvalView, x: i64, y: i64) -> i64 {
+// Only array_start marks a local address as a read-only borrow. A caller
+// frame stays live throughout a direct call, and tags cannot escape it.
+fn eval_array_view(e: *Evaluation, i: *Ins, frame: [var]i64, refs: **EvalView) -> *EvalView {
+    let ty = i.memory
+    if ty == null || ty.kind != TY_ARRAY || ty.has_address { eval_pointer_error(i) }
+    let src = eval_span(frame, i.x, i.y)
+    let size = ty.size
+    if size <= 0 || size > src.len * 8 { fatal("invalid comptime array size") }
+    let bytes = src.data as *u8
+    if bytes == null { fatal("missing comptime array storage") }
+    let source = alloc_one(EvalView, e.mem)
+    source.bytes = slice_from(bytes, size)
+    source.element = ty.base
+    source.tags = refs + i.x
+    source
+}
+
+fn eval_offset(e: *Evaluation, i: *Ins, refs: **EvalView, frame: [var]i64, x: i64, y: i64) -> i64 {
     let source = refs[i.x]
     // text_equal uses identity only to skip a byte comparison. Always
     // take the byte path so that equal offsets never imply equal strings.
@@ -36,6 +54,18 @@ fn eval_offset(e: *Evaluation, i: *Ins, refs: **EvalView, x: i64, y: i64) -> i64
     if x < 0 || x > source.bytes.len || y < 0 || y > source.bytes.len - x {
         error_guided(i.token, advice.INDEX, "slice offset out of bounds in comptime")
     }
+    // Check the original index too. A corrupted length must not let
+    // index * element_size wrap back into the frame.
+    let width = source.element.size
+    if i.extra != null && i.extra.view_index != 0 {
+        let slot = i.extra.view_index - 1
+        if slot < 0 || slot >= frame.len { fatal("invalid comptime view index") }
+        let n = frame[slot]
+        eval_plain(i, refs, slot, 1)
+        if width <= 0 || n < 0 || n > (source.bytes.len - x) / width || y != n * width {
+            error_guided(i.token, advice.INDEX, "slice offset out of bounds in comptime")
+        }
+    } else if width != 1 { eval_pointer_error(i) }
     x + y
 }
 
@@ -57,6 +87,7 @@ fn eval_view_load(e: *Evaluation, i: *Ins, frame: [var]i64, refs: **EvalView) {
     }
     let count = (size + 7) / 8
     if !consume_fuel(e, count) { return }
+    eval_plain(i, source.tags, offset / 8, ((offset & 7) + size + 7) / 8)
     let dest = eval_span(frame, i.dst, count)
     if dest.len == 0 { fatal("empty comptime view load") }
     dest[dest.len - 1] = 0

@@ -1926,6 +1926,27 @@ view inside the calculation. Functions may borrow it as a direct argument
 but cannot return it during constant evaluation. Verified code cannot
 depend on these reads, including through another constant.
 
+The same rules apply to a read-only slice of a fixed array whose elements
+contain no addresses. Pass the array directly to a `[]T` parameter, slice a
+`let` array or read the result of a filtered comprehension.
+
+```jihoop run
+fn total(xs: []i64) {
+    var n = 0
+    for x in xs { n += x }
+    n
+}
+const ANSWER = comptime {
+    let data = [20, 15, 22]
+    total([for x in data if x >= 20 => x])
+}
+println(ANSWER)
+```
+
+This prints `42`. To slice an array inside a record or another array,
+copy it to a local binding first. Writable slices and raw pointers remain
+unavailable during constant evaluation.
+
 The calculation supports local bindings, loops, recursive calls, matches,
 fixed arrays, union fields, floating-point arithmetic and explicit vectors. You can read and write fields of local records, including
 nested records. The following calculation returns a record by value.
