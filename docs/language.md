@@ -154,7 +154,7 @@ is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
   For example, `0 <= next() < 10` calls `next()` just once. A failed
   comparison skips the remaining expressions. The first comparison
   sets the numeric type, so write `0.0 < 1 < 2.5` to start with floats.
-  The operators `==` and `!=` do not join a chain.
+  The operators `==`, `!=` and `is` do not join a chain.
 
 ### Compare two values
 
@@ -457,7 +457,7 @@ From lowest to highest precedence the operators are
 |>
 ||
 &&
-==  !=  <  <=  >  >=
+==  !=  <  <=  >  >=  is
 |
 ^
 &
@@ -2177,6 +2177,31 @@ arms and earlier alternatives in the same arm.
 For example, after `0..10` a later `5..15` handles 10 through 14.
 Omit the final `_` when the unguarded patterns cover the entire type,
 even for `i64` and `u64`.
+
+### Test a pattern with `is`
+
+Use `value is pattern` when you only need a `bool`. Jihoop evaluates
+`value` once and checks the same patterns as a `match` arm.
+
+```jihoop run
+fn accepted(n: i64) -> bool = n is 1..=3 | 7
+fn request(line: str) -> bool = line is ["GET " | "PUT ", ..]
+
+println(accepted(7), accepted(4))
+println(request("GET /"), request("POST /"))
+let tag = 2
+let row = [2, 42]
+println(row is [^tag, _] && row[1] is 1..=100)
+```
+
+The first two lines both print `true false`. The last line prints `true`.
+Here `^tag` checks an existing value and `_` ignores the second element.
+You can also test constructors with `item is Some(_)` and record fields
+with `point is { x: 0, .. }`. To bind a name, use `if let Some(x) = item`.
+
+A single `|` separates pattern alternatives. Use `||` for separate tests,
+as in `n is 0 || m is 1`. The operator has comparison precedence. To
+compare its result, write `(n is 0) == flag`.
 
 ### Match an existing value
 

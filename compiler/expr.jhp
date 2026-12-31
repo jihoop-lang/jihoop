@@ -964,7 +964,7 @@ fn condition_record(c: *Compiler, first: *Token, last: *Token, open: *Token) -> 
     if first.kind != TK_NAME || open.close == null || open.close.next == null { return false }
     let after = open.close.next
     if !spelled(after, "{") && !spelled(after, ",") && !spelled(after, ".") &&
-        !spelled(after, "|>") && operator(after) == 0 { return false }
+        !spelled(after, "|>") && operator(after) == 0 && !pattern_operator(open.close, after) { return false }
     let field = open.next
     if spelled(field, "..") || (field.kind == TK_NAME && (spelled(field.next, ":") || spelled(field.next, ","))) {
         return true
@@ -978,6 +978,29 @@ fn condition_record(c: *Compiler, first: *Token, last: *Token, open: *Token) -> 
     }
     b != null && b.global != null && b.global.ty != null && b.global.ty.kind == TY_RECORD &&
         (last == name || (spelled(name.next, "(") && name.next.close == last))
+}
+
+// Keep is available as a function, field or local name. Only a completed
+// operand on the same line can turn it into a comparison.
+fn pattern_operator(left: *Token, t: *Token) -> bool {
+    if t == null || !spelled(t, "is") || !same_line(left, t) { return false }
+    if left.kind == TK_PUNCT {
+        return spelled(left, ")") || spelled(left, "]") || spelled(left, "}") || spelled(left, "?")
+    }
+    left.kind != TK_NAME || !keyword(left) || boolean_pattern(left) || spelled(left, "null")
+}
+
+// Skip a whole pattern without consuming a Boolean || or mistaking
+// the braces of a record pattern for the body of an if or match.
+fn predicate_end(site: *Token) -> *Token {
+    var start = site.next
+    while true {
+        let last = single_pattern_end(start)
+        if last == null { return site }
+        if !spelled(last.next, "|") { return last }
+        start = last.next.next
+    }
+    site
 }
 
 // Find the end of a context-sensitive operand without lowering it. In a
@@ -1029,13 +1052,17 @@ fn operand_end(c: *Compiler, start: *Token, depth: i64) -> *Token {
             return end
         }
         if spelled(next, "}") || spelled(next, ";") { return next }
-        let last = operand_end(c, next, depth + 1)
+        var last = operand_end(c, next, depth + 1)
         if last.kind == TK_EOF { return last }
+        if last.next != null && spelled(last.next, "{") &&
+            (conditional || (last.next.close != null && pattern_operator(last.next.close, last.next.close.next))) &&
+            condition_record(c, next, last, last.next) {
+            last = last.next.close
+        }
+        if pattern_operator(last, last.next) { last = predicate_end(last.next) }
         operand = operator(last) != 0 || spelled(last, "!") || spelled(last, "~") ||
             (conditional && (spelled(last, ",") || spelled(last, "=")))
-        if conditional && last.next != null && spelled(last.next, "{") && condition_record(c, next, last, last.next) {
-            next = last.next.close.next
-        } else { next = last.next }
+        next = last.next
     }
     return next
 }
@@ -1070,6 +1097,8 @@ fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token, stages: **PipelineHint) 
     // The usual case is a separator or an operator with no effect on
     // the expected type. Inspect only the relevant tokens below.
     if pipe.kind == TK_NAME {
+        // A pattern test returns bool regardless of its subject's type.
+        if pattern_operator(end, pipe) { return null }
         // An explicit pointer cast selects the C literal even inside str(...).
         if spelled(pipe, "as") && literal_view(c, wanted) && spelled(pipe.next, "*") && same_line(end, pipe) {
             return null
@@ -1555,6 +1584,10 @@ fn expression_end(c: *Compiler, first: *Token, close: *Token, list: bool) -> *To
     while end.next != null {
         let next = end.next
         if next == close || spelled(next, ";") || spelled(next, "}") || (list && spelled(next, ",")) { break }
+        if pattern_operator(end, next) {
+            end = predicate_end(next)
+            continue
+        }
         if spelled(next, ".") && next.next.kind == TK_NAME {
             end = next.next
             continue
@@ -1633,7 +1666,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
     c.body.choice_end = outer_choice
     // A recursive procedure may be called as a statement. If the call
     // is an operand, explain the missing signature at the call itself.
-    if left.ty == c.unit && (minimum > 1 || (!new_line(c) && operator(c.tok) != 0)) {
+    if left.ty == c.unit && (minimum > 1 || (!new_line(c) && (operator(c.tok) != 0 || spelled(c.tok, "is")))) {
         let call = c.body.last
         if call != null && call.kind == OP_CALL && call.token == start && call.func != null &&
             call.func.lowering && call.func.infer_result { recursive_result_error(start, call.func) }
@@ -1643,6 +1676,17 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
         if c.tok.kind == TK_NAME && minimum <= 10 && eat(c, "as") {
             var pos = c.prev
             left = cast_value(c, pos, freeze(c, left), concrete_type(c))
+            continue
+        }
+        if c.tok.kind == TK_NAME && minimum <= precedence(OP_EQ) && eat(c, "is") {
+            left = pattern_predicate(c, c.prev, left)
+            if !new_line(c) {
+                let next = precedence(operator(c.tok))
+                if next == precedence(OP_EQ) || spelled(c.tok, "is") { predicate_chain(c.tok) }
+                if next > precedence(OP_EQ) || spelled(c.tok, "as") {
+                    error(c.tok, "put parentheses around the is expression before applying another operator")
+                }
+            }
             continue
         }
         if c.tok.kind != TK_PUNCT { break }
@@ -1699,6 +1743,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
             if k >= OP_LT && k <= OP_GE && ordered_comparison(operator(c.tok)) && !new_line(c) {
                 left = more_comparisons(c, left, x, y, prec)
             }
+            if prec == precedence(OP_EQ) && !new_line(c) && spelled(c.tok, "is") { predicate_chain(c.tok) }
         }
     }
     c.depth = c.depth - 1
