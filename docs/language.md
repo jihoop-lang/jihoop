@@ -1170,6 +1170,30 @@ which items correspond. To keep the original position, collect
 `[i, x + y]` with `for i, x in xs, y in ys`. A slice you reassign later
 can have a different length. See [paired readings](../examples/paired_readings.jhp).
 
+A small helper can choose which slice to read. Index the slice it
+returns, since another input may be shorter.
+
+```jihoop run
+fn choose(a: []i64, b: []i64, first: bool) -> []i64 {
+    if first { return a }
+    b
+}
+fn show(a: []i64, b: []i64, first: bool) {
+    let picked = choose(a, b, first)
+    let adjusted = [for x in picked, delta in [1, 2, 3] => x + delta]
+    for i, v in adjusted { println(picked[i], v) }
+}
+show([7], [10, 20], false)
+```
+
+This prints `10 11` and `20 22`. For a direct call Jihoop can follow
+copies through each return. When every path forwards the same length,
+even through a generic identity function, the caller keeps that length.
+Here `choose` can return either input, so only the selected slice is
+safe to index. The fixed array of adjustments still supplies the capacity.
+For indirect calls, loops or lengths read through pointers, check the
+index against the returned slice's `.len` if Jihoop needs more evidence.
+
 ### Combine several inputs
 
 Repeat `for` to put the elements of several rows in one array. The
