@@ -33,7 +33,9 @@ in the pinned projects.
 Use trusted checkouts on x86-64 Linux. The tests execute project code, run
 build scripts and update project output directories. The desktop binaries
 load glibc. The shell test uses `cat`, and the independent translator test
-uses a host C compiler. No display, virtual machine or disk image is needed.
+uses a host C compiler. Jterm opens a pseudo-terminal via `/dev/ptmx` to
+check how the parent reports failed commands. No display, virtual machine
+or disk image is needed.
 
 From the directory containing `jihoop/`, clone the workspace utility and
 the projects you want to test. The utility's `clone` command fetches all
@@ -92,7 +94,7 @@ test IDs in the sibling projects.
 | `ecosystem/gui` | Check the hello executable and run the gallery's version command | `unit/focus`, `layout/ids` |
 | `ecosystem/jway` | Build and run version commands for the compositor and `examples/vulkan` and `examples/overview` | `protocol/isolation`, `protocol/pixels`, then `splits/preview`, `timeline/trace` in the overview example |
 | `ecosystem/jwc` | Compare the desktop compositor with the standalone `core` build byte for byte | `layout/restore`, `layout/divider` |
-| `ecosystem/jterm` | Run the terminal's version command | `grid/unicode`, `grid/reflow` |
+| `ecosystem/jterm` | Check the terminal version, grid and failed commands | `grid/unicode`, `grid/reflow`, `pty/failures` |
 | `ecosystem/jem` | Run the editor's version command | `editor/unicode`, `buffers/state` |
 | `ecosystem/jihoox` | Validate the x86-64 UEFI image and check the boot archive's JXFS magic | `boot/handoff` |
 
@@ -114,7 +116,7 @@ set `JIHOOP_SOURCE` to the compiler source directory, run
 | `ecosystem_checked/image` | Run `checked_qoi` and compare 16 output bytes | `checked/qoi`, `checked/truncated`, `checked/payload`, `checked/targets` |
 | `ecosystem_checked/canvas` | Build `changes`, check its usage diagnostic and channel arithmetic | `package/pixels`, `checked/changes`, `checked/invalid`, `checked/targets` |
 | `ecosystem_checked/jem` | Check unsaved modules, UTF-8 boundaries and cursor movement | `editor/scan`, `syntax/checked`, `buffers/checked`, `checked/example`, `checked/actions`, `checked/bridge` |
-| `ecosystem_checked/jihoox` | Compile a service policy, inspect debug locations and test image caches | `jx/checked`, `jx/policy`, `workspace/checked`, `completion/checked`, `editor/checked`, `media/cache`, `media/cache_recovery`, `jx/address`, `jx/debug`, `jx/checked_debug`, `diagnostic/checked_effect`, `diagnostic/notes`, `workspace/expression`, `media/checker_cache`, `media/checker_image`, `fs/words`, `fs/count` |
+| `ecosystem_checked/jihoox` | Compile a service policy, inspect debug locations and test image caches | `jx/checked`, `jx/policy`, `workspace/checked`, `completion/checked`, `editor/checked`, `media/cache`, `media/cache_recovery`, `jx/address`, `jx/debug`, `jx/checked_debug`, `diagnostic/checked_effect`, `diagnostic/notes`, `workspace/expression`, `media/checker_cache`, `media/checker_image`, `fs/words`, `fs/count`, `fs/greeting` |
 | `ecosystem_checked/tui` | Run `checked_label` on Korean and control characters | `checked/labels`, `checked/boundaries`, `checked/targets` |
 | `ecosystem_checked/jterm` | Run `checked_input` and check in-place RGB expansion | `checked/paste`, `checked/commit`, `checked/limits`, `checked/targets`, `pixels/channels`, `pixels/bounds`, `pixels/partial` |
 | `ecosystem_checked/jsh` | Pass arguments through the shell and check overflow and completion | `checked/args`, `checked/records`, `checked/settings`, `expressions/checked`, `expressions/products`, `terminal/jihoop`, `terminal/entry_paths` |

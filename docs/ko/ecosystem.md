@@ -31,8 +31,9 @@ out/jihoop test --offline -O3 --timeout-ms 300000 ecosystem_graphics
 x86-64 Linux에서 신뢰할 수 있는 소스를 사용하세요. 테스트가 각 프로젝트의
 코드와 빌드 스크립트를 실행하고 출력 디렉터리를 갱신합니다. 데스크톱
 프로그램은 glibc를 불러옵니다. 셸 테스트에는 `cat`, 독립 변환기 테스트에는
-호스트의 C 컴파일러가 필요합니다. 디스플레이나 가상 머신, 디스크 이미지는
-필요 없습니다.
+호스트의 C 컴파일러가 필요합니다. Jterm은 `/dev/ptmx`로 가상 터미널을 열고
+실행에 실패한 명령의 종료 코드를 확인합니다. 디스플레이나 가상 머신,
+디스크 이미지는 필요 없습니다.
 
 `jihoop/`이 있는 디렉터리에서 작업 공간 도구와 테스트할 프로젝트를
 복제하세요. 도구의 `clone` 명령은 빠진 저장소를 모두 복제하고 이미 있는
@@ -91,7 +92,7 @@ jihoop -C jihoop test --offline -O3 ecosystem
 | `ecosystem/gui` | hello 실행 파일 확인 및 갤러리 버전 출력 | `unit/focus`, `layout/ids` |
 | `ecosystem/jway` | 합성기와 `examples/vulkan`, `examples/overview`를 빌드하고 각각 버전 출력 | `protocol/isolation`, `protocol/pixels` 및 overview 예제의 `splits/preview`, `timeline/trace` |
 | `ecosystem/jwc` | 데스크톱 합성기를 독립적으로 빌드한 `core`와 바이트 단위로 비교 | `layout/restore`, `layout/divider` |
-| `ecosystem/jterm` | 터미널 버전 출력 | `grid/unicode`, `grid/reflow` |
+| `ecosystem/jterm` | 터미널 버전과 글자 배치, 실행 실패 코드 검사 | `grid/unicode`, `grid/reflow`, `pty/failures` |
 | `ecosystem/jem` | 편집기 버전 출력 | `editor/unicode`, `buffers/state` |
 | `ecosystem/jihoox` | x86-64 UEFI 이미지 검증 및 부팅 아카이브의 JXFS 식별자 확인 | `boot/handoff` |
 
@@ -114,7 +115,7 @@ Folio는 문서 생성기와 링크를 검사합니다. 별도의 Node.js 워커
 | `ecosystem_checked/image` | `checked_qoi` 실행 후 출력 16바이트 대조 | `checked/qoi`, `checked/truncated`, `checked/payload`, `checked/targets` |
 | `ecosystem_checked/canvas` | `changes` 빌드 후 사용법 오류와 채널 연산 검사 | `package/pixels`, `checked/changes`, `checked/invalid`, `checked/targets` |
 | `ecosystem_checked/jem` | 저장하지 않은 모듈, UTF-8 경계와 커서 이동 검사 | `editor/scan`, `syntax/checked`, `buffers/checked`, `checked/example`, `checked/actions`, `checked/bridge` |
-| `ecosystem_checked/jihoox` | 서비스 정책 컴파일, 디버그 위치와 이미지 캐시 검사 | `jx/checked`, `jx/policy`, `workspace/checked`, `completion/checked`, `editor/checked`, `media/cache`, `media/cache_recovery`, `jx/address`, `jx/debug`, `jx/checked_debug`, `diagnostic/checked_effect`, `diagnostic/notes`, `workspace/expression`, `media/checker_cache`, `media/checker_image`, `fs/words`, `fs/count` |
+| `ecosystem_checked/jihoox` | 서비스 정책 컴파일, 디버그 위치와 이미지 캐시 검사 | `jx/checked`, `jx/policy`, `workspace/checked`, `completion/checked`, `editor/checked`, `media/cache`, `media/cache_recovery`, `jx/address`, `jx/debug`, `jx/checked_debug`, `diagnostic/checked_effect`, `diagnostic/notes`, `workspace/expression`, `media/checker_cache`, `media/checker_image`, `fs/words`, `fs/count`, `fs/greeting` |
 | `ecosystem_checked/tui` | `checked_label`로 한글과 제어 문자 처리 | `checked/labels`, `checked/boundaries`, `checked/targets` |
 | `ecosystem_checked/jterm` | `checked_input` 실행 후 RGB 제자리 확장 검사 | `checked/paste`, `checked/commit`, `checked/limits`, `checked/targets`, `pixels/channels`, `pixels/bounds`, `pixels/partial` |
 | `ecosystem_checked/jsh` | 셸을 통한 인수 전달, 오버플로와 자동 완성 검사 | `checked/args`, `checked/records`, `checked/settings`, `expressions/checked`, `expressions/products`, `terminal/jihoop`, `terminal/entry_paths` |
