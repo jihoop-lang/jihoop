@@ -2411,6 +2411,12 @@ In a function returning `Result(bool, *u8)`, you can write
 `i64` and the function supplies the missing error type `*u8`.
 An explicit `Err` in either arm must carry that exact error type.
 
+The error type also guides literals. In a function returning
+`Result(bool, str)`, `(if ready { Ok(42) } else { Err("offline") })?`
+reads `"offline"` as a `str`. This works through `map_ok` too. For a
+`u8` error, `Err(255)` fits and `Err(256)` is rejected. An explicit
+suffix fixes the type, so `Err(255u8)` cannot propagate an `i64` error.
+
 The two types can come from different places. Suppose `x` has type
 `Result(u8, *u8)` and `count` returns `Result(T, E)`. In
 `let n: i64 = count(x?)?`, the binding supplies `T` and the inner
