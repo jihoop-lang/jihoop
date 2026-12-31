@@ -33,6 +33,41 @@ def weighted(data : &mut Bytes) : u64 ! State {
   can add `Div`. Reading a buffer requires `State`. The loop variables
   are immutable and local to the body.
 
+## Decode and encode UTF-8
+
+```jihoop
+def firstInvalid(text : &mut Bytes) : u64 ! State {
+    let end = byteCount(text)
+    var first : u64 = end
+    for offset, scalar, valid in utf8(text) {
+        if !valid && first == end { first = offset }
+    }
+    first
+}
+```
+
+The function returns the byte offset of the first malformed sequence,
+or the length for valid input. Use `validUtf8(text)` if you need only
+a `Bool`. It stops at the first error. Empty input and NUL are valid.
+
+* `for scalar in utf8(text)` reads a Unicode scalar as `u32`.
+  `for offset, scalar in utf8(text)` also gives its byte offset as `u64`.
+  An optional third name receives a `Bool` distinguishing a genuine
+  U+FFFD from a decoding error.
+* A malformed prefix yields U+FFFD with `valid == false` and consumes
+  one byte. This includes truncated encodings, overlong sequences,
+  surrogate code points and values above U+10FFFF. A window ends at
+  its own boundary. Keep unfinished input between reads before decoding
+  a stream. One visible glyph can span several scalars.
+* `putUtf8(text, offset, scalar)` writes a complete encoding at a byte
+  offset and returns its size as `u64`. An invalid scalar or insufficient
+  space returns 0 without changing the buffer. Existing bytes after the
+  encoding stay in place.
+
+These operations require `State`. Each loop step saves the decoded
+width before the body runs and reads later bytes after any writes.
+Traversing a buffer is finite and needs no `Div`.
+
 ## Lend a byte range
 
 Use `with buf = alloc(n) { ... } else { ... }` for zeroed storage or
