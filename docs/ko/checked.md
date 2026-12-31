@@ -335,6 +335,34 @@ def main() : Unit ! IO {
 재귀 필드만 더 작은 인자로 인정됩니다. `suffixes row`로 호출하면
 같은 입력을 다시 넘기게 됩니다.
 
+## 여러 패턴에서 같은 코드 실행하기
+
+같은 코드를 실행할 패턴은 `|`로 구분합니다. 아래에서는 측정값과
+추정값 모두에서 숫자 `n`을 꺼냅니다. `missing`은 건너뛰므로
+`14`와 `28`이 차례로 출력됩니다.
+
+```jihoop run --checked
+data Reading = measured Nat | estimated Nat | missing
+
+def main() : Unit ! IO {
+    let readings = [measured(14), missing, estimated(28)]
+    let values = [for r in readings if let measured(n) | estimated(n) = r => n]
+    for n in values { println(n) }
+}
+```
+
+`match`, `if let`, `for let`과 패턴 인자가 하나인 함수 등식에서
+사용할 수 있습니다. 각 패턴은 `@`로 붙인 이름까지 포함해 같은 이름을
+같은 타입으로 바인딩해야 합니다. 필요 없는 필드는 `_`로 무시합니다.
+중첩된 값을 비교하려면 `some(measured(n)) | some(estimated(n))`처럼
+바깥 생성자까지 적은 패턴 전체를 나열합니다.
+
+비교할 식은 한 번만 평가하고 처음 일치한 패턴에서 값을 꺼냅니다.
+예를 들어 `[a, b] | [b, a, ..]`에서 리스트의 길이가 2이면 `a`는
+첫 원소이고, 3 이상이면 두 번째 원소입니다. 뒤의 조건이 거짓이어도
+다음 패턴을 다시 시도하지 않습니다. 재귀 호출의 인자는 모든 패턴에서
+생성자의 직접 재귀 필드여야 합니다.
+
 ## 식에서 패턴으로 값 꺼내기
 
 한 패턴이 맞을 때와 그 외의 경우를 나누려면 `if let`을 씁니다.

@@ -134,7 +134,10 @@ fn om_read_pattern(p: *OmReader, pat: *OmPattern) {
         om_take(&q);
     }
     var op = q.tok
-    while op != q.end && !om_pair(op, q.end, ":", ":") { op = om_skip(op) }
+    while op != q.end && !om_pair(op, q.end, ":", ":") {
+        if spelled(op, "|") { error(op, "use alternatives between whole patterns") }
+        op = om_skip(op)
+    }
     if op != q.end {
         pat.tag = om_token(&q, op, "cons")
         pat.fields = om_subpattern(&q, q.tok, op)
@@ -166,6 +169,65 @@ fn om_read_pattern(p: *OmReader, pat: *OmPattern) {
         link = &(*link).next
         q.tok = end
         if parens && q.tok != q.end { q.tok = q.tok.next }
+    }
+}
+
+fn om_binding_names(p: *OmReader, pat: *OmPattern, names: **OmName) {
+    if pat.tag == null { om_pattern_name(p, om_pattern_binder(pat), names); return }
+    if pat.capture != null { om_pattern_name(p, pat.capture, names) }
+    var field = pat.fields
+    while field != null {
+        om_binding_names(p, field, names)
+        field = field.next
+    }
+}
+
+fn om_require_names(names: *OmName, other: *OmName, site: *Token) {
+    var n = names
+    while n != null {
+        var item = other
+        while item != null && !equal(item.name.text, n.name.text) { item = item.next }
+        if item == null { report(site, "pattern alternatives must bind the same names, missing ", n.name.text) }
+        n = n.next
+    }
+}
+
+// Alternatives apply to a whole pattern. Read the branches separately
+// so binding order and the field supplying a name may differ.
+fn om_read_alternatives(p: *OmReader, pat: *OmPattern) {
+    var start = pat.first
+    var end = pat.end
+    while start != end && spelled(start, "(") && start.close.next == end {
+        end = start.close
+        start = start.next
+    }
+    var bar = om_find(start, end, "|")
+    if bar == end { om_read_pattern(p, pat); return }
+    var part = pat
+    var names: *OmName = null
+    while true {
+        if start == bar { error(start, "expected a pattern on each side of |") }
+        part.first = start
+        part.end = bar
+        om_read_pattern(p, part)
+        if part.tag == null {
+            let tag = om_pattern_binder(part)
+            if part.capture != null || spelled(tag, "_") { error(start, "expected a constructor in a pattern alternative") }
+            // As in a flat match, a bare tag may be imported.
+            part.tag = tag
+            part.tag_end = tag.next
+        }
+        var found: *OmName = null
+        om_binding_names(p, part, &found)
+        if part == pat { names = found } else {
+            om_require_names(names, found, start)
+            om_require_names(found, names, pat.first)
+        }
+        if bar == end { break }
+        part.alternative = alloc_one(OmPattern, p.mem)
+        part = part.alternative
+        start = bar.next
+        bar = om_find(start, end, "|")
     }
 }
 
@@ -206,9 +268,13 @@ fn om_column(row: *OmRow, name: *Token) -> *OmPattern {
 // before materializing an exponentially large decision tree.
 const OM_MATRIX_STEPS = 32768
 
-fn om_matrix_step(budget: *i64, site: *Token) {
-    *budget -= 1
+fn om_matrix_charge(budget: *i64, count: i64, site: *Token) {
+    *budget -= count
     if *budget < 0 { error(site, "too many pattern combinations, use explicit nested matches") }
+}
+
+fn om_matrix_step(budget: *i64, site: *Token) {
+    om_matrix_charge(budget, 1, site)
 }
 
 // Retain row order, including every variable and wildcard that can
@@ -286,15 +352,28 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
             }
             if eq.name == null || !pat.direct || spelled(name, eq.name.text) { om_shadow(&body, name) }
             om_write(p, out, name, "let")
-            om_emit(p, out, name)
+            let binder = om_copy(p, out, name)
+            if row.group != null {
+                binder.omega = alloc_one(OmTokenInfo, p.mem)
+                binder.omega.pattern_group = row.group
+            }
             om_write(p, out, name, "=")
             om_emit(p, out, pat.value)
             om_write(p, out, name, ";")
         }
         pat = pat.next
     }
-    if row.expression == null { om_join(out, om_expr(&body, body.tok, body.end)) }
-    else {
+    if row.expression == null {
+        // Recursive calls must resolve against each alternative's
+        // actual direct fields. Bound the total size of copied bodies.
+        if row.group != null { body.matrix_steps = budget }
+        let expression = om_expr(&body, body.tok, body.end)
+        if row.group != null {
+            var t = expression.head
+            while t != null { om_matrix_step(budget, t); t = t.next }
+        }
+        om_join(out, expression)
+    } else {
         // An if let branch is already parsed. A nested pattern may need
         // its fallback at several leaves. Bound copies of that expression.
         var t = row.expression.head
@@ -320,7 +399,9 @@ fn om_compile_rows(p: *OmReader, out: *OmTokens, eq: *OmEquation,
     var tags: *OmPattern = null
     var link = &tags
     var row = rows
+    var alternatives = false
     while row != null {
+        if row.group != null { alternatives = true }
         let pat = om_column(row, name)
         if pat != null {
             var seen = tags
@@ -341,6 +422,10 @@ fn om_compile_rows(p: *OmReader, out: *OmTokens, eq: *OmEquation,
     // so its subject and any higher constructor faces are checked.
     let site = if tags == null { rows.patterns.first } else { tags.first }
     om_write(p, out, site, "match")
+    if root && alternatives {
+        out.tail.omega = alloc_one(OmTokenInfo, p.mem)
+        out.tail.omega.alternatives = true
+    }
     om_emit(p, out, name)
     if root { om_generalize(p, out, eq, site) }
     om_write(p, out, site, "{")
@@ -380,6 +465,7 @@ fn om_compile_rows(p: *OmReader, out: *OmTokens, eq: *OmEquation,
 fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
     site: *Token, target: *OmTokens) -> bool {
     var multi = false
+    var alternatives = false
     var first: *OmParam = null
     var captured: *OmParam = null
     var structured = -1
@@ -392,7 +478,9 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
         while pat != null {
             pat.value = arg.name
             if target != null && spelled(pat.end, "with") { explicit = pat.end }
-            om_read_pattern(p, pat)
+            if target != null || eq.domains.next == null { om_read_alternatives(p, pat) }
+            else { om_read_pattern(p, pat) }
+            if pat.alternative != null { alternatives = true }
             if pat.capture != null { captured = arg }
             if pat.tag != null {
                 if first == null { first = arg }
@@ -415,15 +503,18 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
         row = row.next
     }
     if eq.subject == null { eq.subject = if first != null { first } else { captured } }
-    if !multi && captured == null { return false }
+    if !multi && captured == null && !alternatives { return false }
+    if explicit != null && alternatives {
+        error(explicit, "use function equations instead of with for pattern alternatives")
+    }
     if explicit != null && captured != null {
         error(explicit, "use function equations instead of with for pattern captures")
     }
     if explicit != null { error(explicit, "use separate matches for nested patterns with explicit induction hypotheses") }
-    // A capture can be the only reason to use the matrix. Keep the
-    // flat matcher's bare constructor names in the subject column. In
-    // particular, an imported nullary tag must not become a catch-all.
-    if !multi {
+    // Keep the flat matcher's bare constructor names in the subject
+    // column, even when another alternative has nested fields. An
+    // imported nullary tag must not become a catch-all.
+    if !multi || alternatives {
         row = rows
         while row != null {
             var pat = row.patterns
@@ -439,10 +530,43 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
     true
 }
 
+// Adjacent rows preserve first-success order and reuse the same
+// subject. Each alternative has its own coverage and recursion checks.
+fn om_expand_alternatives(p: *OmReader, rows: *OmRow, eq: *OmEquation, budget: *i64) {
+    var row = rows
+    while row != null {
+        var part = row.patterns.alternative
+        if part != null {
+            row.group = row.patterns.first
+            // Outside a recursive definition all alternatives have
+            // the same lexical scope. Parse their shared body once.
+            if row.expression == null && eq.name == null {
+                var q = *p
+                q.matrix_steps = budget
+                om_if_shadow(&q, row.patterns)
+                row.expression = om_expr(&q, row.body, row.end)
+            }
+        }
+        while part != null {
+            om_matrix_step(budget, part.first)
+            let next = alloc_one(OmRow, p.mem)
+            *next = *row
+            next.patterns = part
+            next.source = next
+            part.value = row.patterns.value
+            row.next = next
+            row = next
+            part = part.alternative
+        }
+        row = row.next
+    }
+}
+
 fn om_emit_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
     site: *Token, target: *OmTokens) {
     var budget = OM_MATRIX_STEPS
     let remaining = if p.matrix_steps != null { p.matrix_steps } else { &budget }
+    om_expand_alternatives(p, rows, eq, remaining)
     om_write(p, out, site, "{")
     // An explicit match can eliminate an arbitrary expression. Keep
     // its scope separate from any surrounding recursive equation.
@@ -459,6 +583,7 @@ fn om_emit_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
     while row != null {
         // Several guards can share one else. Its reachability is
         // decided by the whole condition, not by a single pattern.
+        if !row.used && row.group != null { error(row.patterns.first, "unreachable pattern alternative") }
         if !row.used && row.expression == null {
             error(row.patterns.first, "unreachable pattern, an earlier equation already covers this row")
         }

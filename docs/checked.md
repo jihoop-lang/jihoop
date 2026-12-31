@@ -329,6 +329,34 @@ For structural recursion use equations or match a parameter directly
 without explicit `with (ih)` bindings. Only a direct recursive field such as
 `rest` above is smaller. Calling `suffixes row` would repeat the same input.
 
+## Share a branch between patterns
+
+Separate whole patterns with `|` when they should run the same code.
+Here both kinds of reading supply a number. The filter skips `missing`,
+so the program prints `14` and `28`.
+
+```jihoop run --checked
+data Reading = measured Nat | estimated Nat | missing
+
+def main() : Unit ! IO {
+    let readings = [measured(14), missing, estimated(28)]
+    let values = [for r in readings if let measured(n) | estimated(n) = r => n]
+    for n in values { println(n) }
+}
+```
+
+Use alternatives in `match`, `if let`, `for let` or an equation with one
+pattern argument. Each alternative must bind the same names with the
+same types, including any `@` captures. Use `_` to ignore a field.
+To match nested values, repeat the outer constructor, as in
+`some(measured(n)) | some(estimated(n))`.
+
+The subject is evaluated once. The first matching pattern supplies the
+bindings. For example, `[a, b] | [b, a, ..]` binds `a` to the first element
+of a two-element list and to the second element of a longer list.
+If a later guard fails, matching does not restart. A recursive call
+must use a direct recursive field in every alternative.
+
 ## Bind a pattern in an expression
 
 Use `if let` when you need one pattern and a fallback. This function

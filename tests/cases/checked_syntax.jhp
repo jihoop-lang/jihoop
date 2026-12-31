@@ -529,6 +529,185 @@ def bad(xs : List Circle) = [for x in xs if let base = x => 1]`,
         1, includes("too many pattern combinations"))
 }
 
+// Alternatives preserve row order, whole-value captures and inferred
+// guard types. A later alternative may permute the same names.
+pub fn test_pattern_alternatives(ctx: *Context) {
+    replay_candidate_goals(ctx, `data Event = left Nat | right Nat | hidden
+def read(e : Event) : Nat =
+    match e { left(n) | right(n) => n, hidden => 0 }
+def split(e : Event) : Nat =
+    match e { left(n) => n, right(n) => n, hidden => 0 }
+pub def same : read ≡ split by refl
+def positive(e : Event) =
+    if let value @ left(n) | value @ right(n) = e, n > 0 then [read(value), n] else []
+def previous(e : Event) : List Nat =
+    match e {
+        left(n) => if n > 0 then [read(e), n] else [],
+        right(n) => if n > 0 then [read(e), n] else [],
+        hidden => []
+    }
+pub def guardSame : positive ≡ previous by refl
+pub theorem fromRight : positive (right 7) ≡ [7, 7] by refl
+pub theorem skip : positive hidden ≡ [] by refl
+def choose(xs : List Nat) : Nat =
+    match xs with
+    | [a, b] | [b, a, ..] => a
+    | _ => 0
+pub theorem first : choose [4, 8] ≡ 4 by refl
+pub theorem second : choose [4, 8, 2] ≡ 8 by refl
+def values(es : List Event) = [for let left(n) | right(n) in es if n > 0 => n]
+def guards(es : List Event) = [for e in es if let left(n) | right(n) = e if n > 0 => n]
+pub def sameLoop : values ≡ guards by refl
+pub theorem ordered : values [right(4), hidden, left(2), right(0)] ≡ [4, 2] by refl
+def narrow(xs : List (List Nat)) : List u8 =
+    [for row in xs if let [x] | [_, x] = row => 255 + 1]
+pub theorem bytes : narrow [[9], [2, 3], [1, 2, 3]] ≡ [0u8, 0u8] by refl`);
+}
+
+// Resolve each recursive call against that alternative's direct field.
+// A guard in an equation body must not terminate the equation early.
+pub fn test_alternative_recursion(ctx: *Context) {
+    let source: str = `data Plan = stop | next Plan | jump Nat Plan
+def depth : Plan → Nat
+  | stop => 0
+  | next p | jump _ p => 1 + depth p
+def explicit : Plan → Nat
+  | stop => 0
+  | next p => 1 + explicit p
+  | jump _ p => 1 + explicit p
+def direct(p : Plan) : Nat =
+    match p { stop => 0, next(rest) | jump(_, rest) => 1 + direct(rest) }
+pub def equations : depth ≡ explicit by refl
+pub def methods : direct ≡ explicit by refl
+pub theorem sample : depth (next (jump 9 (next stop))) ≡ 3 by refl
+def total(p : Plan, n : Nat) : Nat =
+    match p { stop => n, next(rest) | jump(_, rest) => total(rest, n + 1) }
+pub theorem accumulator : total (next (jump 9 stop)) 40 ≡ 42 by refl
+def mask : Plan → Nat
+    | stop => 0
+    | next rest => if let next(k) | jump(_, k) = rest then depth k else 7
+    | jump _ p => mask p
+pub theorem inside : mask (jump 0 (next (jump 1 stop))) ≡ 0 by refl
+def build : List String -> Plan
+  | [] => stop
+  | name :: rest => if name == "jump" then jump 7 (build rest) else next (build rest)
+def main() : Unit ! IO {
+    let args = getArgs()
+    let plan = build(["jump", "next", ..args, "jump", "next"])
+    println(depth(plan))
+    println(direct(plan))
+    println(total(plan, 10))
+    println(mask(plan))
+}`
+    replay_candidate_goals(ctx, source);
+    run_both(ctx, source, "4\n4\n14\n1\n")
+    check_candidate(ctx, `data Tree = stop | step Tree | jump Tree
+def depth : Tree -> Nat | stop => 0 | step x | jump (step x) => 1 + depth x | _ => 0`,
+        1, includes("expected a smaller argument"))
+    check_candidate(ctx, `data Tree = stop | step Tree | jump Tree
+def depth : Tree -> Nat | stop => 0 | w @ step x | w @ jump x => depth w`,
+        1, includes("expected a smaller argument"))
+    check_candidate(ctx, `def bad : List Nat -> Nat
+  | [] => 0
+  | x :: xs => if let xs @ [_] | xs @ [_, _] = xs then bad xs else 0`,
+        1, includes("expected a smaller argument"))
+}
+
+// Compare request and iteration forms to separate checked match arms.
+pub fn test_alternative_actions(ctx: *Context) {
+    replay_candidate_goals(ctx, `def emit(s : String) : Unit ! IO { println(s) }
+def capture() : Unit ! IO {
+    if let [x] | [_, x] = getArgs() { println(x) } else { println("skip") }
+}
+def previous() : Unit ! IO {
+    let args = getArgs()
+    match args { [x] => emit(x), [_, x] => emit(x), _ => emit("skip") }
+}
+pub def same : capture ≡ previous by refl
+def skip() : Unit ! IO {}
+def show(rows : List (List String)) : Unit ! IO {
+    for let [x] | [_, x] in rows { println(x) }
+}
+def old(rows : List (List String)) : Unit ! IO {
+    for row in rows { match row { [x] => emit(x), [_, x] => emit(x), _ => skip() } }
+}
+pub def loop : show ≡ old by refl`);
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { if let [x] | [_, x] = xs { println(x) } }",
+        1, includes("missing IO"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { if let [x] | [_, x] = xs {} else { let y = x } }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { for let [x] | [_, x] in [xs] {}; let y = x }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! State { if let [x] | [_, x] = xs { x = 4 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def f(buf : &Bytes) : Unit ! State { if let [x] | [_, x] = [buf] {} }",
+        1, includes("a borrowed reference cannot escape"))
+}
+
+// All names must have the same type, even if the body ignores them.
+pub fn test_alternative_types(ctx: *Context) {
+    replay_candidate_goals(ctx, `data Mixed = short Nat | tally Nat | text String | note String
+def score(e : Mixed) : Nat =
+    match e { short(x) | tally(x) => x, text(x) | note(x) => lengthString(x) }
+pub theorem distinct : score (note "xx") ≡ 2 by refl
+data Packet A = recovered A | valid A | missing
+def choose {A} (x : Packet A) (fallback : A) : A =
+    match x { recovered(v) | valid(v) => v, missing => fallback }
+pub theorem generic : choose (valid 42) 0 ≡ 42 by refl`);
+    let data: str = "data Event = short Nat | long String | absent"
+    for body in [
+        "def bad(e : Event) : Nat = match e { short(x) | long(x) => 0, _ => 1 }",
+        "def bad(e : Event) : Nat = if let short(x) | long(x) = e then 1 else 0",
+        "def bad : Event -> Nat | short(x) | long(x) => 1 | absent => 0",
+        "def bad(e : Event) : Unit ! IO { if let short(x) | long(x) = e { println(1) } }",
+        "def bad(es : List Event) = [for e in es if let short(x) | long(x) = e => 1]",
+        "def bad(es : List Event) : List Nat = [for let short(x) | long(x) in es => 1]",
+        "def bad(es : List Event) : Unit ! IO { for let short(x) | long(x) in es { println(1) } }"
+    ] {
+        check_candidate(ctx, format(ctx.mem, f"{data}\n{body}"), 1, includes("incompatible types for pattern alternatives"))
+    }
+    check_candidate(ctx, format(ctx.mem, f"{data}\ndef ok(e : Event) : Nat = match e {{ short(_) | long(_) => 1, _ => 0 }}"),
+        0, exact(""))
+}
+
+// Coverage and boundary obligations apply to each row. The same
+// expansion budget bounds repeated branches in guards and actions.
+pub fn test_alternative_errors(ctx: *Context) {
+    check_candidate(ctx, "def f(xs : List Nat) = match xs { [x] | [_, y] => 0, _ => 1 }",
+        1, includes("must bind the same names"))
+    check_candidate(ctx, "def f(xs : List Nat) = if let [x] | [x, y] = xs then 1 else 0",
+        1, includes("missing y"))
+    check_candidate(ctx, "def f(xs : List Nat) = if let row @ [x] | [_, x] = xs then x else 0",
+        1, includes("missing row"))
+    check_candidate(ctx, "def f(xs : List Nat) = if let [x] | [_, x] = xs then x else x",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f(xs : List Nat) = if let [x] | [x, x] = xs then 0 else 0",
+        1, includes("duplicate pattern variable x"))
+    check_candidate(ctx, "def f(xs : List Nat) = if let [x] | = xs then x else 0",
+        1, includes("expected a pattern on each side of |"))
+    check_candidate(ctx, "def f(xs : List Nat) = if let [] | _ = xs then 1 else 0",
+        1, includes("expected a constructor in a pattern alternative"))
+    check_candidate(ctx, "def f(xs : List Nat) = if let [] | [_, ..] = xs then 1 else 0",
+        1, includes("unreachable else"))
+    check_candidate(ctx, "def f(xs : List Nat) = if let [x, ..] | [x] = xs then x else 1",
+        1, includes("unreachable pattern alternative"))
+    check_candidate(ctx, "def f(xs : List Nat) : Nat = match xs { [] | [_] => 0 }", 1, includes("missing cons"))
+    check_candidate(ctx, "def f(xs : List Nat) : Nat = match xs { [] | [_] => 0, [x] => x, _ => 1 }",
+        1, includes("unreachable pattern"))
+    check_candidate(ctx, "def f(x : Option Nat) = if let some(zero | succ(_)) = x then 1 else 0",
+        1, includes("use alternatives between whole patterns"))
+    check_candidate(ctx, "def f(x : Nat) : Nat = match x { zero | succ(_) with (ih) => 0 }",
+        1, includes("use function equations"))
+    check_candidate(ctx, `hit Fork { first : Fork, second : Fork, edge : Path(Fork, first, second) }
+def bad(x : Fork) : Bool = match x { first | second => false, _ => true }`,
+        1, includes("constructor boundary mismatch at i0"))
+    let tests = repeat(ctx.mem, "let [] | [_] = xs, ", 16)
+    check_candidate(ctx, format(ctx.mem, f"def f(xs : List Nat) = if {tests}true then 1 else 0"),
+        1, includes("too many pattern combinations"))
+    check_candidate(ctx, format(ctx.mem, f"def f(xs : List Nat) : Unit ! IO {{ if {tests}true {{ println(1) }} }}"),
+        1, includes("too many pattern combinations"))
+}
+
 // Captures refer to the matched term at each depth. Compare open
 // functions, including a computed subject and two inferred results.
 pub fn test_pattern_captures(ctx: *Context) {
