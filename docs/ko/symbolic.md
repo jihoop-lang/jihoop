@@ -1045,6 +1045,32 @@ println(swapped[0])
 두 행을 다시 이어서 입력의 각 원소와 비교합니다. 한 번에 한 차원만
 펼치므로 `[..result]`에는 여전히 행 두 개가 들어 있습니다.
 
+### 행이나 배열 필드 검사하기
+
+계약에서도 본문과 같은 방식으로 `i64` 고정 배열을 선택할 수 있습니다.
+아래 함수는 두 번째 행을 오름차순으로 정렬해 돌려줍니다.
+
+```jihoop run
+verified fn order_pair(rows: [2][2]i64) -> [2]i64
+    ensures sorted(result)
+    ensures permutation(result, old(rows[1]))
+{
+    let [a, b] = rows[1]
+    if a <= b { [a, b] } else { [b, a] }
+}
+
+println(order_pair([[1, 2], [42, 7]]))
+```
+
+출력은 `[7, 42]`입니다. `permutation`은 선택한 행에서 각 값이 몇 번
+나왔는지 확인합니다. 작은 수만 두 번 담으면 `sorted`는 통과해도
+`permutation`에서 실패합니다.
+
+레코드에는 `sorted(batch.items)`, `at_index(result.items, i, value)`,
+`search_result(old(batch.items), key, result)`처럼 씁니다. 인덱스는 선택한
+배열 안에서 0부터 셉니다. 모든 행을 검사하려면
+`forall(i, 0, rows.len, sorted(rows[i]))`를 쓰세요.
+
 ## 고정 범위 양화사
 
 [최댓값 예제](../../examples/verified_quantifiers.jhp)에서는 다음 두 조건을 함께

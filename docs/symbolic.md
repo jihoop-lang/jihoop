@@ -1073,6 +1073,32 @@ that divides a `[2 * N]i64` into two rows of length `N`. The contract
 and compares every element with the input. Each spread opens one
 dimension, so `[..result]` still has two rows.
 
+### Check a row or an array field
+
+Select a fixed array of `i64` values in a contract just as you would
+in the body. For example, return the second row in ascending order.
+
+```jihoop run
+verified fn order_pair(rows: [2][2]i64) -> [2]i64
+    ensures sorted(result)
+    ensures permutation(result, old(rows[1]))
+{
+    let [a, b] = rows[1]
+    if a <= b { [a, b] } else { [b, a] }
+}
+
+println(order_pair([[1, 2], [42, 7]]))
+```
+
+The output is `[7, 42]`. The permutation counts duplicates in the
+selected row. Returning two copies of the smaller number would pass
+`sorted` and fail `permutation`.
+
+For records, write `sorted(batch.items)`, `at_index(result.items, i, value)`
+or `search_result(old(batch.items), key, result)`. The index starts at
+zero within the selected array. To check every row, use
+`forall(i, 0, rows.len, sorted(rows[i]))`.
+
 ## Quantify over a fixed range
 
 The [maximum example](../examples/verified_quantifiers.jhp) uses both clauses

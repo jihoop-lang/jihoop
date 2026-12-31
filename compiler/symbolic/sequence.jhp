@@ -6,28 +6,36 @@ struct Sequence {
     search: bool
 }
 
-fn sequence_name(scope: *FormulaScope) -> Sequence {
+// Keep the location in the same layout as ordinary subscripts. For a
+// borrowed record the first field may live apart from the other words.
+fn sequence_name(scope: *FormulaScope) -> ContractPlace {
     let c = scope.c
     let t = identifier(c)
-    var seq = zeroed(Sequence)
-    var ty: *Ty = null
-    if scope.loop {
-        let l = lookup_local(c, t.text)
-        if l == null { error(t, "expected a local array") }
-        index_reference(t, l.name)
-        seq.slot = l.slot
-        ty = l.ty
-    } else if scope.result && !scope.old && result_name(scope.f, t) {
-        seq.slot = 2 * scope.law.width
-        ty = scope.f.result
-    } else {
-        seq.slot = parameter_slot(c, scope.f, t)
-        if scope.old { seq.slot += scope.law.width }
-        ty = find_field(scope.f.args, t.text).ty
+    if bound_index(scope, t) != null || entry_ghost(scope, t) != null {
+        error(t, "expected a fixed i64 array, found a bound integer")
     }
-    if !int_array(c, ty) || ty.count > LIN_VARS { error(t, "expected a fixed i64 array") }
-    seq.count = ty.count
-    return seq
+    let p = contract_place(scope, t)
+    if !int_array(c, p.ty) || p.ty.count > LIN_VARS { error(t, "expected a fixed i64 array") }
+    if p.position != null { error(t, "this sequence needs a fixed row index") }
+    p
+}
+
+fn sequence_argument(scope: *FormulaScope) -> ContractPlace {
+    let c = scope.c
+    if !spelled(c.tok, "old") || !spelled(c.tok.next, "(") { return sequence_name(scope) }
+    if scope.loop { error(c.tok, "old in a loop needs a slice subscript") }
+    take(c)
+    expect(c, "(")
+    let saved = scope.old
+    scope.old = true
+    let p = sequence_name(scope)
+    scope.old = saved
+    expect(c, ")")
+    p
+}
+
+fn contiguous_sequence(p: *ContractPlace) -> bool {
+    place_word(p, p.ty.count - 1) == place_word(p, 0) + p.ty.count - 1
 }
 
 fn seq_atom(c: *Compiler, t: *Token, op: i64, n: i64) -> *IntExpr {
@@ -40,13 +48,13 @@ include "aggregate_comparison.jhp"
 
 fn sorted_formula(scope: *FormulaScope, site: *Token) -> *IntExpr {
     let c = scope.c
-    let seq = sequence_name(scope)
+    var p = sequence_argument(scope)
     expect(c, ")")
-    var prev = seq_atom(c, site, OP_COPY, seq.slot)
+    var prev = seq_atom(c, site, OP_COPY, place_word(&p, 0))
     var all = int_node(c, site, OP_EQ, prev, prev)
     var i = 1
-    while i < seq.count {
-        let next = seq_atom(c, site, OP_COPY, seq.slot + i)
+    while i < p.ty.count {
+        let next = seq_atom(c, site, OP_COPY, place_word(&p, i))
         all = int_node(c, site, OP_BOTH, all, int_node(c, site, OP_LE, prev, next))
         prev = next
         i += 1
@@ -60,15 +68,38 @@ const FORM_INDEX = 100
 
 fn index_formula(scope: *FormulaScope, site: *Token, depth: i64) -> *IntExpr {
     let c = scope.c
-    var seq = sequence_name(scope)
-    seq.search = spelled(site, "search_result")
+    var p = sequence_argument(scope)
     expect(c, ",")
     let first = int_expr(scope, 1, depth + 1)
     expect(c, ",")
     let second = int_expr(scope, 1, depth + 1)
     expect(c, ")")
     if first.predicate || second.predicate { error(site, "index and element must be integers") }
+    let search = spelled(site, "search_result")
+    if !contiguous_sequence(&p) {
+        if search { return split_index(c, site, &p, second, first, true) }
+        return split_index(c, site, &p, first, second, false)
+    }
+    let seq = Sequence { slot: place_word(&p, 0), count: p.ty.count, search: search }
     sequence_test(c, site, seq, first, second)
+}
+
+// A borrowed record can put its first word before unrelated parameters
+// and its remaining words after them. In that case use the actual words
+// for every hit and for the single -1 case where all words must differ.
+fn split_index(c: *Compiler, site: *Token, p: *ContractPlace, pos: *IntExpr, key: *IntExpr, search: bool) -> *IntExpr {
+    var hits: *IntExpr = null
+    var miss: *IntExpr = null
+    if search { miss = int_node(c, site, OP_EQ, pos, seq_atom(c, site, OP_IMM, -1)) }
+    for i in 0..p.ty.count {
+        let item = seq_atom(c, site, OP_COPY, place_word(p, i))
+        let here = int_node(c, site, OP_EQ, pos, seq_atom(c, site, OP_IMM, i))
+        let hit = int_node(c, site, OP_BOTH, here, int_node(c, site, OP_EQ, key, item))
+        hits = if hits == null { hit } else { int_node(c, site, OP_EITHER, hits, hit) }
+        if search { miss = int_node(c, site, OP_BOTH, miss, int_node(c, site, OP_NE, key, item)) }
+    }
+    if search { return int_node(c, site, OP_EITHER, hits, miss) }
+    hits
 }
 
 // A selected word can itself supply the key or index of another test.
@@ -171,7 +202,7 @@ fn permutation_clause(scope: *FormulaScope) {
     let snapshot = !scope.sigma || (spelled(c.tok, "old") && spelled(c.tok.next, "("))
     if snapshot { expect(c, "old"); expect(c, "(") }
     scope.old = true
-    let seq = sequence_name(scope)
+    var p = sequence_name(scope)
     scope.old = false
     if snapshot { expect(c, ")") }
     if input_first {
@@ -180,10 +211,11 @@ fn permutation_clause(scope: *FormulaScope) {
         take(c)
     }
     expect(c, ")")
-    if !int_array(c, scope.f.result) || seq.count != law.outputs {
+    if !int_array(c, scope.f.result) || p.ty.count != law.outputs {
         error(law.permutation, "permutation requires arrays of equal length")
     }
-    law.original = seq.slot
+    law.original = alloc_one(ContractPlace, c.mem)
+    *law.original = p
 }
 
 // An injective matching of identical affine forms is a permutation
@@ -198,7 +230,7 @@ fn prove_permutation(v: *Prover, law: *IntContract, view: **Linear) {
         var j = 0
         while j < count {
             if !used[j] {
-                let old = read_int(v, view, law.original + j)
+                let old = read_int(v, view, place_word(law.original, j))
                 if linear_equal(v, value, old) { break }
             }
             j += 1

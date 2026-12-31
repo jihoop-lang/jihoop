@@ -1072,7 +1072,9 @@ these lines in the goals. A one-element array has the type `Int64`.
 A closed call flattens each tuple into the declared slots and returns
 all result words in order. The checker compares multiplicities against
 the original array before copying the result back to the caller. This
-costs an extra `n*n` work units for a permutation of length `n`.
+costs an extra `n*n` work units for a permutation of length `n`. A row
+or array field can start inside an input group. The JVC offset and
+result width must select a range wholly within that group.
 
 The [sorting comparison](../examples/sort_equivalence.jhp) combines two
 receipts. For `permutation`, each receipt quantifies over an arbitrary

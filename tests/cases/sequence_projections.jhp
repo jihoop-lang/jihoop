@@ -1,0 +1,211 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/mutation.jhp" { alter, changed }
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
+
+fn prove(ctx: *Context, source: str, expected: str) {
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--certified", ctx.opt, "-e", source],
+        0, exact(expected), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    check_candidate(ctx, source, 1, includes(diagnostic))
+}
+
+// Spatial permissions use executable replay. Keep unrelated arguments
+// between the first field of the record and the rest of its values.
+fn spatial(ctx: *Context, source: str, exit: i64) {
+    for target in ["x86_64", "wasm32"] {
+        let file = format(ctx.mem, f"{ctx.tmp}/check-{target}")
+        expect_command(ctx, [candidate(ctx), "build", "--offline", "--certified", "--target", target, ctx.opt,
+                "-o", file, "-e", source], 0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), file], 0, includes("checked executable"), exact(""))
+    }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--certified", ctx.opt, "-e", source],
+        exit, exact(""), exact(""))
+}
+
+// Take the full record stride before selecting a field.
+pub fn test_row(ctx: *Context) {
+    let source: str = `struct Row { flags: i64, items: [3]i64 }
+verified fn ordered(rows: [2]Row) -> i64
+    requires sorted(rows[1].items)
+    ensures result >= rows[1].items[0]
+= rows[1].items[2]
+fn main() { println(ordered([Row { flags: 0, items: [42, 1, 2] }, Row { flags: 1, items: [1, 2, 42] }])) }`
+    prove(ctx, source, "42\n")
+    reject(ctx, changed(ctx, source, "sorted(rows[1]", "sorted(rows[0]"), "could not prove integer postcondition")
+}
+
+// Use the same projected range for a direct position and a search hit.
+pub fn test_search(ctx: *Context) {
+    let source: str = `verified fn get(xs: [2][3]i64, i: Fin(3)) -> i64
+    ensures at_index(xs[1], i, result)
+    ensures search_result(xs[1], result, i)
+= xs[1][i]
+fn main() { println(get([[7, 8, 9], [20, 22, 42]], 2)) }`
+    prove(ctx, source, "42\n")
+    reject(ctx, changed(ctx, source, "= xs[1][i]", "= xs[0][i]"), "could not prove integer postcondition")
+}
+
+// Use a finite binder in a precondition and a record result in the postcondition.
+pub fn test_result(ctx: *Context) {
+    let source: str = `struct Row { point: [3]i64, tag: i64 }
+verified fn choose(xs: [2]Row, flag: i64) -> Row
+    requires forall(i, 0, xs.len, sorted(xs[i].point))
+    ensures sorted(result.point)
+    ensures at_index(result.point, 1, result.point[1])
+    ensures search_result(result.point, result.point[2], 2)
+{
+    if flag == 0 { xs[0] } else { xs[1] }
+}
+fn main() { println(choose([Row { point: [1, 2, 3], tag: 4 }, Row { point: [17, 20, 42], tag: 5 }], 1).point) }`
+    prove(ctx, source, "[17, 20, 42]\n")
+    reject(ctx, changed(ctx, source, "xs[i].point", "xs[0].point"), "could not prove integer postcondition")
+}
+
+// Read a projected local at the loop head.
+pub fn test_loop(ctx: *Context) {
+    let source: str = `verified fn keep(rows: [2][2]i64, n: i64) -> i64
+    requires sorted(rows[1])
+    requires 0 <= n <= 10
+    ensures rows[1][0] <= result
+{
+    var i = 0
+    var table = rows
+    while i < n
+        invariant 0 <= i <= n
+        invariant sorted(table[1]) && table[1][0] == rows[1][0]
+        decreases n - i {
+        table[1][1] = table[1][0]
+        i += 1
+    }
+    table[1][1]
+}
+fn main() { println(keep([[9, 8], [42, 99]], 4)) }`
+    prove(ctx, source, "42\n")
+    reject(ctx, changed(ctx, source, "table[1][1] = table[1][0]", "table[1][1] = table[0][0]"),
+        "loop invariant not preserved")
+}
+
+// Keep a permutation inside one group and preserve its offset in a closed theorem.
+pub fn test_permrec(ctx: *Context) {
+    let source: str = `struct Group { count: i64, rows: [2][2]i64 }
+verified fn pick(r: Group) -> [2]i64
+    ensures permutation(result, old(r.rows[0]))
+    ensures at_index(result, 1, r.rows[0][0])
+= [r.rows[0][1], r.rows[0][0]]
+theorem picks() -> pick([2, 42, 7, 3, 4])[1] == 42 by refl
+fn main() { println(pick(Group { count: 2, rows: [[42, 7], [3, 4]] })) }`
+    prove(ctx, source, "[7, 42]\n")
+    let proof = replay_candidate_goals(ctx, source)
+    alter(ctx, proof, "layout array 2 array 5", "layout array 2 array 2 array 3")
+    expect_command(ctx, [checker(ctx), proof], 1, exact(""), includes("missing cubical permutation input"))
+    reject(ctx, changed(ctx, source, "old(r.rows[0])", "old(r.rows[1])"), "could not prove permutation")
+}
+
+// Read a non-contiguous field at entry even after a write.
+pub fn test_borrow(ctx: *Context) {
+    let source: str = `struct Data { xs: [3]i64, stamp: i64 }
+verified fn read(d: *Data, i: i64, next: i64) -> i64
+    requires owns(d)
+    requires 0 <= i < 3
+    requires sorted(d.xs)
+    ensures at_index(old(d.xs), i, result)
+    ensures search_result(old(d.xs), result, i)
+    ensures old(d.xs[0]) <= result <= old(d.xs[2])
+    ensures d.xs[1] == next
+{
+    let x = d.xs[i]
+    d.xs[1] = next
+    x
+}
+fn main(argc: i64) -> i64 {
+    var a = Data { xs: [0, 42, 100], stamp: 7 }
+    read(&a, 1, argc)
+}`
+    spatial(ctx, source, 42)
+    reject(ctx, changed(ctx, source, "at_index(old(d.xs)", "at_index(d.xs"), "could not prove integer postcondition")
+    reject(ctx, changed(ctx, source, "requires owns(d)", "requires reads(d)"), "exclusive cell ownership")
+}
+
+// Check that a negative result excludes every element of a borrowed field.
+pub fn test_miss(ctx: *Context) {
+    let source: str = `struct Data { xs: [3]i64, stamp: i64 }
+verified fn lookup(d: *Data, key: i64) -> i64
+    requires reads(d)
+    ensures search_result(d.xs, key, result)
+{
+    if d.xs[0] == key { return 0 }
+    if d.xs[1] == key { return 1 }
+    if d.xs[2] == key { return 2 }
+    -1
+}
+fn main(argc: i64) -> i64 {
+    var a = Data { xs: [3, 4, 5], stamp: 7 }
+    lookup(&a, argc)
+}`
+    spatial(ctx, source, 255)
+    reject(ctx, changed(ctx, source, "if d.xs[1] == key { return 1 }", ""), "could not prove integer postcondition")
+}
+
+// Check multiplicities against all field values from before an update.
+pub fn test_permref(ctx: *Context) {
+    let source: str = `struct Row { data: [2]i64, tag: i64 }
+verified fn flip(row: *Row, x: i64) -> [2]i64
+    requires owns(row)
+    ensures permutation(result, old(row.data))
+    ensures row.data[0] == x
+{
+    let old_first = row.data[0]
+    row.data[0] = x
+    [row.data[1], old_first]
+}
+fn main(argc: i64) -> i64 {
+    var row = Row { data: [7, 42], tag: 0 }
+    flip(&row, argc)[0]
+}`
+    spatial(ctx, source, 42)
+    reject(ctx, changed(ctx, source, "[row.data[1], old_first]", "[x, old_first]"), "could not prove permutation")
+}
+
+// Project the input of a Sigma permutation and use its other conjunct by contract.
+pub fn test_sigma(ctx: *Context) {
+    let source: str = `fn right(rows: [2][2]i64) -> Sigma(out: [2]i64, sorted(out) && permutation(rows[1], out))
+{
+    let [a, b] = rows[1]
+    if a <= b { [a, b] } else { [b, a] }
+}
+theorem ordered(xs: [4]i64) -> fst(right(xs))[0] <= fst(right(xs))[1] by contract
+fn main() { println(right([[0, 1], [42, 7]])) }`
+    prove(ctx, source, "[7, 42]\n")
+    replay_candidate_goals(ctx, source);
+    reject(ctx, changed(ctx, source, "permutation(rows[1], out)", "permutation(rows[0], out)"),
+        "could not prove permutation")
+}
+
+// The quantifier body sees its own integer, even in the array position.
+pub fn test_shadow(ctx: *Context) {
+    let source: str = `verified fn f(xs: [2]i64) -> i64
+    requires forall(xs, 0, 2, sorted(xs))
+    ensures result == 0
+= 0`
+    for claim in ["sorted(xs)", "at_index(xs, 0, 0)", "search_result(xs, 1, 1)", "sorted(old(xs))"] {
+        if claim == "sorted(xs)" { reject(ctx, source, "found a bound integer") }
+        else { reject(ctx, changed(ctx, source, "sorted(xs)", str(claim)), "found a bound integer") }
+    }
+}
+
+pub fn test_invalid(ctx: *Context) {
+    reject(ctx, `module M { pub struct Cell { private xs: [2]i64 } }
+verified fn read(r: M.Cell) -> i64 requires sorted(r.xs) ensures result == 0 = 0`, "private field xs")
+    reject(ctx, `struct R { xs: [2]i64 }
+verified fn f(p: *R) -> i64 requires sorted(p.xs) ensures result == 0 = 0`, "pointer parameter needs owns or reads")
+    reject(ctx, "verified fn f(xs: [2][3]i64) -> i64 ensures at_index(xs[2], 0, result) = 7",
+        "contract index must be a literal within the array")
+    reject(ctx, "verified fn f(xs: [2][3]i64) -> i64 ensures sorted(xs[1][0]) = 7", "expected a fixed i64 array")
+    reject(ctx, "verified fn f(xs: [2][3]i64) -> [2]i64 ensures permutation(result, old(xs[0])) = [1, 2]",
+        "permutation requires arrays of equal length")
+    reject(ctx, "verified fn f(xs: [2][2]i64) -> [2]i64 ensures sorted(old(result)) = xs[0]",
+        "unknown integer contract name: result")
+}
