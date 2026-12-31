@@ -3,6 +3,7 @@
 // The variable mask is only a hint for selecting a useful case first.
 struct ArithmeticFormula {
     form: *Linear
+    selector: *Term
     both: bool
     equation: bool
     left: *ArithmeticFormula
@@ -42,8 +43,64 @@ fn combine_formula(v: *Prover, x: *ArithmeticFormula, y: *ArithmeticFormula, bot
     return f
 }
 
+// Split one comparison at a time, even under arithmetic. Keep a shared
+// subterm shared while distributing the two operands over the same test.
+struct ArithmeticValue {
+    term: *Term
+    test: *Term
+    low: *Term
+    high: *Term
+}
+
+fn arithmetic_value(a: *Arithmetic, t: *Term) -> ArithmeticValue {
+    let k = a.search.q.k
+    let item = &a.values[t.node_id & 127]
+    if item.term == t { return *item }
+    spend(k)
+    var value = ArithmeticValue { term: t, test: null, low: t, high: t }
+    if t.kind == K_INTEGER_OP && (t.n == OP_ADD || t.n == OP_SUB || t.n == OP_MUL) {
+        let x = arithmetic_value(a, t.a)
+        var y = arithmetic_value(a, t.b)
+        if x.test != null || y.test != null {
+            value.test = if x.test != null { x.test } else { y.test }
+            if y.test != null && !k_same(k, value.test, y.test) { y.low = t.b; y.high = t.b }
+            value.low = k_integer_op(k, t.n, x.low, y.low, t.data)
+            value.high = k_integer_op(k, t.n, x.high, y.high, t.data)
+        }
+    } else {
+        // An indexed word is a chain of nondependent Boolean cases.
+        // The encoding of an opaque Boolean call must remain atomic.
+        let branch = if t.kind == K_EMBED { t.a } else { t }
+        if branch.kind == K_CASE && branch.c == null && branch.data == a.search.q.compiler.bool_ty &&
+            branch.a.kind == K_INTEGER_OP && branch.a.n >= OP_EQ && branch.a.n <= OP_GE {
+            value.test = branch.a
+            value.low = branch.b.a
+            value.high = branch.b.b.a
+            if t.kind == K_EMBED {
+                value.low = embed_word(k, value.low)
+                value.high = embed_word(k, value.high)
+            }
+        }
+    }
+    *item = value
+    value
+}
+
 fn relation_formula(a: *Arithmetic, op: i64, x: *Term, y: *Term) -> *ArithmeticFormula {
     let v = &a.search
+    let lhs = arithmetic_value(a, x)
+    var rhs = arithmetic_value(a, y)
+    if lhs.test != null || rhs.test != null {
+        a.value_cases += 1
+        if a.value_cases > ARITH_BRANCHES { error(v.site, "arithmetic value case limit exceeded") }
+        let test = if lhs.test != null { lhs.test } else { rhs.test }
+        if rhs.test != null && !k_same(v.q.k, test, rhs.test) { rhs.low = y; rhs.high = y }
+        let low = combine_formula(v, condition_formula(a, test, false), relation_formula(a, op, lhs.low, rhs.low), true)
+        let high = combine_formula(v, condition_formula(a, test, true), relation_formula(a, op, lhs.high, rhs.high), true)
+        let split = combine_formula(v, low, high, false)
+        split.selector = test
+        return split
+    }
     let left = arithmetic_form(a, x)
     let right = arithmetic_form(a, y)
     // Equality gives two simultaneous bounds. Disequality gives two
@@ -104,7 +161,9 @@ fn condition_formula(a: *Arithmetic, t: *Term, truth: bool) -> *ArithmeticFormul
     }
     let x = combine_formula(v, condition_formula(a, t.a, false), condition_formula(a, no, truth), true)
     let y = combine_formula(v, condition_formula(a, t.a, true), condition_formula(a, yes, truth), true)
-    return combine_formula(v, x, y, false)
+    let split = combine_formula(v, x, y, false)
+    if split != null && t.a.kind == K_INTEGER_OP { split.selector = t.a }
+    return split
 }
 
 fn equation_formula(a: *Arithmetic, goal: *Term, truth: bool) -> *ArithmeticFormula {
@@ -152,12 +211,38 @@ fn expose_formula(a: *Arithmetic, branch: *ArithmeticBranch, f: *ArithmeticFormu
         if f.equation && !goal {
             branch.equations = linear_fact(v, f.left.form, linear_fact(v, f.right.form, branch.equations))
         }
-        expose_formula(a, branch, f.left, goal)
-        expose_formula(a, branch, f.right, goal)
+        if a.value_cases > 0 && !f.equation {
+            expose_formula(a, branch, f.right, goal)
+            expose_formula(a, branch, f.left, goal)
+        } else {
+            expose_formula(a, branch, f.left, goal)
+            expose_formula(a, branch, f.right, goal)
+        }
     } else {
         let choice = alloc_one(ArithmeticChoice, v.mem)
         choice.formula = f
         choice.goal = goal
+        if a.value_cases > 0 && f.selector != null {
+            // Matching an index contract and selecting a word use the
+            // same test. Both choices must take the same side.
+            var other = branch.choices
+            var pos = 0
+            while other != null {
+                linear_step(v)
+                let g = other.formula
+                if g.selector != null && k_same(v.q.k, f.selector, g.selector) {
+                    take_choice(v, branch, pos);
+                    let low = combine_formula(v, f.left, g.left, true)
+                    let high = combine_formula(v, f.right, g.right, true)
+                    choice.formula = combine_formula(v, low, high, false)
+                    choice.formula.selector = f.selector
+                    choice.goal = goal || other.goal
+                    break
+                }
+                pos += 1
+                other = other.next
+            }
+        }
         choice.next = branch.choices
         branch.choices = choice
     }
@@ -174,15 +259,25 @@ fn mask_size(mask: i64) -> i64 {
 // premise choices mentioning its variables and few unrelated columns.
 fn select_choice(v: *Prover, branch: *ArithmeticBranch) -> i64 {
     var p = branch.choices
-    var best = -100
+    var best = 0
+    var priority = -1
     var index = 0
     var selected = 0
     while p != null {
         linear_step(v)
         if p.goal { return index }
         let mask = p.formula.mask
-        let score = 8 * mask_size(mask & branch.focus) - mask_size(mask)
-        if score > best { best = score; selected = index }
+        let overlap = mask & branch.focus
+        let score = 8 * mask_size(overlap) - mask_size(mask)
+        // A conditional sum (such as a permutation count) can mention
+        // every word of both arrays. Try a directly relevant logical
+        // alternative first, before enumerating all those selectors.
+        let rank = if overlap == 0 { 0 } else if p.formula.selector != null { 1 } else { 2 }
+        if rank > priority || (rank == priority && score > best) {
+            priority = rank
+            best = score
+            selected = index
+        }
         p = p.next
         index += 1
     }
@@ -251,7 +346,8 @@ fn prove_arithmetic_branch(a: *Arithmetic, branch: *ArithmeticBranch, proof: **S
     proposing: bool, wanted: *Term) {
     let v = &a.search
     var node = *proof
-    let split_goal = proposing && branch.choices != null && branch.choices.goal
+    let split_goal = proposing && branch.choices != null && branch.choices.goal &&
+        (a.value_cases == 0 || branch.focus == 0)
     if !split_goal && (proposing || node == null || node.kind != S_LINEAR_SPLIT) {
         var facts = branch.facts
         if a.products != null { facts = nonlinear_facts(a, facts) }

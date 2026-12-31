@@ -7,7 +7,7 @@ of these checkouts.
 
 ## Reproduce the pinned revisions
 
-The three optional groups for Jihoop 0.30.0 run on x86-64 Linux.
+The three optional groups for Jihoop 0.31.0 run on x86-64 Linux.
 From `jihoop/`, list the [17 exact source revisions](../testing/siblings.jhp)
 and prepare a **new directory**. The first command just prints the list.
 The second uses Git and the network to fetch the sources and locked

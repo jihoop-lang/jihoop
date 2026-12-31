@@ -134,14 +134,14 @@ or the provenance of the starting executable.
 Run `./bootstrap/verify` on x86-64 or AArch64 Linux with Git, tar, gzip and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 project declaration, compiler, library, proof sources and bootstrap files at
-[268c7eb](https://github.com/jihoop-lang/jihoop/commit/268c7eb4f7111816d66a376aab54da79e7aa2925).
-That commit contains the 0.30.0 compiler source and both compressed 0.29.0 Linux
+[8c3c397](https://github.com/jihoop-lang/jihoop/commit/8c3c397ddecf89185dde607f9a512b4a15d210e9).
+That commit contains the 0.31.0 compiler source and both executable 0.30.0 Linux
 seeds. The [comparison script](../bootstrap/compare) runs inside the
 historical tree. Its own previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
-The rebuilt bytes must match the committed 0.30.0 seeds exactly. The
+The rebuilt bytes must match the committed 0.31.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
@@ -181,10 +181,10 @@ do not require the sibling checkout.
 
 ## Reproducing the release
 
-The 0.30.0 compilers use `-O3` with the baseline instruction set for each
+The 0.31.0 compilers use `-O3` with the baseline instruction set for each
 target. Release CI runs the [Jihoop packager](../scripts/package.jhp)
 on Linux with Git, GNU tar, gzip and coreutils. To reproduce the downloads
-from `v0.30.0` after verifying the seeds, run the following commands.
+from `v0.31.0` after verifying the seeds, run the following commands.
 
 ```sh
 ./bootstrap/stage1
@@ -218,7 +218,7 @@ for embedded sources. To check an existing directory with the corresponding
 checkout, use the following command on Linux with gzip and coreutils.
 
 ```sh
-out/jihoop build release --offline -- out/release-0.30.0
+out/jihoop build release --offline -- out/release-0.31.0
 ```
 
 ## Tests

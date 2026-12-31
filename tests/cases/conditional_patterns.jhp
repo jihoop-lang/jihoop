@@ -1,0 +1,199 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { contains, join, replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", ctx.opt, "-e", source], 0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--lib", "-e", source], 1, exact(""), includes(diagnostic))
+}
+
+// Keep the new names local to a complete match across tags, fields and arrays.
+pub fn test_product(ctx: *Context) {
+    check(ctx, `import std.option as opt
+struct Row { n: i64, item: opt.Option([2]i64) }
+type Box = Wrapped(opt.Option(i64))
+fn unpack(r: Row) {
+    let x = 7
+    if let { item: opt.Some([x, y]), .. } = r { x + y } else { x }
+}
+fn twice(v: Box) {
+    if let Wrapped(opt.Some(x)) = v { x * 2 }
+    else if let Wrapped(opt.None) = v { -1 }
+    else { 0 }
+}
+let rows = [Row { n: 5, item: opt.Some([21, 21]) }, Row { n: 1, item: opt.None }]
+let sums = [for row in rows if let { item: opt.Some([x, y]), .. } = row if x > 0 => x + y]
+println(unpack(rows[0]), unpack(rows[1]), sums)
+println(twice(Wrapped(opt.Some(21))), twice(Wrapped(opt.None)))`, "42 7 [42]\n42 -1\n")
+}
+
+// Re-evaluate a changing descriptor once even after continue and break.
+pub fn test_loop(ctx: *Context) {
+    check(ctx, `fn inspect(xs: []i64, calls: *i64) { *calls += 1; xs }
+fn consume(xs: []i64) {
+    var rest = xs
+    var sum = 0
+    var calls = 0
+    while let [head, ..tail] = inspect(rest, &calls) {
+        rest = tail
+        if head < 0 { continue }
+        if head == 0 { break }
+        sum += head
+    }
+    println(sum, calls)
+}
+let seq = [-4, 20, 22, 0, 100]
+consume(seq[..0])
+consume(seq[..3])
+consume(seq)`, "0 1\n42 4\n42 4\n")
+}
+
+// Distinguish matching a tag with no fields from binding a name that happens to be a tag.
+pub fn test_nullary(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+type Box = Wrap(Option(i64))
+fn empty(box: Box) = if let Wrap(None()) = box { true } else { false }
+fn item(box: Box) = if let Wrap(None) = box { None } else { Some(0) }
+let one = Wrap(Some(42))
+println(empty(one), empty(Wrap(None)), item(one))`, "false true Some(42)\n")
+}
+
+// Keep an actual test for a loop whose only constructor and fields always match.
+pub fn test_irrefutable(ctx: *Context) {
+    check(ctx, `type Only = One(i64)
+let one = One(1)
+var hits = 0
+while let One(_) = one { hits += 1; break }
+let pair = [20, 22]
+while let [a, b] = pair { hits += a + b; break }
+println(hits)`, "43\n")
+}
+
+// Keep inference through braces, the following filter and both branches of the condition.
+pub fn test_context(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+fn empty(comptime T: type) -> Option(T) = None
+fn get() {
+    if let Some(x): Option(u8) = empty() { x } else { 42u8 }
+}
+fn take(xs: []i64) -> Option(u8) = if let [_, _] = xs { Some(42) } else { None }
+let absent = [for i in 0..2 if let Some(x): Option(u8) = empty() if x != 0 => x]
+var sum = 0
+while let Some(n): Option(i64) = empty() { sum += n }
+let grid = [1, 2]
+let ok = if if let [x, ..] = grid[..] { x == 1 } else { false } { true } else { false }
+println(get(), take(grid), take(grid[..1]), absent, sum, ok)`, "42 Some(42) None [] 0 true\n")
+}
+
+// Reuse the same pattern scope for a guard, the next binding and the projected item.
+pub fn test_text(ctx: *Context) {
+    check(ctx, `let texts = ["aa", "", "abc", "b!"]
+let seen = [for text in texts if let [a, ..rest] = text if a == 'a' => rest]
+let bytes = [for text in texts if let [a, ..] = text if let [b, ..] = text if b == a => a]
+println(seen, bytes)
+if let [_, ..inside, _] = "hello" { println(inside) }`, "[a, bc] [97, 97, 98]\nell\n")
+}
+
+// A large immutable payload fits a read-only binding. A writable copy stays independent.
+pub fn test_storage(ctx: *Context) {
+    let source: str = `type Data = Ready([530000]u8) | Empty
+fn size(d: Data) { if let Ready(a) = d { a.len } else { 0 } }`
+    expect_command(ctx, [candidate(ctx), "check", "--lib", "-e", source], 0, exact(""), exact(""))
+    check(ctx, `type S = Value(i8) | Empty
+let seed = Value(-3)
+var Value(n) = seed else { return }
+n += 45
+var v = Value(-1)
+if let Value(before) = v { v = Empty; println(before, v) }
+println(n, seed)`, "-1 Empty\n42 Value(-3)\n")
+}
+
+// Catch malformed binders, missing names, lifetime errors and writes through a read-only hint.
+pub fn test_errors(ctx: *Context) {
+    reject(ctx, "fn f(xs: []i64) { if let [a, ..b] = xs {} else { println(a) } }", "unknown name a")
+    reject(ctx, "fn f(xs: []i64) { while let [a, ..b] = xs { break }; b }", "unknown name b")
+    reject(ctx, "fn f(xs: []i64) { if let [x, ..x] = xs {} }", "duplicate binding x")
+    reject(ctx, "fn f(xs: []i64) { if let [head, ..] == xs {} }", "use one =")
+    reject(ctx, "fn f(xs: [var]i64) { if let [..tail]: []i64 = xs { if tail.len > 0 { tail[0] = 0 } } }",
+        "writable place")
+    reject(ctx, "fn f() -> []i64 { let a = [20, 22]; if let [_, ..xs] = a[..] { xs } else { a[..0] } }",
+        "view of local storage")
+    reject(ctx, "fn f(xs: []i64) { if let [a, ..] = xs { a += 1 } }", "'a' is read-only")
+    reject(ctx, "fn f(xs: []i64) { if let [a, ..] = xs { xs[1] } else { 0 } }", "could not prove the index")
+}
+
+// Check the bound on successful matches, even with a borrowed tail copied after the test.
+pub fn test_unroll(ctx: *Context) {
+    let source: str = `fn count(xs: []i64) -> i64
+    requires xs.len <= 2
+    ensures result == xs.len
+{
+    var rest = xs
+    var n = 0
+    while let [_, ..tail] = rest unroll 2 {
+        n += 1
+        rest = tail
+    }
+    n
+}
+fn main() -> i64 {
+    let a = [1, 2]
+    count(a) + 40
+}`
+    expect_command(ctx, [candidate(ctx), "run", "--verified", ctx.opt, "-e", source], 42, exact(""), exact(""))
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    reject(ctx, replace(ctx.mem, source, "unroll 2", "unroll 1"), "loop may exceed unroll bound")
+}
+
+// Rank checks run on a successful match, with the payload outside the annotation's scope.
+pub fn test_rank(ctx: *Context) {
+    let source: str = `fn count(xs: []i64) -> i64
+    ensures result == xs.len
+{
+    var n = 0
+    while let [x, ..] = xs[n..]
+        invariant 0 <= n && n <= xs.len
+        decreases xs.len - n
+    {
+        n += 1
+    }
+    n
+}`
+    replay_candidate_vc(ctx, source, "x86_64");
+    reject(ctx, replace(ctx.mem, source, "decreases xs.len - n", "decreases n"), "does not strictly decrease")
+    reject(ctx, replace(ctx.mem, source, "decreases xs.len - n", "decreases n - 1"), "loop measure may be negative")
+    reject(ctx, replace(ctx.mem, source, "decreases xs.len - n", "decreases x"), "expected an i64 local: x")
+}
+
+// A borrowed tail is scoped to its branch, and a filter binder extends through the projection.
+pub fn test_scope(ctx: *Context) {
+    let file = l.uri(ctx, "patterns.jhp")
+    let lines: [6]str = [
+        "let xs = [1, 2, 3]",
+        "if let [head, ..tail] = xs[..] {",
+        "    println(head, tail)",
+        "} else { println(0) }",
+        "let ys = [for x in xs if let [item, ..] = xs[..] if item > 0 => item]",
+        "println(ys)",
+    ]
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, lines, "\n"))
+    l.query(c, 1, "completion", file, 1, l.index(lines[1], "xs"))
+    l.query(c, 2, "completion", file, 2, l.index(lines[2], "println"))
+    l.query(c, 3, "completion", file, 3, l.index(lines[3], "println"))
+    l.query(c, 4, "hover", file, 2, l.index(lines[2], "tail"))
+    l.query(c, 5, "completion", file, 4, l.index(lines[4], "item >"))
+    l.query(c, 6, "completion", file, 5, 0)
+    l.rename(c, 7, file, 4, l.index(lines[4], "item >"), "value")
+    l.run(c)
+    l.counts(c, file, [0])
+    for id in [1, 2, 3] { expect_equal(l.has_label(l.result(c, id), "tail"), id == 2) }
+    expect(contains(l.hover(c, 4), "tail: []i64"))
+    expect(l.has_label(l.result(c, 5), "item"))
+    expect(!l.has_label(l.result(c, 6), "item"))
+    expect_equal(l.count(l.changes(c, 7, file)), 3)
+}

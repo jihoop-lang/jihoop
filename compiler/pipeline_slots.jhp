@@ -1,0 +1,162 @@
+// A standalone, unbound _ belongs to the surrounding stage. In
+// particular, an existing parameter, capture or constant named _ remains
+// a value. Looking ahead must not add a capture to the current function.
+fn unbound_slot(c: *Compiler, t: *Token) -> bool {
+    if !spelled(t, "_") || bound_function(c, t) != null || bound_length(c, t) != null || visible_name(t) != null {
+        return false
+    }
+    var body = c.body
+    while body != null {
+        if find_local(body, t.text) != null { return false }
+        body = body.enclosing
+    }
+    true
+}
+
+// Skip complete nested argument lists, patterns and interpolation groups.
+// Most stages need no syntax-aware scan of the arguments at all.
+fn has_slot(c: *Compiler, first: *Token, close: *Token) -> bool {
+    var t = first
+    while t != null && t != close && t.kind != TK_EOF {
+        if t.kind == TK_NAME && t.text[0] == '_' && unbound_slot(c, t) { return true }
+        if t.close != null { t = t.close }
+        t = t.next
+    }
+    false
+}
+
+// The declared type of a local tuple and a literal's own components can
+// locate the slot without evaluating any earlier spread. Otherwise try
+// counting ordinary arguments from the end of the list instead.
+fn pipeline_width(c: *Compiler, start: *Token, end: *Token) -> i64 {
+    if start == end && start.kind == TK_NAME {
+        let local = lookup_local(c, start.text)
+        if local != null && local.ty.tuple { return local.ty.count }
+    }
+    if start.kind == TK_NAME && spelled(start.next, "(") && start.next.close == end && !has_local_value(c, start) {
+        let b = visible_name(start)
+        if b != null && b.global != null && b.global.func != null {
+            let ty = b.global.func.result
+            if ty != null && ty.tuple { return ty.count }
+        }
+    }
+    if spelled(start, "(") && start.close == end && tuple_start(c, start) {
+        let tail = tuple_tail(c, start.next, end, 1)
+        if tail.fixed { return tail.count }
+    }
+    -1
+}
+
+struct PipelineSlot { site: *Token, formal: *Field, spread: bool }
+
+fn pipeline_slot(c: *Compiler, f: *Function, first: *Token, close: *Token) -> PipelineSlot {
+    call_slots(c, f, first, close, false)
+}
+
+// Outside a pipeline each unbound _ leaves one ordinary parameter open.
+// Use the same expression boundaries in both contexts, including lambdas.
+fn call_slots(c: *Compiler, f: *Function, first: *Token, close: *Token, partial: bool) -> PipelineSlot {
+    var slot = zeroed(PipelineSlot)
+    if f != null { slot.formal = f.args }
+    if close == null || !has_slot(c, first, close) { return slot }
+    var before = 0
+    var after = 0
+    var t = first
+    while t != null && t != close && t.kind != TK_EOF {
+        let spread = spelled(t, "..")
+        let start = if spread { t.next } else { t }
+        if start == close || start.kind == TK_EOF || spelled(start, ",") { break }
+        // An ungrouped lambda body can start on the next line. Its _
+        // parameters and uses do not belong to the outer call.
+        var body = start
+        while starts_lambda(body) {
+            let head = body.next
+            body = if head.close != null { head.close.next.next } else { head.next.next }
+        }
+        if body == close || body.kind == TK_EOF { break }
+        let receiver = unbound_slot(c, start)
+        let end = if receiver { start } else { list_item_end(c, body, close) }
+        if receiver {
+            if end.next != close && !spelled(end.next, ",") && same_line(end, end.next) {
+                if partial { error(start, "use _ as a complete argument or write a function expression") }
+                error(start, "a pipeline slot must be a complete argument")
+            }
+            if partial {
+                if spread { error(start, "use .._ only in a pipeline. Write _ for each missing argument") }
+                slot.site = t
+                return slot
+            }
+            if slot.site != null { error(start, "a pipeline stage can have only one _ slot") }
+            slot.site = t
+            slot.spread = spread
+        } else if !partial {
+            let width = if spread { pipeline_width(c, start, end) } else { 1 }
+            let n = if slot.site == null { &before } else { &after }
+            if *n >= 0 { *n = if width < 0 { -1 } else { *n + width } }
+        }
+        t = end.next
+        if t != null && spelled(t, ",") { t = t.next }
+    }
+    if slot.site == null || f == null { return slot }
+    if !slot.spread && before < 0 && after >= 0 && t == close {
+        // Count back from the last parameter, including trailing callbacks.
+        before = -1 - after
+        var p = f.args
+        while p != null { before += 1; p = p.next }
+        p = f.callbacks
+        while p != null { before += 1; p = p.next }
+    }
+    // The actual call still checks each parameter and all arities. Two
+    // unknown spreads can leave the receiver open until the slot is read.
+    if before < 0 { slot.formal = null }
+    while before > 0 && slot.formal != null {
+        slot.formal = slot.formal.next
+        before -= 1
+    }
+    slot
+}
+
+// Snapshot the input before any explicit arguments can change it.
+// Its type can guide those arguments even when it is passed last.
+fn pipeline_argument(c: *Compiler, name: *Token, piped: *Value, slot: PipelineSlot,
+    types: *TypeBinding, pending: *bool) -> *Arg {
+    let site = if slot.site == null { name } else { slot.site }
+    if slot.spread {
+        // Make the input types available to earlier arguments such as
+        // blank() in pair |> combine(blank(), .._). Actual conversions
+        // and all value checks still run at the ordinary argument cursor.
+        var p = slot.formal
+        var field = piped.ty.fields
+        while types != null && piped.ty.tuple && p != null && field != null {
+            if p.ty.kind == TY_SLICE && field.ty.kind == TY_ARRAY {
+                infer(c, types, p.ty.base, field.ty.base)
+            } else { infer(c, types, p.ty, field.ty) }
+            p = p.next
+            field = field.next
+        }
+        return argument(c, site, piped)
+    }
+    if slot.formal != null && slot.formal.ty.kind == TY_BORROWED {
+        error(site, "write a borrowed closure as a function expression in the argument list")
+    }
+    let incoming = call_argument(c, site, piped, slot.formal, types)
+    if slot.formal != null {
+        *pending = incoming.v.ty.kind == TY_HINT
+        if *pending { infer_choice(c, types, slot.formal.ty, incoming.v.ty) }
+        else { infer(c, types, slot.formal.ty, incoming.v.ty) }
+    }
+    incoming
+}
+
+// The input is already frozen. For .._ start an ordinary spread at
+// that snapshot, so subsequent fields follow the same cursor as ..pair.
+fn pipeline_value(c: *Compiler, input: *Value, spread: *ArgumentSpread) -> *Value {
+    let site = take(c)
+    if !spelled(site, "..") { return input }
+    expect(c, "_")
+    if !input.ty.tuple { report(site, "a .._ pipeline slot needs a tuple, found ", input.ty.name) }
+    spread.site = site
+    spread.source = input
+    spread.field = input.ty.fields
+    spread_argument(c, spread, null, null)
+}

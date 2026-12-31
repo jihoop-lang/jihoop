@@ -1,0 +1,322 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Capture both the original tuple and independent mutable component copies.
+pub fn test_bindings(ctx: *Context) {
+    check(ctx, `let p = (1, true)
+let (x, flag) = p
+println(x, flag)
+var pair @ (a, b): (u8, bool) = (4, false)
+a += 1
+b = true
+println(pair, (a, b))`, "1 true\n(4, false) (5, true)\n")
+}
+
+// Alias a tuple around a nested constructor and guard the result.
+pub fn test_alias(ctx: *Context) {
+    check(ctx, `type Opt(T) = None | Some(T)
+let p = (42, Some((3, true)))
+if let pair @ (n, Some((x, true))) = p, x < n { println(pair, n, x) }`, "(42, Some((3, true))) 42 3\n")
+}
+
+// Check the two Boolean fields independently and exhaust their product.
+pub fn test_match(ctx: *Context) {
+    check(ctx, `fn score(p: (bool, bool)) = match p {
+    (true, true) => 2
+    (true, false) | (false, true) => 1
+    (false, false) => 0
+}
+println(score((true, true)), score((false, false)), score((false, true)))`, "2 0 1\n")
+}
+
+// Carry captures through a record field, tuple position and nested alternatives.
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `type Option(T) = None | Some(T)
+struct Data { key: (i64, bool) }
+let value = Some(Data { key: (2, true) })
+println(match value {
+    Some({ key: (x @ 1 | x @ 2, true) }) => x
+    _ => 0
+})`, "2\n")
+}
+
+// A fallible pair shares a fallback while exhaustive alternatives need none.
+pub fn test_alternatives(ctx: *Context) {
+    check(ctx, `type Option(T) = Some(T) | None
+fn pick(p: (Option(i64), Option(i64))) -> i64 {
+    let (Some(x), _) | (_, Some(x)) = p, x > 0 else { return -1 }
+    x
+}
+fn unwrap(p: (i64, bool)) {
+    let (x, true) | (x, false) = p
+    x
+}
+println(pick((Some(4), Some(8))), pick((None, Some(9))), pick((None, None)), unwrap((7, false)))`, "4 9 -1 7\n")
+}
+
+// A failed guard can change a borrowed element before the next arm.
+pub fn test_guard(ctx: *Context) {
+    check(ctx, `var data = [1, 4]
+let p = (true, data[..])
+let changed = match p {
+    (true, [1, x]) if { data[0] = 2; false } => x
+    (ok, [2, x]) if ok, let (n, true) = (x, x > 0) => n
+    _ => 0
+}
+println(changed, data)`, "4 [2, 4]\n")
+}
+
+// Keep inner names off the failure path and refresh them on each loop test.
+pub fn test_conditions(ctx: *Context) {
+    check(ctx, `fn read(row: (i64, bool)) -> i64 {
+    let x = 8
+    let (x, true) = row, x > 0 else { return x }
+    x
+}
+var n = 3
+var total = 0
+while let (k, true) = (n, n > 0), k > 0 {
+    total += k
+    n -= 1
+}
+println(read((-1, true)), read((2, true)), read((3, false)), total)`, "8 2 8 6\n")
+}
+
+// Filter the source tuple once per iteration and preserve its original index.
+pub fn test_loops(ctx: *Context) {
+    check(ctx, `let items = [(3, true), (4, false), (5, true)]
+for (x, ok) in items { println(x, ok) }
+for i, let (x, true) in items if x > 0 { println(i, x) }
+println([for (x, ok) in items => if ok { x } else { 0 }])
+println([for let (x, true) in items => x])`, "3 true\n4 false\n5 true\n0 3\n2 5\n[3, 0, 5]\n[3, 5]\n")
+}
+
+// Preserve ordinary for and is calls beside tuple patterns and pipelines.
+pub fn test_context(ctx: *Context) {
+    check(ctx, `fn for(x: i64, y: i64) = x + y
+fn is(x: i64) = x
+let rows = [(3, 4), (4, 5)]
+for (x, y) in rows { println(for(x, y)) }
+let key = 3
+println(rows[0] is (^key, 4) | (0, 1), is(5))
+((1, 2), 3).0.1 |> println`, "7\n9\ntrue 5\n2\n")
+}
+
+// Distinguish one tuple argument from several lambda parameters.
+pub fn test_parameters(ctx: *Context) {
+    check(ctx, `fn sum((x, y): (i64, i64)) = x + y
+fn flip((x, y)) = (y, x)
+let diff = fn((x, y): (i64, i64)) => x - y
+println(sum((40, 2)), flip((true, 3)), diff((44, 2)))
+fn map(p: (i64, bool), f: fn((i64, bool)) -> i64) = f(p)
+println(map((42, true), fn((x, ok)) => if ok { x } else { 0 }))`, "42 (3, true) 42\n42\n")
+}
+
+// Freeze each expression in order and then update every destination.
+pub fn test_assign(ctx: *Context) {
+    check(ctx, `fn take(n: *i64) -> (i64, i64) { *n += 1; (*n, *n + 1) }
+var n = 0
+var a = -2
+var b = -1
+(a, b) = take(&n)
+println(n, a, b)
+(a, b) = (b, { b = 6; a + b })
+println(n, a, b)`, "1 1 2\n1 2 7\n")
+}
+
+// Swap without losing either value and keep ordinary grouped places writable.
+pub fn test_assign_lvalues(ctx: *Context) {
+    check(ctx, `var x = 1
+var y = 2
+(x, y) = (y, x)
+println(x, y)
+(x) = 3
+var row = [5,6]
+(row[0]) = 4
+println(x, row)
+let p = (7, true)
+var q = p
+(q).0 = 9
+(q.1) = false
+println(q)`, "2 1\n3 [4, 6]\n(9, false)\n")
+}
+
+// Nested assignments use literal widths from their target names.
+pub fn test_assign_narrow(ctx: *Context) {
+    check(ctx, `var x: u8 = 1
+var y: i16 = -4
+(x, (_, y)) = (255, (true, -300))
+println((x, y))`, "(255, -300)\n")
+}
+
+// A copied tuple element may still be a borrow of a caller array.
+pub fn test_borrow(ctx: *Context) {
+    check(ctx, `fn keep((part, _): ([]i64, bool)) -> []i64 = part
+var xs = [7, 8, 9]
+let (slice, text) = (xs[..], "ok")
+xs[0] = 42
+println(keep((slice, true)), text)`, "[42, 8, 9] ok\n")
+}
+
+// Keep trailing commas and type annotations on multiline tuple patterns.
+pub fn test_multi(ctx: *Context) {
+    check(ctx, `let (
+    x,
+    (ok, y),
+): (i64, (bool, i64)) = (
+    19,
+    (true, 23),
+)
+println(if ok { x + y } else { 0 })`, "42\n")
+}
+
+// Include actual tuple patterns in missing cases and reject shadowed cases.
+pub fn test_coverage(ctx: *Context) {
+    reject(ctx, `fn f(t: (bool, bool)) = match t {
+    (false, _) => 0
+    (true, true) => 1
+}`,
+        "non-exhaustive match, missing (true, false)")
+    reject(ctx, `type T = Pair((bool, bool)) | Empty
+fn f(t:T) = match t { Pair((false, _)) => 0, Empty => -1 }`,
+        "non-exhaustive match, missing Pair((true, _))")
+    reject(ctx, `fn f(t: (bool, bool)) = match t { (true, _) if t.1 => 0, (false, _) => 1 }`,
+        "non-exhaustive match, missing (true, _)")
+    reject(ctx, `fn f(t: (bool, bool)) = match t { (true, _) => 1, (true, true) => 2, (false, _) => 0 }`,
+        "unreachable pattern, all its values are already covered")
+    reject(ctx, `fn f(t: (bool, i64)) = match t { (true, x) | (x, 0) => x, _ => 0 }`,
+        "expected i64, found bool")
+    reject(ctx, `fn f(t:(i64,bool)) = match t { (x,true) | (y,false) => x }`,
+        "first alternative does not bind y")
+    reject(ctx, `fn f(p:(i64,bool)) = match p { (x @ 1 | 2, _) => x, _ => 0 }`,
+        "alternative must also bind x")
+}
+
+// Match only tuples of the same arity.
+pub fn test_shape(ctx: *Context) {
+    reject(ctx, `fn f(p:(i64, bool)) { let (a,) = p; a }`,
+        "bind or ignore every element of (i64, bool)")
+    reject(ctx, `fn f(p:(i64, bool)) { let (a,b,c) = p; a }`,
+        "too many elements in pattern for (i64, bool)")
+    reject(ctx, `fn f(p:(i64, bool)) { let (a,..tail) = p; a }`,
+        "a tuple rest cannot bind a name")
+    reject(ctx, `struct Point { x:i64, y:i64 }
+fn f(p:Point) { let (a,b) = p; a }`,
+        "a tuple pattern needs a tuple, found Point")
+    reject(ctx, `fn f(p:[2]i64) { let (a,b) = p; a }`,
+        "a tuple pattern needs a tuple, found [2]i64")
+    reject(ctx, `fn f(p:(i64,bool)) = match p { (true, _) => 0, _ => 1 }`,
+        "a boolean pattern needs bool, found i64")
+    reject(ctx, `fn demo() { let sum: fn((i64, i64)) -> i64 = fn(x, y) => x + y }`,
+        "too many parameters in function expression")
+}
+
+// Apply ordinary duplicate, scope, mutability and lifetime checks.
+pub fn test_scope(ctx: *Context) {
+    reject(ctx, `fn f(p:(i64, i64)) { let (a,a) = p; a }`,
+        "duplicate binding a")
+    reject(ctx, `fn f(x: (i64, bool)) { let (a,b) = x; b = false }`,
+        "assignment needs a writable place")
+    reject(ctx, `fn f() -> []i64 { let xs = [1,2]; let (v,_) = (xs[..], true); v }`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn f(p:(i64,bool)) { if let (x,true)=p { println(x) }; x }`,
+        "unknown name x")
+    reject(ctx, `fn f(p: (bool, i64)) -> i64 {
+    let (true, n) = p, n > 0 else { return n }
+    n
+}`,
+        "unknown name n")
+    reject(ctx, `fn f(p:(i64,bool)) = p is (x,true)`,
+        "is cannot bind names")
+}
+
+// Require an explicit failure path for refutable tuple patterns.
+pub fn test_fallibility(ctx: *Context) {
+    reject(ctx, `fn f(p:(i64, bool)) { let (x,true) = p; x }`,
+        "this literal can fail to match")
+    reject(ctx, `fn f((x,true):(i64,bool)) = x`,
+        "a parameter pattern must always match")
+    reject(ctx, `fn f(xs: [](i64, bool)) { for (x, true) in xs {} }`,
+        "Put let before the element pattern")
+    reject(ctx, `fn f(p:(i64, bool)) { var a = 1; (a,true) = p }`,
+        "an assignment pattern must always match")
+}
+
+// Every assignment target must name a distinct writable local of the right type.
+pub fn test_targets(ctx: *Context) {
+    reject(ctx, `fn f() { var a = 1; (a,a) = (2,3) }`,
+        "duplicate assignment target a")
+    reject(ctx, `fn f() { var a = 1; let b = 2; (a,b) = (2,3) }`,
+        "assignment needs a writable place")
+    reject(ctx, `fn f() { var a = 1; var b = 2; (a,b) = (2, true) }`,
+        "expected i64, found bool")
+    reject(ctx, `fn f() { var p=(1, true); var b = 2; (p.0,b) = (2,3) }`,
+        "use mutable local names as assignment targets")
+    reject(ctx, `fn f() { var p=[1]; var b = 2; (p[0],b) = (2,3) }`,
+        "use mutable local names as assignment targets")
+}
+
+// Swapping signed words and matching a tuple need no extra proof rule.
+pub fn test_replay(ctx: *Context) {
+    let source = `verified fn exchange(x: i64, y: i64) -> i64 ensures result == y {
+    var (a, b) = (x, y)
+    (a, b) = (b, a)
+    a
+}
+verified fn choose(x: i64, y: i64) -> i64 ensures result == x {
+    match (x, y) {
+        (0, _) => 0
+        (n, _) => n
+    }
+}
+verified fn main() -> i64 ensures result == 42 = choose(exchange(1, 42), 7)`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--verified", ctx.opt, "-e", source],
+        42, exact(""), exact(""))
+    reject(ctx, replace(ctx.mem, source, "(b, a)", "(a, b)"), "counterexample: exchange(")
+    reject(ctx, replace(ctx.mem, source, "(0, _) => 0", "(0, _) => 1"), "counterexample: choose(")
+}
+
+// A binding shadows the outer name only after the tuple initializer.
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "sample.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "let x = 5\nvar (x, y) = (x, 7)\n(x, y) = (y, x)\nprintln(x, y)")
+    l.rename(c, 1, file, 0, 4, "before")
+    l.rename(c, 2, file, 1, 5, "left")
+    l.rename(c, 3, file, 2, 4, "right")
+    l.run(c)
+    l.counts(c, file, [0])
+    l.renamed(c, 1, file, "before", [l.span(0, 4, 5), l.span(1, 14, 15)])
+    l.renamed(c, 2, file, "left", [l.span(1, 5, 6), l.span(2, 1, 2), l.span(2, 13, 14), l.span(3, 8, 9)])
+    l.renamed(c, 3, file, "right", [l.span(1, 8, 9), l.span(2, 4, 5), l.span(2, 10, 11), l.span(3, 11, 12)])
+}
+
+// A tuple pattern after a keyword is distinct from an ordinary call.
+pub fn test_format(ctx: *Context) {
+    expect_input(ctx, [candidate(ctx), "fmt", "-"], `let(a,b)=(1,true)
+for(x,y)in rows{println(for(x,y))}
+for i,(a,b) in rows {println(i,a,b)}
+let f=fn((x,y):(i64,bool))=>x
+if let(x,true)=p, x>0 {println(x)}
+println(p is(1,true),is(p))
+`, 0, exact(`let (a, b) = (1, true)
+for (x, y) in rows { println(for(x, y)) }
+for i, (a, b) in rows { println(i, a, b) }
+let f = fn((x, y): (i64, bool)) => x
+if let (x, true) = p, x > 0 { println(x) }
+println(p is (1, true), is(p))
+`), exact(""))
+}

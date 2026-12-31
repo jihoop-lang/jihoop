@@ -114,6 +114,22 @@ theorem twice(n: Int64, room: n < 99) -> next(next(n)) == n + 2 by contract
 원소가 같음을 보이면 됩니다. 고정 배열은 정리에서처럼 대괄호로 표시됩니다.
 큰 식에서 `...`가 보여도 검사는 식 전체를 대상으로 합니다.
 
+큰 배열을 읽을 때는 `contract`가 `Fin` 좌표를 자동으로 나눌 수 있습니다.
+함수 계약에서는 위치를 일렬로 세고 정리에서는 행과 열을 차례로 읽기도 합니다.
+칸별로 증명하면 가능한 모든 위치를 행과 열의 모든 조합과 비교할 필요가 없습니다.
+
+```jihoop check
+fn cell(xs: [5][6]i64, i: Fin(xs.len), j: Fin(xs[i].len)) -> i64
+    ensures result == xs[i][j] = xs[i][j]
+
+theorem access(xs: [5][6]i64, i: Fin(5), j: Fin(6)) ->
+    cell(xs, i, j) == xs[i][j] by contract
+```
+
+인덱스 범위 외에 사전조건이 없고 원소 하나를 직접 읽는 호출이 한 개일 때
+이 방법을 씁니다. 현재 범위에 있는 인덱스의 조합을 최대 32개까지 나누고
+각 분기에서 호출과 해당 인증서를 검사합니다.
+
 ### 읽는 위치에서 슬라이스 계약 사용하기
 
 [복사 함수](../../lib/std/verified/slices.jhp)는 범위 안의 모든 위치에서
@@ -329,6 +345,24 @@ theorem applyTwice(A: Type, f: A -> A) -> A -> A by {
 
 ## 경우 분석과 귀납법
 
+`i: Fin(n)`에서 `n`이 1부터 32 사이의 상수라면 `cases i`는 목표에
+나타나는 `fst(i)`에 가능한 값을 하나씩 대입하고 나머지 단계를 실행합니다.
+`xs[i]`처럼 배열을 읽는 식도 해당 위치의 원소로 바뀝니다.
+
+```jihoop check
+theorem choose(i: Fin(3)) ->
+    (if fst(i) == 0 { 0 } else { if fst(i) == 1 { 1 } else { 2 } }) == fst(i) by {
+    cases i
+    refl
+}
+```
+
+이 전술은 범위를 절반씩 나눕니다. 각 분기에서 `omega`가 `snd(i)`와
+그때까지의 비교 결과로 인덱스 값을 증명합니다. 해당 값에서 얻은 증명을
+`transport`로 원래 목표에 적용하며, 나머지 가정의 타입은 유지합니다.
+행과 열을 모두 나누려면 `by { cases i; cases j; contract }`를 쓰세요.
+칸마다 증명하므로 분기 수는 행 수와 열 수의 곱이 됩니다.
+
 `Bool`과 [유한한 레코드와 합 타입](kernel.md#유한한-레코드와-생성자-사용하기)에
 `cases x`를 쓰면 가능한 값마다 현재 블록의 나머지를 따로 실행합니다. 한 하위
 목표 안에서만 분기하려면 `{ cases x; refl }`로 묶으세요. 합 타입에서
@@ -362,6 +396,19 @@ theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
 검사합니다. 정리를 두 단계로 바꾸면 반례인 `Amber`와 서로 다른 두 끝
 `Green`, `Amber`를 볼 수 있습니다. 경우의 수는 지수적으로 늘어날 수 있어
 일반적인 [검사 한도](cubical.md#적용-범위와-신뢰)가 적용됩니다.
+
+`decide`도 `cases`와 같은 범위의 `Fin` 인덱스를 처리하며 이때
+`omega`를 사용합니다. 다음 예제는 표의 여섯 칸이 각각 행과 열을
+바꾼 표의 원소와 일치하는지 검사합니다.
+
+```jihoop check
+theorem table(i: Fin(2), j: Fin(3)) ->
+    [[1,2,3],[4,5,6]][i][j] == [[1,4],[2,5],[3,6]][j][i] by decide
+```
+
+첫 표의 `5`를 `9`로 바꾸면 진단에 `i : Fin(2) = 1`, `j : Fin(3) = 1`과
+`left = 9, right = 5`가 표시됩니다. 한쪽에 계산할 수 없는 식이 남으면
+그 상태의 목표를 보여 줍니다.
 
 ### 구조적 귀납법
 
@@ -1223,6 +1270,16 @@ $(a+b)(a-b)$로 인수분해됩니다. 따라서 두 제곱이 같다는 목표�
 논리합, `if`로 여러 비교식을 묶었다면 `omega`를 사용하세요. 두 전술 모두
 `Path(Int64, x, y)`, `Path(MathInt, x, y)`와 비교식이 참이나 거짓이라는
 명제를 다룹니다. `omega`는 두 비교식의 결과가 일치한다는 것도 증명합니다.
+
+산술식 안에서 정수 비교로 값을 고를 수도 있습니다. `omega`는 두 경우를
+모두 확인하며 선택한 값에 적용한 `+`, `-`, `*`까지 계산합니다. 아래 예제는
+부호를 정하면 일차 부등식이 됩니다. 각 경우에 곱의 범위까지 알아야 한다면
+`nlinarith`를 쓰세요.
+
+```jihoop check
+def abs(x: MathInt) -> MathInt = if x < 0 { 0 - x } else { x }
+theorem triangle(x: MathInt, y: MathInt) -> abs(x + y) <= abs(x) + abs(y) by omega
+```
 
 `omega`와 `nlinarith`는 조건식의 분기 안에서 그 조건이 다시 나올 때
 이미 아는 참·거짓을 이용합니다. 아래 정의는 호출할 때마다 같은 인자를

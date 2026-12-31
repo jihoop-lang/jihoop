@@ -2,6 +2,7 @@
 // nonnegative. Internal nodes are conjunctions or disjunctions.
 struct Formula {
     form: *vc.Form
+    selector: *Expr
     left: *Formula
     right: *Formula
     both: bool
@@ -41,10 +42,71 @@ fn inequality(a: *Arithmetic, terms: *Monomial, sign: i64, strict: bool) -> *For
     f
 }
 
+// Derive both branches from typed operands. Neither their selector nor
+// the results of arithmetic in either branch come from the evidence.
+struct OperandCase {
+    term: *Expr
+    test: *Expr
+    no: *Expr
+    yes: *Expr
+}
+
+fn branch_operand(k: *State, p: OperandCase, test: *Expr, yes: bool) -> *Expr {
+    if p.test == null || !same(k, p.test, test) { return p.term }
+    if yes { return p.yes }
+    p.no
+}
+
+fn operand_case(a: *Arithmetic, x: *Expr) -> OperandCase {
+    let k = a.r.k
+    let entry = &a.cases[x.serial & 127]
+    if entry.term == x { return *entry }
+    step(k)
+    var p = zeroed(OperandCase)
+    p.term = x
+    let t = if x.kind == EMBED { x.a } else { x }
+    if t.kind == CASE && t.d == null && t.a.kind == ARITH && t.a.index >= vc.EQ && t.a.index <= vc.GE {
+        p.test = t.a
+        p.no = if x.kind == EMBED { embedding(k, t.b) } else { t.b }
+        p.yes = if x.kind == EMBED { embedding(k, t.c) } else { t.c }
+    } else if x.kind == ARITH && (x.index == vc.ADD || x.index == vc.SUB || x.index == vc.MUL) {
+        let l = operand_case(a, x.a)
+        let r = operand_case(a, x.b)
+        p.test = if l.test == null { r.test } else { l.test }
+        if p.test != null {
+            p.no = integer_operation(k, x.index, branch_operand(k, l, p.test, false), branch_operand(k, r, p.test, false))
+            p.yes = integer_operation(k, x.index, branch_operand(k, l, p.test, true), branch_operand(k, r, p.test, true))
+        }
+    }
+    *entry = p
+    p
+}
+
+fn branch_relation(a: *Arithmetic, op: i64, x: OperandCase, y: OperandCase, truth: bool, test: *Expr, yes: bool) -> *Formula {
+    let k = a.r.k
+    let guard = condition(a, test, yes)
+    let body = relation(a, op, branch_operand(k, x, test, yes), branch_operand(k, y, test, yes), truth)
+    combine(a, guard, body, true)
+}
+
 // x != y splits into two strict alternatives, while x == y gives
 // two simultaneous weak bounds. The same partition covers all four
 // ordered comparisons and their complements.
 fn relation(a: *Arithmetic, op: i64, x: *Expr, y: *Expr, truth: bool) -> *Formula {
+    if a.choices {
+        let lhs = operand_case(a, x)
+        let rhs = operand_case(a, y)
+        let test = if lhs.test != null { lhs.test } else { rhs.test }
+        if test != null {
+            a.value_cases += 1
+            if a.value_cases > 256 { fatal("cubical arithmetic value case limit exceeded") }
+            let low = branch_relation(a, op, lhs, rhs, truth, test, false)
+            let high = branch_relation(a, op, lhs, rhs, truth, test, true)
+            let disjunction = combine(a, low, high, false)
+            disjunction.selector = test
+            return disjunction
+        }
+    }
     var diff = zeroed(Polynomial)
     add_terms(a.r, &diff, expand_side(a, x), false)
     add_terms(a.r, &diff, expand_side(a, y), true)
@@ -105,7 +167,9 @@ fn condition(a: *Arithmetic, x: *Expr, truth: bool) -> *Formula {
     }
     let left = combine(a, condition(a, x.a, false), condition(a, no, truth), true)
     let right = combine(a, condition(a, x.a, true), condition(a, yes, truth), true)
-    combine(a, left, right, false)
+    let disjunction = combine(a, left, right, false)
+    if disjunction != null && x.a.kind == ARITH { disjunction.selector = x.a }
+    disjunction
 }
 
 fn equation(a: *Arithmetic, ty: *Expr, truth: bool) -> *Formula {
@@ -159,13 +223,39 @@ fn expose(a: *Arithmetic, b: *Branch, f: *Formula, goal: bool) {
         if !goal && f.equality && a.r.k.linear.output != null {
             b.equations = search_row(a, f.left.form, search_row(a, f.right.form, b.equations))
         }
-        expose(a, b, f.left, goal)
-        expose(a, b, f.right, goal)
+        if a.choices && !f.equality {
+            expose(a, b, f.right, goal)
+            expose(a, b, f.left, goal)
+        } else {
+            expose(a, b, f.left, goal)
+            expose(a, b, f.right, goal)
+        }
     } else {
         reserve_node(a.r.k)
         let choice = alloc_one(Choice, a.r.mem)
         choice.formula = f
         choice.goal = goal
+        if a.choices && f.selector != null {
+            // Both operands of the conjunction are known to branch on
+            // this exact checked comparison, false first and true second.
+            var prior = b.choices
+            var n = 0
+            while prior != null {
+                step(a.r.k)
+                let other = prior.formula
+                if other.selector != null && same(a.r.k, other.selector, f.selector) {
+                    remove_choice(a, b, n);
+                    let lo = combine(a, f.left, other.left, true)
+                    let hi = combine(a, f.right, other.right, true)
+                    choice.formula = combine(a, lo, hi, false)
+                    choice.formula.selector = f.selector
+                    choice.goal = goal || prior.goal
+                    break
+                }
+                n += 1
+                prior = prior.next
+            }
+        }
         choice.next = b.choices
         b.choices = choice
         b.count += 1
@@ -205,15 +295,22 @@ fn local_refutation(a: *Arithmetic, b: *Branch) -> bool {
     b.equations != null && vc.try_linear(r.k.linear, r.mem, b.rows, b.equations, a.width, false)
 }
 
+// Only the producer chooses a split. Try relevant logical alternatives
+// before conditional values, then replay the recorded choice on both arms.
 fn preferred_split(b: *Branch) -> i64 {
     var p = b.choices
     var i = 0
+    var selector = -1
     while p != null {
-        if p.goal || (b.focus & p.formula.mask) != 0 { return i }
+        if p.goal { return i }
+        if (b.focus & p.formula.mask) != 0 {
+            if p.formula.selector == null { return i }
+            if selector < 0 { selector = i }
+        }
         i += 1
         p = p.next
     }
-    -1
+    selector
 }
 
 fn remove_choice(a: *Arithmetic, b: *Branch, index: i64) -> *Choice {
@@ -239,7 +336,7 @@ fn refute(a: *Arithmetic, b: *Branch) {
     let p = r.k.linear
     let proposing = p.output != null
     let hint = if proposing { preferred_split(b) } else { -1 }
-    if proposing && b.choices != null && !b.choices.goal && local_refutation(a, b) { return }
+    if proposing && b.choices != null && (!b.choices.goal || a.choices) && local_refutation(a, b) { return }
     if !proposing || hint < 0 {
         let products = vc.requests_products(p)
         if !products && vc.close_linear(p, r.mem, b.rows, a.width, false) { return }

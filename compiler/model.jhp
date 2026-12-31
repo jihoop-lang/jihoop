@@ -38,18 +38,32 @@ const TY_WRITABLE_SLICE: i64 = 19
 const TY_STR: i64 = 20
 const TY_CLOSURE: i64 = 21
 const TY_BORROWED: i64 = 22
+// [N]T or [N + 1]T in a template. No layout until N is known.
+const TY_ARRAY_PATTERN: i64 = 23
 
-// In a signature each parameter denotes itself. An instantiation gets
-// its own list, with one concrete type for each parameter identity.
+// A symbolic length belongs to its declaration. Expressions retain the
+// checked Core body for inference and for exact evaluation at specialization.
+struct Dimension { name: *u8, param: *Ty, body: *Body }
+
+// Each specialization has its own evidence for the parameter identities.
+// A length parameter has a declaration token instead of a type argument.
+// Real arrays are nonempty, so zero always means no length was inferred.
 struct TypeBinding {
     inferred: bool
     // Reserve this fallback for a call result after checking the inputs.
     result_only: bool
     param: *Ty
     ty: *Ty
+    length_name: *Token
+    dimension: *Dimension
+    count: i64
     fallback: *Ty
+    fallback_count: i64
     // A prior ? can complete a constructor if the call leaves this open.
     inherited: *Ty
+    inherited_count: i64
+    // Only the head of a fresh argument list holds pending observations.
+    equations: *LengthEquation
     next: *TypeBinding
 }
 
@@ -71,10 +85,16 @@ struct Ty {
     precision_hint: *Ty
     pointer: *Ty
     arrays: *Ty
+    dimension: *Dimension
     view: *Ty
     writable_view: *Ty
     callables: *Ty
     overlap: bool
+    tuple: bool
+    // A partial tuple hint for positional arguments permits array borrows.
+    argument_prefix: bool
+    // In (blank(), true) |> pick(.._), a result can guide blank().
+    input_stage: *PipelineHint
     fields: *Field
     // Non-overlapping record fields in increasing byte offset order.
     by_offset: **Field
@@ -92,6 +112,7 @@ struct Ty {
 struct Field {
     effect_site: *Token
     name: *Token
+    parameter_pattern: *Token
     hidden: bool
     ty: *Ty
     index: i64
@@ -175,6 +196,7 @@ struct Global {
     evaluating: bool
     literal: *NamedText
     value: *i64
+    length_value: *i64
     constant_issue: *ConstantIssue
     public: bool
     ambiguous: bool
@@ -196,6 +218,7 @@ struct Item {
 
 struct Local {
     quoted: *Token
+    view_extent: *SliceExtent
     text_choice: bool
     outer_block: bool
     writable: bool
@@ -215,11 +238,15 @@ struct Loop {
     counter: *ForCounter
     has_break: bool
     cleanups: *Cleanup
+    // Only loop expressions have a destination for break operands.
+    expression: *LoopExpression
 }
 
 struct ForCounter {
     index_name: *Token
     inclusive: bool
+    // Zero retains the unit increment used by ordinary collection loops.
+    stride: i64
     // Candidate only. Symbolic execution must also prove the exit test.
     trips: i64
     start: *Value
@@ -237,16 +264,21 @@ struct Body {
     view_flow: *ViewFlow
     lifetimes: *LifeSummary
     raw_memory: bool
+    constant_views: bool
+    step_expr: bool
+    length_expr: bool
+    signature_length: bool
+    length_inputs: *LengthInput
     memory_proved: bool
     choice_end: *Token
-    // The choice can wait for another argument of a generic call.
-    call_choice: bool
+    spread: SpreadHint
     resolved_operand: *Token
     returns: *ReturnSite
     tail: *Token
     base_case: *Value
     output_buffer: *Value
     failures: *FailureReturn
+    attempt: *TryScope
     enclosing: *Body
     scope_end: *Token
     unstructured: bool
@@ -255,6 +287,7 @@ struct Body {
     result_site: *Token
     partial_fields: bool
     has_strings: bool
+    has_array_views: bool
     c_adapter: bool
     slots: i64
     inputs: i64
@@ -310,6 +343,9 @@ struct Ins {
     position: i64
     immutable_address: bool
     checked_index: bool
+    // A read-only slice operation, distinct from a raw pointer access
+    // even when both lower to the same instructions.
+    view_access: bool
     // The integer verifier or the ordinary caller analysis reached this
     // check. Consume the result only after all paths and calls succeed.
     proved_index: bool
@@ -341,6 +377,13 @@ struct InsExtra {
     heap_op: i64
     subscript: i64
     subview: bool
+    pattern_length: bool
+    // Slot plus one. The unscaled index on a checked pointer step,
+    // or the original descriptor on a subslice endpoint.
+    view_operand: i64
+    // The local words a checked slice access may have touched. Used only
+    // by the lifetime scan, independently of runtime pointer arithmetic.
+    view_origin: *IndexOffset
     dynamic: *IndexOffset
     assembly: *Assembly
     math: *MathOp
@@ -423,6 +466,7 @@ struct Compiler {
     active: *Function
     bindings: *TypeBinding
     expected: *Ty
+    tuples: *name_map.Map(*Field, *Ty)
     instance_depth: i64
     inference_tail: **PendingInstance
     type_depth: i64
@@ -568,7 +612,8 @@ fn identifier(c: *Compiler) -> *Token {
 // A procedure returns (). A diverging call has no continuation. Neither
 // type describes storage, so keep both out of ordinary type expressions.
 fn result_type(c: *Compiler) -> *Ty {
-    if eat(c, "(") {
+    if spelled(c.tok, "(") && spelled(c.tok.next, ")") {
+        take(c)
         expect(c, ")")
         return c.unit
     }
@@ -604,7 +649,7 @@ fn function_type(c: *Compiler, parameter: bool) -> *Ty {
             if !parameter { error(site, "fn[&N] is only allowed as a function parameter") }
             kind = TY_BORROWED
         }
-        capacity = array_length(c)
+        capacity = array_length(c, null)
         if capacity <= 0 || capacity >= MAX_SLOTS {
             error(site, "closure capacity must be between 1 and 131071 words")
         }
@@ -619,6 +664,7 @@ fn function_type(c: *Compiler, parameter: bool) -> *Ty {
 }
 
 fn type_atom(c: *Compiler) -> *Ty {
+    if eat(c, "(") { return tuple_signature(c, c.prev) }
     if spelled(c.tok, "fn") || (spelled(c.tok, "cfn") && spelled(c.tok.next, "(")) {
         return function_type(c, false)
     }
@@ -633,14 +679,17 @@ fn type_atom(c: *Compiler) -> *Ty {
             c.type_depth -= 1
             return slice_type(c, element, writable)
         }
-        let n = array_length(c)
+        var dimension: *Dimension = null
+        let n = read_dimension(c, &dimension)
         expect(c, "]")
         let base = type_ref(c)
         c.type_depth -= 1
+        if dimension != null { return array_pattern(c, base, dimension) }
         return array_type(c, base, n, site)
     }
     let t = reference(c, identifier(c))
     if spelled(t, "never") { error(t, "never can only appear as a function result after ->") }
+    if bound_length(c, t) != null { error(t, "an array length cannot be used as a type") }
     var ty: *Ty = null
     if t.resolved == null { ty = bound_type(c.bindings, t.text) }
     if ty == null {
@@ -656,13 +705,15 @@ fn type_atom(c: *Compiler) -> *Ty {
 
 fn put_type(fd: i64, ty: *Ty) {
     if ty.kind == TY_HINT { put(fd, ty.name); return }
-    if callable_type(ty) {
-        put(fd, if ty.kind == TY_CFN { "cfn" } else { "fn" })
-        if closure_type(ty) {
-            put(fd, "[")
-            if ty.kind == TY_BORROWED { put(fd, "&") }
-            put_int(fd, closure_words(ty))
-            put(fd, "]")
+    if callable_type(ty) || ty.tuple {
+        if !ty.tuple {
+            put(fd, if ty.kind == TY_CFN { "cfn" } else { "fn" })
+            if closure_type(ty) {
+                put(fd, "[")
+                if ty.kind == TY_BORROWED { put(fd, "&") }
+                put_int(fd, closure_words(ty))
+                put(fd, "]")
+            }
         }
         put(fd, "(")
         var p = ty.fields
@@ -672,7 +723,7 @@ fn put_type(fd: i64, ty: *Ty) {
             p = p.next
         }
         put(fd, ")")
-        if ty.base.kind != TY_UNIT {
+        if !ty.tuple && ty.base.kind != TY_UNIT {
             put(fd, " -> ")
             put_type(fd, ty.base)
         }
@@ -694,7 +745,9 @@ fn put_type(fd: i64, ty: *Ty) {
         put(fd, "(")
         var a = ty.type_args
         while a != null {
-            put_type(fd, a.ty)
+            if a.length_name == null { put_type(fd, a.ty) }
+            else if a.dimension != null { put(fd, a.dimension.name) }
+            else { put_int(fd, a.count) }
             if a.next != null { put(fd, ", ") }
             a = a.next
         }

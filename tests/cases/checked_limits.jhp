@@ -1,5 +1,5 @@
 import "../../testing/fixtures.jhp" *
-import "../../testing/checked.jhp" { check_candidate, replay_candidate_goals }
+import "../../testing/checked.jhp" { check_candidate, replay_candidate_goals, run_both }
 import std.text { repeat }
 
 // Expected widths reach the operands of a pure expression in each binding position.
@@ -17,6 +17,1253 @@ def main() : Unit ! {State, IO} {
 }`
     expect_command(ctx, [candidate(ctx), "run", "--offline", "-e", source], 0, exact("0\n41\n3\n42\n"), exact(""))
     check_candidate(ctx, "def f(): Unit ! State { var n : u8 = 256 + 1 }", 1, includes("outside unsigned word type"))
+}
+
+// Nested arithmetic wraps at the operand width. A shift count has its own width.
+pub fn test_word_operands(ctx: *Context) {
+    let source: str = `def add(x : u8, b : Bool) : u8 = x + (if b then 1 + 2 else 3 * 2)
+def choose(x : u8, item : Option(u8)) : u8 =
+    x + (match item { none => 1, some(n) => n })
+pub def same(x : u8) : x + (1 + 2) ≡ x + 3u8 by refl
+def main() : Unit ! IO {
+    println(add(39, true))
+    println(add(39, false))
+    println(choose(41, none(u8)))
+    println(41u8 + (let ready = true in if ready then 1 else 2))
+    println(1u8 + ((255 + 1) / 2))
+    println(1u8 + (((255u16 + 1) / 2) as u8))
+    println(1u8 << ((255 + 1) / 255))
+    println(1u8 << ((255u8 + 1) / 255))
+    println(1u8 << (1 + 1u16))
+    println(255 + 1)
+}`
+    run_both(ctx, source, "42\n45\n42\n42\n1\n129\n2\n1\n4\n256\n")
+    replay_candidate_goals(ctx, source);
+}
+
+// A contextual width cannot narrow an explicit operand or cross a cast.
+pub fn test_word_operand_errors(ctx: *Context) {
+    check_candidate(ctx, "def bad(x : u8) : u8 = x + (256 - 1)",
+        1, includes(":1:29: error: literal outside unsigned word type"))
+    check_candidate(ctx, "def bad(x : u8) : u8 = x + (-1 + 2)", 1, includes("literal outside unsigned word type"))
+    check_candidate(ctx, "def bad(x : u8, n : i64) : u8 = x + (n + 1)", 1, includes("Int64 != UInt8"))
+    check_candidate(ctx, "def bad(x : u8) : u8 = x + (65535u16 + 1)", 1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def bad(x : u8, b : Bool) : u8 = x + (if b then 1 else 2u16)", 1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def bad(x : u8) : u8 = x + ((255 + 1) as u8)", 1, includes("expected an unsigned word"))
+    check_candidate(ctx, "def bad(x : u8) : u8 = x << (1u8 + 1u16)", 1, includes("bit-vector operand width mismatch"))
+    let count = repeat(ctx.mem, "1 + ", 200)
+    check_candidate(ctx, format(ctx.mem, f"def bad(x : u8) : u8 = x << ({count}1)"), 1, includes("chain too deep"))
+}
+
+// A word in the update fixes an open seed. Even with the same
+// source, an ordinary count stays Nat when only the filter reads b.
+pub fn test_fold_update_widths(ctx: *Context) {
+    replay_candidate_goals(ctx, `def total(bytes : List u8) = fold n = 0 for b in bytes => n+b
+def explicit(bytes : List u8) = fold n : u8 = 0 for b in bytes => n+b
+def count(bytes : List u8) = fold n = 255 for b in bytes if b > 0 => n+1
+pub def same : total ≡ explicit by refl
+pub theorem sum : total [255,2] ≡ 1u8 by refl
+pub theorem empty : total [] ≡ 0u8 by refl
+pub theorem bounded : count [0,1,2] ≡ 257 by refl
+def scale(xs : List u8) = fold n = 1 for x in xs => x*n
+def delta(xs : List u8) = fold n = 0 for x in xs => (n+x)/2
+def cast(xs : List u8) = fold n = 0 for x in xs => n+(x as u16)
+def explicitStep(xs : List Nat) = fold n = 0 for _ in xs => n+255u16
+def shift(xs : List u8) = fold n = 0 for x in xs => n+(1u16 << x)
+def limit(xs : List u8) = fold n = 0 for x in xs if n<x => x
+pub theorem multiplication : scale [128,2] ≡ 0u8 by refl
+pub theorem division : delta [250,135] ≡ 2u8 by refl
+pub theorem width : cast [255,2] ≡ 257u16 by refl
+pub theorem sized : explicitStep [1,2] ≡ 510u16 by refl
+pub theorem shiftWidth : shift [0,8] ≡ 257u16 by refl
+pub theorem latest : limit [3,2,4,3] ≡ 4u8 by refl
+def literal(xs : List u8) = fold n = 0 for x in xs for b in [x,1] => n+b
+def mixed(flag : Bool, xs : List u8) =
+    fold n = if flag then 0 else 1u8 for x in xs => n+x
+pub theorem inner : literal [255,1] ≡ 2u8 by refl
+pub theorem branch : mixed false [255] ≡ 0u8 by refl`);
+}
+
+// Recover the type of the bound field in its actual pattern scope.
+// Include a nested generator, a nested expression and a guarded call.
+pub fn test_fold_update_patterns(ctx: *Context) {
+    replay_candidate_goals(ctx, `data Reading = reading Nat u16 | missing
+def readings(xs : List Reading) =
+    fold n = 0 for let reading(_,x) in xs => n+x
+def selected(xs : List (Option u8), counts : List Nat) =
+    fold n = 0 for i, let some(x) in xs, count in counts
+        let delta = x + 1 if i < count, delta > 0 => n + delta
+def lastTwo(xs : List (List u8)) =
+    fold n = 0 for let [x] | [_,x] in xs => n+x
+def nested(xs : List (List u8)) =
+    fold n = 0 for row in xs for i, x in row if i>0 => n+x
+def nestedExpr(xs : List (List u8)) =
+    fold n = 0 for row in xs => n + (fold m = 0 for i,x in row if i>0 => m+x)
+pub theorem dataFields : readings [reading(2,65535),missing,reading(0,2)] ≡ 1u16 by refl
+pub theorem positions : selected [some(254),none,some(255),some(1)] [1,2,3,4] ≡ 1u8 by refl
+pub theorem choices : lastTwo [[2],[],[7,255],[9,8,7]] ≡ 1u8 by refl
+pub theorem matrix : nested [[2,255],[],[4,2]] ≡ 1u8 by refl
+pub theorem explicit : nestedExpr [[2,255],[],[4,2]] ≡ 1u8 by refl
+def either(flag : Bool, xs : List u8) =
+    fold n = if flag then 255 else 2 for x in xs => if flag then n+1 else n+x
+def conditional(xs : List u8) =
+    fold n = 255+1 for x in xs => if n == 0, x > 0 then n+x else n
+def picked(xs : List (Option u8)) =
+    fold n = 0 for raw in xs => match raw { none => n, some(x) => n+x }
+def numbers(xs : List String) =
+    fold n = 0 for raw in xs if let some(x) = parseUInt(raw), x > 0 => n+x
+pub theorem chooseLeft : either true [3,1] ≡ 1u8 by refl
+pub theorem chooseRight : either false [3,1] ≡ 6u8 by refl
+pub theorem chain : conditional [3,1] ≡ 3u8 by refl
+pub theorem matchResult : picked [none,some(254),some(4)] ≡ 2u8 by refl
+pub theorem parsed : numbers ["bad","20","0","22"] ≡ 42u64 by refl`);
+}
+
+// The inferred width is only a hint. Every case, seed annotation
+// and operand must still check, including an unselected branch.
+pub fn test_fold_update_errors(ctx: *Context) {
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 256 for x in xs => n+x",
+        1, includes(":1:32: error: literal outside unsigned word type"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n : Nat = 0 for x in xs => n+x",
+        1, includes("UInt8 != Nat"))
+    check_candidate(ctx, "def f(xs : List u8) : Nat = fold n = 0 for x in xs => n+x",
+        1, includes("UInt8 != Nat"))
+    check_candidate(ctx, "def f(xs : List u8) : u16 = fold n = 0 for x in xs => n+x",
+        1, includes("bit-vector operand width mismatch"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 0u16 for x in xs => n+x",
+        1, includes("bit-vector operand width mismatch"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 0 for x in xs => n+x+1u16",
+        1, includes("bit-vector operand width mismatch"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 0 for x in xs => if x>0 then x else 1u16",
+        1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 0 for x in xs => if x>0 then 1u16 else x",
+        1, includes("UInt8 != UInt16"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 0 for x in xs => if x>0 then n+x else 256",
+        1, includes("literal outside unsigned word type"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 0 for x in xs => n<<x",
+        1, includes("UInt8 != Nat"))
+    check_candidate(ctx, "def f(xs : List u8, y : i64) = fold n = 0 for x in xs => if true then x else y",
+        1, includes("Int64 != UInt8"))
+    check_candidate(ctx, "def f(xs : List u8, ys : List u16) = fold n = 0 for x in xs, y in ys => n+x*y",
+        1, includes("bit-vector operand width mismatch"))
+    check_candidate(ctx, "def f(xs : List u8, ys : List u16) = fold n = 0 for x in xs => n+x+(fold m=0 for y in ys=>m+y)",
+        1, includes("bit-vector operand width mismatch"))
+    check_candidate(ctx, "def f(xs : List u8, b: Bool) = fold n = if b then 0 else 1u16 for x in xs => n+x",
+        1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 0 for x in xs => if true then n+x else readLine()",
+        1, includes("IO(String) != UInt8"))
+    check_candidate(ctx, "def f(xs : List u8) = fold n = 0 for x in xs if n > x => n+1",
+        1, includes("UInt8 != Nat"))
+    check_candidate(ctx, `def f(xs : List u8) = fold n = 0 for x in xs => n+x
+pub theorem bad : f [255,2] ≡ 2u8 by refl`, 1, includes("refl endpoints differ"))
+}
+
+// The left word supplies the seed type even without a return annotation.
+// Nested folds, guarded rows and comparisons all check the same steps.
+pub fn test_fold_operand_widths(ctx: *Context) {
+    replay_candidate_goals(ctx, `def add(offset : u8, xs : List u8) =
+    offset + (fold n = 0 for x in xs => n + x)
+def annotated(offset : u8, xs : List u8) =
+    offset + (fold n : u8 = 0 for x in xs => n + x)
+pub def same : add ≡ annotated by refl
+pub theorem wrapped : add 1 [254,3] ≡ 2u8 by refl
+def between(a b : u16, xs : List u16) =
+    a < (fold n = 0 for x in xs => n+x) < b
+pub theorem chain : between 1 3 [65535,3] ≡ true by refl
+def equal(x : u32, xs : List Nat) =
+    x == (fold n = 0 for i, y in xs if y > i => n+1)
+pub theorem comparison : equal 2 [1,1,4] ≡ true by refl
+def combine(offset : u8, xss : List (List u8)) : u8 =
+    offset + (fold n = 0 for row in xss =>
+        n + (fold m = 0 for x in row if x > 0, x < 200 => m+x))
+def explicit(offset : u8, xss : List (List u8)) : u8 =
+    offset + (fold n : u8 = 0 for row in xss =>
+        n + (fold m : u8 = 0 for x in row if x > 0, x < 200 => m+x))
+pub def nested : combine ≡ explicit by refl
+pub theorem matrix : combine 1 [[100,200,0],[],[100,100]] ≡ 45u8 by refl
+def choose(offset : u8, b : Bool, xs : List (Option u8)) =
+    offset + (fold n = if b then 255 else 1 for item in xs =>
+        match item { none => n, some(x) => (n+x)/2 })
+pub theorem cases : choose 1 true [none,some(1)] ≡ 1u8 by refl`);
+}
+
+// The width applies before division in each update. A cast outside the
+// fold takes place afterwards, and a shift count has its own width.
+pub fn test_fold_operand_order(ctx: *Context) {
+    let source: str = `def wrap(x : u8, xs : List Nat) =
+    x + (fold n = 255 for _ in xs => (n+1)/2)
+def wide(x : u8, xs : List Nat) =
+    x + ((fold n : u16 = 255 for _ in xs => (n+1)/2) as u8)
+def shifted(x : u8, xs : List Nat) =
+    x << (fold n : u16 = 255 for _ in xs => (n+1)/256)
+def plain(xs : List Nat) =
+    fold n = 255 for _ in xs => (n+1)/2
+pub theorem before : wrap 1 [1] ≡ 1u8 by refl
+pub theorem after : wide 1 [1] ≡ 129u8 by refl
+pub theorem shift : shifted 1 [1] ≡ 2u8 by refl
+pub theorem natural : plain [1] ≡ 128 by refl
+def main() : Unit ! IO {
+    println(wrap(1,[1]))
+    println(wide(1,[1]))
+    println(shifted(1,[1]))
+    println(plain([1]))
+}`
+    run_both(ctx, source, "1\n129\n2\n128\n")
+    replay_candidate_goals(ctx, source);
+}
+
+pub fn test_fold_operand_errors(ctx: *Context) {
+    check_candidate(ctx, "def bad(x : u8) = x + (fold n = 256 for _ in [1] => n+1)",
+        1, includes(":1:33: error: literal outside unsigned word type"))
+    check_candidate(ctx, "def bad(x : u8) = x + (fold n : u16 = 0 for _ in [1] => n+1)",
+        1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def bad(x : u8) = x + (fold n = 0u16 for _ in [1] => n+1)",
+        1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def bad(x : u8) = x + (fold n : Nat = 0 for _ in [1] => n+1)",
+        1, includes("Nat != UInt8"))
+    check_candidate(ctx, "def bad(x : u8, xs : List u16) = x + (fold n = 0 for y in xs => n+y)",
+        1, includes("bit-vector operand width mismatch"))
+    check_candidate(ctx, "def bad(x : u8, b : Bool) = x + (fold n = 0 for _ in [1] => if b then n+1 else 2u16)",
+        1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def bad(x : u8, b : Bool) = x + (fold n = if b then 1 else 2u16 for _ in [1] => n+1)",
+        1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def bad(x : u8, y : i64) = x + (fold n = 0 for _ in [1] => y)",
+        1, includes("Int64 != UInt8"))
+    check_candidate(ctx, "def bad(x : u8) = x + ((fold n = 0 for _ in [1] => n+1) as u8)",
+        1, includes("expected an unsigned word"))
+    check_candidate(ctx, "def bad(x : u8, xs : List u8) = x + (fold n = 0 for i, y in xs => n+i)",
+        1, includes("bit-vector operand width mismatch"))
+    check_candidate(ctx, "def bad(x : u8) = x + (fold n = 0 for _ in [1] => n+(fold m=256 for _ in [1] => m+1))",
+        1, includes("literal outside unsigned word type"))
+}
+
+// The first sources see the old value even when the accumulator
+// shadows it. Subsequent assignments use the result only after the fold.
+pub fn test_left_fold_state(ctx: *Context) {
+    run_both(ctx, `def main() : Unit ! {IO, State} {
+    var count : u8 = 2
+    let words = ["a", "", "b"]
+    let value = fold count = count for word in words, x in [count,count,count]
+        if word != "" => count + x
+    println(value)
+    println(count)
+    count += 1
+    for x in [1u8,2,3] {
+        count = fold value = count for word in words if word != "" => value + x
+        println(count)
+    }
+}`, "6\n2\n5\n9\n15\n")
+    check_candidate(ctx, "def f() = fold n = 0 for x in getArgs() => n+1", 1, includes("expected a List after in"))
+    check_candidate(ctx, "def f() = fold n = 0 for x in [1] if readLine() => n+x", 1, includes("if requires Bool"))
+    check_candidate(ctx, "def f() = fold n = 0 for x in [1] => readLine()", 1, includes("IO(String) != Nat"))
+    check_candidate(ctx, "def f() = fold n = 0 for x in [1] let s <- readLine() => n+x",
+        1, includes("use = for a pure binding in a fold"))
+    check_candidate(ctx, "def bad(n : &mut u8) : Nat ! State { fold x = &mut n for y in [1] => x }",
+        1, includes("a borrow requires a named effectful def"))
+    check_candidate(ctx, "def f() : Unit ! {} { fold n = println(1) for x in [1] => println(x) }",
+        1, includes("missing IO effect"))
+}
+
+// Re-read a mutable pin after the subject request and once per
+// iteration. Compare the open actions with explicit equality tests.
+pub fn test_pin_snapshots(ctx: *Context) {
+    let source: str = `def next(n : &mut u8) : u8 ! State {
+    n.* += 1
+    n
+}
+def pinned(n : &mut u8) : Unit ! State {
+    if let ^n = next(&mut n) { n.* += 1 }
+}
+def explicit(n : &mut u8) : Unit ! State {
+    let value = next(&mut n)
+    if value == n { n.* += 1 }
+}
+pub def same : pinned ≡ explicit by refl
+def count(n : &mut u8, xs : List u8) : Unit ! State {
+    for let ^n in xs { n.* += 1 }
+}
+def filtered(n : &mut u8, xs : List u8) : Unit ! State {
+    for x in xs if x == n { n.* += 1 }
+}
+pub def sequence : count ≡ filtered by refl
+def main() : Unit ! {IO, State, Div} {
+    var n : u8 = 0
+    pinned(&mut n)
+    count(&mut n, [0,2,3,5,4])
+    println(n)
+    while let ^n = next(&mut n), n < 8 { println(n) }
+    println(n)
+}`
+    run_both(ctx, source, "5\n6\n7\n8\n")
+    replay_candidate_goals(ctx, source);
+}
+
+// Guard failures still perform the writes that produced the subject.
+pub fn test_pin_state(ctx: *Context) {
+    run_both(ctx, `def lookup(n : &mut u8, value : u8) : Option u8 ! State {
+    n.* += 1
+    some(value)
+}
+def main() : Unit ! {IO, State} {
+    var expected : u8 = 0
+    for i, value in [2u8, 2, 3, 0, 5] if let some(v @ ^expected) = lookup(&mut expected, value), v > 1 {
+        println(i)
+        println(v)
+    }
+    println(expected)
+    for i, let ^expected in [5u8, 6, 8, 7], let ^i in [0, 1, 2, 3] {
+        println(i)
+        expected += 1
+    }
+    println(expected)
+}`, "1\n2\n2\n3\n4\n5\n5\n0\n1\n3\n8\n")
+}
+
+// A pin cannot declare, mutate or implicitly copy its target.
+pub fn test_pin_effects(ctx: *Context) {
+    check_candidate(ctx, "def bad(xs : List Nat) : Unit ! IO { for let ^n in xs, n in xs { println(1) } }",
+        1, includes("unknown cubical name n"))
+    check_candidate(ctx, "def bad(n : Nat) : Unit ! IO { if let x @ ^x = n { println(x) } }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def bad(key : String) : Unit ! {} { if let ^key = readLine() {} }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def bad(key : String) : Unit ! {} { for let ^key in getArgs() {} }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def bad(key : u8) : Unit ! {} { while let ^key = 1u8 {} }",
+        1, includes("missing Div effect"))
+    check_candidate(ctx, "def bad(b : &Bytes) : Unit ! State { if let ^b = 1u8 {} }",
+        1, includes(":1:46: error: cannot pin a borrowed buffer"))
+    check_candidate(ctx, "def bad(key : u8) : Unit ! State { for let ^key in [1u8] { key += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def bad(key : u8) : Unit ! State { for let key @ ^key in [1u8] {} }",
+        1, includes("duplicate local"))
+}
+
+// Snapshot each source at its own turn. Body writes leave the two
+// lists of snapshots unchanged. Even an empty first input runs load.
+pub fn test_lockstep_state(ctx: *Context) {
+    run_both(ctx, `def load(calls : &mut u8, mark : u8) : List u8 ! State {
+    calls.* = calls * 10 + mark
+    [calls, calls + 1]
+}
+def main() : Unit ! {State, IO} {
+    var calls : u8 = 0
+    for i, x in load(&mut calls, 1), y in [calls, calls],
+        z in load(&mut calls, 2), w in [calls, calls] {
+        println(i)
+        println(x)
+        println(y)
+        println(z)
+        println(w)
+        calls += 1
+    }
+    println(calls)
+    for a in nil(u8), b in load(&mut calls, 3) { println("bad") }
+    println(calls)
+}`, "0\n1\n1\n12\n12\n1\n2\n1\n13\n12\n14\n143\n")
+}
+
+// Each source releases its borrow before the following call.
+pub fn test_lockstep_borrows(ctx: *Context) {
+    run_both(ctx, `def get(buf : &Bytes) : List (Option u8) ! State {
+    let a = getByte(buf, 0)
+    let b = getByte(buf, 1)
+    [a, b]
+}
+def put(buf : &mut Bytes) : List u8 ! State {
+    let _ = putByte(buf, 0, 42)
+    [10, 20]
+}
+def main() : Unit ! {IO, Alloc, State} {
+    with buf = bytes("AB") {
+        for let some(x) in get(&buf), w in put(&mut buf), let some(y) in get(&buf) {
+            println(x)
+            println(w)
+            println(y)
+        }
+    } else { println("failed") }
+}`, "65\n10\n42\n66\n20\n66\n")
+    check_candidate(ctx, `def f(buf : &mut Bytes) : List u8 ! State { [1] }
+def bad(buf : &Bytes) : Unit ! State { for x in [2], y in f(&mut buf) {} }`,
+        1, includes("read-only buffer"))
+    check_candidate(ctx, `def f(a : &mut u8, b : &mut u8) : List u8 ! State { [1] }
+def bad() : Unit ! State { var n : u8 = 0; for x in [2], y in f(&mut n, &mut n) {} }`,
+        1, includes("overlapping mutable borrows"))
+}
+
+// Replay the group as ordered bindings followed by a single List
+// loop. The element patterns run before the conditional request.
+pub fn test_lockstep_proof(ctx: *Context) {
+    replay_candidate_goals(ctx, `def pairs {A B} : List A → List B → List(Sigma(_ : A, B))
+    | [], _ => []
+    | _, [] => []
+    | x :: xs, y :: ys => (x, y) :: pairs xs ys
+def source {A} (xs : List A) : List A ! IO { xs }
+def checked(xs : List (Option Nat), ys : List (List Nat)) : Unit ! IO {
+    for i, let some(x) in xs, let [y] | [_, y] in ys if x + y > 0,
+        let some(text) = readLineOption(), text != "" { println(showNat(i) ++ text) }
+}
+def explicit(xs : List (Option Nat), ys : List (List Nat)) : Unit ! IO {
+    let a = source(xs)
+    let b = source(ys)
+    for i, p in pairs(a, b) {
+        if let some(x) = fst(p), let [y] | [_, y] = snd(p) {
+            if x + y > 0, let some(text) = readLineOption(), text != "" { println(showNat(i) ++ text) }
+        }
+    }
+}
+pub def same : checked ≡ explicit by refl
+def requests() : Unit ! IO {
+    for x in getArgs(), y in getArgs() { println(x ++ y) }
+}
+def bound() : Unit ! IO {
+    let a = getArgs()
+    let b = getArgs()
+    for p in pairs(a, b) { println(fst(p) ++ snd(p)) }
+}
+pub def order : requests ≡ bound by refl
+def load(count : &mut u8) : List u8 ! State {
+    count.* += 1
+    [count, count + 1]
+}
+def hold(xs : List u8) : List u8 ! State { xs }
+def grouped(count : &mut u8) : Unit ! State {
+    for x in load(&mut count), y in [count] { count.* += x + y }
+}
+def manual(count : &mut u8) : Unit ! State {
+    let a = load(&mut count)
+    let b = hold([count])
+    for p in pairs(a, b) { count.* += fst(p) + snd(p) }
+}
+pub def snapshots : grouped ≡ manual by refl
+def main() : Unit ! IO { requests() }`);
+}
+
+// Requests in any source, test or body count even for zero rows.
+// A List of IO values can be inspected without performing any IO.
+pub fn test_lockstep_effects(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1], y in [2] if x > 0, y > 0 { let z = x + y } }",
+        0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [readLineOption()], let readMaybe(_) in [readLineOption()] {} }",
+        0, exact(""))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in nil(Nat), y in getArgs() {} }",
+        1, includes(":1:49: error: missing IO effect"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in nil(Nat), y in [1] if false, let some(v) = readLineOption() {} }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in nil(Nat), y in [1] { println(y) } }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] { while false {} } }",
+        1, includes("missing Div effect"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [true] if x {} }",
+        1, includes("Nat != Bool"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [readLineOption()], let some(y) in [readLineOption()] {} }",
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [readLineOption()] if let some(s) = y {} }",
+        1, includes("missing IO effect"))
+}
+
+// No input has access to the new index, items or pattern variables.
+pub fn test_lockstep_scope(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for _, _ in [1], _ in [2], _ in [3] {} }",
+        0, exact(""))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [x] {} }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for i, x in [1], y in [i] {} }",
+        1, includes("unknown cubical name i"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for let some(x) in [some(1)], y in [x] {} }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] {}; let z = y }",
+        1, includes("unknown cubical name y"))
+    check_candidate(ctx, "def bad() : Unit ! State { for x in [1], y in [2u8] { y += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for i, x in [1], i in [2] {} }",
+        1, includes("duplicate pattern variable i"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], let some(x) in [some(1)] {} }",
+        1, includes("duplicate pattern variable x"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] if let some(y) = some(x) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def bad() : Unit ! {} { let y = 2; for x in [1], y in [2] {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], let some(z) | none in [some(1)] {} }",
+        1, includes("alternatives must bind the same names"))
+}
+
+// A comma before if starts a List input. One after it starts a test.
+pub fn test_lockstep_inputs(ctx: *Context) {
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in 0..3 {} }",
+        1, includes("lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in 0..3, y in [1] {} }",
+        1, includes("lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad() : Unit ! IO { for x in [1], y in readLine() {} }",
+        1, includes(":1:44: error: expected a List as the for source"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], i, y in [1] {} }",
+        1, includes("put the shared index before the first element"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in {} }",
+        1, includes(":1:44: error: expected a source after in"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1],, y in [2] {} }",
+        1, includes("expected an element name or let pattern after the comma"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] if true if true {} }",
+        1, includes("separate for conditions with commas"))
+    check_candidate(ctx, "def bad(buf : &Bytes) : Unit ! State { for i, x in buf, y in [1] {} }",
+        1, includes("lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad(buf : &Bytes) : Unit ! State { for i, x in [1], y in utf8(buf) {} }",
+        1, includes("lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad(buf : &Bytes) : Unit ! State { for i, x, valid in utf8(buf), y in [1] {} }",
+        1, includes(":1:50: error: lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], let y in [1] {} }",
+        1, includes("expected a constructor pattern after for let"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] if true, {} }",
+        1, includes("expected a condition after the comma"))
+    let start = repeat(ctx.mem, "for _ in xs, _ in xs { ", 56)
+    let finish = repeat(ctx.mem, "} ", 56)
+    check_candidate(ctx, format(ctx.mem, f"def f(xs : List Nat) : Unit ! {{}} {{ {start}{finish} }}"),
+        1, includes("effect block is too deeply nested"))
+}
+
+// Check each condition after the source request and after all
+// preceding writes. A failed test keeps the write that led to it.
+pub fn test_for_guard_state(ctx: *Context) {
+    run_both(ctx, `def load(flag : &mut Bool) : List u8 ! State {
+    flag.* = true
+    [1, 2, 3, 4]
+}
+def step(x : &mut u8, n : u8) : Bool ! State {
+    x.* += n
+    x != 3
+}
+def main() : Unit ! {State, IO} {
+    var sum : u8 = 0
+    var ready = false
+    for n in load(&mut ready) if ready, sum < 6,
+        let true = step(&mut sum, n), sum >= n {
+        println(sum)
+    }
+    println(sum)
+    var end : u64 = 6
+    for i in 0..end if i < end, i % 2 == 0 {
+        println(i)
+        end -= 1
+    }
+    println(end)
+}`, "1\n6\n6\n0\n2\n4\n")
+}
+
+// Even an empty source or a false first guard cannot hide effects.
+// An action in a Boolean position still needs a pattern binding.
+pub fn test_for_guard_effects(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for i, n in [1] if n > 0, i == 0 { let x : Nat = i + n } }",
+        0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if x {} }",
+        1, includes("Nat != Bool"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if false, let some(s) = readLineOption() {} }",
+        1, includes(":1:46: error: missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if true { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if false { x } }",
+        1, includes("Nat != Unit"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if false { while false {} } }",
+        1, includes("missing Div effect"))
+    check_candidate(ctx, "def f() : Unit ! IO { for x in [1] if readLineOption() {} }",
+        1, includes("IO(Option(String)) != Bool"))
+    check_candidate(ctx, "def f() : Unit ! IO { for x in [1] if let some(y) = readLine() {} }",
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in nil(Nat) if true { println(x) } }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in getArgs() if false {} }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in 1..1 if let some(s) = readLineOption() {} }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in 1..1 if x == 0u8 {} }",
+        1, includes("bit-vector operand width mismatch"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [readLineOption()] if let some(n) = x {} }",
+        1, includes("missing IO effect"))
+}
+
+// Guard variables are fresh, immutable, and only in scope for the
+// remaining conditions and body. The index and element already exist.
+pub fn test_for_guard_scope(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let some(x) = some(1) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let some(n) = some(n) {} }",
+        1, includes("unknown cubical name n"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if n > 0, let some(n) = some(1) {} }",
+        1, includes("unknown cubical name n"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let some(n) = some(x) {}; let y = n }",
+        1, includes("unknown cubical name n"))
+    check_candidate(ctx, "def f() : Unit ! State { for x in [1] if let some(n) = some(1u8) { n += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let some(n) | none = some(1) {} }",
+        1, includes("alternatives must bind the same names"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let some(n) = some(1) { let n = 1 } }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let some(n) = some(1), let some(n) = some(2) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, let some(x) in [some(1)] if let some(i) = some(x) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, x in [1] if let some(i) = some(x) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let some(n) = some(x) {}; let n = 2 }", 0, exact(""))
+}
+
+// For statements have one if with comma-separated tests. The
+// initial pattern and subsequent tests share an expansion limit.
+pub fn test_for_guard_syntax(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if {} }",
+        1, includes(":1:39: error: expected a condition after if"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if true, {} }",
+        1, includes(":1:45: error: expected a condition after the comma"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let some(n) = {} }",
+        1, includes(":1:53: error: expected an expression after ="))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if true if false {} }",
+        1, includes(":1:44: error: separate for conditions with commas"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if true }",
+        1, includes("expected a block after the for source"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if match x { zero => true, _ => false } }",
+        1, includes("expected a block after the for conditions"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] if let _ = some(1) {} }",
+        1, includes("expected a constructor pattern after if let"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in if true {} }",
+        1, includes("expected a source after in"))
+    let guards = repeat(ctx.mem, "let left(_) | right(_) = t, ", 11)
+    let head: str = "data Tag = left Nat | right Nat\ndef f(xs : List Tag, t : Tag) : Unit ! {}"
+    check_candidate(ctx, format(ctx.mem, f"{head} {{ for let left(_) | right(_) in xs if {guards}true {{}} }}"),
+        1, includes("too many pattern combinations"))
+    let deep = repeat(ctx.mem, "true, ", 200)
+    check_candidate(ctx, format(ctx.mem, f"def f() : Unit ! {{}} {{ for x in [1] if {deep}false {{}} }}"),
+        1, includes("checked expression is too deeply nested"))
+}
+
+// Replay the four loop kinds against a nested if, including a
+// mutable bound, a request in a guard and an element pattern.
+pub fn test_for_guard_proof(ctx: *Context) {
+    replay_candidate_goals(ctx, `def list(xs : List (Option Nat)) : Unit ! IO {
+    for i, let some(n) in xs if n > 0, let some(y) = readLineOption() {
+        println(i + n)
+        println(y)
+    }
+}
+def explicit(xs : List (Option Nat)) : Unit ! IO {
+    for j, value in xs {
+        if let some(x) = value, x > 0, let some(s) = readLineOption() {
+            println(j + x)
+            println(s)
+        }
+    }
+}
+pub def same : list ≡ explicit by refl
+def positions(limit : &mut u64) : Unit ! State {
+    for i in 0..limit if i < limit, i > 0 { limit.* -= 1 }
+}
+def ordinary(limit : &mut u64) : Unit ! State {
+    for i in 0..limit { if i < limit, i > 0 { limit.* -= 1 } }
+}
+pub def ranges : positions ≡ ordinary by refl
+def bytesOnly(buf : &Bytes) : Unit ! {State, IO} {
+    for i, byte in buf if let some(next) = getByte(buf, i + 1), byte == next { println(i) }
+}
+def regular(buf : &Bytes) : Unit ! {State, IO} {
+    for i, byte in buf { if let some(next) = getByte(buf, i + 1), byte == next { println(i) } }
+}
+pub def bytesEqual : bytesOnly ≡ regular by refl
+def printable(buf : &Bytes) : Unit ! {State, IO} {
+    for offset, cp, valid in utf8(buf) if valid, cp >= 32 { println(offset) }
+}
+def longForm(buf : &Bytes) : Unit ! {State, IO} {
+    for offset, cp, valid in utf8(buf) { if valid, cp >= 32 { println(offset) } }
+}
+pub def utf : printable ≡ longForm by refl`);
+    check_candidate(ctx, `def after() : Unit ! IO { for i in 0..2 if false, let some(s) = readLineOption() { println(s) } }
+def before() : Unit ! IO { for i in 0..2 if let some(s) = readLineOption(), false { println(s) } }
+pub def wrong : after ≡ before by refl`, 1, includes("refl endpoints differ"))
+}
+
+// Each subject sees the latest mutable value, including writes
+// performed by the previous request in the same chain.
+pub fn test_while_state(ctx: *Context) {
+    run_both(ctx, `def poll(counter : &mut u8) : Option u8 ! State {
+    let old = counter
+    counter.* += 1
+    if old < 5 { some(old) } else { none(u8) }
+}
+def main() : Unit ! {State, IO, Div} {
+    var i : u8 = 0
+    while i < 9, let some(previous) = poll(&mut i), i == previous + 1,
+        let some(next) = poll(&mut i), i < 6 {
+        println(previous)
+        println(next)
+        println(i)
+    }
+    println(i)
+    while i < 9, i != 8 { i += 1 }
+    println(i)
+    while let some(x) = some(i), x > 6 { i -= 1 }
+    println(i)
+}`, "0\n1\n2\n2\n3\n4\n6\n8\n6\n")
+}
+
+// A let-in expression still supplies a Boolean. A match subject
+// has its own braces before the remaining conditions and loop body.
+pub fn test_while_boolean(ctx: *Context) {
+    run_both(ctx, `def main() : Unit ! {IO, State, Div} {
+    var i : u8 = 0
+    while let small = i < 2 in small { i += 1 }
+    while let n : u8 = i in n < 4, if i < 6 then true else false {
+        println(i)
+        i += 1
+    }
+    while let some(n) = match i < 6 { true => some(i), false => none(u8) },
+        n < 8 {
+        println(n)
+        i += 1
+    }
+    println(i)
+}`, "2\n3\n4\n5\n6\n")
+    check_candidate(ctx, "def f() : Unit ! Div { while let _ = false in false {} }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) = some(1), let good = n > 0 in good, n > 0 {} }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = {some(1)} {} }", 0, exact(""))
+}
+
+// The loop retains Div even when a test is known to fail. Every
+// condition and the body are checked before choosing a runtime path.
+pub fn test_while_effects(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! IO { while let some(text) = readLineOption() { println(text) } }",
+        1, includes(":1:23: error: missing Div effect"))
+    check_candidate(ctx, "def f() : Unit ! Div { while false, let some(text) = readLineOption() {} }",
+        1, includes(":1:37: error: missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) = none(Nat) { println(n) } }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1) { x } }",
+        1, includes("Nat != Unit"))
+    check_candidate(ctx, "def f() : Unit ! Div { while true, false { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = none(Nat) { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1), x {} }",
+        1, includes("Nat != Bool"))
+    check_candidate(ctx, "def f() : Unit ! {IO, Div} { while let some(x) = readLine() {} }",
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, "def f() : Unit ! {IO, Div} { while true, readLineOption() {} }",
+        1, includes("IO(Option(String)) != Bool"))
+    check_candidate(ctx, `def ready() : Bool ! IO { true }
+def f() : Unit ! {IO, Div} { while true, ready() {} }`, 1, includes("AlephAction(1u8, Bool) != Bool"))
+}
+
+// Pattern bindings are fresh, immutable and local to the rest of
+// the chain and body. They cannot be used in their own subject.
+pub fn test_while_scope(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1) {}; let v = x }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1), let some(x) = some(2) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f(x : Nat) : Unit ! Div { while let some(x) = some(1) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {State, Div} { while let some(x) = some(1u8) { x += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def f() : Unit ! Div { while x > 1, let some(x) = some(1) {} }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(x) {} }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) | none = some(1) {} }",
+        1, includes("alternatives must bind the same names"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) = none(Nat) {}; let n = 1 }", 0, exact(""))
+}
+
+// Diagnose missing subjects, guards and blocks at the source tokens.
+pub fn test_while_syntax(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = {} }",
+        1, includes(":1:44: error: expected an expression after ="))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1) }",
+        1, includes("expected a block after the while condition"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1), {} }",
+        1, includes(":1:53: error: expected a condition after the comma"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(x) = some(1) {} else {} }",
+        1, includes("unexpected token after control block"))
+    check_candidate(ctx, "def f() : Unit ! Div { while , false {} }",
+        1, includes("expected a condition after while"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let _ = none(Nat) {} }",
+        1, includes("expected a constructor pattern after while let"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let a @ _ = some(1) {} }",
+        1, includes("expected a constructor pattern after while let"))
+    check_candidate(ctx, "def f() : Unit ! Div { while let some(n) = some(1), let some(y) = {} }",
+        1, includes(":1:67: error: expected an expression after ="))
+    let tests = repeat(ctx.mem, "true, ", 200)
+    check_candidate(ctx, format(ctx.mem, f"def f() : Unit ! Div {{ while {tests}false {{}} }}"),
+        1, includes("checked expression is too deeply nested"))
+}
+
+// A failed prefix leaves no request in the checked action. A test
+// after a request cannot silently remove that request.
+pub fn test_while_proof(ctx: *Context) {
+    replay_candidate_goals(ctx, `def stopped() : Unit ! {IO, Div} { while false {} }
+def skipped() : Unit ! {IO, Div} {
+    while false, let some(text) = readLineOption() { println(text) }
+}
+pub def skip : skipped ≡ stopped by refl
+def empty() : Unit ! {IO, Div} {
+    while let some(n) = none(Nat), let some(s) = readLineOption() { println(s) }
+}
+pub def failure : empty ≡ stopped by refl
+def report() : Unit ! {IO, Div} {
+    while let some(text) = readLineOption(), let some(n) = parseNat(text), n > 0 {
+        println(n)
+    }
+}
+def byPattern() : Unit ! {IO, Div} {
+    while let some(s) = readLineOption(), let some(x) = parseNat(s), let true = x > 0 {
+        println(x)
+    }
+}
+pub def predicate : report ≡ byPattern by refl
+def batch() : List String ! IO {
+    if let some(s) = readLineOption() { [s] } else { [] }
+}
+def first() : Unit ! {IO, Div} { while let [word, ..] = batch() { println(word) } }
+def consHead() : Unit ! {IO, Div} { while let cons(s, _) = batch() { println(s) } }
+pub def prefix : first ≡ consHead by refl`);
+    check_candidate(ctx, `def called() : Unit ! {IO, Div} {
+    while let some(s) = readLineOption(), false { println(s) }
+}
+def stopped() : Unit ! {IO, Div} { while false {} }
+pub def wrong : called ≡ stopped by refl`, 1, includes("refl endpoints differ"))
+}
+
+// A read borrow ends before the body writes the same buffer. The next
+// iteration observes the new index, but the source list stays unchanged.
+pub fn test_list_loop_state(ctx: *Context) {
+    run_both(ctx, `def reversed(b : &Bytes) : List (Option u8) ! State {
+    let last = getByte(b, 1)
+    let missing = getByte(b, 2)
+    let first = getByte(b, 0)
+    [last, missing, first]
+}
+def main() : Unit ! {State, Alloc, IO} {
+    with buf = bytes("AZ") {
+        var i : u64 = 0
+        for let some(byte) in reversed(&buf) {
+            let ok = putByte(buf, i, byte)
+            i += 1
+        }
+        let value = copyBytes(buf)
+        println(value)
+        for x in [i, i + 1] { i += x }
+        println(i)
+    } else { exit(8u8) }
+}`, "ZA\n7\n")
+    check_candidate(ctx, "def f(b : &Bytes) : Unit ! State { for x in [b] {} }",
+        1, includes("a borrowed reference cannot escape"))
+    check_candidate(ctx, "def f(b : &Bytes) : Unit ! State { for x in [1u8] { let ok = putByte(b, 0, x) } }",
+        1, includes("read-only buffer"))
+    check_candidate(ctx, `def f(b : &mut Bytes) : Unit ! State {
+    with w = window(b, 0, 1) { for x in [1u8] { let y = getByte(b, 0) } } else {}
+}`, 1, includes("cannot use a buffer while its window is live"))
+}
+
+// Even empty lists check the body. Neither a name nor a pattern can
+// introduce a mutable element or leave a binding after the loop.
+pub fn test_list_loop_scope(ctx: *Context) {
+    check_candidate(ctx, "def discard[A : Type](xs : List A) : Unit ! {} { for _ in xs {} }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in getArgs() {} }", 1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in nil(Nat) { println(x) } }", 1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) in [some(1)] { while false {} } }",
+        1, includes("missing Div effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] { x } }", 1, includes("Nat != Unit"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) in [some(1)] { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def f() : Unit ! State { for i in [1u8] { i += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] {}; let y = x }", 1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) in [some(1)] {}; let y = x }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f() : Unit ! State { var x:u8 = 0; for let some(x) in [some(1)] {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let [x,x] in [[1,2]] {} }",
+        1, includes("duplicate pattern variable x"))
+}
+
+// Distinguish a missing source, a non-list request and a request stored
+// as a list element. Only a source request runs implicitly.
+pub fn test_list_loop_source(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for x in {} }", 1, includes(":1:32: error: expected a source after in"))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1] }", 1, includes("expected a block after the for source"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let x in [1] {} }", 1, includes("expected a constructor pattern"))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) [1] {} }", 1, includes("expected in after the for let"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, x in [1] { let n : Nat = i + x } }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { for let some(x) in 0..3 {} }", 1, includes("for let requires a List"))
+    check_candidate(ctx, "def f(b : &Bytes) : Unit ! State { for let some(x) in b {} }", 1, includes("for let requires a List"))
+    check_candidate(ctx, "def f() : Unit ! IO { for x in readLine() {} }", 1, includes("expected a List as the for source"))
+    check_candidate(ctx, "def f() : Unit ! IO { for let some(line) in [readLineOption()] {} }",
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, "def f(v : Unit) : Unit ! {} { if let unit = v {} }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { if let unit = unit {} else {} }", 1, includes("unreachable else"))
+    check_candidate(ctx, "def f() : Nat = alephForList", 1, includes("unknown cubical name alephForList"))
+}
+
+// The index is a fresh immutable Nat. Empty loops and discarded items
+// must still check the body, effects and the type of each source.
+pub fn test_indexed_loop_scope(ctx: *Context) {
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { for i, x in xs { let n : Nat = i } }", 0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, x in [readLine()] {} }", 0, exact(""))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { for i, x in xs {}; for i, x in xs {} }", 0, exact(""))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { for i, x in xs { let n : u64 = i } }",
+        1, includes("Nat != UInt64"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, x in getArgs() {} }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { for i, i in xs {} }",
+        1, includes(":1:43: error: duplicate local"))
+    check_candidate(ctx, "def f(xs : List (Option Nat)) : Unit ! {} { for i, let some(i) in xs {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f(xs : List (Option Nat)) : Unit ! {} { for i, let i @ some(n) in xs {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! State { var i : u8 = 1; for i, x in xs {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! State { for i, x in xs { i += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { for i, x in xs {}; let n = i }",
+        1, includes("unknown cubical name i"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { for i, x in xs { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def f(xs : List Nat) : Unit ! {} { for i, x in xs { i } }",
+        1, includes("Nat != Unit"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, x in nil(Nat) { println(i) } }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, let some(n) in nil(Option Nat) { while false {} } }",
+        1, includes("missing Div effect"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, let some(n) in 0..3 {} }",
+        1, includes("for let requires a List"))
+    check_candidate(ctx, "def f(b : &Bytes) : Unit ! State { for i, let some(n) in b {} }",
+        1, includes("for let requires a List"))
+    check_candidate(ctx, "def f(b : &Bytes) : Unit ! State { for i, let some(n) in utf8(b) {} }",
+        1, includes("for let requires a List"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, let some(n) in [readLineOption()] {} }",
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, "def f() : Unit ! IO { for i, x in readLine() {} }",
+        1, includes("expected a List as the for source"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, x, ok in [1] {} }",
+        1, includes("a validity flag requires utf8(buffer)"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, in [1] {} }",
+        1, includes(":1:30: error: expected a name or let pattern after the index"))
+    check_candidate(ctx, "def f() : Nat = alephForIndexedList",
+        1, includes("unknown cubical name alephForIndexedList"))
+    check_candidate(ctx, "def f() : Unit ! {} { for i, x in [readLine()] { let text = x } }",
+        1, includes("missing IO effect"))
+}
+
+// Inline and separate request bindings must produce the same checked
+// action, including the position passed into each successful pattern.
+pub fn test_indexed_loop_proof(ctx: *Context) {
+    replay_candidate_goals(ctx, `def show() : Unit ! IO {
+    for i, text in getArgs() { println(i); println(text) }
+}
+def once() : Unit ! IO {
+    let args = getArgs()
+    for n, s in args { println(n); println(s) }
+}
+pub def request : show ≡ once by refl
+def selected(xs : List (Option Nat)) : Unit ! IO {
+    for i, let some(succ(n)) in xs { println(i + n) }
+}
+def explicit(xs : List (Option Nat)) : Unit ! IO {
+    for i, item in xs { if let some(succ(k)) = item { println(i + k) } }
+}
+pub def same : selected ≡ explicit by refl
+def nested(xss : List (List String)) : Unit ! IO {
+    for i, row in xss {
+        for j, let some(s) in [for x in row => some(x)] {
+            println(i)
+            println(j)
+            println(s)
+        }
+    }
+}
+def ordinary(xss : List (List String)) : Unit ! IO {
+    for n, row in xss {
+        let entries = [for x in row => some(x)]
+        for m, value in entries {
+            if let some(t) = value {
+                println(n)
+                println(m)
+                println(t)
+            }
+        }
+    }
+}
+pub def rows : nested ≡ ordinary by refl`);
+    check_candidate(ctx, `def f() : Unit ! IO { for i, x in getArgs() { println(i) } }
+def g() : Unit ! IO { for i, x in getArgs() { println(i + 1) } }
+pub def wrong : f ≡ g by refl`, 1, includes("refl endpoints differ"))
+}
+
+// Replay the direct request and element pattern against their explicit
+// bindings. The order of the input remains part of the action description.
+pub fn test_list_loop_proof(ctx: *Context) {
+    replay_candidate_goals(ctx, `def show() : Unit ! IO { for text in getArgs() { println(text) } }
+def ordinary() : Unit ! IO { let args = getArgs(); for x in args { println(x) } }
+pub def once : show ≡ ordinary by refl
+def selected(xs : List (Option Nat)) : Unit ! IO {
+    for let some(succ(n)) in xs { println(n) }
+}
+def explicit(xs : List (Option Nat)) : Unit ! IO {
+    for item in xs { if let some(succ(k)) = item { println(k) } }
+}
+pub def same : selected ≡ explicit by refl`);
+    check_candidate(ctx, `def a() : Unit ! IO { for x in [1, 2] { println(x) } }
+def b() : Unit ! IO { for x in [2, 1] { println(x) } }
+def wrong : a ≡ b by refl`, 1, includes("refl endpoints differ"))
+}
+
+// The subject runs once. Both arms see its writes and can update an outer variable.
+pub fn test_if_let_state(ctx: *Context) {
+    run_both(ctx, `def take(n : &mut u8) : Option(u8) ! State {
+    n.* += 1
+    if n == 1 { some(40u8) } else { none(u8) }
+}
+def choose(v : Option(u8), flag : Bool) : u8 ! {} {
+    if let some(x) = v {
+        if x > 0 { return x + 1 }
+        else { return 0 }
+    } else if flag { return 9 }
+    else { return 7 }
+}
+def main() : Unit ! {State, IO} {
+    var calls : u8 = 0
+    var total : u8 = 0
+    if let some(x) = take(&mut calls) {
+        total += x
+        println(calls)
+    } else { total = 99 }
+    println(total)
+    if let some(y) = take(&mut calls) {
+        total += y
+    } else if calls == 2 {
+        total += calls
+    } else { total = 98 }
+    println(total)
+    println(calls)
+    if false { println("bad") }
+    else if let some(z) = take(&mut calls) { println(z) }
+    else if let none = take(&mut calls) { println(calls) }
+    if let some(w) = none(u8) { total += w }
+    if let ok = true in ok { println(total) }
+    let answer = choose(some(total), false)
+    let fallback = choose(none(u8), false)
+    println(answer)
+    println(fallback)
+}`, "1\n40\n42\n2\n4\n42\n43\n7\n")
+}
+
+// A pattern introduces fresh immutable locals only in its success block.
+pub fn test_if_let_scope(ctx: *Context) {
+    check_candidate(ctx, `def f(x:Option Nat) : Unit ! {} { if let some(n) = x { let y = n }; let z = n }`,
+        1, includes("unknown cubical name n"))
+    check_candidate(ctx, `def f(x:Option Nat) : Unit ! {} { if let some(n) = x { } else { let y = n } }`,
+        1, includes("unknown cubical name n"))
+    check_candidate(ctx, `def f(x:Option(u8)) : Unit ! State { var n:u8 = 0; if let some(n) = x { n += 1 } }`,
+        1, includes("duplicate local"))
+    check_candidate(ctx, `def f(x:Option(u8)) : Unit ! State { if let some(n) = x { n += 1 } }`,
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, `def f(x:Option Nat) : u8 ! {} { if let some(n) = x { 1 } }`,
+        1, includes("Unit != UInt8"))
+    check_candidate(ctx, `def f(x:Option Nat) : u8 ! {} { if let some(n) = x { false } else { 0 } }`,
+        1, includes("Bool != UInt8"))
+    check_candidate(ctx, `def f(x:Option Nat) : u8 ! {} { if let some(n) = x { return 1 }; return 2 }`,
+        1, includes("return is only supported in tail position"))
+    check_candidate(ctx, `def f(x:Option Nat) : Unit ! {} { if let some(n) = x { println(n) } }`,
+        1, includes("missing IO effect"))
+    check_candidate(ctx, `def f(x:Option Nat) : Unit ! {} { if let some(n) = x {} else { println("no") } }`,
+        1, includes("missing IO effect"))
+    check_candidate(ctx, `def f() : Unit ! {} { if let some(n) = readLineOption() {} }`,
+        1, includes("missing IO effect"))
+}
+
+// Invalid subjects and Boolean let-in conditions retain distinct diagnostics.
+pub fn test_if_let_subject(ctx: *Context) {
+    check_candidate(ctx, `def f() : Unit ! {} { if let some(n) = missing {} }`,
+        1, includes("unknown cubical name missing"))
+    check_candidate(ctx, `def f() : Unit ! {} { if let some(n) = {} else {} }`,
+        1, includes(":1:40: error: expected an expression after ="))
+    check_candidate(ctx, `def f() : Unit ! {} { if let none = {} else {} }`,
+        1, includes("expected an expression after ="))
+    check_candidate(ctx, `def f() : Unit ! {} { if let some(n) = }`,
+        1, includes("expected an expression after ="))
+    check_candidate(ctx, `def f() : Unit ! {} { if let some(n) = 1u8 {} }`,
+        1, includes("cubical match requires a finite or higher inductive type"))
+    check_candidate(ctx, `def f() : Unit ! {} { if let some(n) = [1] {} }`,
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, `def f() : Unit ! {} { if let [x,x] = [1,2] {} }`,
+        1, includes("duplicate pattern variable x"))
+    check_candidate(ctx, `def f() : Unit ! {} { if let ok = 4 in ok {} else {} }`,
+        1, includes("Nat != Bool"))
+    check_candidate(ctx, `def f() : Unit ! {} { if let some(x) = some(1) { let y = arg$3 } }`,
+        1, includes("unexpected token after checked expression"))
+    check_candidate(ctx, `hit Circle { base : Circle, loop : Path(Circle, base, base) }
+def bad(x : Circle) : Bool ! {} { if let base = x { false } else { true } }`,
+        1, includes("constructor boundary mismatch at i0"))
+    let deep = repeat(ctx.mem, "if let some(n) = some(1) {} else ", 210)
+    check_candidate(ctx, format(ctx.mem, f"def f() : Unit ! {{}} {{ {deep}{{}} }}"), 1, includes("too deeply nested"))
+}
+
+// Every reached request runs once. Later conditions observe its writes,
+// even when the updated scalar already appeared in an earlier test.
+pub fn test_if_chain_state(ctx: *Context) {
+    run_both(ctx, `def tick(counter : &mut u8) : Option(u8) ! State {
+    counter.* += 1
+    if counter == 3 { none(u8) } else { some(counter) }
+}
+def choose(m : Option(u8)) : u8 ! {} {
+    if let some(x) = m, x > 0, let some(y) = some(x + 1) { return y }
+    else if let some(z) = m, z == 0 { return 99 }
+    else { return 7 }
+}
+def main() : Unit ! {State, IO} {
+    var calls : u8 = 0
+    var total : u8 = 0
+    if let some(x) = tick(&mut calls), calls == 1, let some(y) = tick(&mut calls), calls == 2 {
+        total += x
+        total += y
+    } else { total = 99 }
+    println(total)
+    println(calls)
+    if let some(x) = tick(&mut calls), let some(y) = tick(&mut calls) {
+        println("bad")
+    } else if calls == 3, let none = none(u8) {
+        total += calls
+    } else { println("wrong") }
+    println(calls)
+    println(total)
+    if false, let some(x) = tick(&mut calls) { println("skipped") }
+    if let some(x) = tick(&mut calls), x < 2, let some(y) = tick(&mut calls) {}
+    else { println(calls) }
+    if let ok = true in ok, let some(x) = some(40u8), x > 0 { println(x) }
+    let a = choose(some(41u8))
+    let b = choose(some(0u8))
+    let c = choose(none(u8))
+    println(a)
+    println(b)
+    println(c)
+}`, "3\n2\n3\n6\n4\n40\n42\n99\n7\n")
+}
+
+// All effects are checked, including on skipped paths. Pattern names
+// stay immutable and local to the following tests and success block.
+pub fn test_if_chain_scope(ctx: *Context) {
+    check_candidate(ctx, `def f() : Unit ! IO { if true, {} else {} }`,
+        1, includes("expected a condition after the comma"))
+    check_candidate(ctx, `def f() : Unit ! {} { if false, let some(n) = readLineOption() {} }`,
+        1, includes("missing IO effect"))
+    check_candidate(ctx, `def f() : Unit ! {} { if false, let some(n) = some(0) { println(n) } }`,
+        1, includes("missing IO effect"))
+    check_candidate(ctx, `def f() : Unit ! IO { if true, let some(x) = some(1) {} else { println(x) } }`,
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, `def f() : Unit ! IO { if true, let some(x) = some(1) {} ; println(x) }`,
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, `def f() : Unit ! IO { if let some(x) = some(1), let some(x) = some(x) {} }`,
+        1, includes("duplicate local"))
+    check_candidate(ctx, `def f() : Unit ! IO { if true, let some(x) = some(1) { x += 1 } }`,
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, `def f() : u8 ! {} { if true, let some(x) = some(1) { return 1 } }`,
+        1, includes("Unit != UInt8"))
+    check_candidate(ctx, `def f() : Unit ! {} { if let unit = unit, let unit = unit {} else {} }`,
+        1, includes("unreachable else"))
+    check_candidate(ctx, `def f() : Unit ! IO { if true, readLineOption() {} }`,
+        1, includes("IO(Option(String)) != Bool"))
+    check_candidate(ctx, `def f() : Unit ! IO { if true, let some(s) = readLineOption() then println(s) else println("x") }`,
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, `def f(v : Option Nat): Unit ! IO { if true, let some(x) = v {} else if x > 0 { println(x) } }`,
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, `def f(v : Option Nat): Nat ! {} { if true, let some(x) = v { return x }; return 0 }`,
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, `def f(v : Option Nat): Unit ! {} { if false, let some(x) = v {} else { println("bad") } }`,
+        1, includes("missing IO effect"))
+    let guards = repeat(ctx.mem, "true, ", 210)
+    check_candidate(ctx, format(ctx.mem, f"def f() : Unit ! {{}} {{ if {guards}true {{}} }}"),
+        1, includes("checked expression is too deeply nested"))
+}
+
+// A list annotation supplies the element type inside a binding, append or final expression.
+pub fn test_list_context(ctx: *Context) {
+    run_both(ctx, `def select(flag : Bool) : List(u8) ! {} {
+    let empty : List(u8) = []
+    let bytes : List(u8) = [255 + 1]
+    let prefix : List(u8) = [] ++ [42]
+    return let xs = if flag then prefix else empty in xs ++ bytes
+}
+def main() : Unit ! IO {
+    let a = select(true)
+    let b = select(false)
+    let rows : List(List(u8)) = [[], [1]]
+    let first = valueOr(headList(rows), a)
+    println(valueOr(headList(a), 99u8))
+    println(valueOr(headList(b), 99u8))
+    println(valueOr(headList(first), 99u8))
+}`, "42\n0\n99\n")
+    replay_candidate_goals(ctx, `def empty() : List(u8) ! {} { [] }
+def written() : List(u8) ! {} { nil(u8) }
+pub def same : empty ≡ written by refl`);
+    check_candidate(ctx, "def f(): Unit ! {} { let xs = [] }", 1, includes("cannot infer the element type"))
+    check_candidate(ctx, "def f(): List(u8) ! {} { [1u16] }", 1, includes("UInt16 != UInt8"))
+    check_candidate(ctx, "def f(): List(u8) ! {} { if true then [] else [256] }", 1, includes("outside unsigned word type"))
+}
+
+// Branches use the expected word width while a choice of requests retains its effects.
+pub fn test_branch_context(ctx: *Context) {
+    run_both(ctx, `def word(flag : Bool) : u8 ! {} = if flag then 42 else 0
+def main() : Unit ! {IO, State} {
+    let bytes : List(u8) = let ready = true in if ready then [6] else []
+    var n : u8 = match headList(bytes) { none => 0, some(x) => if x == 6 then 7 else 1 }
+    let answer : u8 = if n == 7 then word(true) else word(false)
+    let result : u8 = match headList(bytes) { none => word(false), some(x) => word(x < n) }
+    println(n)
+    println(answer)
+    println(result)
+}`, "7\n42\n42\n")
+    check_candidate(ctx, "def f(): Unit ! {} { let s : String = if true then readLine() else readLine() }",
+        1, includes("missing IO effect"))
+}
+
+// The first matching branch wins. A Unit chain may fall through without a final else.
+pub fn test_else_if(ctx: *Context) {
+    run_both(ctx, `def weight(i : u64) : u8 ! {} {
+    if i == 0 { let n : u8 = 1; return n }
+    else if i < 3 { let n : u8 = 2; return n }
+    else if i == 3 { 3 }
+    else { 4 }
+}
+def main() : Unit ! {IO, State} {
+    var total : u8 = 0
+    for i in 0..5 {
+        let n = weight(i)
+        if n == 1 { total += 1 } else if n == 2 { total += 2 }
+        else if total < 7 { total += n }
+        println(total)
+    }
+}`, "1\n3\n5\n8\n8\n")
+    replay_candidate_goals(ctx, `def chain(a b : Bool) : u8 ! {} {
+    if a { 1 } else if b { 2 } else { 3 }
+}
+def nested(a b : Bool) : u8 ! {} {
+    if a { 1 } else { if b { 2 } else { 3 } }
+}
+pub def same : chain ≡ nested by refl`);
+}
+
+// Every arm obeys the ordinary scope, effect, result and nesting checks.
+pub fn test_else_if_errors(ctx: *Context) {
+    check_candidate(ctx, "def f(): u8 ! {} { if false { 1 } else if true { 2 } }",
+        1, includes("Unit != UInt8"))
+    check_candidate(ctx, "def f(): Unit ! {} { if true {} else if false { println(1) } }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def f(): Unit ! {} { if true {} else if false { return unit }; unit }",
+        1, includes("tail position"))
+    check_candidate(ctx, "def f(): Unit ! IO { if true {} else if false { let x = 1 }; println(x) }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def f(): Unit ! {Alloc, State} { with b = alloc(1) {} else if true { let n = byteCount(b) } }",
+        1, includes("expected a live buffer"))
+    check_candidate(ctx, "def f(): Unit ! {} { if true {} else if false {} else {} else {} }",
+        1, includes("unexpected token after control block"))
+    let chain = repeat(ctx.mem, "if false {} else ", 200)
+    check_candidate(ctx, format(ctx.mem, f"def f(): Unit ! {{}} {{ {chain}{{}} }}"), 1, includes("too deeply nested"))
 }
 
 // An input-dependent function choice applies its argument only to the chosen arm.

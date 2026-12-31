@@ -3,15 +3,18 @@
 fn om_statement_end(start: *Token, end: *Token, comma: bool) -> *Token {
     var t = start
     var prev = start
+    var scan = zeroed(OmConditionScan)
+    scan.header = comma
     while t != end {
-        if spelled(t, ";") || (comma && spelled(t, ",")) { break }
+        if spelled(t, ";") || (comma && scan.depth == 0 && spelled(t, ",")) { break }
+        if comma { om_condition_token(&scan, t) }
         if !same_line(prev, t) && t.col <= start.col {
             // A match or conditional can itself be an action.
             if t.col < start.col || (!spelled(t, "|") && !spelled(t, "then") && !spelled(t, "else")) {
                 break
             }
         }
-        prev = if t.close == null { t } else { t.close }
+        prev = om_expression_tail(t, end)
         t = prev.next
     }
     t
@@ -21,25 +24,35 @@ fn om_statement_end(start: *Token, end: *Token, comma: bool) -> *Token {
 // line of clauses is also allowed, up to the next unbraced inner match.
 fn om_clause_end(bar: *Token, end: *Token) -> *Token {
     var t = bar.next
+    var previous = bar
     var nested = false
+    var body = false
+    var binding = false
     while t != end {
+        // Before the arrow and in an if let header, a bar separates
+        // patterns of this clause. Later bars start new clauses.
+        if spelled(t, "=>") { body = true }
+        if spelled(t, "let") && (spelled(previous, "if") || spelled(previous, ",")) { binding = true }
+        if spelled(t, "=") || spelled(t, ":=") { binding = false }
         if spelled(t, "with") && t.next != end && spelled(t.next, "|") { nested = true }
-        if spelled(t, "|") && (!nested || (!same_line(t, bar) && t.col <= bar.col)) { break }
-        t = om_skip(t)
+        if body && !binding && spelled(t, "|") && (!nested || (!same_line(t, bar) && t.col <= bar.col)) { break }
+        previous = t
+        t = om_expression_tail(t, end).next
     }
     t
 }
 
-// An unbraced do block or match may be the condition or the true branch
-// of an enclosing if. Skip any complete conditionals inside the block.
-fn om_layout_end(start: *Token, end: *Token) -> *Token {
-    var depth = 0
+// An unbraced do or match can itself be a test. Stop before the
+// enclosing action block, including after an arm with its own braces.
+fn om_layout_end(start: *Token, end: *Token, block: *Token) -> *Token {
+    var scan = zeroed(OmConditionScan)
     var t = start
-    while t != end {
-        if spelled(t, "if") { depth += 1 }
-        if depth == 0 && (spelled(t, "then") || spelled(t, "else")) { break }
-        if spelled(t, "else") { depth -= 1 }
-        t = om_skip(t)
+    scan.bars = spelled(t, "|")
+    let conditions = scan.bars || block != null
+    while t != end && t != block {
+        if scan.depth == 0 && (spelled(t, "then") || spelled(t, "else") || (conditions && spelled(t, ","))) { break }
+        om_condition_token(&scan, t)
+        t = om_expression_tail(t, end).next
     }
     t
 }
@@ -50,30 +63,66 @@ fn om_assignment(p: *OmReader) -> *Token {
     om_expect(p, "=")
 }
 
-fn om_let_head(p: *OmReader, out: *OmTokens, site: *Token) -> *Token {
+// In a declaration such as def f(x : Nat) : fold x = ..., the
+// equals sign belongs to the declaration, even for a type named fold.
+fn om_annotation(p: *OmReader) -> *OmTokens {
+    let saved = p.before_assignment
+    p.before_assignment = true
+    let ty = om_infix(p, 0)
+    p.before_assignment = saved
+    ty
+}
+
+fn om_let_binding(p: *OmReader, out: *OmTokens, site: *Token, name: *Token, limit: *Token) {
     om_write(p, out, site, "{")
     om_emit(p, out, site)
-    let name = om_name(p)
     om_emit(p, out, name)
     if !om_pair(p.tok, p.end, ":", "=") && om_eat(p, ":") {
         om_write(p, out, name, ":")
-        om_join(out, om_infix(p, 0))
+        om_join(out, om_annotation(p))
     }
     let eq = om_assignment(p)
     om_write(p, out, eq, "=")
+    // A condition's subject can start on a continuation of the outer
+    // statement, to the left of its 'let'. Ordinary lets stop at p.end.
+    if p.tok == p.end && p.tok != limit { p.end = om_statement_end(p.tok, limit, false) }
     if p.tok == p.end { error(eq, "expected an expression after =") }
+}
+
+fn om_let_head(p: *OmReader, out: *OmTokens, site: *Token, limit: *Token) -> *Token {
+    let name = om_name(p)
+    om_let_binding(p, out, site, name, limit)
     name
 }
 
-fn om_let(p: *OmReader, site: *Token) -> *OmTokens {
+fn om_let(p: *OmReader, site: *Token, pattern: *OmPattern) -> *OmTokens {
     let out = om_output(p)
     let end = om_statement_end(site, p.end, false)
     var q = om_reader(p, p.tok, end)
-    let name = om_let_head(&q, out, site)
-    om_join(out, om_infix(&q, 0))
-    om_write(p, out, name, ";")
+    let name = om_let_head(&q, out, site, if pattern == null { end } else { p.end })
+    if pattern != null {
+        q.before_guard = p.before_guard
+        q.let_clauses = p.let_clauses
+        om_if_subject(q.tok, p.end)
+    }
+    let value = om_infix(&q, 0)
     p.tok = q.tok
-    if !om_eat(p, "in") && !om_eat(p, ";") && (p.tok != end || p.tok == p.end) {
+    // A bare constructor and an ordinary let have the same prefix.
+    // A final action block belongs to the condition even on a new
+    // line. Keep a braced let body before 'then' or another block.
+    let guard = (p.let_clauses && om_at(p, "let") && !om_let_argument(p.tok, p.end)) ||
+        (p.before_guard && (om_at(p, "if") || om_at(p, "=>") || om_generator_start(p.tok, p.end)))
+    let block = (p.tok != q.end && om_at(p, "{")) || om_final_block(p.tok, p.end)
+    if pattern != null && (guard || om_at(p, ",") || om_at(p, "then") || block) {
+        pattern.first = name
+        pattern.end = name.next
+        pattern.tag = name
+        pattern.tag_end = name.next
+        return value
+    }
+    om_join(out, value)
+    om_write(p, out, name, ";")
+    if !om_eat(p, "in") && !om_eat(p, ";") && (p.tok != q.end || p.tok == p.end) {
         error(site, "a let expression needs a body after in, a semicolon or a newline")
     }
     om_shadow(p, name)
@@ -99,7 +148,7 @@ fn om_do_body(p: *OmReader, site: *Token) -> *OmTokens {
     var rest = om_reader(p, end, p.end)
     om_eat(&rest, ";")
     if om_eat(&line, "let") {
-        let name = om_let_head(&line, out, start)
+        let name = om_let_head(&line, out, start, end)
         om_join(out, om_expr(&line, line.tok, end))
         om_write(p, out, name, ";")
         om_shadow(&rest, name)
@@ -142,7 +191,7 @@ fn om_do(p: *OmReader, site: *Token) -> *OmTokens {
         p.tok = open.close.next
         return om_do_body(&q, site)
     }
-    var q = om_reader(p, p.tok, om_layout_end(p.tok, p.end))
+    var q = om_reader(p, p.tok, om_layout_end(p.tok, p.end, p.action_block))
     p.tok = q.end
     om_do_body(&q, site)
 }
@@ -163,7 +212,7 @@ fn om_match(p: *OmReader, out: *OmTokens, site: *Token, eq: *OmEquation) {
         q = om_reader(p, p.tok.next, p.tok.close)
         p.tok = p.tok.close.next
     } else if layout {
-        q.end = om_layout_end(q.tok, q.end)
+        q.end = om_layout_end(q.tok, q.end, q.action_block)
         p.tok = q.end
         if q.tok == q.end { error(site, "expected a match arm after with") }
     } else { error(p.tok, "expected with or { after the match expression") }
@@ -202,11 +251,7 @@ fn om_match(p: *OmReader, out: *OmTokens, site: *Token, eq: *OmEquation) {
         om_range(p, branches, end, row.body)
         om_join(branches, om_expr(&arm, row.body, row.end))
         om_write(p, branches, end, ",")
-        var field = branch.fields
-        while field != null {
-            if field.name.recursive_result != null { recursive = true }
-            field = field.next
-        }
+        if om_recursive_fields(branch.fields) { recursive = true }
         row = row.next
     }
     if recursive && eq != null { om_generalize(p, out, eq, site) }

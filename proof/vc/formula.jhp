@@ -174,45 +174,123 @@ fn complement(op: i64) -> i64 {
     return 0
 }
 
-// The cases are the complete disjunction. A conjunction refines each
-// left alternative, and a disjunction keeps both alternatives.
 fn refine(e: *Engine, rows: *Row, v: *View, x: *Expr, truth: bool, rest: *Cases) -> *Cases {
+    refine_cases(e, rows, v, x, truth, rest, false)
+}
+
+fn has_disjunction(e: *Engine, x: *Expr) -> bool {
     charge(e, 1)
+    if x.op == EITHER { return true }
+    x.op == BOTH && (has_disjunction(e, x.left) || has_disjunction(e, x.right))
+}
+
+// Older certificates enumerate the full product of postcondition
+// branches. A marker selects a smaller derivation for just this call.
+// It names no hypothesis and makes no claim about which cases hold.
+fn call_cases(e: *Engine, rows: *Row, v: *View, x: *Expr) -> *Cases {
+    if x.op != BOTH || (e.output == null && !starts(e.reader, "reduce-call\n")) || !has_disjunction(e, x) {
+        return refine(e, rows, v, x, true, null)
+    }
+    if e.output == null { expect(e.reader, "reduce-call\n") }
+    else { append_string(e.output, "reduce-call\n") }
+    refine_cases(e, rows, v, x, true, null, true)
+}
+
+// Reconstruct a comparison before reducing it. A branch adding only
+// nonnegative constants is the incoming path. Otherwise require a
+// checked refutation for every discarded case. The tail belongs to a
+// different disjunct and cannot justify dropping the current one.
+fn reduce_comparison(e: *Engine, rows: *Row, first: *Cases, rest: *Cases) -> *Cases {
+    var c = first
+    while c != rest {
+        var row = c.rows
+        while row != rows {
+            if !constant(e, row.form) { return first }
+            if row.form.hi < 0 { break }
+            row = row.next
+        }
+        if row == rows { return branch(e, rows, rest) }
+        c = c.next
+    }
+    c = first
+    while c != rest {
+        discharge(e, c.rows, "call_condition", true);
+        c = c.next
+    }
+    rest
+}
+
+// Each occurrence in the prefix graph is parsed separately. Check the
+// complete guard, including array ranges, slot numbers and literal signs.
+fn same_selector(e: *Engine, a: *Expr, b: *Expr) -> bool {
+    charge(e, 1)
+    if a == b { return true }
+    if a == null || b == null || a.op != b.op || a.n != b.n || a.count != b.count ||
+        a.predicate != b.predicate || a.observed != b.observed { return false }
+    same_selector(e, a.left, b.left) && same_selector(e, a.right, b.right)
+}
+
+// A conjunction refines each left alternative. A disjunction keeps
+// both alternatives unless one already covers the whole incoming path.
+fn refine_cases(e: *Engine, rows: *Row, v: *View, x: *Expr, truth: bool, rest: *Cases, reduce: bool) -> *Cases {
+    charge(e, 1)
+    // Older derivations may distribute the two negated conjunctions.
+    // Only permit a split after reconstructing complementary guards.
+    if !truth && x.op == EITHER && x.left.op == BOTH && x.right.op == BOTH && x.right.left.op == NOT &&
+        (e.output != null || starts(e.reader, "split-if\n")) && same_selector(e, x.left.left, x.right.left.left) {
+        if e.output == null { expect(e.reader, "split-if\n") }
+        else { append_string(e.output, "split-if\n") }
+        var result = rest
+        for bit in 0..2 {
+            let arm = if bit == 1 { x.left } else { x.right }
+            var active = refine_cases(e, rows, v, arm.left, true, null, reduce)
+            while active != null {
+                result = refine_cases(e, active.rows, v, arm.right, false, result, reduce)
+                active = active.next
+            }
+        }
+        return result
+    }
     if x.op == AT || x.op == SEARCH { return selection(e, rows, v, x, truth, rest) }
     if x.op == GET && x.predicate {
         return compare(e, rows, if truth { EQ } else { NE }, word(v.slots[x.n]), number(e, 1), rest)
     }
-    if x.op == NOT { return refine(e, rows, v, x.left, !truth, rest) }
+    if x.op == NOT { return refine_cases(e, rows, v, x.left, !truth, rest, reduce) }
     if (x.op == EQ || x.op == NE) && x.left.predicate {
         let same = (x.op == EQ) == truth
         var result = rest
-        var yes = refine(e, rows, v, x.left, true, null)
+        var yes = refine_cases(e, rows, v, x.left, true, null, reduce)
         while yes != null {
-            result = refine(e, yes.rows, v, x.right, same, result)
+            result = refine_cases(e, yes.rows, v, x.right, same, result, reduce)
             yes = yes.next
         }
-        var no = refine(e, rows, v, x.left, false, null)
+        var no = refine_cases(e, rows, v, x.left, false, null, reduce)
         while no != null {
-            result = refine(e, no.rows, v, x.right, !same, result)
+            result = refine_cases(e, no.rows, v, x.right, !same, result, reduce)
             no = no.next
         }
         return result
     }
     if x.op == BOTH || x.op == EITHER {
         if (x.op == BOTH) != truth {
-            let right = refine(e, rows, v, x.right, truth, rest)
-            return refine(e, rows, v, x.left, truth, right)
+            let right = refine_cases(e, rows, v, x.right, truth, rest, reduce)
+            if reduce && right != rest && right.rows == rows { return right }
+            let left = refine_cases(e, rows, v, x.left, truth, right, reduce)
+            if reduce && left != right && left.rows == rows { left.next = rest }
+            return left
         }
-        var first = refine(e, rows, v, x.left, truth, null)
+        var first = refine_cases(e, rows, v, x.left, truth, null, reduce)
         var result = rest
         while first != null {
-            result = refine(e, first.rows, v, x.right, truth, result)
+            result = refine_cases(e, first.rows, v, x.right, truth, result, reduce)
             first = first.next
         }
         return result
     }
     let op = if truth { x.op } else { complement(x.op) }
-    compare(e, rows, op, value(e, v, x.left), value(e, v, x.right), rest)
+    let cases = compare(e, rows, op, value(e, v, x.left), value(e, v, x.right), rest)
+    if reduce { return reduce_comparison(e, rows, cases, rest) }
+    cases
 }
 
 fn prove(e: *Engine, points: *Point, rows: *Row, v: *View, x: *Expr, reason: *u8) {

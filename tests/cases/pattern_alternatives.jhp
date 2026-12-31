@@ -1,0 +1,209 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import "../../testing/driver.jhp" as driver
+import std.text { count, join }
+
+fn run_both(ctx: *Context, source: str, expected: str) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        expect_command(&local, [ctx.compiler, "run", "--offline", variant, "-e", source],
+            0, exact(expected), exact(""))
+    }
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "-e", source], 1, exact(""), includes(message))
+}
+
+// Reorder multiword payloads by name and ignore different fields in each pattern
+pub fn test_fields(ctx: *Context) {
+    run_both(ctx, `type Sample = Before(i64, [2]i64) | After([2]i64, i64) | Other(bool) | Missing
+fn score(s: Sample) = match s {
+    Before(n, xs) |
+        After(xs, n) if n > 0 => n + xs[0] - xs[1]
+    Before(_, xs) | After(xs, _) => xs[0]
+    Other(_) | Missing => -1
+}
+const answer = score(After([45, 9], 6))
+println(answer, score(Before(5, [40, 2])), score(After([3, 2], 0)), score(Other(true)), score(Missing))`,
+        "42 43 3 -1 -1\n")
+}
+
+// Fall through from a guarded set to repeated integer, string and boolean alternatives
+pub fn test_literals(ctx: *Context) {
+    run_both(ctx, `fn classify(n: i64, text: str, flag: bool) {
+    let a = match n { -1 | 0 | 1 if flag => 1, -1 | 0x00 | 1 => 2, _ => 3 }
+    let b = match text {
+        "A\0B" | "B" if flag => 4
+        "\x41\0B" | "B" => 5
+        _ => 6
+    }
+    let c = match n > 0 { true | false if flag => 7, false | true => 8 }
+    println(a, b, c)
+}
+classify(-1, "A\0B", true)
+classify(0, "A\0B", false)
+classify(1, "B", true)
+classify(42, "C", false)`, "1 4 7\n2 5 8\n1 4 7\n3 6 8\n")
+}
+
+// Evaluate the subject once and share a guard and loop transfers
+pub fn test_effects(ctx: *Context) {
+    run_both(ctx, `type Token = A(i64) | B(i64) | Skip | Wait | Finish
+var calls = 0
+var guards = 0
+var total = 0
+for input in [A(2), B(-1), A(0), Skip, Wait, Finish, B(4)] {
+    match { calls += 1; input } {
+        A(x) | B(x) if { guards += 1; x > 0 } => total += x
+        Skip | Wait => continue
+        A(x) | B(x) => total -= x
+        Finish => break
+    }
+}
+println(calls, guards, total)`, "6 3 3\n")
+}
+
+// Run a deferred call exactly once on success, propagation or a failed guard
+pub fn test_propagation(ctx: *Context) {
+    run_both(ctx, `import std.option { Option, Some, None }
+import std.result as r
+fn increment(p: *i64) { *p += 1 }
+fn recover(value: r.Result(i64, i64), scale: Option(i64), exits: *i64) -> Option(i64) {
+    defer increment(exits)
+    match value {
+        r.Ok(n) | r.Err(n) if n > 0 => Some(n * scale?)
+        _ => None
+    }
+}
+var exits = 0
+println(recover(r.Ok(6), Some(7), &exits), recover(r.Err(3), Some(14), &exits))
+println(recover(r.Err(9), None, &exits), recover(r.Ok(0), Some(2), &exits), exits)`,
+        "Some(42) Some(42)\nNone None 4\n")
+}
+
+// Lower one guard and one arm body even when bindings come from different offsets
+pub fn test_shared(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/body.jhp")
+    write(ctx, source, `type Value = Left(i64) | Right(bool, i64)
+fn accept(n: i64) -> bool = n > 0
+fn double(n: i64) -> i64 = n * 2
+fn resolve(x: Value) = match x {
+    Left(v) | Right(_, v) if accept(v) => double(v)
+    _ => 0
+}
+fn main(argc: i64) -> i64 = resolve(if argc > 1 { Left(argc) } else { Right(true, argc) })`)
+    let ir = driver.invoke(ctx, [ctx.compiler, "emit-core", "-O0", source])
+    expect_equal(count(ir, "call accept "), 1)
+    expect_equal(count(ir, "call double "), 1)
+    driver.build_targets(ctx, source, ["-O0", "-O3"])
+}
+
+// Prove the shared index guard and reject a view escaping from either payload
+pub fn test_views(ctx: *Context) {
+    run_both(ctx, `type Sources = Primary([]i64) | Secondary(i64, []i64)
+fn pick(source: Sources, i: i64) = match source {
+    Primary(xs) | Secondary(_, xs) if 0 <= i < xs.len => xs[i]
+    _ => -1
+}
+let row = [21, 42]
+println(pick(Primary(row[..]), 0), pick(Secondary(7, row[..]), 1), pick(Primary(row[..]), 2))`,
+        "21 42 -1\n")
+    reject(ctx, `type Sources = Primary([]i64) | Secondary(i64, []i64)
+fn escape(flag: bool) -> []i64 {
+    var xs = [1, 2]
+    let source = if flag { Primary(xs[..]) } else { Secondary(0, xs[..]) }
+    match source { Primary(items) | Secondary(_, items) => items }
+}`, "cannot return a view of local storage")
+}
+
+// Only the unguarded alternatives cover all byte values
+pub fn test_bytes(ctx: *Context) {
+    let labels = [for i in 0..256 => format(ctx.mem, f"{i}")]
+    let all = join(ctx.mem, labels, " | ")
+    let part = join(ctx.mem, labels[..255], " | ")
+    let head = format(ctx.mem, f"fn score(n: u8, b: bool) = match n {{ {all} if b => 1, ")
+    run_both(ctx, format(ctx.mem, head, all, " => 2 }\nprintln(score(0, true), score(255, false))"), "1 2\n")
+    reject(ctx, format(ctx.mem, head, part, " => 2 }"), "non-exhaustive integer match")
+}
+
+// Cross the indexed local table threshold and restore the outer name
+pub fn test_many_bindings(ctx: *Context) {
+    let types = join(ctx.mem, [for i in 0..40 => "i64"], ", ")
+    let args = join(ctx.mem, [for i in 0..40 => format(ctx.mem, f"{i}")], ", ")
+    let forward = join(ctx.mem, [for i in 0..40 => format(ctx.mem, f"x{i}")], ", ")
+    let reverse = join(ctx.mem, [for i in 0..40 => format(ctx.mem, f"x{39 - i}")], ", ")
+    run_both(ctx, format(ctx.mem, f"type T = A({types}) | B({types})\nlet x0 = -1\n",
+            f"let answer = match B({args}) {{ A({forward}) | B({reverse}) => x0 - x39 }}\n",
+            "println(answer, x0)"), "39 -1\n")
+}
+
+// Require identical sets of names with exact types, independent of the outer scope
+pub fn test_inconsistent(ctx: *Context) {
+    reject(ctx, `type T = A(i64) | B
+println(match A(1) { A(x) | B => x })`, ":2:29: error: alternative must also bind x")
+    reject(ctx, `type T = A(i64) | B(i64) | C(i64)
+println(match A(1) { A(x) | B(x) | C(_) => x })`, "alternative must also bind x")
+    reject(ctx, `type T = A(i64) | B(i64)
+let y = 5
+println(match A(1) { A(x) | B(y) => x })`, ":3:31: error: first alternative does not bind y")
+    reject(ctx, `type T = A(i64) | B(bool)
+println(match A(1) { A(x) | B(x) => x })`, ":2:31: error: expected i64, found bool")
+    reject(ctx, `type T = A(i64, i64) | B(i64, i64)
+println(match A(1, 2) { A(x, y) | B(x, x) => x })`, "duplicate binding x")
+}
+
+// Keep the shared local immutable and confined to the guard and body
+pub fn test_scope(ctx: *Context) {
+    reject(ctx, `type T = A(i64) | B(i64)
+println(match A(1) { A(x) | B(x) => { x = 0; x } })`, "'x' is read-only")
+    reject(ctx, `type T = A(i64) | B(i64) | C
+println(match A(1) { A(x) | B(x) => x, C => x })`, "unknown name x")
+}
+
+// Diagnose duplicate alternatives within guards and after earlier unguarded arms
+pub fn test_duplicates(ctx: *Context) {
+    reject(ctx, "println(match 0 { 0 | -0 if false => 1, _ => 0 })", "duplicate integer pattern")
+    reject(ctx, `println(match "A" { "A" | "\x41" if true => 1, _ => 0 })`, "duplicate string pattern")
+    reject(ctx, "println(match 1 { 1 | 2 => 1, 0 | 0x02 if false => 2, _ => 0 })", "duplicate integer pattern")
+    reject(ctx, `type Color = Red | Blue | White
+println(match Red { Red | Blue if true => 1, White | White => 0, _ => 2 })`, "duplicate pattern for White")
+    reject(ctx, "println(match true { true | false => 1, _ => 0 })", "unreachable match arm")
+}
+
+// A guard cannot make grouped cases exhaustive
+pub fn test_missing(ctx: *Context) {
+    reject(ctx, `type T = A(i64) | B(i64)
+println(match A(1) { A(x) | B(x) if true => x })`, "non-exhaustive match, missing A")
+    reject(ctx, "println(match true { true | false if true => 1 })", "non-exhaustive match")
+}
+
+// A top-level wildcard already accepts every remaining value
+pub fn test_syntax(ctx: *Context) {
+    reject(ctx, "println(match 0 { _ | 1 => 1 })", "use _ in its own match arm")
+    reject(ctx, "println(match 0 { 1 | _ => 1 })", "use _ in its own match arm")
+    reject(ctx, "println(match 0 { 1 | => 1, _ => 2 })", ":1:23: error: expected a pattern after |")
+    reject(ctx, "println(match 0 { 1 || 2 => 1, _ => 2 })", "use | between match alternatives")
+}
+
+// Treat the repeated binding as a reference to the first for navigation and rename
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "alternatives.jhp")
+    let line: str = "println(match A(1) { A(v) | B(v) if v > 0 => v, _ => 0 })"
+    let first = l.index(line, "A(v)") + 2
+    let second = l.index(line, "B(v)") + 2
+    let guard = l.index(line, "v >")
+    let body = l.index(line, "v,")
+    let c = l.session(ctx)
+    l.open(c, file, format(ctx.mem, f"type T = A(i64) | B(i64)\n{line}\n"))
+    l.query(c, 1, "definition", file, 1, second)
+    l.query(c, 2, "completion", file, 1, guard)
+    l.rename(c, 3, file, 1, second, "amount")
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(1, first, first + 1))
+    expect(l.has_label(l.result(c, 2), "v"))
+    l.renamed(c, 3, file, "amount", [l.span(1, first, first + 1), l.span(1, second, second + 1),
+            l.span(1, guard, guard + 1), l.span(1, body, body + 1)])
+}

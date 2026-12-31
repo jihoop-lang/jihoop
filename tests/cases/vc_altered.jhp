@@ -1,5 +1,6 @@
 import "../../testing/fixtures.jhp" *
-import "../../testing/mutation.jhp" { alter }
+import "../../testing/mutation.jhp" { alter, alter_copy, changed }
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_vc }
 
 fn check(ctx: *Context, source: str, extra: []str, stderr: Match) {
     ctx.compiler = candidate(ctx)
@@ -89,4 +90,108 @@ pub fn test_permutation(ctx: *Context) {
 // A shorter loop budget requires refuting the remaining back edge
 pub fn test_unroll(ctx: *Context) {
     check(ctx, "examples/verified_fixed_search.jhp", ["loop 34 3", "loop 34 1"], includes("incorrect VC obligation"))
+}
+
+// Independent replay must compare both guards before splitting, even
+// when the embedded graph is the only source of the obligation.
+const split: str = `verified fn pick(x: i64, guard: i64) -> i64
+    ensures (guard < 0 && result == x) || (!(guard < 0) && result == 0) =
+    if guard < 0 { x } else { 0 }
+fn main() { println(pick(42, -1), pick(43, 0)) }`
+
+pub fn test_split_conditions(ctx: *Context) {
+    let bad = format(ctx.mem, f"{ctx.tmp}/bad.jvc")
+    for target in ["x86_64", "wasm32"] {
+        let original = replay_candidate_vc(ctx, split, target)
+        for changed in ["not lt get 0 lit 0", "not lt get 1 lit -1", "not le get 1 lit 0"] {
+            alter_copy(ctx, original, bad, "not lt get 1 lit 0", changed)
+            expect_command(ctx, [checker(ctx), bad], 1, exact(""), includes("missing VC obligation"))
+        }
+        alter_copy(ctx, original, bad, "split-if\n", "split-if\nsplit-if\n")
+        expect_command(ctx, [checker(ctx), bad], 1, exact(""), includes("missing VC obligation"))
+        alter_copy(ctx, original, bad, "split-if\n", "")
+        expect_command(ctx, [checker(ctx), bad], 1, exact(""), includes("linear coefficient did not cancel"))
+        alter_copy(ctx, original, bad, "eq get 4 lit 0", "eq get 4 lit 1")
+        expect_command(ctx, [checker(ctx), bad], 1, exact(""), includes("linear sum is not negative"))
+    }
+}
+
+// A derivation from before split-if still proves the same expected graph.
+pub fn test_split_legacy(ctx: *Context) {
+    let file = replay_candidate_vc(ctx, split, "x86_64")
+    let core = format(ctx.mem, f"{ctx.tmp}/x86_64.jvir")
+    let expanded = format(ctx.mem, f"{ctx.tmp}/legacy.jvc")
+    alter_copy(ctx, file, expanded, `obligations
+vc 0 0 1 true 0
+vc 1 0 1 false 0
+split-if
+vc 2 0 9 postcondition 2 2 1 1 1 1 1
+vc 3 0 9 postcondition 2 2 1 1 1 1 1
+vc 4 0 9 postcondition 1 0 1 1
+vc 5 0 9 postcondition 1 0 1 1
+split-if
+vc 6 0 9 postcondition 1 0 1 1
+vc 7 0 9 postcondition 1 0 1 1
+vc 8 0 9 postcondition 2 1 1 1 2 1 1
+vc 9 0 9 postcondition 2 1 1 1 2 1 1
+end 10 8`, `obligations
+vc 0 0 1 true 0
+vc 1 0 1 false 0
+vc 2 0 9 postcondition 2 2 1 1 0 1 1
+vc 3 0 9 postcondition 1 0 1 1
+vc 4 0 9 postcondition 1 0 1 1
+vc 5 0 9 postcondition 2 2 1 1 0 1 1
+vc 6 0 9 postcondition 1 0 1 1
+vc 7 0 9 postcondition 1 0 1 1
+vc 8 0 9 postcondition 2 1 1 1 0 1 1
+vc 9 0 9 postcondition 1 0 1 1
+vc 10 0 9 postcondition 1 0 1 1
+vc 11 0 9 postcondition 1 1 1 1
+vc 12 0 9 postcondition 1 1 1 1
+vc 13 0 9 postcondition 1 1 1 1
+vc 14 0 9 postcondition 1 1 1 1
+vc 15 0 9 postcondition 1 1 1 1
+vc 16 0 9 postcondition 1 1 1 1
+vc 17 0 9 postcondition 2 1 1 1 0 1 1
+vc 18 0 9 postcondition 2 1 1 1 2 1 1
+vc 19 0 9 postcondition 2 1 1 1 2 1 1
+end 20 18`)
+    expect_command(ctx, [checker(ctx), expanded, core], 0, includes("matched expected Core"), exact(""))
+}
+
+// Nested callback choices formerly consumed the work budget while
+// disproving combinations of branches that cannot occur together.
+pub fn test_split_callback(ctx: *Context) {
+    let program: str = `verified fn apply(x: i64, comptime f: fn(i64) -> i64) -> i64
+    ensures result == f(x) = f(x)
+fn levels(x: i64) -> i64 {
+    if x < 4 {
+        if x < 2 { if x < 1 { return 0 } else { return 1 } }
+        else { if x < 3 { return 2 } else { return 3 } }
+    } else {
+        if x < 6 { if x < 5 { return 4 } else { return 5 } }
+        else { if x < 7 { return 6 } else { return 7 } }
+    }
+}
+fn main() { println(apply(0, levels), apply(4, levels), apply(8, levels)) }`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, program, target); }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", program], 0, exact("0 4 7\n"), exact(""))
+}
+
+// Two array predicates can have identical operands but select different
+// sequences. A search also accepts a miss, unlike a direct index test.
+pub fn test_split_index(ctx: *Context) {
+    let source: str = `verified fn test(a: [2]i64, b: [2]i64, i: i64, x: i64) -> i64
+    ensures (at_index(a, i, x) && result == 0) || (!at_index(a, i, x) && result == 0) = 0`
+    for negative in ["!at_index(b, i, x)", "!search_result(a, i, x)"] {
+        check_candidate(ctx, changed(ctx, source, "!at_index(a, i, x)", negative), 1, includes("counterexample: test"))
+    }
+    let bad = format(ctx.mem, f"{ctx.tmp}/changed.jvc")
+    for target in ["x86_64", "wasm32"] {
+        let original = replay_candidate_vc(ctx, source, target)
+        for replacement in ["not at 2 2", "not at 0 1", "not search 0 2"] {
+            alter_copy(ctx, original, bad, "not at 0 2", replacement)
+            expect_command(ctx, [checker(ctx), bad], 1, exact(""), includes("missing VC obligation"))
+        }
+    }
 }

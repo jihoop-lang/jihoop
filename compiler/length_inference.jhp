@@ -1,0 +1,223 @@
+// Each checked signature has already reduced names to constants and
+// length inputs. Interpret the integer Core as a*N + b*M + bias. The
+// optimizer's wrapping arithmetic cannot justify a type argument.
+struct LengthTerm { a: i64, b: i64, bias: i64 }
+
+fn fixed_term(t: LengthTerm) -> bool { t.a == 0 && t.b == 0 }
+
+fn scale_length(x: LengthTerm, factor: i64, dst: *LengthTerm) -> bool {
+    exact_arithmetic(OP_MUL, x.a, factor, &dst.a) &&
+        exact_arithmetic(OP_MUL, x.b, factor, &dst.b) &&
+        exact_arithmetic(OP_MUL, x.bias, factor, &dst.bias)
+}
+
+fn length_operation(i: *Ins, x: LengthTerm, y: LengthTerm, dst: *LengthTerm) -> bool {
+    let k = i.kind
+    if i.checked_constant && (k == OP_ADD || k == OP_SUB) {
+        return exact_arithmetic(k, x.a, y.a, &dst.a) && exact_arithmetic(k, x.b, y.b, &dst.b) &&
+            exact_arithmetic(k, x.bias, y.bias, &dst.bias)
+    }
+    if i.checked_constant && k == OP_MUL {
+        if fixed_term(y) { return scale_length(x, y.bias, dst) }
+        if fixed_term(x) { return scale_length(y, x.bias, dst) }
+        return false
+    }
+    // A quotient or bitwise operation can supply a constant, never an
+    // inverse for an expression that still depends on an unknown.
+    if !fixed_term(x) || !fixed_term(y) || k < OP_DIV || k > OP_SHR { return false }
+    if (k == OP_DIV || k == OP_MOD) &&
+        (y.bias == 0 || (x.bias == -9223372036854775808 && y.bias == -1)) { return false }
+    *dst = LengthTerm { a: 0, b: 0, bias: eval_binary(i, x.bias, y.bias) }
+    true
+}
+
+fn length_solution(delta: i64, factor: i64) -> i64 {
+    if factor == 0 || (delta == -9223372036854775808 && factor == -1) { return 0 }
+    if delta % factor != 0 { return 0 }
+    let n = delta / factor
+    if n <= 0 || n > 0x100000 { return 0 }
+    n
+}
+
+// An equation with several unknowns may become usable after a later
+// argument. Keep the list immutable so a speculative hint can share it.
+struct LengthEquation { dimension: *Dimension, count: i64, next: *LengthEquation }
+
+// Reduce an observation to a*N + b*M = rhs. Match variables by their
+// declarations, independently of operand order or the names in a caller.
+struct LengthRow { a: i64, b: i64, rhs: i64 }
+
+fn length_row(mem: *Arena, eq: *LengthEquation, args: *TypeBinding,
+    first: *TypeBinding, second: *TypeBinding, row: *LengthRow) -> bool {
+    let body = eq.dimension.body
+    let frame = alloc_slice(LengthTerm, mem, body.slots)
+    var p = body.length_inputs
+    var found_first = false
+    var found_second = false
+    while p != null {
+        if p.used {
+            let a = binding_for(args, p.param)
+            let slot = p.slot
+            if a == null || slot < 0 || slot >= frame.len { return false }
+            if a == first { frame[slot].a = 1; found_first = true }
+            else if a == second { frame[slot].b = 1; found_second = true }
+            else if a.count != 0 { frame[slot].bias = a.count }
+            else { return false }
+        }
+        p = p.next
+    }
+    if !found_first || (second != null && !found_second) { return false }
+    var i = body.first
+    while i != null {
+        let dst = i.dst
+        let x = i.x
+        let y = i.y
+        if i.kind == OP_RETURN {
+            if x < 0 || x >= frame.len || y != 1 { return false }
+            row.a = frame[x].a
+            row.b = frame[x].b
+            return exact_arithmetic(OP_SUB, eq.count, frame[x].bias, &row.rhs)
+        }
+        if dst < 0 || dst >= frame.len { return false }
+        if i.kind == OP_IMM { frame[dst] = LengthTerm { a: 0, b: 0, bias: x } }
+        else {
+            if x < 0 || x >= frame.len { return false }
+            if i.kind == OP_COPY && y == 1 { frame[dst] = frame[x] }
+            else {
+                if y < 0 || y >= frame.len { return false }
+                if !length_operation(i, frame[x], frame[y], &frame[dst]) { return false }
+            }
+        }
+        i = i.next
+    }
+    false
+}
+
+fn length_determinant(a: i64, b: i64, c: i64, d: i64, out: *i64) -> bool {
+    var ad = 0
+    var bc = 0
+    // Swapping the observations changes the sign of every determinant.
+    // Require both orientations to fit, including at the signed minimum.
+    exact_arithmetic(OP_MUL, a, d, &ad) && exact_arithmetic(OP_MUL, b, c, &bc) &&
+        exact_arithmetic(OP_SUB, ad, bc, out) && *out != -9223372036854775808
+}
+
+// Cramer's rule for two independent rows. Do not bind either parameter
+// until both quotients are exact positive lengths.
+fn length_pair(x: LengthRow, y: LengthRow, first: *TypeBinding, second: *TypeBinding) -> bool {
+    var det = 0
+    var left = 0
+    var right = 0
+    if !length_determinant(x.a, x.b, y.a, y.b, &det) || det == 0 ||
+        !length_determinant(x.rhs, x.b, y.rhs, y.b, &left) ||
+        !length_determinant(x.a, x.rhs, y.a, y.rhs, &right) { return false }
+    let n = length_solution(left, det)
+    let m = length_solution(right, det)
+    if n == 0 || m == 0 { return false }
+    first.count = n
+    second.count = m
+    true
+}
+
+// A negative result waits for more inputs. Zero leaves the signature
+// unchanged. A positive result binds one or two fresh lengths.
+fn solve_dimension(c: *Compiler, args: *TypeBinding, eq: *LengthEquation) -> i64 {
+    var first: *TypeBinding = null
+    var second: *TypeBinding = null
+    var p = eq.dimension.body.length_inputs
+    while p != null {
+        if p.used {
+            let a = binding_for(args, p.param)
+            if a == null { return 0 }
+            if a.count == 0 {
+                if first == null { first = a }
+                else if second == null { second = a }
+                else { return -1 }
+            }
+        }
+        p = p.next
+    }
+    if first == null { return 0 }
+    if second != null && eq.next == null { return -1 }
+    let mem = arena()
+    defer release(mem)
+    var x = zeroed(LengthRow)
+    if !length_row(mem, eq, args, first, second, &x) { return if second == null { 0 } else { -1 } }
+    // Re-run the original expressions, including intermediate overflow
+    // checks. Algebraic cancellation alone cannot validate a specialization.
+    if second == null {
+        first.count = length_solution(x.rhs, x.a)
+        if first.count == 0 { return 0 }
+        if resolved_dimension(c, eq.dimension, args) == eq.count { return 1 }
+        first.count = 0
+        return 0
+    }
+    var prior = eq.next
+    while prior != null {
+        if prior.dimension != eq.dimension {
+            reset_arena(mem)
+            var y = zeroed(LengthRow)
+            if length_row(mem, prior, args, first, second, &y) && length_pair(x, y, first, second) {
+                if resolved_dimension(c, eq.dimension, args) == eq.count &&
+                    resolved_dimension(c, prior.dimension, args) == prior.count { return 2 }
+                first.count = 0
+                second.count = 0
+            }
+        }
+        prior = prior.next
+    }
+    -1
+}
+
+fn retry_dimensions(c: *Compiler, args: *TypeBinding) {
+    if args == null { return }
+    var changed = true
+    while changed && args.equations != null {
+        changed = false
+        var waiting = false
+        var p = args.equations
+        while p != null {
+            let state = solve_dimension(c, args, p)
+            if state < 0 { waiting = true }
+            if state > 0 { changed = true }
+            p = p.next
+        }
+        if !waiting { args.equations = null }
+    }
+}
+
+fn infer_dimension(c: *Compiler, args: *TypeBinding, dimension: *Dimension, count: i64) {
+    if args == null || dimension == null || count <= 0 { return }
+    if dimension.param != null {
+        let length = binding_for(args, dimension.param)
+        if length == null || length.count != 0 { return }
+        length.count = count
+    } else {
+        var eq = LengthEquation { dimension: dimension, count: count, next: args.equations }
+        let state = solve_dimension(c, args, &eq)
+        if state == 0 { return }
+        if state < 0 {
+            // Repeated arms of the same constructor share one observation.
+            let head = args.equations
+            if head != null && head.dimension == dimension && head.count == count { return }
+            let p = alloc_one(LengthEquation, c.mem)
+            *p = eq
+            args.equations = p
+            return
+        }
+    }
+    retry_dimensions(c, args)
+}
+
+fn merge_dimensions(c: *Compiler, args: *TypeBinding, prior: *TypeBinding) {
+    if args == null || prior == null { return }
+    var p = args.equations
+    while p != null && p != prior.equations { p = p.next }
+    retry_dimensions(c, args)
+    if p != null { return }
+    p = prior.equations
+    while p != null {
+        infer_dimension(c, args, p.dimension, p.count)
+        p = p.next
+    }
+}

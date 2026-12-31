@@ -131,15 +131,15 @@ sha256sum out/stage1 out/jihoop out/stage3
 
 Git, tar, gzip과 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 `./bootstrap/verify`를 실행하세요. [검증 스크립트](../../bootstrap/verify)는
-[268c7eb](https://github.com/jihoop-lang/jihoop/commit/268c7eb4f7111816d66a376aab54da79e7aa2925)에서
+[8c3c397](https://github.com/jihoop-lang/jihoop/commit/8c3c397ddecf89185dde607f9a512b4a15d210e9)에서
 프로젝트 선언, 컴파일러와 라이브러리, 증명 소스와 부트스트랩 파일을 꺼낸 뒤 그 안에서
 [비교 스크립트](../../bootstrap/compare)를 실행합니다. 이 커밋에는
-0.30.0 컴파일러 소스와 압축된 0.29.0 리눅스 시드 두 개가 있습니다. 이전 버전의
+0.31.0 컴파일러 소스와 실행 가능한 0.30.0 리눅스 시드 두 개가 있습니다. 이전 버전의
 시드로 원본 소스를 바로 컴파일할 수 있습니다. 검증 스크립트가 2단계와
 3단계를 비교한 뒤 2단계 컴파일러에 `-O3`와 명시적인 타깃을 지정해
 리눅스 컴파일러 두 개를 빌드합니다.
 
-다시 빌드한 바이트는 저장소의 0.30.0 시드와 정확히 일치해야 합니다. 검증
+다시 빌드한 바이트는 저장소의 0.31.0 시드와 정확히 일치해야 합니다. 검증
 스크립트는 `out/jihoop`을 그대로 둡니다. 고정된 커밋이 로컬에 있으면 오프라인으로
 동작합니다.
 
@@ -178,10 +178,10 @@ Jihoop 소스를 x86-64와 AArch64용으로 각각 `-O3` 빌드한 뒤 저장소
 
 ## 릴리스 재현하기
 
-0.30.0 컴파일러는 각 타깃의 기본 명령어 집합과 `-O3`를 사용합니다.
+0.31.0 컴파일러는 각 타깃의 기본 명령어 집합과 `-O3`를 사용합니다.
 릴리스 CI는 Git, GNU tar, gzip, coreutils가 있는 리눅스에서
 [Jihoop 패키징 프로그램](../../scripts/package.jhp)을 실행합니다.
-`v0.30.0` 체크아웃에서 배포 파일을 재현하려면 시드를 검증한 뒤 다음 명령을 실행하세요.
+`v0.31.0` 체크아웃에서 배포 파일을 재현하려면 시드를 검증한 뒤 다음 명령을 실행하세요.
 
 ```sh
 ./bootstrap/stage1
@@ -216,7 +216,7 @@ sha256sum -c SHA256SUMS
 해당 버전의 소스로 다음 명령을 실행하세요.
 
 ```sh
-out/jihoop build release --offline -- out/release-0.30.0
+out/jihoop build release --offline -- out/release-0.31.0
 ```
 
 ## 테스트

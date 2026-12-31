@@ -225,28 +225,82 @@ fn display_projection(scope: *DisplayScope, term: *Term) -> bool {
 
 // Recover a subscript only when a stored type determines the entire
 // tuple. In particular snd(a) is a tail, not a[1], for a triple.
-fn displayed_width(scope: *DisplayScope, root: *Term) -> i64 {
+fn displayed_word_type(scope: *DisplayScope, root: *Term) -> *Term {
     if root.kind == K_INTEGER_MODEL {
         let model = root.symbol.definition.contract.integer.signed
-        if model == null { return 0 }
-        return word_array_width(model.result_type, true)
+        if model == null { return null }
+        return model.result_type
     }
-    if root.kind != K_VAR { return 0 }
+    if root.kind != K_VAR { return null }
     var binder = scope
     while binder != null {
-        if binder.variable == root { return word_array_width(binder.domain, true) }
+        if binder.variable == root { return binder.domain }
         if binder.context != null {
             var local = binder.context.locals
             while local != null {
                 if local.term.val == root && visible_assumption(binder.context, local) {
-                    return word_array_width(local.term.ty, true)
+                    return local.term.ty
                 }
                 local = local.next
             }
         }
         binder = binder.outer
     }
-    0
+    null
+}
+
+fn display_word_shape(shape: *Ty) {
+    var axis = shape
+    while axis.kind == TY_ARRAY {
+        put(2, "[")
+        put_int(2, axis.count)
+        put(2, "]")
+        axis = axis.base
+    }
+    put(2, "Int64")
+}
+
+// A projection can end at an inner tuple or pass through several
+// nested products. Recover only complete fields, preserving snd(p)
+// when it is the tail of a triple.
+fn display_tuple_index(scope: *DisplayScope, t: *Term, depth: i64) -> bool {
+    var root = t
+    var path = zeroed([128]i64)
+    var pos = 128
+    while root.kind == K_FST || root.kind == K_SND {
+        if pos <= 0 || pos > 128 { return false }
+        pos -= 1
+        path[pos] = root.kind
+        root = root.a
+    }
+    var ty = displayed_word_type(scope, root)
+    var count = 0
+    while pos < 128 {
+        let n = proof_tuple_arity(ty)
+        if n == 0 { return false }
+        var i = 0
+        while i + 1 < n {
+            if pos < 0 || pos >= 128 { return false }
+            if path[pos] != K_SND { break }
+            ty = ty.a
+            i += 1
+            pos += 1
+        }
+        if i + 1 < n {
+            ty = ty.b
+            pos += 1
+        }
+        if count < 0 || count >= 128 { return false }
+        path[count] = i
+        count += 1
+    }
+    scoped_term(scope, root, depth - 1)
+    for j in 0..128 {
+        if j >= count { break }
+        put(2, ".")
+        put_int(2, path[j])
+    }
+    true
 }
 
 fn display_index(scope: *DisplayScope, t: *Term, depth: i64) -> bool {
@@ -257,18 +311,71 @@ fn display_index(scope: *DisplayScope, t: *Term, depth: i64) -> bool {
         i += 1
         root = root.a
     }
-    let width = displayed_width(scope, root)
-    if width < 2 || i >= width || (i == width - 1) != (t.kind == K_SND) { return false }
+    let ty = displayed_word_type(scope, root)
+    let width = word_array_width(ty, true)
+    if width < 2 { return display_tuple_index(scope, t, depth) }
+    if i >= width || (i == width - 1) != (t.kind == K_SND) { return false }
     scoped_term(scope, root, depth - 1)
+    if nested_word_shape(ty) {
+        var axis = ty.word_shape
+        while axis.kind == TY_ARRAY {
+            let stride = words(axis.base)
+            if stride < 1 { fatal("invalid word shape in goal") }
+            put(2, "[")
+            put_int(2, i / stride)
+            put(2, "]")
+            i %= stride
+            axis = axis.base
+        }
+        return true
+    }
     put(2, "[")
     put_int(2, i)
     put(2, "]")
     true
 }
 
+// Consume the same flat tuple while retaining all singleton dimensions.
+fn display_word_rows(scope: *DisplayScope, value: *Term, shape: *Ty, depth: i64, left: *i64) -> *Term {
+    if shape.kind != TY_ARRAY {
+        *left -= 1
+        if *left == 0 { scoped_term(scope, value, depth); return null }
+        scoped_term(scope, value.a, depth)
+        return value.b
+    }
+    var part = value
+    put(2, "[")
+    for i in 0..shape.count {
+        if i != 0 { put(2, ", ") }
+        part = display_word_rows(scope, part, shape.base, depth, left)
+    }
+    put(2, "]")
+    part
+}
+
 // Only flatten a fully constructed tuple under a known word type.
 // A neutral tail can still be a tuple, so keep its ordinary pair form.
 fn display_array(scope: *DisplayScope, value: *Term, ty: *Term, depth: i64) {
+    let arity = proof_tuple_arity(ty)
+    if arity > 0 && value.kind == K_PAIR && depth > 1 {
+        var part = value
+        for i in 1..arity {
+            if part.kind != K_PAIR { scoped_term(scope, value, depth); return }
+            part = part.b
+        }
+        put(2, "(")
+        part = value
+        var rest = ty
+        for i in 1..arity {
+            display_array(scope, part.a, rest.b, depth - 1)
+            put(2, ", ")
+            part = part.b
+            rest = rest.a
+        }
+        display_array(scope, part, rest, depth - 1)
+        put(2, ")")
+        return
+    }
     let n = word_array_width(ty, true)
     if n < 2 || value.kind != K_PAIR || depth <= 1 { scoped_term(scope, value, depth); return }
     var part = value
@@ -277,6 +384,11 @@ fn display_array(scope: *DisplayScope, value: *Term, ty: *Term, depth: i64) {
         if part.kind != K_PAIR { scoped_term(scope, value, depth); return }
         part = part.b
         i += 1
+    }
+    if nested_word_shape(ty) {
+        var left = n
+        display_word_rows(scope, value, ty.word_shape, depth - 1, &left);
+        return
     }
     put(2, "[")
     part = value
@@ -300,6 +412,7 @@ fn display_call(scope: *DisplayScope, t: *Term, depth: i64) -> bool {
         ty = law.signed.model.ty
     }
     put_global(2, t.symbol)
+    put_instance_args(2, t.symbol.func)
     put(2, "(")
     var p = t.a
     while p != null {
@@ -324,6 +437,32 @@ fn scoped_term(scope: *DisplayScope, t: *Term, depth: i64) {
         *scope.room -= 1
     }
     let tag = t.kind
+    if nested_word_shape(t) {
+        display_word_shape(t.word_shape)
+        return
+    }
+    if tag == K_SIGMA {
+        let arity = proof_tuple_arity(t)
+        if arity > 0 {
+            var rest = t
+            put(2, "(")
+            for i in 1..arity {
+                scoped_term(scope, rest.b, depth - 1)
+                put(2, ", ")
+                rest = rest.a
+            }
+            scoped_term(scope, rest, depth - 1)
+            put(2, ")")
+            return
+        }
+        let bound = fin_endpoint(t)
+        if bound != null && !display_shadowed(scope, "Fin") {
+            put(2, "Fin(")
+            scoped_term(scope, bound, depth - 1)
+            put(2, ")")
+            return
+        }
+    }
     if (tag == K_FST || tag == K_SND) && display_projection(scope, t) { return }
     if scope != null {
         if (tag == K_FST || tag == K_SND) && display_index(scope, t, depth) { return }
@@ -337,7 +476,7 @@ fn scoped_term(scope: *DisplayScope, t: *Term, depth: i64) {
                 return
             }
         }
-        if tag == K_PATH && word_array_width(t.a, true) > 1 {
+        if tag == K_PATH && (word_array_width(t.a, true) > 1 || proof_tuple_arity(t.a) > 0) {
             put(2, "Path(")
             scoped_term(scope, t.a, depth - 1)
             put(2, ", ")
@@ -385,6 +524,7 @@ fn scoped_term(scope: *DisplayScope, t: *Term, depth: i64) {
         if tag == K_BITS_MODEL { put(2, "bv_model(") }
         else { put(2, if tag == K_INTEGER_MODEL { "int_model(" } else { "certificate(" }) }
         put_global(2, t.symbol)
+        put_instance_args(2, t.symbol.func)
         if tag == K_INTEGER_PROOF && t.symbol.definition.contract.integer.stable { put(2, ", stable") }
         if tag == K_INTEGER_PROOF && t.symbol.definition.contract.integer.traversal != null { put(2, ", traversal") }
         put(2, ")")
@@ -721,9 +861,10 @@ fn goal_error(q: *Logic, site: *Token, wanted: *Term, message: *u8) {
     message_prefix(site, id, message, "")
     put(2, message)
     // A stuck term need not be a counterexample. Show the values only
-    // after both sides of a finite equation reduce to distinct tags.
-    if spelled(site, "decide") && wanted.kind == K_PATH && wanted.a.kind == K_DATA &&
-        wanted.b.kind == K_TAG && wanted.c.kind == K_TAG && wanted.b.n != wanted.c.n {
+    // after both endpoints reduce to distinct tags or word literals.
+    if spelled(site, "decide") && wanted.kind == K_PATH && wanted.b.n != wanted.c.n &&
+        ((wanted.a.kind == K_DATA && wanted.b.kind == K_TAG && wanted.c.kind == K_TAG) ||
+        (wanted.a.kind == K_WORD_TYPE && wanted.b.kind == K_WORD && wanted.c.kind == K_WORD)) {
         put(2, " (left = ")
         print_term(wanted.b, 1)
         put(2, ", right = ")
@@ -733,6 +874,19 @@ fn goal_error(q: *Logic, site: *Token, wanted: *Term, message: *u8) {
     put(2, "\n")
     print_goal(q, wanted)
     finish_guided(site, id)
+}
+
+// A Fin split transports the goal without replacing the original pair.
+// Show only values established by the branch's own checked equation.
+fn branch_index(q: *Logic, variable: *Term) -> *Term {
+    var it = q.locals
+    while it != null {
+        let ty = it.term.ty
+        if spelled(it.name, "$atIndex") && ty != null && ty.kind == K_PATH &&
+            ty.b.kind == K_FST && ty.b.a == variable && ty.c.kind == K_WORD { return ty.c }
+        it = it.next
+    }
+    null
 }
 
 fn print_goal(q: *Logic, wanted: *Term) {
@@ -750,9 +904,12 @@ fn print_goal(q: *Logic, wanted: *Term) {
             put(2, " : ")
             if it.term.ty == null { put(2, "dimension") }
             else { scoped_term(&scope, it.term.ty, 4) }
-            if it.term.val.kind == K_TAG {
+            let local = it.term.val
+            var value = if local.kind == K_TAG { local } else { null }
+            if local.kind == K_VAR && fin_endpoint(it.term.ty) != null { value = branch_index(q, local) }
+            if value != null {
                 put(2, " = ")
-                print_term(it.term.val, 1)
+                print_term(value, 1)
             }
             put(2, "\n")
         }

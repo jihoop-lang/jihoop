@@ -69,6 +69,26 @@ literals or [bound indices](symbolic.md#quantify-over-a-fixed-range).
 Use `old` to refer to entry values. A `ghost` declaration before the
 preconditions names an entry expression for use only in specifications.
 
+### Select and update whole rows
+
+The same index check applies to a local array of fixed `i64` rows or
+records made of signed words. This function replaces one row and returns
+the other. Both words of the returned row keep their original values.
+
+```jihoop check
+verified fn keep(i: i64, x: i64) -> [2]i64
+    requires 0 <= i && i < 2
+    ensures result[0] == 1 - i && result[1] == 11
+{
+    var rows = [[0, 11], [1, 11]]
+    rows[i] = [i, x]
+    rows[1 - i]
+}
+```
+
+Try returning `rows[i]` to see a counterexample. A spread such as
+`[0, ..rows[i], 0]` uses the same checked read.
+
 ## Sorting and permutations
 
 [examples/verified_sort.jhp](../examples/verified_sort.jhp)
@@ -133,11 +153,20 @@ verified fn find_or(a: [7]i64, key: i64, fallback: i64) -> i64
 when the key is absent. Any matching position works for duplicate keys.
 `find_or` uses this contract to prove both safety and the value of a read.
 
-`unroll k` accepts bounds from 1 to 64. Verification fails if the guard
+`unroll k` accepts bounds from 1 to 64. The bound can use integer literals,
+module constants of type `i64`, length parameters, fixed array lengths and
+checked arithmetic (`+`, `-`, `*`, `/`, `%`). In the
+[span example](../examples/verified_span.jhp), `unroll N` and
+`unroll xs.len` give the same bound for `xs: [N]i64`. Each iteration
+counts even if a `for` guard skips its body. Verification fails if the guard
 can still hold after the last iteration. Try lowering the bound to 2.
 The executable keeps the loop. When both operands are constant on the
 current path, the verifier can evaluate [signed division](symbolic.md#divide-signed-words)
 directly after checking its guards.
+
+Write `unroll` on its own to [infer a bound](symbolic.md) from the
+reachable paths. Run `jihoop check --explain` to see the bound. For
+longer loops use an invariant and a decreasing measure.
 
 ## Binary search on a slice
 

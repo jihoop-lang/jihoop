@@ -3,30 +3,38 @@
 struct Sequence {
     slot: i64
     count: i64
+    search: bool
 }
 
-fn sequence_name(scope: *FormulaScope) -> Sequence {
+// Keep the location in the same layout as ordinary subscripts. For a
+// borrowed record the first field may live apart from the other words.
+fn sequence_name(scope: *FormulaScope) -> ContractPlace {
     let c = scope.c
     let t = identifier(c)
-    var seq = zeroed(Sequence)
-    var ty: *Ty = null
-    if scope.loop {
-        let l = lookup_local(c, t.text)
-        if l == null { error(t, "expected a local array") }
-        index_reference(t, l.name)
-        seq.slot = l.slot
-        ty = l.ty
-    } else if scope.result && !scope.old && result_name(scope.f, t) {
-        seq.slot = 2 * scope.law.width
-        ty = scope.f.result
-    } else {
-        seq.slot = parameter_slot(c, scope.f, t)
-        if scope.old { seq.slot += scope.law.width }
-        ty = find_field(scope.f.args, t.text).ty
+    if bound_index(scope, t) != null || entry_ghost(scope, t) != null {
+        error(t, "expected a fixed i64 array, found a bound integer")
     }
-    if !int_array(c, ty) || ty.count > LIN_VARS { error(t, "expected a fixed i64 array") }
-    seq.count = ty.count
-    return seq
+    let p = contract_place(scope, t)
+    if !int_array(c, p.ty) || p.ty.count > LIN_VARS { error(t, "expected a fixed i64 array") }
+    p
+}
+
+fn sequence_argument(scope: *FormulaScope) -> ContractPlace {
+    let c = scope.c
+    if !spelled(c.tok, "old") || !spelled(c.tok.next, "(") { return sequence_name(scope) }
+    if scope.loop { error(c.tok, "old in a loop needs a slice subscript") }
+    take(c)
+    expect(c, "(")
+    let saved = scope.old
+    scope.old = true
+    let p = sequence_name(scope)
+    scope.old = saved
+    expect(c, ")")
+    p
+}
+
+fn contiguous_sequence(p: *ContractPlace) -> bool {
+    place_word(p, p.ty.count - 1) == place_word(p, 0) + p.ty.count - 1
 }
 
 fn seq_atom(c: *Compiler, t: *Token, op: i64, n: i64) -> *IntExpr {
@@ -35,97 +43,21 @@ fn seq_atom(c: *Compiler, t: *Token, op: i64, n: i64) -> *IntExpr {
     return x
 }
 
-// The grammar admits a whole array only as an equality operand. Expand
-// it immediately to the same scalar formula as hand-written subscripts.
-// Neither the proof format nor its checker needs a new kind of term.
-struct ContractArray { count: i64, parts: [LIN_VARS]*IntExpr }
-
-fn starts_array_comparison(scope: *FormulaScope, t: *Token) -> bool {
-    if spelled(t, "[") { return true }
-    if t.kind != TK_NAME { return false }
-    var name = t
-    var op = t.next
-    if spelled(t, "old") && spelled(op, "(") && op.next.kind == TK_NAME && spelled(op.next.next, ")") {
-        name = op.next
-        op = name.next.next
-    }
-    let kind = operator(op)
-    kind >= OP_EQ && kind <= OP_GE && named_array_length(scope, name) > 0
-}
-
-fn contract_array(scope: *FormulaScope, depth: i64) -> *ContractArray {
-    let c = scope.c
-    let site = c.tok
-    let a = alloc_one(ContractArray, c.mem)
-    if eat(c, "[") {
-        var count = 0
-        while !eat(c, "]") {
-            if count >= LIN_VARS { error(c.tok, "contract arrays have at most 32 elements") }
-            let part = int_expr(scope, 1, depth + 1)
-            if part.predicate { error(part.site, "expected an integer in the array comparison") }
-            a.parts[count] = part
-            count += 1
-            separator(c, "]")
-        }
-        if count == 0 { error(site, "empty array in contract") }
-        a.count = count
-        return a
-    }
-    let old = spelled(site, "old") && spelled(site.next, "(")
-    let saved = scope.old
-    if old {
-        if scope.loop { error(site, "old in a loop needs a slice subscript") }
-        take(c)
-        expect(c, "(")
-        scope.old = true
-    }
-    let name = c.tok
-    if name.kind != TK_NAME || named_array_length(scope, name) < 0 {
-        error(name, "expected a fixed i64 array or [x, y, ...] in the comparison")
-    }
-    let seq = sequence_name(scope)
-    if old { expect(c, ")"); scope.old = saved }
-    let count = seq.count
-    if count > LIN_VARS { error(site, "contract arrays have at most 32 elements") }
-    var i = 0
-    while i < count {
-        a.parts[i] = seq_atom(c, name, OP_COPY, seq.slot + i)
-        i += 1
-    }
-    a.count = count
-    a
-}
-
-fn array_comparison(scope: *FormulaScope, depth: i64) -> *IntExpr {
-    let c = scope.c
-    let a = contract_array(scope, depth)
-    let site = c.tok
-    let op = operator(site)
-    if op != OP_EQ && op != OP_NE { error(site, "compare fixed arrays using == or !=") }
-    take(c)
-    let b = contract_array(scope, depth)
-    let count = a.count
-    if count > LIN_VARS || count != b.count { error(site, "arrays in a contract comparison must have the same length") }
-    let join_op = if op == OP_EQ { OP_BOTH } else { OP_EITHER }
-    var result = int_node(c, site, op, a.parts[0], b.parts[0])
-    var i = 1
-    while i < count {
-        let part = int_node(c, site, op, a.parts[i], b.parts[i])
-        result = int_node(c, site, join_op, result, part)
-        i += 1
-    }
-    result
-}
+include "aggregate_comparison.jhp"
 
 fn sorted_formula(scope: *FormulaScope, site: *Token) -> *IntExpr {
     let c = scope.c
-    let seq = sequence_name(scope)
+    var p = sequence_argument(scope)
     expect(c, ")")
-    var prev = seq_atom(c, site, OP_COPY, seq.slot)
+    sequence_formula(c, site, &p, null, null)
+}
+
+fn sorted_words(c: *Compiler, site: *Token, p: *ContractPlace) -> *IntExpr {
+    var prev = seq_atom(c, site, OP_COPY, place_word(p, 0))
     var all = int_node(c, site, OP_EQ, prev, prev)
     var i = 1
-    while i < seq.count {
-        let next = seq_atom(c, site, OP_COPY, seq.slot + i)
+    while i < p.ty.count {
+        let next = seq_atom(c, site, OP_COPY, place_word(p, i))
         all = int_node(c, site, OP_BOTH, all, int_node(c, site, OP_LE, prev, next))
         prev = next
         i += 1
@@ -139,13 +71,86 @@ const FORM_INDEX = 100
 
 fn index_formula(scope: *FormulaScope, site: *Token, depth: i64) -> *IntExpr {
     let c = scope.c
-    let seq = sequence_name(scope)
+    var p = sequence_argument(scope)
     expect(c, ",")
     let first = int_expr(scope, 1, depth + 1)
     expect(c, ",")
     let second = int_expr(scope, 1, depth + 1)
     expect(c, ")")
     if first.predicate || second.predicate { error(site, "index and element must be integers") }
+    sequence_formula(c, site, &p, first, second)
+}
+
+// Split each Fin dimension once per row predicate. All positions in
+// the chosen row use the same selector, including the -1 miss case.
+fn sequence_rows(c: *Compiler, site: *Token, p: *ContractPlace, first: *IntExpr, second: *IntExpr,
+    low: i64, high: i64) -> *IntExpr {
+    let axis = p.axes
+    if high == low + 1 {
+        var row = *p
+        row.offset += low * axis.stride
+        row.axes = axis.next
+        return sequence_formula(c, site, &row, first, second)
+    }
+    let mid = (low + high) / 2
+    let test = int_node(c, site, OP_LT, axis.index, seq_atom(c, site, OP_IMM, mid))
+    let left = sequence_rows(c, site, p, first, second, low, mid)
+    let right = sequence_rows(c, site, p, first, second, mid, high)
+    callback_choice(c, site, test, left, right)
+}
+
+fn sequence_formula(c: *Compiler, site: *Token, p: *ContractPlace, first: *IntExpr, second: *IntExpr) -> *IntExpr {
+    if p.axes != null { return sequence_rows(c, site, p, first, second, 0, p.axes.count) }
+    if first == null { return sorted_words(c, site, p) }
+    let search = spelled(site, "search_result")
+    if !contiguous_sequence(p) {
+        if search { return split_index(c, site, p, second, first, true) }
+        return split_index(c, site, p, first, second, false)
+    }
+    let seq = Sequence { slot: place_word(p, 0), count: p.ty.count, search: search }
+    sequence_test(c, site, seq, first, second)
+}
+
+// A borrowed record can put its first word before unrelated parameters
+// and its remaining words after them. In that case use the actual words
+// for every hit and for the single -1 case where all words must differ.
+fn split_index(c: *Compiler, site: *Token, p: *ContractPlace, pos: *IntExpr, key: *IntExpr, search: bool) -> *IntExpr {
+    var hits: *IntExpr = null
+    var miss: *IntExpr = null
+    if search { miss = int_node(c, site, OP_EQ, pos, seq_atom(c, site, OP_IMM, -1)) }
+    for i in 0..p.ty.count {
+        let item = seq_atom(c, site, OP_COPY, place_word(p, i))
+        let here = int_node(c, site, OP_EQ, pos, seq_atom(c, site, OP_IMM, i))
+        let hit = int_node(c, site, OP_BOTH, here, int_node(c, site, OP_EQ, key, item))
+        hits = if hits == null { hit } else { int_node(c, site, OP_EITHER, hits, hit) }
+        if search { miss = int_node(c, site, OP_BOTH, miss, int_node(c, site, OP_NE, key, item)) }
+    }
+    if search { return int_node(c, site, OP_EITHER, hits, miss) }
+    hits
+}
+
+// A selected word can itself supply the key or index of another test.
+// Give every leaf the sequence layout before recombining the predicates.
+fn sequence_test(c: *Compiler, site: *Token, seq: Sequence, first: *IntExpr, second: *IntExpr) -> *IntExpr {
+    // at_index(a, i, a[i]) still checks the full domain of the index.
+    // The word test is reflexive only for the exact same layout and index.
+    if !seq.search && second.op == FORM_SELECT && second.sequence.slot == seq.slot &&
+        second.sequence.count == seq.count && same_guard(first, second.left) {
+        let lower = int_node(c, site, OP_LE, seq_atom(c, site, OP_IMM, 0), first)
+        let upper = int_node(c, site, OP_LT, first, seq_atom(c, site, OP_IMM, seq.count))
+        return int_node(c, site, OP_BOTH, lower, upper)
+    }
+    if first.op == FORM_SELECT || second.op == FORM_SELECT {
+        return sequence_test(c, site, seq, expand_selection(c, first), expand_selection(c, second))
+    }
+    if first.op == FORM_CHOICE {
+        return callback_choice(c, site, first.condition, sequence_test(c, site, seq, first.left, second),
+            sequence_test(c, site, seq, first.right, second))
+    }
+    if second.op == FORM_CHOICE {
+        return callback_choice(c, site, second.condition, sequence_test(c, site, seq, first, second.left),
+            sequence_test(c, site, seq, first, second.right))
+    }
     let s = int_node(c, site, FORM_INDEX, first, second)
     s.predicate = true
     s.sequence = seq
@@ -156,7 +161,7 @@ fn index_formula(scope: *FormulaScope, site: *Token, depth: i64) -> *IntExpr {
 // -1 sentinel or the invalid region. Negation flips the property within
 // each part, including the invalid region.
 fn restrict_index(v: *Prover, facts: *Fact, frame: **Linear, x: *IntExpr, truth: bool) -> *Alternatives {
-    let search = spelled(x.site, "search_result")
+    let search = x.sequence.search
     var pos = formula_value(v, frame, x.left)
     var key = formula_value(v, frame, x.right)
     if search {
@@ -224,7 +229,10 @@ fn permutation_clause(scope: *FormulaScope) {
     let snapshot = !scope.sigma || (spelled(c.tok, "old") && spelled(c.tok.next, "("))
     if snapshot { expect(c, "old"); expect(c, "(") }
     scope.old = true
-    let seq = sequence_name(scope)
+    let active = scope.predicate_context
+    scope.predicate_context = true
+    var p = sequence_name(scope)
+    scope.predicate_context = active
     scope.old = false
     if snapshot { expect(c, ")") }
     if input_first {
@@ -233,15 +241,41 @@ fn permutation_clause(scope: *FormulaScope) {
         take(c)
     }
     expect(c, ")")
-    if !int_array(c, scope.f.result) || seq.count != law.outputs {
+    if !int_array(c, scope.f.result) || p.ty.count != law.outputs {
         error(law.permutation, "permutation requires arrays of equal length")
     }
-    law.original = seq.slot
+    law.original = alloc_one(ContractPlace, c.mem)
+    *law.original = p
+}
+
+// All output words must match the same row of the entry snapshot.
+// Discard a row only after proving its selector inconsistent with the
+// return path. The saved selector survives any temporary slot copies.
+fn prove_permutation(v: *Prover, law: *IntContract, view: **Linear, facts: *Fact) {
+    var axis = law.original.axes
+    while axis != null {
+        let index = read_int(v, view, law.width + axis.index.value)
+        prove_nonnegative(v, facts, index, "permutation index may be negative")
+        let room = linear_add(v, linear_number(v, axis.count - 1), index, -1)
+        prove_nonnegative(v, facts, room, "permutation index may exceed bounds")
+        axis = axis.next
+    }
+    permutation_row(v, law, view, facts, law.original.axes, 0)
 }
 
 // An injective matching of identical affine forms is a permutation
 // witness. Each source occurrence can be used only once, even on ties.
-fn prove_permutation(v: *Prover, law: *IntContract, view: **Linear) {
+fn permutation_row(v: *Prover, law: *IntContract, view: **Linear, facts: *Fact, axis: *ProjectionAxis, offset: i64) {
+    if axis != null {
+        let index = read_int(v, view, law.width + axis.index.value)
+        for j in 0..axis.count {
+            let row = relation(v, facts, OP_EQ, index, linear_number(v, j))
+            if !inconsistent(v, row.facts) {
+                permutation_row(v, law, view, row.facts, axis.next, offset + j * axis.stride)
+            }
+        }
+        return
+    }
     let count = law.outputs
     if count > LIN_VARS { error(law.permutation, "too many permutation elements") }
     var used = zeroed([LIN_VARS]bool)
@@ -251,7 +285,7 @@ fn prove_permutation(v: *Prover, law: *IntContract, view: **Linear) {
         var j = 0
         while j < count {
             if !used[j] {
-                let old = read_int(v, view, law.original + j)
+                let old = read_int(v, view, place_word(law.original, offset + j))
                 if linear_equal(v, value, old) { break }
             }
             j += 1

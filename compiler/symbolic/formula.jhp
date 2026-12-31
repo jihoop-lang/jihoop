@@ -53,14 +53,16 @@ struct IntContract {
     outputs: i64
     boolean: bool
     permutation: *Token
-    original: i64
+    original: *ContractPlace
     ghosts: *Ghost
     requires: *IntExpr
     ensures: *IntExpr
 }
 
 struct FormulaScope {
-    allow_callbacks: bool
+    subscript: *ContractIndex
+    index_work: i64
+    predicate_context: bool
     callback_domain: *IntExpr
     indices: *BoundIndex
     sigma: bool
@@ -76,12 +78,28 @@ struct FormulaScope {
 }
 
 fn int_node(c: *Compiler, t: *Token, op: i64, x: *IntExpr, y: *IntExpr) -> *IntExpr {
+    if x != null && (x.op == FORM_SELECT || y.op == FORM_SELECT) {
+        if (op == OP_EQ || op == OP_NE) && !x.predicate && !y.predicate &&
+            (x.op != FORM_SELECT || y.op != FORM_SELECT) {
+            let item = if x.op == FORM_SELECT { x } else { y }
+            let key = if x.op == FORM_SELECT { y } else { x }
+            let hit = sequence_test(c, t, item.sequence, item.left, key)
+            if op == OP_NE { return negate_formula(c, t, hit) }
+            return hit
+        }
+        return int_node(c, t, op, expand_selection(c, x), expand_selection(c, y))
+    }
     let s = alloc_one(IntExpr, c.mem)
     s.site = t
     s.op = op
     s.size = 1
     if x == null { return s }
     if x.op == FORM_CHOICE {
+        // A pair of projections can use the same row or column. Split
+        // that condition once and compare only corresponding branches.
+        if y.op == FORM_CHOICE && same_guard(x.condition, y.condition) {
+            return callback_choice(c, t, x.condition, int_node(c, t, op, x.left, y.left), int_node(c, t, op, x.right, y.right))
+        }
         let yes = int_node(c, t, op, x.left, y)
         let no = int_node(c, t, op, x.right, y)
         return callback_choice(c, t, x.condition, yes, no)
@@ -131,14 +149,32 @@ fn integer_truth(c: *Compiler, site: *Token, truth: bool) -> *IntExpr {
     int_node(c, site, if truth { OP_EQ } else { OP_NE }, zero, zero)
 }
 
+fn entry_ghost(scope: *FormulaScope, name: *Token) -> *IntExpr {
+    if scope.loop { return null }
+    var ghost = scope.law.ghosts
+    while ghost != null {
+        if ghost.arity == 0 && equal(ghost.name.text, name.text) { return ghost.value }
+        ghost = ghost.next
+    }
+    null
+}
+
 fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
     let c = scope.c
     let t = c.tok
     if depth > 96 { error(t, "integer contract too deep") }
     var x: *IntExpr = null
-    if scope.payload && t.kind == TK_NAME && !spelled(t, "true") && !spelled(t, "false") {
+    // A fixed subscript shares integer syntax, precedence and expansion
+    // limits, but must select one slot without consulting the runtime frame.
+    if scope.subscript != null && t.kind != TK_NUM && !spelled(t, "(") && !spelled(t, "-") {
+        scope.subscript.depth = depth
+        x = seq_atom(c, t, OP_IMM, index_operand(scope, take(c)))
+    } else if scope.payload && t.kind == TK_NAME && !spelled(t, "true") && !spelled(t, "false") {
         expect(c, "value")
         x = seq_atom(c, t, OP_COPY, 0)
+    } else if minimum <= 3 && !scope.payload && scope.template == null && scope.subscript == null &&
+        starts_aggregate_comparison(scope, t) {
+        x = aggregate_comparison(scope, depth)
     } else if eat(c, "(") {
         x = int_expr(scope, 1, depth + 1)
         expect(c, ")")
@@ -166,8 +202,6 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
         x.value = t.number
     } else if !scope.payload && (spelled(t, "forall") || spelled(t, "exists")) && spelled(t.next, "(") {
         x = finite_quantifier(scope, take(c), depth)
-    } else if minimum <= 3 && !scope.payload && scope.template == null && starts_array_comparison(scope, t) {
-        x = array_comparison(scope, depth)
     } else if t.kind == TK_NAME && bound_index(scope, t) != null {
         let index = bound_index(scope, t)
         x = seq_atom(c, take(c), if index.dynamic { FORM_WITNESS } else { OP_IMM }, index.value)
@@ -212,11 +246,7 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
         take(c)
         let named = named_ghost(scope, t)
         if named != null { x = ghost_call(scope, named, depth) }
-        var ghost = scope.law.ghosts
-        while !scope.loop && x == null && ghost != null {
-            if ghost.arity == 0 && equal(ghost.name.text, t.text) { x = ghost.value }
-            ghost = ghost.next
-        }
+        else { x = entry_ghost(scope, t) }
         if x == null {
             let count = take_fixed_extent(scope, t)
             if count >= 0 { x = seq_atom(c, t, OP_IMM, count) }
@@ -227,7 +257,7 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
                 x.predicate = true
             } else {
                 x = named_integer(scope, t)
-                if x == null { x = seq_atom(c, t, OP_COPY, formula_slot(scope, t)) }
+                if x == null { x = formula_word(scope, t) }
             }
         }
     } else { error(t, "expected an i64 contract expression") }
@@ -241,7 +271,10 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
         if depth == 0 && scope.sigma && op == OP_BOTH && spelled(c.tok.next, "permutation") &&
             spelled(c.tok.next.next, "(") { break }
         let token = take(c)
-        if op != OP_ADD && op != OP_SUB && op != OP_MUL && (op < OP_EQ || op > OP_EITHER) {
+        // Only a fixed position can fold a quotient or remainder away
+        // entirely. Ordinary mathematical clauses have no division node.
+        let folded = scope.subscript != null && (op == OP_DIV || op == OP_MOD)
+        if !folded && op != OP_ADD && op != OP_SUB && op != OP_MUL && (op < OP_EQ || op > OP_EITHER) {
             error(token, "unsupported integer contract operator")
         }
         let y = int_expr(scope, prec + 1, depth + 1)
@@ -362,6 +395,7 @@ fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
     scope.c = c
     scope.f = f
     scope.law = contract
+    refinement_limits(&scope)
     scope.old = true
     while eat(c, "ghost") { ghost_definition(&scope, null); }
     scope.old = false

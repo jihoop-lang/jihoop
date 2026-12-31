@@ -551,7 +551,8 @@ remaining faces.
   layout queries, system calls, general recursion and `comptime` remain unavailable.
 - Runtime code can call a concrete `def` on booleans,
   [finite records and sums](kernel.md#use-finite-records-and-variants), `Int64`, unsigned
-  words and fixed arrays of 1 to 32 signed words.
+  words, fixed arrays of 1 to 32 signed words and
+  [tuples](kernel.md#tuples-in-proofs) of these types.
   A `Sigma` result with a path as its second component returns just the
   value. The same applies to a function returning a path in the second
   component. A `Fin` argument uses a literal bound or an earlier signed word

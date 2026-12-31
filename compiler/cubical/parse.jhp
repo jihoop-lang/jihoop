@@ -57,6 +57,7 @@ const S_RECORD_FIELD = 53
 const S_STRING = 54
 const S_NATURAL = 55
 const S_BORROW = 56
+const S_TUPLE_INDEX = 57
 
 struct Syntax {
     kind: i64
@@ -120,7 +121,12 @@ fn level_list(c: *Compiler, close: *u8, params: bool) -> *Syntax {
     return head
 }
 
+fn starts_tuple_index(t: *Token) -> bool {
+    spelled(t, ".") && (t.next.kind == TK_NUM || t.next.kind == TK_WIDE || t.next.kind == TK_SIZED)
+}
+
 fn universe_args(c: *Compiler, params: bool) -> *Syntax {
+    if !params && starts_tuple_index(c.tok) { return null }
     if !eat(c, ".") { return null }
     expect(c, "{")
     return level_list(c, "}", params)
@@ -384,6 +390,55 @@ fn comparison_syntax(s: *Syntax) -> bool {
     return op >= OP_EQ && op <= OP_GE
 }
 
+// Only take further dimensions when the entire suffix ends in a
+// built-in word name. In particular, [a, b][i] remains a projection.
+fn word_array_suffix(previous: *Token, start: *Token, limit: *Token) -> *Token {
+    var t = start
+    if t == null || t == limit || !same_line(previous, t) { return null }
+    while spelled(t, "[") && t.close != null {
+        if t.close.next == null || t.close.next == limit || !same_line(t.close, t.close.next) { return null }
+        t = t.close.next
+    }
+    if spelled(t, "Int64") || spelled(t, "i64") { return t }
+    null
+}
+
+fn word_dimensions_after(c: *Compiler, first: *Syntax) {
+    if word_array_suffix(c.prev, c.tok, null) == null { return }
+    var tail = first
+    var count = 1
+    while eat(c, "[") {
+        if count >= 64 { error(c.prev, "too many dimensions in a fixed word array") }
+        tail.b = syntax(c, S_WORD_ARRAY, c.prev)
+        tail = tail.b
+        tail.a = pure_args(c, "]", false)
+        count += 1
+    }
+    first.name = take(c)
+}
+
+// Keep the introduction form for dependent pairs. A shared opening
+// token distinguishes (a, b, c) from (a, (b, c)) before elaboration.
+fn pure_tuple(c: *Compiler, open: *Token, first: *Syntax) -> *Syntax {
+    if spelled(c.tok, ")") { error(open, "a tuple needs at least two elements") }
+    let pair = syntax(c, S_PAIR, open)
+    pair.name = open
+    pair.a = first
+    pair.b = pure_expr(c)
+    var last = pair
+    while eat(c, ",") {
+        if spelled(c.tok, ")") { break }
+        let next = syntax(c, S_PAIR, open)
+        next.name = open
+        next.a = last.b
+        next.b = pure_expr(c)
+        last.b = next
+        last = next
+    }
+    expect(c, ")")
+    pair
+}
+
 fn pure_atom(c: *Compiler, before_block: bool) -> *Syntax {
     let t = c.tok
     if eat(c, "&mut") || (t.src.omega && eat(c, "&")) {
@@ -425,7 +480,7 @@ fn pure_atom(c: *Compiler, before_block: bool) -> *Syntax {
     if eat(c, "[") {
         let s = syntax(c, S_WORD_ARRAY, t)
         s.a = pure_args(c, "]", false)
-        if (spelled(c.tok, "Int64") || spelled(c.tok, "i64")) && same_line(c.prev, c.tok) { s.name = take(c) }
+        word_dimensions_after(c, s)
         if s.a == null && (!t.src.omega || s.name != null) { error(t, "a fixed array in a proof needs at least one word") }
         return s
     }
@@ -452,13 +507,7 @@ fn pure_atom(c: *Compiler, before_block: bool) -> *Syntax {
             return s
         }
         let x = pure_expr(c)
-        if eat(c, ",") {
-            let pair = syntax(c, S_PAIR, t)
-            pair.a = x
-            pair.b = pure_expr(c)
-            expect(c, ")")
-            return pair
-        }
+        if eat(c, ",") { return pure_tuple(c, t, x) }
         expect(c, ")")
         // A comparison keeps its opening parenthesis in name so that
         // a theorem can distinguish (a == b) == true from a == b == true.
@@ -575,6 +624,12 @@ fn pure_until(c: *Compiler, min_prec: i64, before_block: bool) -> *Syntax {
             expect(c, "(")
             s.b = pure_args(c, ")", false)
             left = s
+        } else if starts_tuple_index(c.tok) {
+            take(c)
+            if c.tok.kind != TK_NUM { error(c.tok, "expected a decimal tuple index such as .0") }
+            let field = syntax(c, S_TUPLE_INDEX, take(c))
+            field.a = left
+            left = field
         } else if spelled(c.tok, ".") && c.tok.next.kind == TK_NAME {
             take(c)
             let field = syntax(c, S_RECORD_FIELD, identifier(c))

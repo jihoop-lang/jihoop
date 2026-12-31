@@ -102,10 +102,36 @@ println(keep(42), keep(true))
 A proof-required template without a concrete instance is rejected
 (`JH1046`). A call or proof selects an instance. Each instance needs
 its own proof. An unsupported signature or a failed
-precondition stops the build. In the logic, put the types and any named
-`comptime` callbacks in brackets, in declaration order. For example,
+precondition stops the build. In the logic, put lengths, types and any
+named `comptime` callbacks in brackets, in declaration order. For example,
 `bv_model(keep[UInt8])` uses the eight-bit instance. A different callback
 selects a fresh body even if its type is unchanged.
+
+When the only `comptime` parameters are lengths, a direct call in a
+proof can infer them from fixed `i64` array arguments. In the
+[finite lookup example](../examples/finite_lookup.jhp), `xs: [4]i64`
+selects the same instance for `get(xs, i)`, `get[4](xs, i)` and the
+executable call `get([14, 28, 42, 56], 2)`. The index is checked against
+`Fin(4)`. A smaller positive constant bound also fits.
+The same length equations apply to proofs and executable calls.
+Five elements in `[2 * N + 1]i64` give `N = 2`.
+
+An argument of type `[2][3]i64` supplies both lengths for `[H][W]i64`.
+A nested literal such as `[[1, 2, 3], [4, 5, 6]]` does the same.
+Each axis can have its own equation. A `[3][4]i64` argument to
+`[H + 1][2 * W]i64` determines `H = 2` and `W = 2`.
+
+The proof can also supply the words in row order. Six
+words determine `H = 2` in `[H][3]i64`. In `[H][W]i64` a second argument
+of type `[W]i64` can supply the missing row width. A repeated parameter
+must give the exact total, so nine words fit `[N][N]i64` with `N = 3`
+and eight words do not fit.
+
+Write the lengths as positive integers when the arguments leave a choice.
+For example, six words alone could describe either two rows of three or
+three rows of two. Also select the instance explicitly when referring to
+the function itself, as in `int_spec(get[4])`, `int_model(get[4])` and
+`certificate(get[4])`.
 
 See [verified_specializations.jhp](../examples/verified_specializations.jhp)
 for a named callback and independent proofs in all three domains.
@@ -846,7 +872,7 @@ verified fn count(n: i64) -> i64
 ```
 
 1. The initial value `0` satisfies the invariant because `n >= 0`.
-2. At an arbitrary iteration the verifier gives each modified slot a
+2. At an arbitrary iteration the verifier gives each modified integer slot a
    fresh signed value and assumes the invariant. With `i < n` it can
    prove `i + 1 <= n`, so the increment is safe and preserves the invariant.
 3. The mathematical measure `n - i` is nonnegative when the body starts.
@@ -856,7 +882,45 @@ verified fn count(n: i64) -> i64
    return value is `n`. A `break` leaves with its own path facts. A
    `return` must satisfy the postconditions immediately.
 
-A loop can use a [checked unroll bound](memory.md). Explicit induction uses at least one `invariant` followed by
+When `for` or `fold` reads a slice, it saves the source address and
+length before the first iteration. Assigning a different slice to the
+local variable in the body leaves that saved source unchanged. At an
+inductive loop header, the proof checker forgets the address of a local
+view that the loop can reassign. To access a new view in the body,
+assign it on every path to that access. Unchanged copies remain usable.
+
+A loop can use a [checked unroll bound](memory.md). In
+[verified_span.jhp](../examples/verified_span.jhp), a single loop
+updates both ends of an interval. Its bound `unroll N` is evaluated
+for each array length. A fixed projection such as `rows[0].items.len`
+can also supply a bound. A slice length depends on the input, so it
+cannot serve as a fixed bound.
+
+To infer the bound, write `unroll` without a number. Here the loop
+adds three at a time until it reaches or passes `n`.
+
+```jihoop check
+verified fn step(n: i64) -> i64
+    requires 0 <= n <= 12
+    ensures n <= result <= n + 2
+{
+    var i = 0
+    loop unroll {
+        if i >= n { break i }
+        i += 3
+    }
+}
+```
+
+`jihoop check --explain` reports a bound of 5. For `n = 12` the loop
+adds three four times, then enters once more to return the result.
+The verifier records the largest number of entries on any path it
+explores, separately for each loop. It uses 1 for a loop that never
+runs and rejects a possible 65th entry. The proof checker replays
+the bound just as it would for `unroll 5`. An explicit bound stays
+fixed, so `unroll 4` fails here.
+
+Explicit induction uses at least one `invariant` followed by
 one `decreases` expression. They can reference in-scope `i64` locals.
 Nested loops have separate measures. The [transfer example](../examples/verified_loops.jhp)
 uses two invariants to prove that moving units preserves a sum.
@@ -988,12 +1052,99 @@ outputs in the order you expect to see them. In a signed integer contract,
 equations. Change just the last index to `1`. The checker can show both
 the input and the actual result of the reversal.
 
-Both arrays must have the same length, from 1 through 32. Either side
-can be a fixed `i64` array or a list of integer expressions in brackets.
+Both operands must have the same type. Compare fixed arrays, signed
+records or projections such as `items[i].values`. A list in brackets
+can contain integer expressions, rows or records of the same type.
 `a != b` means at least one pair differs. You can use these comparisons
 in `requires`, `ensures` and `invariant`. In a postcondition, `old(a)`
 refers to the entire input at entry. To compare a range in a slice, use
 `forall` on its indices.
+
+Here the result contains both rows in reverse order. The caller supplies
+the row width.
+
+```jihoop run
+verified fn swap(comptime W: i64, rows: [2][W]i64) -> [2][W]i64
+    ensures result == [rows[1], rows[0]]
+= [rows[1], rows[0]]
+
+let swapped = swap([[1, 2, 3], [4, 5, 6]])
+println(swapped[0])
+```
+
+This prints `[4, 5, 6]`. To check one row at a time, write
+`ensures forall(i, 0, rows.len, result[i] == old(rows[1 - i]))`.
+Each dimension must match, so a `[2][3]i64` cannot equal a `[6]i64`.
+Records must have the same declaration and type arguments, and every
+field in the comparison must be visible. Each operand can contain
+up to 32 signed words in total.
+
+Use `..` to spread a fixed array into a contract literal. For example,
+the [split example](../examples/verified_split.jhp) checks a function
+that divides a `[2 * N]i64` into two rows of length `N`. The contract
+`ensures [..result[0], ..result[1]] == xs` puts the rows back together
+and compares every element with the input. Each spread opens one
+dimension, so `[..result]` still has two rows.
+
+### Check a row or an array field
+
+Select a fixed array of `i64` values in a contract just as you would
+in the body. For example, return the second row in ascending order.
+
+```jihoop run
+verified fn order_pair(rows: [2][2]i64) -> [2]i64
+    ensures sorted(result)
+    ensures permutation(result, old(rows[1]))
+{
+    let [a, b] = rows[1]
+    if a <= b { [a, b] } else { [b, a] }
+}
+
+println(order_pair([[1, 2], [42, 7]]))
+```
+
+The output is `[7, 42]`. The permutation counts duplicates in the
+selected row. Returning two copies of the smaller number would pass
+`sorted` and fail `permutation`.
+
+For records, write `sorted(batch.items)`, `at_index(result.items, i, value)`
+or `search_result(old(batch.items), key, result)`. The index starts at
+zero within the selected array. To check every row, use
+`forall(i, 0, rows.len, sorted(rows[i]))`.
+
+A `Fin` argument can choose the row at runtime. Here the first row is
+unsorted. Only the row named by `i` must be sorted, so this prints `42`.
+
+```jihoop run
+verified fn last(rows: [2][3]i64, i: Fin(2)) -> i64
+    requires sorted(rows[i])
+    ensures at_index(rows[i], 2, result)
+    ensures rows[i][0] <= result
+= rows[i][2]
+
+println(last([[3, 2, 1], [20, 22, 42]], 1))
+```
+
+The same selection works in `search_result`. A miss means the key is
+absent from that row, even if another row contains it. A `Fin` result
+can also select the row in a postcondition.
+
+Use a `Fin` input in `permutation` to select the row at entry.
+The result must preserve the number of occurrences of each value in
+that particular row, even if nearby rows contain the same values.
+
+```jihoop run
+fn reverse(rows: [2][3]i64, i: Fin(rows.len)) -> [3]i64
+    ensures permutation(result, old(rows[i]))
+= [rows[i][2], rows[i][1], rows[i][0]]
+
+println(reverse([[1, 1, 2], [1, 2, 42]], 1))
+```
+
+This prints `[42, 2, 1]`. You can also select several dimensions with
+`old(cube[i][j])` or project through a field with `old(groups[i].pairs[j])`.
+The [selected pairs example](../examples/selected_pairs.jhp) combines
+order and permutation in a `Sigma` result and proves a theorem about it.
 
 ## Quantify over a fixed range
 
@@ -1014,17 +1165,137 @@ verified fn max3(a: [3]i64) -> i64
 ```
 
 Both forms bind an integer in the body from the lower endpoint inclusive
-to the upper endpoint exclusive. Use a literal or a fixed array length
-from 0 through 32 for either endpoint. Here `a.len` is the constant `3`.
-Use the index as an integer or a direct fixed-array subscript. Each expanded
+to the upper endpoint exclusive. Each endpoint must evaluate to an integer
+from 0 through 32. Here `a.len` is the constant `3`.
+Use the index as an integer or in a fixed-array subscript. Each expanded
 subscript must be in bounds. The checker expands the body as a conjunction
 or disjunction. Empty ranges give true for `forall` and false for `exists`,
 with one type check at index zero. Nested binders need distinct names.
 A function signature or loop annotation allows 256 body expansions in total,
 including nested expansions. Ordinary formula depth and search limits apply.
 
+Endpoints can use literals, inferred lengths, fixed array lengths and
+enclosing finite indices with `+`, `-`, `*`, `/`, `%` and parentheses. For example,
+`forall(i, 0, N - M, result[i] == xs[M + i])` checks the middle of an
+array after removing `M` elements from each end of an input of length
+`N + M`. Each intermediate result must fit `i64`.
+
+To compare each pair exactly once, start the inner range at `i + 1`.
+For the last element the inner range is empty.
+
+```jihoop run
+verified fn first(xs: [3]i64) -> i64
+    requires xs[0] <= xs[1] && xs[1] <= xs[2]
+    ensures forall(i, 0, xs.len, forall(j, i + 1, xs.len, xs[i] <= xs[j]))
+= xs[0]
+
+println(first([20, 21, 22]))
+```
+
 A ghost template can also quantify over a range, as in
 `ghost bit(y): Prop = exists(i, 0, 2, y == i)`.
+
+To describe inserting an element at the front, compare each input at
+`i` with the output at `i + 1`.
+
+```jihoop run
+verified fn prepend(comptime N: i64, xs: [N]i64, x: i64) -> [N + 1]i64
+    ensures result[0] == x
+    ensures forall(i, 0, N, result[i + 1] == xs[i])
+= [x, ..xs]
+
+println(prepend([20, 22], 10))
+```
+
+This prints `[10, 20, 22]`. For this call, `N` is 2 and the two comparisons
+select `result[1]` and `result[2]`. Changing `i + 1` to `i + 2` selects
+`result[3]` on the last comparison, so the checker rejects the contract.
+For two arrays, [verified concatenation](../examples/verified_concat.jhp)
+checks both parts of `[..left, ..right]` using the first array's length
+as the offset into the second part.
+
+In a fixed-array subscript, combine integer literals, inferred lengths
+such as `N`, fixed array lengths such as `xs.len` and finite indices with
+`+`, `-`, `*`, `/`, `%` and parentheses. Each intermediate result must fit `i64`.
+For example, `xs[N - 1]` selects the last element of `xs: [N]i64`.
+For a runtime `i64` position, use `at_index(xs, position, value)`. A slice
+quantifier still uses the bound index directly in a slice subscript.
+
+For a flat position `k` in a grid with `W` columns, write `a[k / W][k % W]`.
+The [pairs example](../examples/verified_pairs.jhp) uses `i * (i - 1) / 2 + j`
+to locate a pair in a triangular traversal. In fixed subscripts and finite
+endpoints, division truncates toward zero and a nonzero remainder has the
+sign of the dividend. Both operators reject a zero divisor and the smallest
+`i64` divided by `-1`. These operators require fixed operands and do not
+extend to general symbolic arithmetic.
+
+### Verify a grid by row and column
+
+Nest two finite ranges to describe every cell. For a grid with `W`
+columns, row `i` starts at `i * W` in the flat array.
+
+```jihoop run
+verified fn flatten(comptime H: i64, comptime W: i64, rows: [H][W]i64) -> [H * W]i64
+    ensures forall(i, 0, H, forall(j, 0, W, result[i * W + j] == rows[i][j]))
+= [for row in rows for x in row => x]
+
+println(flatten([[1, 2, 3], [4, 5, 6]]))
+```
+
+This prints `[1, 2, 3, 4, 5, 6]`. Each subscript has its own bound.
+Here `rows[0][3]` exceeds the width even though a second row follows.
+`rows.len` and `Fin(rows.len)` refer to the two rows. Each `rows[i].len`
+is 3. The [complete example](../examples/verified_flatten.jhp) uses
+`rows[i].len` as the inner endpoint and in the flat subscript
+`i * rows[i].len + j`. It also verifies transposition by comparing
+`result[j][i]` with `rows[i][j]`.
+
+You can mix fields and subscripts, as in `items[i].grid[j][k]`. Reading
+only the length, as in `items[i].grid[j].len`, still checks access to
+the field and both indices.
+
+### Read a cell at a finite position
+
+In a precondition or postcondition, a `Fin` parameter can select an
+element or a whole row. The [grid example](../examples/dependent_grid.jhp)
+uses the same expression in the postcondition and the body.
+
+```jihoop run
+fn cell(comptime H: i64, comptime W: i64, rows: [H][W]i64,
+    i: Fin(rows.len), j: Fin(rows[i].len)) -> i64
+    ensures result == rows[i][j]
+= rows[i][j]
+
+theorem lookup(rows: [2][3]i64, i: Fin(2), j: Fin(3)) -> cell(rows, i, j) == rows[i][j] by contract
+
+println(cell([[1, 2], [3, 42]], 1, 1))
+```
+
+This prints `42`. Each index must be a single name whose declared
+bound fits that dimension. For instance, `Fin(rows[i].len + 1)` would
+allow a column past the end of the row. You can mix these names with
+fixed indices and finite quantifier variables in other dimensions.
+The same rule applies to a `Fin` result in a postcondition, as in
+`ensures xs[result] == key`. A result is unavailable in `old(...)`.
+
+Each array or record must fit in 32 adjacent `i64` words. The integer
+model uses one flat tuple in declaration and row order. In a theorem,
+keep `[2][3]i64` for two-dimensional indexing, or write `[6]Int64` for
+the flat input. A function returning `[2][3]i64` now exposes the rows
+directly. Use `f(xs)[1][2]` to read the last word of the result.
+
+### Borrow two rows
+
+The [row exchange example](../examples/exchange_rows.jhp) calls
+`swap(changed[0][..], changed[2][..])` on a mutable copy of a grid.
+The verifier checks that the two slices have equal lengths and do not
+overlap. The postcondition `result == [rows[2], rows[1], rows[0]]` also
+proves that the middle row stays unchanged.
+
+Use a literal index to borrow a row of a fixed array in a verified
+function. The grid can be a parameter or a function-scope local.
+Pass `rows[1]` directly to a read-only slice parameter. A writable
+slice needs a `var` owner and explicit `[..]`.
 
 ## Quantify over a slice
 
@@ -1222,6 +1493,18 @@ For example, `x + y == 1` and `x - y == 0` give both `2*x - 1 >= 0`
 and `1 - 2*x >= 0`. Rounding yields `2*x - 2 >= 0` and `-2*x >= 0`.
 Their sum would imply `-2 >= 0`. The [parity example](../examples/verified_rounding.jhp)
 uses the resulting certificate in a theorem about all signed inputs.
+
+The order of elimination can affect which bounds get rounded. With
+`x <= 2` and `x > 2*y`, eliminating `x` gives `2*y <= 1`. For integer
+`y`, this implies `y <= 0`, so `3*x + 4*y <= 6`. For small problems
+with two variables, the prover can try both orders. The checker verifies
+the resulting cuts in exactly the same way.
+
+It can also reuse a rounded endpoint in the other inequality. For
+example, suppose `-2 <= y` and `6*x + 7*y <= 1`. To prove
+`7*x + 4*y <= 6`, assume `7*x + 4*y >= 7`. Eliminating `x` gives
+`25*y <= -35`, so `y` must be `-2`. Substituting this value back gives
+both `6*x <= 15` and `7*x >= 15`. No integer satisfies both.
 
 ```sh
 out/jihoop check --vc-proof out/round.jvc examples/verified_rounding.jhp

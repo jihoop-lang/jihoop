@@ -1,0 +1,168 @@
+import "../../testing/fixtures.jhp" *
+import std.text { join, replace }
+
+// Check the open signature first. A handful of concrete callers can
+// give all inputs a shared size that the function cannot rely on.
+fn accept(ctx: *Context, source: str, calls: str, answer: str) {
+    for target in ["x86_64", "wasm32"] {
+        expect_command(ctx, [candidate(ctx), "check", "--offline", "--static-safety", "--target", target,
+                "--lib", "-e", source], 0, exact(""), exact(""))
+    }
+    let program = join(ctx.mem, [source, calls], "\n")
+    for mode in ["--static-safety", "--runtime-checks"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "-e", program],
+            0, exact(answer), exact(""))
+    }
+}
+
+fn reject(ctx: *Context, source: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--static-safety", "--lib", "-e", source],
+        1, exact(""), includes("could not prove the index is in bounds"))
+}
+
+// Preserve the exact argument word through copies, full views and
+// nested forwarding calls, including when both paths join at a return.
+pub fn test_identity(ctx: *Context) {
+    let source: str = `fn id(comptime T: type, value: T) -> T = value
+fn forward(a: []i64, b: []i64, first: bool) -> []i64 {
+    if first { return id(a[..]) }
+    let copy = id(id(a))
+    copy
+}
+pub fn inspect(a: []i64, b: []i64, first: bool) {
+    let xs = id(forward(a, b, first))
+    let pairs = [for x in xs, y in b, _ in [1, 2, 3] => x + y]
+    for i, v in pairs { println(v, a[i], b[i]) }
+}`
+    let calls = `inspect([1, 2, 3], [10, 20], true)
+inspect([4], [40, 50], false)`
+    let answer = "11 1 10\n22 2 20\n44 4 40\n"
+    accept(ctx, source, calls, answer)
+    accept(ctx, replace(ctx.mem, source, "id(id(a))", "if first { a } else { a }"), calls, answer)
+    reject(ctx, replace(ctx.mem, source, "id(a[..])", "id(b[..])"))
+    reject(ctx, replace(ctx.mem, source, "id(id(a))", "id(id(b))"))
+    reject(ctx, replace(ctx.mem, source, "a[i]", "a[i + 1]"))
+}
+
+// If several lengths are possible, only the selected input is known
+// to fit the output. No equality with either alternative follows.
+pub fn test_choice(ctx: *Context) {
+    let source: str = `fn choose(a: []i64, b: []i64, first: bool) -> []i64 = if first { a } else { b }
+pub fn inspect(a: []i64, b: []i64, first: bool) {
+    let xs = choose(a, b, first)
+    let pairs = [for x in xs, y in [1, 2, 3] if x > 0 => x + y]
+    for i, v in pairs { println(v, xs[i]) }
+}`
+    let calls = `inspect([7], [10, 20], true)
+inspect([7], [10, 20], false)`
+    accept(ctx, source, calls, "8 7\n11 10\n22 20\n")
+    let empty = replace(ctx.mem, source, "else { b }", "else { b[..0] }")
+    accept(ctx, empty, calls, "8 7\n")
+    reject(ctx, replace(ctx.mem, empty, "in pairs { println(v, xs[i])", "in a { println(v, xs[i])"))
+    let repeated = replace(ctx.mem, source, "choose(a, b, first)", "choose(a, a, first)")
+    accept(ctx, replace(ctx.mem, repeated, "xs[i]", "a[i]"), calls, "8 7\n8 7\n")
+    reject(ctx, replace(ctx.mem, source, "xs[i]", "a[i]"))
+    reject(ctx, replace(ctx.mem, source, "xs[i]", "b[i]"))
+    reject(ctx, replace(ctx.mem, source, "xs[i]", "xs[pairs.len]"))
+}
+
+pub fn test_specializations(ctx: *Context) {
+    accept(ctx, `fn id(comptime T: type, value: T) -> T = value
+pub fn update(xs: [var]i64, ys: []i64, word: str) {
+    let a = id(xs)
+    let b = id(ys)
+    let s = id(word)
+    let rows = [for x in a, y in b, c in s, _ in [1, 2, 3] => x + y]
+    for i, v in rows {
+        xs[i] = v + ys[i]
+        println(word[i], xs[i], b[i])
+    }
+}`, `var input = [1, 2, 3]
+update(input[..], [10, 20, 30, 40], "ab")
+println(input)`, "97 21 10\n98 42 20\n[21, 42, 3]\n")
+    accept(ctx, `fn id(comptime T: type, value: T) -> T = value
+pub fn inspect(a: [4]i64, b: [4]i64) {
+    let left = [for x in a if x > 0 => x]
+    let right = [for y in b if y > 0 => y]
+    let pairs = [for x in id(left), y in id(right), _ in [1, 2, 3] if x > 1 => x + y]
+    for i, v in pairs { println(v, left[i], right[i]) }
+}`, "inspect([1, -1, 2, 3], [10, 20, 30, 40])", "22 1 10\n33 2 20\n")
+}
+
+// The result is a copy of the argument at call time. A write through
+// another argument can already have shortened the original descriptor.
+pub fn test_snapshot(ctx: *Context) {
+    let source: str = `fn take(value: []i64, current: *[]i64) -> []i64 {
+    *current = value[..0]
+    value
+}
+pub fn inspect(a: []i64, b: []i64) {
+    var current = a
+    let xs = take(current, &current)
+    let pairs = [for x in xs, y in b, _ in [1, 2, 3] => x + y]
+    for i, v in pairs { println(v, a[i], xs[i], current.len) }
+}`
+    accept(ctx, source, "inspect([1, 2, 3], [10, 20])", "11 1 1 0\n22 2 2 0\n")
+    reject(ctx, replace(ctx.mem, source, "a[i]", "current[i]"))
+    let mutable = replace(ctx.mem, source, "let xs", "var xs")
+    reject(ctx, replace(ctx.mem, mutable, "for i, v", "xs = a[..0]; for i, v"))
+    reject(ctx, replace(ctx.mem, mutable, "for i, v", "let saved = take(xs, &xs); for i, v"))
+}
+
+// A new call gets its own result, even when the helper and arguments
+// are identical. Its body runs exactly once in source order.
+pub fn test_calls(ctx: *Context) {
+    let source: str = `fn next(a: []i64, calls: *i64) -> []i64 {
+    *calls += 1
+    if *calls > 1 { return a[..0] }
+    a
+}
+pub fn inspect(a: []i64, b: []i64) {
+    var calls = 0
+    let first = next(a, &calls)
+    let pairs = [for x in first, y in b, _ in [1, 2] => x + y]
+    for i, v in pairs { println(v, first[i], b[i], calls) }
+}`
+    accept(ctx, source, "inspect([1, 2, 3], [10, 20])", "11 1 10 1\n22 2 20 1\n")
+    reject(ctx, replace(ctx.mem, source, "first[i]", "next(a, &calls)[i]"))
+}
+
+// A pointer load has no length fact. Even a forwarding helper and a
+// second, well-formed alternative cannot turn it into a known length.
+pub fn test_unknown_argument(ctx: *Context) {
+    let source: str = `fn id(comptime T: type, value: T) -> T = value
+fn choose(a: []i64, b: []i64, first: bool) -> []i64 = if first { a } else { b }
+pub fn inspect(p: *[]i64, b: []i64, first: bool) {
+    let src = *p
+    let xs = choose(id(src), b, first)
+    let pairs = [for x in xs, y in [1, 2, 3] => x + y]
+    for i, v in pairs { println(v, xs[i]) }
+}`
+    reject(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "choose(id(src), b, first)", "id(src)"))
+    accept(ctx, replace(ctx.mem, source, "let xs", "if src.len < 0 { return }; let xs"),
+        `var input = [1, 2, 3][..]
+inspect(&input, [10, 20], true)`, "2 1\n4 2\n6 3\n")
+}
+
+// A known early return does not excuse an unresolved arm, an indirect
+// assignment to a local or a traversal that ran out of work.
+pub fn test_incomplete(ctx: *Context) {
+    let source: str = `fn change(dst: *[]i64, xs: []i64) { *dst = xs }
+fn pick(a: []i64, b: []i64, first: bool) -> []i64 {
+    if first { return a }
+    var chosen = a
+    change(&chosen, b)
+    chosen
+}
+pub fn inspect(a: []i64, b: []i64, first: bool) {
+    let xs = pick(a, b, first)
+    let pairs = [for x in xs, y in [1, 2, 3] => x + y]
+    for i, v in pairs { println(v, a[i]) }
+}`
+    reject(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "change(&chosen, b)", "chosen = b"))
+    reject(ctx, replace(ctx.mem, source, "change(&chosen, b)", "chosen = pick(b, a, true)"))
+    reject(ctx, replace(ctx.mem, source, "change(&chosen, b)",
+            "var i = 0; while i < 3 { if i == 2 { chosen = b }; i += 1 }"))
+}

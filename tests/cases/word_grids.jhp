@@ -1,0 +1,89 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
+import std.text { replace }
+
+fn prove(ctx: *Context, source: str, expected: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--certified", ctx.opt, "-e", source],
+        0, exact(expected), exact(""))
+    replay_candidate_goals(ctx, source)
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    check_candidate(ctx, source, 1, includes(diagnostic))
+}
+
+// Read directly or via a selected row. Reordering twice gives the same array.
+pub fn test_example(ctx: *Context) {
+    let source = read(ctx, "examples/proof_grid.jhp")
+    prove(ctx, source, "42 [4, 5, 42]\n[[4, 5, 42], [1, 2, 3]]\n")
+    reject(ctx, replace(ctx.mem, source, "[xs[1], xs[0]]", "[xs[1], xs[1]]"), "refl endpoints differ")
+}
+
+// Preserve all axes, including a singleton between two projections.
+pub fn test_singletons(ctx: *Context) {
+    let source: str = `def box(xs: [1][2][1]i64) -> [1][2][1]i64 { [[xs[0][1], xs[0][0]]] }
+def column(xs: [3][1]i64, i: Fin(3)) -> [1]i64 { xs[i] }
+theorem one(xs: [1][1]i64) -> xs[0][0] == xs by refl
+theorem inner(xs: [1][2][1]i64) -> box(xs)[0][0][0] == xs[0][1][0] by refl
+theorem repeat(xs: [1][2][1]i64) -> box(box(xs)) == xs by refl
+theorem selected() -> column([[2],[42],[6]], 1)[0] == 42 by refl
+fn main() { println(box([[[8], [42]]]), column([[2],[42],[6]], 1)) }`
+    prove(ctx, source, "[[[42], [8]]] [42]\n")
+}
+
+// Explicit fixed shapes in checked programs do not turn into Lists.
+pub fn test_checked(ctx: *Context) {
+    let source: str = `Ω
+def weights : [2][3]Int64 = [[1,2,3], [4,5,42]]
+def lists : List (List Nat) = [[1,2],[3]]
+theorem kept : lists ≡ [[1,2],[3]] by refl
+theorem tail : weights[1] ≡ [4,5,42] by refl
+theorem exact : weights[1][2] ≡ 42 by refl`
+    replay_candidate_goals(ctx, source);
+}
+
+// Word counts alone do not justify another row layout or a wider Fin.
+pub fn test_dimensions(ctx: *Context) {
+    reject(ctx, "def bad(xs: [2][17]i64) -> Int64 = xs[0][0]", "at most 32 words")
+    reject(ctx, "def bad(xs: [2][0]i64) -> Int64 = xs[0][0]", "literal length from 1 to 32")
+    reject(ctx, "def bad(xs: [2][3]i64) -> Int64 = xs[2][0]", "array index out of bounds")
+    reject(ctx, "def bad(xs: [2][3]i64) -> Int64 = xs[1][3]", "array index out of bounds")
+    reject(ctx, "def bad(xs: [2][3]i64, i: Fin(3)) -> Int64 = xs[i][0]", "literal or Fin(2)")
+    reject(ctx, "def bad(xs: [2][3]i64, j: Fin(4)) -> Int64 = xs[1][j]", "literal or Fin(3)")
+    reject(ctx, "def bad(xs: [2][3]i64) -> Int64 = xs[1]", "cubical type mismatch")
+    reject(ctx, "def bad: [2][3]i64 { [[1,2],[3,4],[5,6]] }", "[3][2]Int64 != [2][3]Int64")
+    reject(ctx, "def bad: [2][2][1]i64 { [[[1],[2]],[[1,2]]] }", "[1][2]Int64 != [2][1]Int64")
+    reject(ctx, "def bad: [2][3]i64 { [[1,2],[3,4,5]] }", "cubical type mismatch")
+    reject(ctx, "theorem wrong() -> [[3,4],[5,6]][0][1] == 5 by refl", "refl endpoints differ")
+}
+
+// Explain the actual cell and preserve every row of a literal in the goal.
+pub fn test_goals(ctx: *Context) {
+    reject(ctx, "theorem t(xs: [2][3]i64) -> xs[1][2] == xs[0][0] by ?",
+        "xs : [2][3]Int64\n  goal: Path(Int64, xs[1][2], xs[0][0])")
+    reject(ctx, "theorem t(x: [2][3]i64) -> x == [[1,2,3],[4,5,6]] by ?",
+        "goal: Path([2][3]Int64, x, [[1, 2, 3], [4, 5, 6]])")
+}
+
+// Verified calls retain their row layout through returns and subsequent calls.
+pub fn test_signed_rows(ctx: *Context) {
+    let source: str = `verified fn swap(xs: [2][3]i64) -> [2][3]i64 ensures result == [xs[1], xs[0]] = [xs[1], xs[0]]
+theorem first(xs: [2][3]i64) -> swap(xs)[0] == xs[1] by contract
+theorem right(xs: [2][3]i64) -> swap(xs)[1][2] == xs[0][2] by contract
+theorem twice(xs: [2][3]i64) -> swap(swap(xs)) == xs by contract
+fn main() { println(swap([[1, 2, 3], [4, 5, 42]])) }`
+    prove(ctx, source, "[[4, 5, 42], [1, 2, 3]]\n")
+    reject(ctx, replace(ctx.mem, source, "swap(xs)[1][2]", "swap(xs)[0][2]"), "no linear refutation")
+}
+
+// Feed a returned row directly to another specialization.
+pub fn test_signed_argument(ctx: *Context) {
+    let source: str = `verified fn split(comptime N: i64, xs: [2][N]i64) -> [2][N]i64
+    ensures result == [xs[1], xs[0]] = [xs[1], xs[0]]
+verified fn first(comptime N: i64, xs: [N]i64) -> i64 ensures result == xs[0] = xs[0]
+theorem firstOfRow(xs: [2][3]i64) -> first(split(xs)[0]) == xs[1][0] by contract
+theorem stacked(xs: [2][3]i64) -> split(split(xs)) == xs by contract
+fn main() { println(split([[1, 3], [42, 9]])) }`
+    prove(ctx, source, "[[42, 9], [1, 3]]\n")
+}

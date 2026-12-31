@@ -314,7 +314,13 @@ fn index_signature(site: *Token, decl: *Token, detail: *u8, first: i64, last: i6
 fn index_supplied_types(types: *TypeBinding) -> i64 {
     var count = 0
     var t = types
-    while t != null && t.ty != null { count += 1; t = t.next }
+    while t != null {
+        if t.length_name == null {
+            if t.ty == null { break }
+            count += 1
+        }
+        t = t.next
+    }
     count
 }
 
@@ -338,6 +344,7 @@ fn index_signature_type(b: *Buffer, f: *Function, named: bool, supplied: i64) ->
     var t = f.type_args
     var i = 0
     while i < supplied {
+        while t != null && t.length_name != null { t = t.next }
         if i > 0 { append_string(b, ", ") }
         append_string(b, "comptime ")
         if t == null || !index_signature_text(b, t.param.name) { return false }
@@ -349,7 +356,7 @@ fn index_signature_type(b: *Buffer, f: *Function, named: bool, supplied: i64) ->
     while p != null {
         if i > 0 { append_string(b, ", ") }
         if named {
-            if p.name == null || !index_signature_text(b, p.name.text) { return false }
+            if p.name == null || !index_signature_text(b, parameter_label(b.arena, p)) { return false }
             append_string(b, ": ")
         }
         if !index_signature_text(b, p.ty.name) { return false }
@@ -431,10 +438,9 @@ fn index_call(c: *Compiler, site: *Token, f: *Function, piped: bool, supplied: i
     }
 }
 
-// The first value commits the prefix of explicit type arguments. Even
-// before the rest of the arguments are written, the checker knows which
-// parameters of the original declaration are already supplied implicitly.
-fn index_missing_argument(c: *Compiler, site: *Token, f: *Function, piped: bool, supplied: i64) {
+// The first value commits the prefix of explicit types. Before that,
+// skip length parameters but leave the next type argument available.
+fn index_missing_argument(c: *Compiler, site: *Token, f: *Function, piped: bool, supplied: i64, started: bool) {
     if !index_name(site) { return }
     if site.resolved == null && bound_function(c, site) == f {
         index_call(c, site, f, piped, supplied)
@@ -443,7 +449,15 @@ fn index_missing_argument(c: *Compiler, site: *Token, f: *Function, piped: bool,
     if !index_name(f.name) { return }
     var last = if piped { 1 } else { 0 }
     var t = f.params
-    while t != null && !t.inferred { last += 1; t = t.next }
+    var written = 0
+    while t != null && !t.inferred {
+        if !started && t.length_name == null {
+            if written == supplied { break }
+            written += 1
+        }
+        last += 1
+        t = t.next
+    }
     if last > supplied { index_signature(site, f.name, null, supplied + 1, last) }
 }
 
@@ -462,6 +476,20 @@ fn index_receiver(dot: *Token, member: *Token, receiver: *Value) {
     if ty.kind == TY_PTR { ty = ty.base }
     let out = dot.src.index
     var r = zeroed(facts.Record)
+    if ty.tuple {
+        // Numeric projections have a type but no declaration to rename.
+        if !dot.src.editor_open || member.kind != TK_NUM || member.number < 0 ||
+            member.number >= ty.count || member.src != dot.src || !index_token(member) { return }
+        let field = ty.by_offset[member.number]
+        if !equal(field.name.text, member.text) { return }
+        r.tag = facts.BUILTIN
+        r.kind = facts.FIELD
+        r.name = member.text
+        r.detail = join(out.mem, member.text, join(out.mem, ": ", field.ty.name))
+        r.site = index_span(member)
+        facts.emit(out, &r)
+        return
+    }
     if ty.kind == TY_RECORD {
         // Only open documents can request completion. Avoid recording
         // every field access in the transitive imports of each check.
@@ -667,16 +695,34 @@ fn index_scope(start: *Token, end: *Token) -> i64 {
     span.start + span.size
 }
 
+// Wait for all references before offering rename. A struct's field types
+// are checked immediately, while function bodies wait for specialization.
+fn index_lengths(bindings: *TypeBinding, s: *Source, scope: i64, checked: bool) {
+    let a = s.index.mem
+    var binding = bindings
+    while binding != null {
+        let t = binding.length_name
+        if t != null && t.src == s {
+            let title = join(a, "comptime ", join(a, t.text, ": i64"))
+            var kind = facts.PARAMETER
+            if checked { kind = if s.editor_open { facts.ARGUMENT } else { facts.VARIABLE } }
+            index_declaration(t, kind, title, index_offset(t) + t.size, scope, null)
+        }
+        binding = binding.next
+    }
+}
+
 // Collect parameter names even before a template has its first call.
 fn index_parameters(f: *Function) {
-    if (f.args == null && f.callbacks == null) || (!spelled(f.start, "=") && !is_template(f)) { return }
+    if (f.args == null && f.callbacks == null && f.params == null) || (!spelled(f.start, "=") && !is_template(f)) { return }
     let s = f.name.src
     let first = if f.contract_item != null { index_offset(f.contract_item.contract.site) } else { index_offset(f.start) + 1 }
     let scope = index_scope(f.name, f.finish)
     let a = s.index.mem
+    index_lengths(f.params, s, scope, false)
     var p = f.args
     while p != null {
-        if p.name.src == s {
+        if p.name.src == s && !unnamed_parameter(p) {
             let name = p.name.text
             let ty = p.ty.name
             let inferred = ty == null || (p.ty.kind == TY_PARAM && equal(name, ty))
@@ -828,6 +874,32 @@ fn index_proof_parameters(item: *Item) {
 fn index_local(t: *Token, ty: *Ty, writable: bool, start: *Token, end: *Token) {
     if !index_name(t) { return }
     index_local_scope(t, ty, writable, start, local_end(t, end), facts.VARIABLE)
+}
+
+// Leave a gap for a loop contract or shared else block. Both see
+// the names that were in scope before the first test.
+fn index_local_range(local: *Local, scope: i64, gap: *Token, resume: *Token) {
+    if !index_name(local.name) { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.SCOPE
+    r.site = index_span(local.name)
+    r.scope = scope
+    if gap != null && resume != null && gap != resume && gap.src == local.name.src && resume.src == gap.src {
+        r.target = index_span(gap)
+        r.target.size = index_offset(resume) - r.target.start
+    }
+    facts.emit(local.name.src.index, &r)
+}
+
+// Each binding becomes visible after its own initializer. Close all
+// these scopes together at the end of the block or match arm.
+fn index_condition_end(first: *Local, outer: *Local, annotations: *Token, block: *Token, arm_end: i64) {
+    var local = first
+    while local != outer {
+        let scope = if block == null { arm_end } else { local_end(local.name, block.close) }
+        index_local_range(local, scope, annotations, block)
+        local = local.next
+    }
 }
 
 fn local_end(t: *Token, end: *Token) -> i64 {

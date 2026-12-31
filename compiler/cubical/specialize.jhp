@@ -78,6 +78,7 @@ fn instantiate_contract(c: *Compiler, proto: *Function, f: *Function) {
         let fresh = alloc_one(Refinement, c.mem)
         fresh.site = r.site
         fresh.bound = r.bound
+        fresh.end = r.end
         if r.field != null { fresh.field = find_field(f.args, r.field.name.text) }
         *tail = fresh
         tail = &fresh.next
@@ -117,8 +118,9 @@ fn instantiate_contract(c: *Compiler, proto: *Function, f: *Function) {
     site.checking = prior
 }
 
-// Brackets in the logic select a concrete declaration just as explicit
-// type arguments and trailing comptime callbacks do in an ordinary call.
+// Brackets in the logic select a concrete declaration by length, type
+// and named callback. A length is a positive literal in declaration
+// order. It never becomes a runtime input or a premise of the model.
 // Go through the runtime instance table so the proof and the executable
 // see the same checked body, even when the proof is the first use.
 fn specialized_program(q: *Logic, g: *Global, types: *Syntax, site: *Token) -> *Global {
@@ -129,8 +131,17 @@ fn specialized_program(q: *Logic, g: *Global, types: *Syntax, site: *Token) -> *
     var a = args
     var arg = types
     while a != null {
-        if arg == null { error(site, "missing type argument for verified function") }
-        a.ty = runtime_data(c, pure_type(q, arg).val, arg, arg.site, proto.name.text)
+        if a.length_name != null {
+            if arg == null { error(site, "missing array length for verified function") }
+            if arg.kind != S_WORD || arg.name != null || arg.site.kind != TK_NUM {
+                error(arg.site, "expected a positive array length literal in the proof selector")
+            }
+            check_dimension(arg.site, arg.site.number)
+            a.count = arg.site.number
+        } else {
+            if arg == null { error(site, "missing type argument for verified function") }
+            a.ty = runtime_data(c, pure_type(q, arg).val, arg, arg.site, proto.name.text)
+        }
         a = a.next
         arg = arg.next
     }
@@ -149,7 +160,7 @@ fn specialized_program(q: *Logic, g: *Global, types: *Syntax, site: *Token) -> *
         b.parameter = p
         b.target = name.func
         b.site = arg.site
-        infer_callback(args, p, b.target, arg.site)
+        infer_callback(c, args, p, b.target, arg.site)
         *tail = b
         tail = &b.next
         arg = arg.next
@@ -157,6 +168,129 @@ fn specialized_program(q: *Logic, g: *Global, types: *Syntax, site: *Token) -> *
     }
     if arg != null { error(arg.site, "too many arguments for verified specialization") }
     return instance(c, proto, args, callbacks, site).contract_item.symbol
+}
+
+fn implicit_lengths(proto: *Function) -> bool {
+    if proto.params == null || proto.callbacks != null { return false }
+    var p = proto.params
+    while p != null {
+        if p.length_name == null { return false }
+        p = p.next
+    }
+    true
+}
+
+// The model flattens a grid to a tuple of words. Look for lengths
+// only on arrays whose entire element layout is known to be i64.
+fn word_dimensions(c: *Compiler, ty: *Ty) -> bool {
+    var t = ty
+    var open = false
+    while t.kind == TY_ARRAY || t.kind == TY_ARRAY_PATTERN {
+        if t.kind == TY_ARRAY_PATTERN { open = true }
+        t = t.base
+    }
+    open && t == c.int_ty
+}
+
+struct PendingWidth { shape: *Ty, width: i64, next: *PendingWidth }
+
+// A repeated parameter in [N][N] has at most one positive solution.
+// Each factor and the previous product fit the model's 32-word limit.
+fn exact_factor(width: i64, power: i64) -> i64 {
+    if power == 1 { return width }
+    var n = 1
+    while n <= width {
+        var product = n
+        var i = 1
+        while i < power && product <= width { product *= n; i += 1 }
+        if product == width { return n }
+        if product > width { break }
+        n += 1
+    }
+    0
+}
+
+// Divide out fixed axes exactly. An observation with distinct unknown
+// factors waits for another argument instead of guessing a factorization.
+fn infer_word_width(c: *Compiler, args: *TypeBinding, ty: *Ty, width: i64) -> bool {
+    var t = ty
+    var rest = width
+    var unknown: *Dimension = null
+    var power = 0
+    while t != c.int_ty {
+        let n = if t.kind == TY_ARRAY { t.count } else { resolved_dimension(c, t.dimension, args) }
+        if n > 0 {
+            if rest % n != 0 { return true }
+            rest /= n
+        } else {
+            if unknown != null && (unknown.param == null || unknown.param != t.dimension.param) { return false }
+            unknown = t.dimension
+            power += 1
+        }
+        t = t.base
+    }
+    if unknown != null { infer_dimension(c, args, unknown, exact_factor(rest, power)) }
+    true
+}
+
+// Use the ordinary length equations and instance table. The model still
+// checks every operand against its exact domain, including pairs which
+// need a later argument to determine their type.
+fn inferred_program(q: *Logic, proto: *Function, inputs: *InferenceInput, site: *Token) -> *Global {
+    let c = q.compiler
+    let args = fresh_args(c, proto.params)
+    var pending: *PendingWidth = null
+    // Let typed operands constrain all dimensions before asking a
+    // raw tuple for its default element types and flattened width.
+    for pass in 0..2 {
+        if pass == 1 {
+            var missing = args
+            while missing != null && missing.count != 0 { missing = missing.next }
+            if missing == null { break }
+        }
+        var p = proto.args
+        var arg = inputs
+        while p != null && arg != null {
+            let t = p.ty
+            let body = input_body(arg.syntax)
+            if word_dimensions(c, t) && (body.kind == S_PAIR) == (pass == 1) && default_input(body) {
+                let input = synthesize_input(q, arg).ty
+                // Use each axis when it is available. A flat product can
+                // still supply a width for a repeated or previously fixed axis.
+                if nested_word_shape(input) && t.base != c.int_ty { infer(c, args, t, input.word_shape) }
+                let width = word_array_width(input, false)
+                if width > 0 && !infer_word_width(c, args, t, width) {
+                    let item = alloc_one(PendingWidth, c.mem)
+                    *item = PendingWidth { shape: t, width: width, next: pending }
+                    pending = item
+                }
+            }
+            arg = next_input(q, arg)
+            p = p.next
+        }
+        // Every successful pass removes at least one pending observation.
+        var progress = true
+        while pending != null && progress {
+            progress = false
+            var link = &pending
+            while *link != null {
+                let item = *link
+                if infer_word_width(c, args, item.shape, item.width) {
+                    *link = item.next
+                    progress = true
+                } else { link = &item.next }
+            }
+        }
+    }
+    var a = args
+    while a != null {
+        if a.count == 0 {
+            error(site, join(c.mem, "cannot infer array length ",
+                    join(c.mem, a.param.name, " in this proof. Specify the lengths in brackets")))
+        }
+        a = a.next
+    }
+    instance(c, proto, args, null, site).contract_item.symbol
 }
 
 fn program_reference(q: *Logic, ref: *Syntax, site: *Token, message: *u8) -> *Global {

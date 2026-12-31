@@ -16,9 +16,15 @@ fn argument(c: *Compiler, t: *Token, v: *Value) -> *Arg {
 fn ends_expression(end: *Token) -> bool {
     let t = end.next
     if t == null || t.kind == TK_EOF || !same_line(end, t) { return true }
+    if t.kind == TK_NAME {
+        // A binding subject can end before its fallback, the next
+        // comprehension clause, or the first annotation of a while loop.
+        return spelled(t, "else") || spelled(t, "if") || begins_for(t) || spelled(t, "unroll") ||
+            spelled(t, "invariant") || spelled(t, "infer") || spelled(t, "decreases")
+    }
     if t.kind != TK_PUNCT { return false }
     let ch = t.text[0]
-    ch == ')' || ch == ',' || ch == '}' || ch == ';' || ch == ']'
+    ch == ')' || ch == ',' || ch == '{' || ch == '}' || ch == ';' || ch == ']' || spelled(t, "=>")
 }
 
 // Only the final names can be callbacks. Keep one token per parameter,
@@ -59,7 +65,7 @@ fn callback_hints(c: *Compiler, first: *Field, open: *Token, extra: *TypeBinding
             let target = function_named(c, token)
             if target != null && !is_template(target) {
                 function_result(c, target, token);
-                infer_callback(extra, parameter, target, token)
+                infer_callback(c, extra, parameter, target, token)
             }
         }
         parameter = parameter.next
@@ -67,13 +73,16 @@ fn callback_hints(c: *Compiler, first: *Field, open: *Token, extra: *TypeBinding
     }
 }
 
-fn copy_evidence(c: *Compiler, f: *Function, types: *TypeBinding) -> *TypeBinding {
-    let extra = fresh_args(c, f.params)
+fn copy_evidence(c: *Compiler, types: *TypeBinding) -> *TypeBinding {
+    let extra = fresh_args(c, types)
+    if extra != null { extra.equations = types.equations }
     var known_arg = types
     var copy = extra
     while known_arg != null {
         copy.ty = known_arg.ty
+        copy.count = known_arg.count
         copy.inherited = known_arg.inherited
+        copy.inherited_count = known_arg.inherited_count
         known_arg = known_arg.next
         copy = copy.next
     }
@@ -92,13 +101,50 @@ struct CallbackHint {
     callee: *Function, destination: *Ty
 }
 
-// A constructor such as Ok(42) supplies T but says nothing about E.
-// Save evidence from callbacks and the destination separately so that
-// it can fill holes without changing an inferred payload type.
-fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
-    name: *Token, open: *Token, result: *Ty) -> *Ty {
+// Calls, record fields and sum payloads all use earlier values to guide
+// literals. A sum in a call also has the callback and result hints below.
+fn input_hint(c: *Compiler, pattern: *Ty, types: *TypeBinding, rows: *i64,
+    f: *Function, result: *Ty) -> *Ty {
+    if types != null && pattern.family != null && (pattern.kind == TY_RECORD || f == null) {
+        return substitute_family(c, pattern, types, true)
+    }
     let exact = substitute(c, pattern, types)
     if exact != null { return exact }
+    if pattern.tuple {
+        // Earlier fields can still guide later literals in (T, T, u8).
+        // Keep the formal fields out of the concrete tuple cache.
+        let hint = new_ty(c, pattern.name, TY_HINT, 0)
+        hint.fields = pattern.fields
+        hint.type_args = types
+        // A destination such as (bool, u8) can disambiguate the input
+        // of flip((3, true)). The actual argument still binds the types.
+        if f != null && result != null && (result.tuple || (result.kind == TY_HINT && result.fields != null)) {
+            hint.type_args = copy_evidence(c, types)
+            infer(c, hint.type_args, f.result, result)
+        }
+        return hint
+    }
+    if pattern.kind == TY_ARRAY_PATTERN || pattern.kind == TY_ARRAY {
+        // Lists give us their own counts. Guide the innermost literals
+        // with a known element type, as for a slice, while inferring each
+        // surrounding row's layout. The formal itself stays a fixed array.
+        var t = c.tok
+        while spelled(t, "(") { t = t.next }
+        if !spelled(t, "[") { return null }
+        var row = pattern
+        var depth = 0
+        while row.kind == TY_ARRAY_PATTERN || row.kind == TY_ARRAY {
+            let base = substitute(c, row.base, types)
+            if base != null {
+                if rows != null { *rows = depth }
+                return slice_type(c, base, false)
+            }
+            if rows == null { break }
+            row = row.base
+            depth += 1
+        }
+        return null
+    }
     if lambda_type(pattern) {
         // In map(xs, f), xs may determine the input of fn(T) -> U
         // before f supplies its result. Preserve the available bindings
@@ -111,8 +157,91 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
         hint.callback.destination = result
         return hint
     }
+    return null
+}
+
+fn initializer_expr(c: *Compiler, pattern: *Ty, types: *TypeBinding) -> *Value {
+    var rows = 0
+    var hint = input_hint(c, pattern, types, &rows, null, null)
+    if types != null && can_project_input(pattern, hint, &rows) {
+        // Some([..zeros()]) can use a row shape without binding T.
+        // Keep ordinary scalar payload inference, as in Some(42).
+        let extra = literal_arguments(c, types)
+        if extra != types {
+            let ty = substitute(c, pattern, extra)
+            if ty != null && (ty.kind == TY_ARRAY || ty.kind == TY_RECORD || ty.kind == TY_SUM) {
+                hint = ty
+                rows = 0
+            }
+        }
+    }
+    contextual_expr(c, hint, false, null, rows)
+}
+
+// An input can use bare dimensions from a result. Do not evaluate
+// [N - 1] with a provisional N before seeing the actual argument.
+fn direct_dimensions(ty: *Ty) -> bool {
+    if ty.dimension != null && ty.dimension.param == null { return false }
+    if ty.base != null && !direct_dimensions(ty.base) { return false }
+    if callable_type(ty) {
+        var p = ty.fields
+        while p != null {
+            if p.ty != null && !direct_dimensions(p.ty) { return false }
+            p = p.next
+        }
+    }
+    var a = ty.type_args
+    while a != null {
+        if a.dimension != null && a.dimension.param == null { return false }
+        if a.ty != null && !direct_dimensions(a.ty) { return false }
+        a = a.next
+    }
+    true
+}
+
+fn can_project_input(pattern: *Ty, known: *Ty, rows: *i64) -> bool {
+    if pattern.kind == TY_PARAM { return known == null }
+    if pattern.kind == TY_RECORD && pattern.family != null {
+        return (known == null || known.kind == TY_HINT) && direct_dimensions(pattern)
+    }
+    if pattern.kind != TY_ARRAY && pattern.kind != TY_ARRAY_PATTERN { return false }
+    if known != null {
+        if known.kind != TY_SLICE { return false }
+        // A known element can already include a resolved expression.
+        if pattern.kind == TY_ARRAY_PATTERN && pattern.dimension.param != null &&
+            (rows == null || *rows == 0) { return true }
+    }
+    direct_dimensions(pattern)
+}
+
+// A constructor such as Ok(42) supplies T but says nothing about E.
+// Save evidence from callbacks and the destination separately so that
+// it can fill holes without changing an inferred payload type.
+fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
+    name: *Token, open: *Token, result: *Ty, rows: *i64) -> *Ty {
+    let known = input_hint(c, pattern, types, rows, f, result)
+    if types != null && result != null && f.result != null && can_project_input(pattern, known, rows) {
+        if result.kind == TY_HINT {
+            if f.result == pattern && result.propagation != null { return forwarded_propagation(c, result) }
+            if pattern.kind != TY_PARAM || !f.result.tuple || result.fields == null { return known }
+        }
+        // A byte can still widen and a fixed array can still be borrowed
+        // by a slice consumer. Preserve the producer's defaults there.
+        if widening_result(c, f, result) || (f.result.kind == TY_PARAM && result.kind == TY_SLICE) { return known }
+        if pattern.kind == TY_PARAM && f.result == pattern { return result }
+        // In wrap(x: T) -> Option(T) or grow(x: [N]T) -> [N + 1]T,
+        // recover a complete input shape without binding the actual call.
+        let extra = copy_evidence(c, types)
+        infer(c, extra, f.result, result)
+        let shape = substitute(c, pattern, extra)
+        if shape != null {
+            if rows != null { *rows = 0 }
+            return shape
+        }
+    }
+    if known != null { return known }
     if pattern.kind != TY_SUM || pattern.family == null { return null }
-    let extra = copy_evidence(c, f, types)
+    let extra = copy_evidence(c, types)
     var end = name
     if open != null && open.close != null {
         end = open.close
@@ -123,23 +252,26 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     // e.g. None |> value_or(42u8) |> show_int.
     var output = extra
     if result != null && (!ends_expression(end) || result.kind == TY_HINT || widening_result(c, f, result)) {
-        output = copy_evidence(c, f, extra)
+        output = copy_evidence(c, extra)
     }
-    infer(output, f.result, result)
+    infer(c, output, f.result, result)
     let hints = fresh_args(c, pattern.family.params)
     var a = hints
     var p = pattern.type_args
     var any = false
     while a != null {
-        a.ty = substitute(c, p.ty, types)
-        if a.ty == null {
-            a.fallback = substitute(c, p.ty, extra)
-            if a.fallback == null && output != extra {
-                a.fallback = substitute(c, p.ty, output)
-                a.result_only = a.fallback != null
+        substitute_argument(c, p, types, a)
+        if !known_argument(a) {
+            var fallback = zeroed(TypeBinding)
+            substitute_argument(c, p, extra, &fallback)
+            if !known_argument(&fallback) && output != extra {
+                substitute_argument(c, p, output, &fallback)
+                a.result_only = known_argument(&fallback)
             }
+            a.fallback = fallback.ty
+            a.fallback_count = fallback.count
         }
-        if a.ty != null || a.fallback != null { any = true }
+        if known_argument(a) || a.fallback != null || a.fallback_count != 0 { any = true }
         a = a.next
         p = p.next
     }
@@ -150,13 +282,15 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     return hint
 }
 
+include "partial.jhp"
+
 fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty) -> *Value {
     if proto != null && proto.c_format != null { return cc_format_import(c, name, proto.c_format, piped) }
-    lower_call(c, name, proto, piped, expected_result, null)
+    lower_call(c, name, proto, piped, expected_result, null, null)
 }
 
 fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty,
-    deferred: *Cleanup) -> *Value {
+    deferred: *Cleanup, request: *PartialCall) -> *Value {
     var f = proto
     if f != null && f.startup { error(name, "_start can only be entered by the kernel") }
     var first: *Arg = null
@@ -172,20 +306,12 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
         callback = f.callbacks
         types = fresh_args(c, f.params)
     }
-    if piped != null {
-        if formal != null && formal.ty.kind == TY_BORROWED {
-            error(name, "write a borrowed closure as a function expression in the argument list")
-        }
-        first = call_argument(c, name, piped, formal, types)
-        count = words(first.v.ty)
-    }
-    var tail = first
     let parens = piped == null || (spelled(c.tok, "(") && !new_line(c))
     let open = c.tok
     var supplied = 0
     var destination: *Ty = null
     let end = if parens { open.close } else { name }
-    // A call just before |> is the next stage's first argument. A final
+    // A call just before |> supplies the next stage's input. A final
     // ? carries the wrapper hint, so a callback can also use its payload.
     // For x + f() + y, the first + can resolve f's type even though
     // another operator follows it. A literal precision cannot do that.
@@ -205,14 +331,31 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             if name.src.index != null { supplied = index_supplied_types(types) }
         }
     }
-    if piped != null && formal != null {
-        pending = first.v.ty.kind == TY_HINT
-        if pending { infer_choice(c, types, formal.ty, first.v.ty) }
-        else { infer(types, formal.ty, first.v.ty) }
-        formal = formal.next
+    var partial: *PartialCall = null
+    if piped == null && f != null {
+        partial = begin_partial(c, name, f, open, destination, request)
+        if partial != null {
+            if deferred != null { error(name, "defer needs a complete call with no missing arguments") }
+            destination = partial.result
+        }
     }
+    var slot = zeroed(PipelineSlot)
+    var incoming: *Arg = null
+    if piped != null {
+        slot.formal = formal
+        if parens { slot = pipeline_slot(c, f, c.tok, open.close) }
+        incoming = pipeline_argument(c, name, piped, slot, types, &pending)
+        if slot.site == null {
+            first = incoming
+            count = words(first.v.ty)
+            if formal != null { formal = formal.next }
+        }
+    }
+    var tail = first
+    var remaining = slot.site
     if parens {
-        while !eat(c, ")") {
+        var spread = zeroed(ArgumentSpread)
+        while spread.field != null || !eat(c, ")") {
             // An earlier argument may be the first use of ? in an
             // inferred function. Its error type can guide a callback.
             if destination != null && destination.propagation != null {
@@ -223,72 +366,86 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             // A second empty constructor must still be allowed to wait.
             var hints = types
             if pending && widening_result(c, f, destination) && (formal == null || formal.ty.kind != TY_SUM) {
-                hints = copy_evidence(c, f, types)
-                infer(hints, f.result, destination)
+                hints = copy_evidence(c, types)
+                infer(c, hints, f.result, destination)
+            }
+            let start = if formal == null { argument_site(c, &spread) } else { positional_site(c, &spread) }
+            if start == slot.site && formal == null {
+                if callback != null { error(start, "a pipeline slot cannot supply a comptime function") }
+                report(start, "no value parameter for this pipeline slot in ", name.text)
+            }
+            if formal == null && (spread.group != null || spelled(start, "..")) {
+                if f == null { error(start, "a raw host call needs explicit arguments") }
+                if callback != null { error(start, "a tuple spread cannot supply a comptime function") }
+                report(start, "too many arguments to ", name.text)
             }
             if f != null && f.callbacks != null && formal == null {
                 if callback == null { report(c.tok, "too many arguments to ", name.text) }
-                var fn_name = c.tok
-                var target: *Function = null
-                if spelled(fn_name, "fn") {
-                    target = lambda_function(c, callback.ty, types, true, f, destination)
-                } else {
-                    fn_name = function_token(c, identifier(c), true)
-                    target = contextual_callback(c, function_named(c, fn_name), callback.ty,
-                        hints, f, destination, fn_name)
-                }
-                if target == null || is_template(target) {
-                    report(fn_name, "expected a concrete function, found ", fn_name.text)
-                }
-                function_result(c, target, fn_name);
-                infer_callback(types, callback, target, fn_name)
-                if fn_name.src.index != null { index_call(c, fn_name, target, false, 0) }
-                let b = alloc_one(BoundCallback, c.mem)
-                b.parameter = callback
-                b.target = target
-                b.site = fn_name
+                let b = callback_argument(c, callback, types, hints, f, destination)
                 *link = b
                 link = &b.next
                 callback = callback.next
                 separator(c, ")")
                 continue
             }
-            var start = c.tok
             var input: *Value = null
             if formal != null && formal.ty.kind == TY_BORROWED {
                 if deferred != null { error(start, "a deferred call cannot borrow a closure") }
+                if spread.group != null || spelled(start, "..") {
+                    error(start, "write a borrowed closure directly outside the tuple spread")
+                }
                 if !starts_lambda(start) {
                     error(start, "write a borrowed closure as a function expression in the argument list")
                 }
             }
-            if formal != null && lambda_type(formal.ty) && spelled(start, "fn") {
+            if partial != null && spread.group == null && unbound_slot(c, start) {
+                input = partial_input(c, partial, formal, types)
+            } else if incoming != null && start == remaining {
+                let chosen = pipeline_value(c, incoming.v, &spread)
+                remaining = null
+                // When both adjacent spread widths were unknown, the
+                // receiver can first become known here. A slice still
+                // borrows the original array place, as in an ordinary call.
+                input = if slot.formal == null && formal != null && formal.ty.kind == TY_SLICE &&
+                    piped != null && piped.ty.kind == TY_ARRAY {
+                    piped
+                } else { chosen }
+            } else if spelled(start, "..") {
+                input = spread_argument(c, &spread, formal, hints)
+            } else if formal != null && lambda_type(formal.ty) && spelled(start, "fn") {
                 // A generic callback result can still be unknown while
                 // its parameter types are already available.
                 input = runtime_lambda(c, formal.ty, types, f, destination)
             } else {
                 var expected: *Ty = null
-                if formal != null { expected = argument_hint(c, f, formal.ty, hints, name, open, destination) }
+                var rows = 0
+                if formal != null { expected = argument_hint(c, f, formal.ty, hints, name, open, destination, &rows) }
                 if types != null && formal != null && accepts_choice(formal.ty) {
-                    let outer = c.body.call_choice
-                    c.body.call_choice = true
                     input = choice_expr(c, expected, null)
-                    c.body.call_choice = outer
-                } else { input = typed_expr(c, expected) }
+                } else { input = contextual_expr(c, expected, false, null, rows) }
+                // An unconstrained quote in a tuple keeps its byte count.
+                if spread.group != null && expected == null && input.quoted != null && formal.ty.kind == TY_PARAM {
+                    input = quoted_view(c, input)
+                }
             }
-            let a = call_argument(c, start, input, formal, types)
+            let inferred = start == slot.site && slot.formal != null
+            let prepared = incoming != null && !slot.spread && inferred
+            let a = if prepared { incoming } else { positional_argument(c, &spread, start, input, formal, types) }
+            if partial != null { partial_operand(c, partial, a) }
             if formal != null {
-                if a.v.ty.kind == TY_HINT {
+                if !inferred && a.v.ty.kind == TY_HINT {
                     pending = true
                     infer_choice(c, types, formal.ty, a.v.ty)
-                } else { infer(types, formal.ty, a.v.ty) }
+                } else if !inferred { infer(c, types, formal.ty, a.v.ty) }
                 formal = formal.next
             }
             if tail == null { first = a } else { tail.next = a }
             tail = a
             count = count + words(a.v.ty)
-            separator(c, ")")
+            finish_position(c, &spread)
         }
     }
+    if remaining != null { error(remaining, "a pipeline slot must be a complete argument") }
     var param: *Field = null
     var output = c.int_ty
     var k = OP_CALL
@@ -311,7 +468,9 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
         }
     } else {
         if formal != null || callback != null {
-            if first != null && name.src.index != null { index_missing_argument(c, name, f, piped != null, supplied) }
+            if name.src.index != null && (first != null || f.params != null) {
+                index_missing_argument(c, name, f, piped != null && slot.site == null, supplied, first != null)
+            }
             if formal != null { report(name, "too few arguments to ", name.text) }
             report(name, "missing comptime function ", callback.name.text)
         }
@@ -322,21 +481,40 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                 destination = resolve_propagation(c, destination)
             }
             if destination != null {
-                infer(types, f.result, destination)
+                // The requested success may disambiguate an explicit
+                // Err([N + M]E) before the enclosing error supplies M.
+                if pending && destination.propagation != null && f.result != null &&
+                    f.result.family != null && f.result.family == destination.family && missing_length(types) {
+                    infer_family(c, types, f.result, destination, false)
+                    resolve_choice_dimensions(c, types, f.args, first)
+                }
+                if end == c.body.spread.end && f.result != null && array_or_slice(destination) &&
+                    (array_or_slice(f.result) || (f.result.kind == TY_ARRAY_PATTERN && slice_kind(destination))) {
+                    // An independent width still gets the element hint.
+                    // Let the literal check the total after all spreads.
+                    infer(c, types, f.result.base, destination.base)
+                } else { infer(c, types, f.result, destination) }
                 // A question mark requires a matching error but the
                 // enclosing success type is only a last resort.
                 if destination.propagation != null && same_sum(f.result, destination.propagation.result) {
+                    if pending { resolve_choice_dimensions(c, types, f.args, first) }
                     default_types(c, f, types)
-                    infer(types, f.result, destination.propagation.result)
+                    infer(c, types, f.result, destination.propagation.result)
                 }
             }
+            if pending { resolve_choice_dimensions(c, types, f.args, first) }
             default_types(c, f, types)
+            if end == c.body.spread.end && c.body.spread.problem != null && f.result != null &&
+                f.result.kind == TY_ARRAY_PATTERN && missing_length(types) {
+                report(name, "cannot infer array length for this spread", c.body.spread.problem)
+            }
             if pending { count += finish_arguments(c, types, f.args, first) }
             f = call_instance(c, f, types, bound, name, first)
         }
         param = f.args
         output = function_result(c, f, name)
     }
+    if partial != null { return finish_partial(c, name, f, first, supplied, partial) }
     let ins = prepare_core_call(c, name, f, first, param, output, count, k, proto == null)
     if deferred == null { add_ins(c, ins) }
     else {
@@ -346,7 +524,10 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
     if proto != null && name.src.index != null {
         index_invocation(c, name, f)
         if name.src.editor_open { index_type(name, output) }
-        index_call(c, name, f, piped != null, supplied)
+        if incoming != null && slot.site != null {
+            index_type(if slot.spread { slot.site.next } else { slot.site }, incoming.v.ty)
+        }
+        index_call(c, name, f, piped != null && slot.site == null, supplied)
     }
     return value(c, output, ins.dst)
 }
@@ -412,17 +593,30 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
     var propagation: *PropagationHint = null
     if context != null { propagation = context.propagation }
     if p != null {
+        let error_ty = error_literal_hint(c, family, variant, context)
         expect(c, "(")
+        var spread = zeroed(ArgumentSpread)
         while p != null {
-            var start = c.tok
-            let hint = substitute(c, p.ty, types)
-            let arg = argument(c, start, typed_expr(c, hint))
-            infer(types, p.ty, arg.v.ty)
+            if spread.site != null && spread.field == null && spelled(c.tok, ")") {
+                report(name, "too few arguments to ", name.text)
+            }
+            let start = argument_site(c, &spread)
+            let v = if spelled(start, "..") { spread_argument(c, &spread, p, types) }
+            else if error_ty == null { initializer_expr(c, p.ty, types) } else { typed_expr(c, error_ty) }
+            var evidence = v.ty
+            if error_ty != null && v.literals != null && (numeric(error_ty) || error_ty.kind == TY_FLOAT) {
+                require_type(start, error_ty, v)
+                evidence = error_ty
+            }
+            let arg = argument(c, start, v)
+            infer(c, types, p.ty, evidence)
             if last == null { first = arg } else { last.next = arg }
             last = arg
             p = p.next
-            separator(c, ")")
+            if spread.field == null { separator(c, ")") }
         }
+        if spread.field != null { report(spread.site, "too many arguments to ", name.text) }
+        if spread.site != null && !spelled(c.tok, ")") { report(c.tok, "too many arguments to ", name.text) }
         expect(c, ")")
     } else if spelled(c.tok, "(") && !new_line(c) {
         report(name, "constructor takes no payload: ", name.text)
@@ -431,12 +625,11 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
     var head = variant
     if types != null {
         var dest: *Ty = null
-        let argument = c.body.call_choice && c.body.choice_end == c.prev
-        if (spelled(c.tok, "?") && !new_line(c)) ||
-            (propagation == null && !argument && c.body.failures != null && c.body.func.result == null) {
+        if spelled(c.tok, "?") && !new_line(c) {
             dest = propagation_result(c)
-        }
-        if !fill_constructor_types(family, types, dest, propagation != null) {
+            if dest == null { infer_error_arguments(c, family, types, try_error_hint(c)) }
+        } else if propagation == null && c.body.choice_end != c.prev { dest = inherited_sum(c, family) }
+        if !fill_constructor_types(c, family, types, dest, propagation != null) {
             let pending = delay_choice(c, name, family, variant, types, first)
             pending.ty.propagation = propagation
             return pending
@@ -483,43 +676,103 @@ fn zero_value(c: *Compiler, ty: *Ty) -> *Value {
     return value(c, ty, dst)
 }
 
-// Evaluate in source order. Write each value into a fresh unnameable
-// record before a later initializer can mutate its source. Zero padding
-// exactly as for zeroed(T), including the unused bytes in a partial word.
-fn record_literal(c: *Compiler, ty: *Ty, site: *Token) -> *Value {
+fn field_initializer(c: *Compiler, name: *Token, pattern: *Ty, types: *TypeBinding) -> *Value {
+    if !spelled(c.tok, ":") && (spelled(c.tok, ",") || spelled(c.tok, "}") || new_line(c)) {
+        // The field and the local share one source token.
+        let l = value_local(c, name)
+        if l == null { report(name, "provide a value after : or bind a local named ", name.text) }
+        return local_reference(c, name, l, substitute(c, pattern, types))
+    }
+    expect(c, ":")
+    initializer_expr(c, pattern, types)
+}
+
+// Diagnose omitted fields before missing type arguments. A missing
+// initializer may itself be the only source of the parameter's type.
+fn check_record_fields(ty: *Ty, site: *Token, seen: *u8, initialized: bool, base: *Value) {
+    if ty.overlap {
+        if !initialized { error(site, "union literal requires exactly one field") }
+        return
+    }
+    var f = ty.fields
+    while f != null {
+        if seen[f.index] == 0 {
+            if !field_visible(f, site) { error(site, "cannot initialize a record with private fields here") }
+            if base == null { report(site, "missing initializer for field ", f.name.text) }
+        }
+        f = f.next
+    }
+}
+
+// When the layout is known, write fields straight into a fresh record.
+// Otherwise snapshot the values in source order, just as for a generic
+// call. Only the stores need to wait for the concrete field offsets.
+fn record_literal(c: *Compiler, record: *Ty, site: *Token, context: *Ty) -> *Value {
     expect(c, "{")
-    let result = zero_value(c, ty)
-    let seen = alloc(c.mem, ty.count)
+    let types = constructor_args(c, record, context)
+    var ty = record
+    let ready = if types == null { zero_value(c, record) } else { null }
+    var pending: **Arg = null
+    var count = record.count
+    if types != null {
+        var f = record.fields
+        while f != null { count = f.index + 1; f = f.next }
+        pending = alloc_array(*Arg, c.mem, count)
+    }
+    let seen = alloc(c.mem, count)
     var initialized = false
+    var base: *Value = null
     while !eat(c, "}") {
+        if eat(c, "..") {
+            if ty.overlap { error(c.prev, "a union literal cannot use a record update") }
+            let source = c.tok
+            if spelled(source, "}") || spelled(source, ",") { error(source, "expected a record after ..") }
+            if types == null {
+                base = freeze(c, typed_expr(c, ty))
+                require_type(source, ty, base)
+            } else {
+                base = freeze(c, expr(c, 1))
+                if base.ty.family != record { bad_type(source, record, base.ty) }
+                ty = base.ty
+            }
+            eat(c, ",")
+            if !eat(c, "}") { error(c.tok, "the ..base expression must be last in a record literal") }
+            break
+        }
         let name = field_name(c, ty)
         let f = record_field(ty, name)
         if seen[f.index] != 0 { report(name, "duplicate initializer for field ", name.text) }
         if ty.overlap && initialized { error(name, "union literal requires exactly one field") }
         initialized = true
         seen[f.index] = 1
-        let dst = field_place(c, result, f)
-        if !spelled(c.tok, ":") && (spelled(c.tok, ",") || spelled(c.tok, "}") || new_line(c)) {
-            // The field and the local share one source token. Record both
-            // references for the editor and copy the value at this point.
-            let l = value_local(c, name)
-            if l == null { report(name, "provide a value after : or bind a local named ", name.text) }
-            store_value(c, name, dst, local_reference(c, name, l, f.ty))
-        } else {
-            expect(c, ":")
-            store_value(c, name, dst, typed_expr(c, f.ty))
+        let input = field_initializer(c, name, f.ty, types)
+        if ready != null { store_value(c, name, field_place(c, ready, f), input) }
+        else {
+            pending[f.index] = argument(c, name, input)
+            infer(c, types, f.ty, input.ty)
         }
         separator(c, "}")
     }
-    if ty.overlap {
-        if !initialized { error(site, "union literal requires exactly one field") }
-        return result
+    check_record_fields(record, site, seen, initialized, base)
+    if types != null {
+        if base == null {
+            require_type_arguments(types, site)
+            ty = applied(c, record, types)
+        }
+        layout(c, ty, site, 0)
+        if site.src != null && site.src.editor_open { index_type(site, ty) }
     }
+    let result = if ready == null { zero_value(c, ty) } else { ready }
+    if pending == null && base == null { return result }
     var f = ty.fields
     while f != null {
-        if seen[f.index] == 0 {
-            if !field_visible(f, site) { error(site, "cannot initialize a record with private fields here") }
-            report(site, "missing initializer for field ", f.name.text)
+        if pending != null && seen[f.index] != 0 {
+            let arg = pending[f.index]
+            store_value(c, arg.t, field_place(c, result, f), arg.v)
+        } else if base != null && seen[f.index] == 0 {
+            // Copy only omitted fields. In particular, a byte-sized field
+            // can share a word with an earlier explicit initializer.
+            store_value(c, site, field_place(c, result, f), field_place(c, base, f))
         }
         f = f.next
     }
@@ -594,14 +847,45 @@ fn local_reference(c: *Compiler, name: *Token, l: *Local, expected: *Ty) -> *Val
         if expected != null && expected.kind == TY_PTR && expected.base == c.byte_ty { v.ty = expected }
         else { v.text_choice = true }
     }
-    if l.writable { v.mode = LOCAL } else { v.read_only = l }
+    if l.writable { v.mode = LOCAL }
+    else {
+        v.read_only = l
+        v.view_extent = l.view_extent
+    }
     if v.quoted != null && literal_view(c, expected) { return view_as(c, v, expected) }
     return v
+}
+
+fn constant_reference(c: *Compiler, t: *Token, g: *Global, expected: *Ty) -> *Value {
+    if g.definition == null && g.init.kind == TK_STR {
+        return string_value(c, g.init, null)
+    }
+    if g.value == null && g.literal == null { resolve(c, null, g) }
+    check_constant_use(c, t, g)
+    if g.literal != null {
+        if g.ty.kind == TY_ARRAY || byte_view(c, g.ty) { return named_text_array(c, g) }
+        let inferred = g.definition != null && !spelled(g.definition.signature, ":")
+        if g.ty == c.str_ty || (inferred && literal_view(c, expected)) {
+            return view_as(c, text_literal(c, g.literal.token, g.literal.label), expected)
+        }
+        let v = string_value(c, g.literal.token, g.literal.label)
+        if inferred { v.quoted = g.literal.token; v.named_text = true }
+        return v
+    }
+    let dst = slots(c, words(g.ty))
+    var i = 0
+    while i < words(g.ty) {
+        emit(c, OP_IMM, dst + i, g.value[i], 0)
+        i = i + 1
+    }
+    return value(c, g.ty, dst)
 }
 
 fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
     let l = value_local(c, first)
     if l != null { return local_reference(c, first, l, expected) }
+    let length = bound_length(c, first)
+    if length != null { return value(c, c.int_ty, immediate(c, length_argument(first, length))) }
     let bound = bound_function(c, first)
     if bound != null { return call(c, first, bound, null, expected) }
     let t = reference(c, first)
@@ -615,6 +899,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
         return output_call(c, t, null)
     }
     if g == null {
+        if spelled(t, "_") { error_guided(t, advice.NAME, "unknown name _. Use _ as a complete argument in a named call or pipeline") }
         unknown_name(c, t, "unknown name ", if spelled(c.tok, "(") { HINT_CALL } else { HINT_VALUE })
     }
     if g.interface != null { report(t, "expected a value, found signature ", t.text) }
@@ -655,38 +940,25 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
             if s.readonly { return freeze(c, place) }
             return place
         }
-        if g.definition == null && g.init.kind == TK_STR {
-            return string_value(c, g.init, null)
-        }
-        if g.value == null && g.literal == null { resolve(c, null, g) }
-        check_constant_use(c, t, g)
-        if g.literal != null {
-            if g.ty.kind == TY_ARRAY || byte_view(c, g.ty) { return named_text_array(c, g) }
-            let inferred = g.definition != null && !spelled(g.definition.signature, ":")
-            if g.ty == c.str_ty || (inferred && literal_view(c, expected)) {
-                return view_as(c, text_literal(c, g.literal.token, g.literal.label), expected)
-            }
-            let v = string_value(c, g.literal.token, g.literal.label)
-            if inferred { v.quoted = g.literal.token; v.named_text = true }
-            return v
-        }
-        let dst = slots(c, words(g.ty))
-        var i = 0
-        while i < words(g.ty) {
-            emit(c, OP_IMM, dst + i, g.value[i], 0)
-            i = i + 1
-        }
-        return value(c, g.ty, dst)
+        return constant_reference(c, t, g, expected)
     }
     if g.ty == c.str_ty && spelled(c.tok, "(") { return text_constructor(c, t) }
     if g.ty.kind == TY_VECTOR { return vector_literal_value(c, g.ty, t) }
     if g.ty.kind == TY_SUM || g.ty.kind == TY_RECORD {
         var ty = g.ty
-        if ty.params != null {
+        if ty.kind == TY_RECORD && ty.params != null && spelled(c.tok, "{") {
+            let close = c.tok.close
+            if expected == null || expected.family != ty ||
+                (close != null && spelled(close.next, ".") && same_line(close, close.next)) {
+                return record_literal(c, ty, t, null)
+            }
+            if expected.kind == TY_HINT { return record_literal(c, ty, t, expected) }
+            ty = expected
+        } else if ty.params != null {
             ty = type_application(c, t, ty)
         }
         layout(c, ty, t, 0)
-        if ty.kind == TY_RECORD { return record_literal(c, ty, t) }
+        if ty.kind == TY_RECORD { return record_literal(c, ty, t, null) }
         expect(c, ".")
         let name = identifier(c)
         let variant = find_field(ty.fields, name.text)
@@ -699,17 +971,94 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
 
 // Both a reference and a pattern can have a qualified name followed by
 // one argument list. The delimiter links skip that list in constant time.
-fn named_operand_end(start: *Token) -> *Token {
+fn named_operand_end(start: *Token) -> *Token { reference_end(null, start) }
+
+fn reference_end(c: *Compiler, start: *Token) -> *Token {
     var t = start
     while t.next.kind == TK_PUNCT && t.next.text[0] == '.' && t.next.size == 1 &&
         t.next.next.kind == TK_NAME { t = t.next.next }
-    if t.next.close != null && t.next.text[0] == '(' { return t.next.close }
-    return t
+    if t.next.close == null || t.next.text[0] != '(' { return t }
+    // A named call can put its arguments on a new line. An indirect
+    // call cannot, so the group after a value starts another item.
+    if c != null && !same_line(t, t.next) {
+        if spelled(start, "true") || spelled(start, "false") || spelled(start, "null") ||
+            bound_length(c, start) != null { return t }
+        var body = c.body
+        while body != null {
+            if find_local(body, start.text) != null { return t }
+            body = body.enclosing
+        }
+        let b = visible_name(start)
+        if b != null && b.global != null && b.global.init != null { return t }
+    }
+    t.next.close
+}
+
+// The braces after a name can also be a control-flow body. Count them
+// as part of an operand only when the name denotes a record template.
+// This lets a final literal see a block result or a pipeline parameter.
+fn contextual_end(c: *Compiler, start: *Token) -> *Token {
+    let end = operand_end(c, start, 0)
+    if end.kind != TK_NAME || !spelled(end.next, "{") || end.next.close == null { return end }
+    var name = start
+    while spelled(name, "comptime") { name = name.next }
+    if has_local_value(c, name) || member_name(c, name) != end { return end }
+    let g = lookup(c, end)
+    if g != null && g.ty != null && g.ty.kind == TY_RECORD && g.ty.params != null {
+        return end.next.close
+    }
+    end
+}
+
+// An inline record in a condition can be followed by another clause
+// or the real body. Resolve shorthand fields without evaluating the
+// subject or indexing a reference in an unselected comptime branch.
+fn condition_record(c: *Compiler, first: *Token, last: *Token, open: *Token) -> bool {
+    if first.kind != TK_NAME || open.close == null || open.close.next == null { return false }
+    let after = open.close.next
+    if !spelled(after, "{") && !spelled(after, ",") && !spelled(after, ".") &&
+        !spelled(after, "|>") && operator(after) == 0 && !pattern_operator(open.close, after) { return false }
+    let field = open.next
+    if spelled(field, "..") || (field.kind == TK_NAME && (spelled(field.next, ":") || spelled(field.next, ","))) {
+        return true
+    }
+    if has_local_value(c, first) { return false }
+    var name = first
+    var b = visible_name(name)
+    while b != null && b.alias != null && spelled(name.next, ".") && name.next.next.kind == TK_NAME {
+        name = name.next.next
+        b = binding(b.alias, name.text)
+    }
+    b != null && b.global != null && b.global.ty != null && b.global.ty.kind == TY_RECORD &&
+        (last == name || (spelled(name.next, "(") && name.next.close == last))
+}
+
+// Keep is available as a function, field or local name. Only a completed
+// operand on the same line can turn it into a comparison.
+fn pattern_operator(left: *Token, t: *Token) -> bool {
+    if t == null || !spelled(t, "is") || !same_line(left, t) { return false }
+    if left.kind == TK_PUNCT {
+        return spelled(left, ")") || spelled(left, "]") || spelled(left, "}") || spelled(left, "?")
+    }
+    left.kind != TK_NAME || !keyword(left) || boolean_pattern(left) || spelled(left, "null")
+}
+
+// Skip a whole pattern without consuming a Boolean || or mistaking
+// the braces of a record pattern for the body of an if or match.
+fn predicate_end(site: *Token) -> *Token {
+    var start = site.next
+    while true {
+        let last = single_pattern_end(start)
+        if last == null { return site }
+        if !spelled(last.next, "|") { return last }
+        start = last.next.next
+    }
+    site
 }
 
 // Find the end of a context-sensitive operand without lowering it. In a
-// conditional the test can itself start with a block, if or match.
-fn operand_end(start: *Token, depth: i64) -> *Token {
+// conditional the test can itself start with a block, if, match or loop.
+fn operand_end(c: *Compiler, start: *Token, depth: i64) -> *Token {
     if depth > 128 { error(start, "expression nesting too deep") }
     var t = start
     while t.kind == TK_NAME && t.text[0] == 'c' && spelled(t, "comptime") { t = t.next }
@@ -727,34 +1076,45 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
     }
     if t.kind != TK_NAME { return t }
     let ch = t.text[0]
+    if ch == 'l' && loop_operand(c, t) { return loop_end(t) }
+    if ch == 't' && try_operand(c, t) { return try_end(t) }
     if ch == 'a' && spelled(t, "asm") {
         let open = if spelled(t.next, "entry") { t.next.next } else { t.next }
         if spelled(open, "{") && open.close != null { return open.close }
     }
     let conditional = ch == 'i' && spelled(t, "if")
-    if !conditional && !(ch == 'm' && spelled(t, "match")) { return named_operand_end(t) }
+    if !conditional && !(ch == 'm' && spelled(t, "match")) { return reference_end(c, t) }
     var next = t.next
-    if conditional && spelled(next, "let") && next.next.kind == TK_NAME {
-        // A pattern is never another expression. Recursing into it here
-        // would scan a malformed sequence of "if let" prefixes twice at
-        // every level before the parser can diagnose the first bad name.
-        let last = named_operand_end(next.next)
-        if spelled(last.next, "=") { next = last.next.next }
-    }
     var operand = true
     while next.kind != TK_EOF {
+        // Skip a pattern in any clause without interpreting its braces
+        // as a body or recursively scanning malformed "if let" prefixes.
+        if conditional && operand && spelled(next, "let") {
+            let last = binding_end(next.next)
+            if last != null && (spelled(last.next, "=") || spelled(last.next, ":")) {
+                next = last.next.next
+                continue
+            }
+        }
         if spelled(next, "{") && !operand {
             if next.close == null { return next }
             let end = next.close
             if conditional && spelled(end.next, "else") {
-                return operand_end(end.next.next, depth + 1)
+                return operand_end(c, end.next.next, depth + 1)
             }
             return end
         }
         if spelled(next, "}") || spelled(next, ";") { return next }
-        let last = operand_end(next, depth + 1)
+        var last = operand_end(c, next, depth + 1)
         if last.kind == TK_EOF { return last }
-        operand = operator(last) != 0 || spelled(last, "!") || spelled(last, "~")
+        if last.next != null && spelled(last.next, "{") &&
+            (conditional || (last.next.close != null && pattern_operator(last.next.close, last.next.close.next))) &&
+            condition_record(c, next, last, last.next) {
+            last = last.next.close
+        }
+        if pattern_operator(last, last.next) { last = predicate_end(last.next) }
+        operand = operator(last) != 0 || spelled(last, "!") || spelled(last, "~") ||
+            (conditional && (spelled(last, ",") || spelled(last, "=")))
         next = last.next
     }
     return next
@@ -781,8 +1141,8 @@ fn operand_context(c: *Compiler, wanted: *Ty) -> *Ty {
     wanted.precision_hint
 }
 
-// In x |> f(y), contextual typing of x comes from f's first ordinary
-// parameter, exactly as in f(x, y). The result context belongs to the
+// In x |> f(y, _), contextual typing of x comes from the parameter at
+// the slot, exactly as in f(y, x). The result context belongs to the
 // entire pipeline. Looking ahead must not evaluate x or any argument.
 fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token, stages: **PipelineHint) -> *Ty {
     let pipe = end.next
@@ -790,6 +1150,8 @@ fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token, stages: **PipelineHint) 
     // The usual case is a separator or an operator with no effect on
     // the expected type. Inspect only the relevant tokens below.
     if pipe.kind == TK_NAME {
+        // A pattern test returns bool regardless of its subject's type.
+        if pattern_operator(end, pipe) { return null }
         // An explicit pointer cast selects the C literal even inside str(...).
         if spelled(pipe, "as") && literal_view(c, wanted) && spelled(pipe.next, "*") && same_line(end, pipe) {
             return null
@@ -824,9 +1186,12 @@ fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token, stages: **PipelineHint) 
     return wanted
 }
 
+include "pipeline_slots.jhp"
+
 struct PipelineHint {
     pipe: *Token, name: *Token, func: *Function
     result: *Ty, next: *PipelineHint
+    projected: *TypeBinding
 }
 
 fn stage_end(name: *Token) -> *Token {
@@ -835,20 +1200,38 @@ fn stage_end(name: *Token) -> *Token {
     name
 }
 
-fn stage_input(c: *Compiler, stage: *PipelineHint) -> *Ty {
+fn stage_input(c: *Compiler, stage: *PipelineHint, subject: *Token) -> *Ty {
     let name = stage.name
     let f = stage.func
     var open = name.next
     let types = fresh_args(c, f.params)
+    var slot = zeroed(PipelineSlot)
+    slot.formal = f.args
     if spelled(open, "(") && same_line(name, open) {
         let saved = c.tok
         let prev = c.prev
         c.tok = open.next
         read_types(c, types)
+        slot = pipeline_slot(c, f, c.tok, open.close)
         c.tok = saved
         c.prev = prev
     } else { open = null }
-    return argument_hint(c, f, f.args.ty, types, name, open, stage.result)
+    if slot.spread {
+        let hint = tuple_prefix(c, slot.formal, types, true)
+        if hint == null { return null }
+        hint.input_stage = stage
+        // Propagate the result back through a chain of tuple producers
+        // once. The literal itself still infers from its actual fields.
+        if stage.result != null && f.result != null && !widening_result(c, f, stage.result) &&
+            !(f.result.kind == TY_PARAM && stage.result.kind == TY_SLICE) {
+            stage.projected = copy_evidence(c, types)
+            infer(c, stage.projected, f.result, stage.result)
+        }
+        return hint
+    }
+    if subject != null && (slot.formal == null || accepts_choice(slot.formal.ty)) { c.body.choice_end = subject }
+    if slot.formal == null { return null }
+    return argument_hint(c, f, slot.formal.ty, types, name, open, stage.result, null)
 }
 
 // Read adjacent generic stages once, stopping at a known signature or
@@ -867,10 +1250,16 @@ fn pipeline_input(c: *Compiler, wanted: *Ty, start: *Token, before: *Token, stag
         let name = function_token(c, pipe.next, false)
         let f = function_named(c, name)
         if f == null || f.args == null { break }
-        if f.params == null { result = f.args.ty; break }
-        if unread && end == before && accepts_choice(f.args.ty) {
-            c.body.choice_end = end
-            c.body.call_choice = true
+        if f.params == null {
+            var receiver = f.args
+            let open = name.next
+            if spelled(open, "(") && same_line(name, open) {
+                let slot = pipeline_slot(c, f, open.next, open.close)
+                if slot.spread { result = tuple_prefix(c, slot.formal, null, true); break }
+                receiver = slot.formal
+            }
+            if receiver != null { result = receiver.ty }
+            break
         }
         let stage = alloc_one(PipelineHint, c.mem)
         stage.pipe = pipe
@@ -885,7 +1274,7 @@ fn pipeline_input(c: *Compiler, wanted: *Ty, start: *Token, before: *Token, stag
         let stage = pending
         pending = stage.next
         stage.result = result
-        result = stage_input(c, stage)
+        result = stage_input(c, stage, if unread && stage.pipe == before.next { before } else { null })
         stage.next = *stages
         *stages = stage
     }
@@ -898,7 +1287,7 @@ fn contextual_expr(c: *Compiler, wanted: *Ty, choices: bool, close: *Token, indi
     let saved = c.expected
     c.expected = wanted
     var remaining = indices
-    if indices > 0 && (!(spelled(c.tok, "[") || spelled(c.tok, "(")) || !ends_expression(operand_end(c.tok, 0))) {
+    if indices > 0 && (!(spelled(c.tok, "[") || spelled(c.tok, "(")) || !ends_expression(operand_end(c, c.tok, 0))) {
         c.expected = null
         remaining = 0
     }
@@ -917,7 +1306,9 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
     c.expected = null
     if t.kind == TK_PUNCT {
         if eat(c, "(") {
+            if !c.body.length_expr && tuple_start(c, t) { return tuple_literal(c, t, expected) }
             if c.body.resolved_operand == t { c.body.resolved_operand = c.tok }
+            if t.close != null && c.body.spread.end == t.close { c.body.spread.end = list_item_end(c, c.tok, t.close) }
             let hint = array_hint(t, expected, indices)
             let v = contextual_expr(c, hint.item, t.close != null && t.close == c.body.choice_end, t.close, hint.indices)
             expect(c, ")")
@@ -931,6 +1322,7 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
         }
     } else if t.kind == TK_NAME {
         let ch = t.text[0]
+        if ch == 'f' && begins_fold(t) { return fold_expr(c, take(c), expected) }
         if ch == 'f' && spelled(t, "fn") {
             return runtime_lambda(c, expected, null, null, null)
         }
@@ -939,6 +1331,8 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
         if ch == 'n' && eat(c, "null") { return value(c, c.null_ty, immediate(c, 0)) }
         if ch == 'i' && eat(c, "if") { return if_expr(c, t, expected) }
         if ch == 'm' && eat(c, "match") { return match_expr(c, t, expected) }
+        if ch == 'l' && loop_operand(c, t) { return loop_expr(c, take(c), expected) }
+        if ch == 't' && try_operand(c, t) { return try_expr(c, take(c), expected) }
         if ch == 'a' && eat(c, "asm") { return inline_assembly(c, t) }
         if ch == 'c' && eat(c, "comptime") { return comptime_expr(c, t, expected) }
         return named(c, take(c), expected)
@@ -968,6 +1362,10 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
 
 // Imported fields can use Jihoop keywords, for example jsmntok_t.type.
 fn field_name(c: *Compiler, ty: *Ty) -> *Token {
+    if ty.tuple || (ty.kind == TY_PTR && ty.base.tuple) {
+        if c.tok.kind != TK_NUM { error(c.tok, "expected a decimal tuple index such as .0") }
+        return take(c)
+    }
     if (ty.c_record != null || (ty.kind == TY_PTR && ty.base.c_record != null)) && c.tok.kind == TK_NAME { return take(c) }
     identifier(c)
 }
@@ -988,6 +1386,7 @@ fn field_visible(f: *Field, site: *Token) -> bool {
 }
 
 fn record_field(ty: *Ty, t: *Token) -> *Field {
+    if ty.tuple { return tuple_field(ty, t) }
     let f = find_field(ty.fields, t.text)
     if f == null { unknown_field(t, ty, "unknown field ") }
     if !field_visible(f, t) { report(t, "private field ", t.text) }
@@ -1003,12 +1402,18 @@ fn record_field(ty: *Ty, t: *Token) -> *Field {
 fn field_place(c: *Compiler, obj: *Value, f: *Field) -> *Value {
     let v = value(c, f.ty, obj.pos)
     if obj.mode == INDIRECT {
+        if obj.view_origin != null && f.ty.has_view && f.offset % 8 == 0 {
+            let part = alloc_one(IndexOffset, c.mem)
+            *part = *obj.view_origin
+            part.start += f.offset / 8
+            v.view_origin = part
+        }
         if f.offset != 0 {
             v.pos = binary(c, OP_ADD, obj.pos, immediate(c, f.offset))
             if symbolic_lowering(c.body.func) && obj.ty.symbol != null && f.ty.kind == TY_PTR &&
                 f.ty.base == obj.ty && heap_runtime(c, obj.ty.symbol.token) {
                 instruction_extra(c, c.body.last).edge = 1 + (f.offset - 8) / address_width(c)
-            } else if symbolic_lowering(c.body.func) && (int_record(c, obj.ty) || int_array(c, obj.ty)) {
+            } else if symbolic_lowering(c.body.func) && (int_record(c, obj.ty) || signed_array(c, obj.ty)) {
                 c.body.last.memory = f.ty
             }
         }
@@ -1071,6 +1476,12 @@ fn prefix_operator(t: *Token) -> bool {
 }
 
 fn unary(c: *Compiler, indices: i64) -> *Value {
+    // Lengths admit integer operands, grouping and arithmetic. Skip
+    // postfix calls, indexing and address-taking in this context.
+    if c.body.length_expr && !spelled(c.tok, "-") && !spelled(c.tok, "~") {
+        if c.tok.kind == TK_NUM || c.tok.kind == TK_SIZED || spelled(c.tok, "(") { return atom(c, indices) }
+        return length_operand(c)
+    }
     if !prefix_operator(c.tok) { return postfix(c, atom(c, indices)) }
     let t = take(c)
     let ch = t.text[0]
@@ -1112,8 +1523,11 @@ fn unary(c: *Compiler, indices: i64) -> *Value {
         return value(c, x.ty, narrow_word(c, x.ty, bits))
     }
     if x.is_literal {
-        if x.ty == c.int_ty && x.number == -9223372036854775808 && track_constant(c, t) {
-            constant_issue(c, t, "i64 overflow in constant negation")
+        if x.ty == c.int_ty && x.number == -9223372036854775808 {
+            // Folding a literal removes the subtraction before the
+            // range-step evaluator can check its signed result.
+            if c.body.step_expr { error(t, "i64 overflow in range step") }
+            if track_constant(c, t) { constant_issue(c, t, "i64 overflow in constant negation") }
         }
         if x.literals != null { return number_literal(c, t, -x.number) }
         return literal(c, -x.number)
@@ -1254,23 +1668,38 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
     read_expr(c, minimum, false, null, 0)
 }
 
-// Look through operators without evaluating anything. Only the expression
-// ending at this block's own closing brace contributes its result.
-fn final_statement(first: *Token, close: *Token) -> bool {
+// Look through operators without evaluating anything. Grouped operands
+// and conditionals hide their own separators from the surrounding list.
+fn expression_end(c: *Compiler, first: *Token, close: *Token, list: bool) -> *Token {
     var end = first
+    var folds = 0
     while end.next != null {
         let next = end.next
-        if next == close { return true }
-        if spelled(next, ";") || spelled(next, "}") { return false }
-        if spelled(next, ".") && next.next.kind == TK_NAME {
+        if next == close || spelled(next, ";") || spelled(next, "}") { break }
+        if folds > 0 || begins_fold(end) {
+            folds = fold_depth(folds, end)
+            end = if folds == 0 { operand_end(c, next, 0) } else if next.close != null { next.close } else { next }
+            continue
+        }
+        if list && spelled(next, ",") { break }
+        if pattern_operator(end, next) {
+            end = predicate_end(next)
+            continue
+        }
+        if spelled(next, ".") && (next.next.kind == TK_NAME || next.next.kind == TK_NUM) {
             end = next.next
             continue
         }
         if !same_line(end, next) && operator(end) == 0 && !spelled(end, "|>") &&
-            !spelled(end, "as") && !spelled(end, "!") && !spelled(end, "~") { return false }
-        end = operand_end(next, 0)
+            !spelled(end, "as") && !spelled(end, "!") && !spelled(end, "~") { break }
+        // A cast names a type. A group on the next line is not its argument.
+        end = if spelled(end, "as") && next.kind == TK_NAME { next } else { operand_end(c, next, 0) }
     }
-    false
+    end
+}
+
+fn list_item_end(c: *Compiler, start: *Token, close: *Token) -> *Token {
+    expression_end(c, operand_end(c, start, 0), close, true)
 }
 
 fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: i64) -> *Value {
@@ -1279,24 +1708,23 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
     var result_hint = c.expected
     var end: *Token = null
     if close != null && spelled(close, "}") && result_hint != null && result_hint != c.unit && !starts_lambda(c.tok) {
-        end = operand_end(c.tok, 0)
-        if !final_statement(end, close) {
+        end = contextual_end(c, c.tok)
+        if expression_end(c, end, close, false).next != close {
             c.expected = null
             result_hint = null
-        } else if end.next != close && !spelled(end.next, "|>") && !spelled(end.next, "?") {
+        } else if end.next != close && !spelled(end.next, "|>") && !spelled(end.next, "?") && !begins_fold(end) {
             // In x + y |> f, the block supplies the result of f. Keep
             // the independent operands free to select their own types.
             c.expected = operand_context(c, result_hint)
         }
     }
     let outer_choice = c.body.choice_end
-    let outer_call = c.body.call_choice
-    if !choices { c.body.call_choice = false }
     var stages: *PipelineHint = null
     let start = c.tok
-    if minimum == 1 {
+    let length_expr = c.body.length_expr
+    if !length_expr && minimum == 1 {
         let group_or_name = start.kind == TK_NAME || start.close != null
-        if end == null { end = if group_or_name { operand_end(start, 0) } else { start } }
+        if end == null { end = if group_or_name { contextual_end(c, start) } else { start } }
         // The magnitude 2^63 shares its token kind with ordinary integers.
         let wide = start.kind == TK_WIDE || (start.kind == TK_NUM && start.number < 0)
         if wide || prefix_operator(end) {
@@ -1305,7 +1733,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
             // an adjacent |> so an intervening operator keeps its operands.
             var first = end
             while prefix_operator(first) || spelled(first, "comptime") { first = first.next }
-            let last = operand_end(first, 0)
+            let last = operand_end(c, first, 0)
             if last.next != null && spelled(last.next, "|>") && same_line(last, last.next) {
                 // A stage with no known input type leaves existing
                 // literal precision in place, as in -0.25 |> id.
@@ -1319,12 +1747,12 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
             }
             c.expected = operand_hint(c, c.expected, end, &stages)
         }
-    } else if start.close != null || (start.kind == TK_NAME && start == c.body.resolved_operand &&
-        !spelled(start, "comptime")) {
+    } else if !length_expr && (start.close != null || (start.kind == TK_NAME && start == c.body.resolved_operand &&
+            !spelled(start, "comptime"))) {
         // A resolved right operand supplies its type to the payload
         // of a call or group ending in ?. comptime_expr already forwards
         // the type, so never rescan the remaining keywords at each one.
-        let subject = if start.close != null { start.close } else { operand_end(start, 0) }
+        let subject = if start.close != null { start.close } else { operand_end(c, start, 0) }
         if subject.next != null && spelled(subject.next, "?") && same_line(subject, subject.next) {
             c.expected = operand_hint(c, c.expected, subject, &stages)
         }
@@ -1334,18 +1762,29 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
     // atom. Consume their context before looking at the next operand.
     c.expected = null
     c.body.choice_end = outer_choice
-    c.body.call_choice = outer_call
     // A recursive procedure may be called as a statement. If the call
     // is an operand, explain the missing signature at the call itself.
-    if left.ty == c.unit && (minimum > 1 || (!new_line(c) && operator(c.tok) != 0)) {
+    if left.ty == c.unit && (minimum > 1 || (!new_line(c) && (operator(c.tok) != 0 || spelled(c.tok, "is")))) {
         let call = c.body.last
         if call != null && call.kind == OP_CALL && call.token == start && call.func != null &&
             call.func.lowering && call.func.infer_result { recursive_result_error(start, call.func) }
     }
     while !new_line(c) {
+        if length_expr && operator(c.tok) == 0 { break }
         if c.tok.kind == TK_NAME && minimum <= 10 && eat(c, "as") {
             var pos = c.prev
             left = cast_value(c, pos, freeze(c, left), concrete_type(c))
+            continue
+        }
+        if c.tok.kind == TK_NAME && minimum <= precedence(OP_EQ) && eat(c, "is") {
+            left = pattern_predicate(c, c.prev, left)
+            if !new_line(c) {
+                let next = precedence(operator(c.tok))
+                if next == precedence(OP_EQ) || spelled(c.tok, "is") { predicate_chain(c.tok) }
+                if next > precedence(OP_EQ) || spelled(c.tok, "as") {
+                    error(c.tok, "put parentheses around the is expression before applying another operator")
+                }
+            }
             continue
         }
         if c.tok.kind != TK_PUNCT { break }
@@ -1402,6 +1841,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
             if k >= OP_LT && k <= OP_GE && ordered_comparison(operator(c.tok)) && !new_line(c) {
                 left = more_comparisons(c, left, x, y, prec)
             }
+            if prec == precedence(OP_EQ) && !new_line(c) && spelled(c.tok, "is") { predicate_chain(c.tok) }
         }
     }
     c.depth = c.depth - 1

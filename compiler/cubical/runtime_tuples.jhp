@@ -1,0 +1,79 @@
+// Reuse the ordinary tuple interner and layout, including padding and
+// packed machine words. Only source products carry this arity. General
+// dependent pairs still require an explicit erasure rule.
+fn runtime_tuple_type(c: *Compiler, ty: *Term, site: *Token, name: *u8) -> *Ty {
+    c.type_depth += 1
+    if c.type_depth > 64 { error(site, "tuple type nesting too deep") }
+    let n = proof_tuple_arity(ty)
+    var fields: *Field = null
+    var link = &fields
+    var rest = ty
+    for i in 0..n {
+        let part = if i + 1 == n { rest } else { rest.b }
+        if runtime_proof(part) {
+            error(site, "a runtime tuple needs data in every field. Use Sigma(value: T, P) to erase a proof")
+        }
+        let field = alloc_one(Field, c.mem)
+        field.name = site
+        field.ty = if part.word_shape != null { part.word_shape } else { runtime_data(c, part, null, site, name) }
+        *link = field
+        link = &field.next
+        if i + 1 < n { rest = rest.a }
+    }
+    let result = tuple_type(c, fields, site)
+    layout(c, result, site, 0)
+    c.type_depth -= 1
+    result
+}
+
+// Represent each component by its own logical variable. An array has
+// one per word, whereas a finite record uses one for its complete tag.
+// Keep byte positions relative to the argument snapshot until lowering.
+fn runtime_argument(c: *Compiler, inputs: **FiniteInput, name: *Token, ty: *Ty, byte: i64, field: bool) -> *Term {
+    var value: *Term = null
+    var i = if ty.tuple { ty.count } else if ty.kind == TY_ARRAY { words(ty) } else { 1 }
+    while i > 0 {
+        i -= 1
+        var part: *Term = null
+        if ty.tuple {
+            let f = ty.by_offset[i]
+            part = runtime_argument(c, inputs, name, f.ty, byte + f.offset, true)
+        } else {
+            let arg = alloc_one(FiniteInput, c.kernel.mem)
+            arg.pos = byte / 8 + i
+            arg.offset = byte % 8
+            arg.packed = field && (arg.offset != 0 || ty.size % 8 != 0)
+            arg.ty = if ty.kind == TY_ARRAY { c.int_ty } else { finite_view(ty) }
+            arg.variable = k_var(c.kernel, name, false)
+            arg.next = *inputs
+            *inputs = arg
+            part = arg.variable
+        }
+        value = if value == null { part } else { k_pair(c.kernel, part, value) }
+    }
+    value
+}
+
+fn runtime_input(c: *Compiler, arg: *FiniteInput) -> i64 {
+    if !arg.packed { return arg.pos }
+    let part = value(c, finite_runtime(arg.ty), arg.pos)
+    part.mode = FIELD
+    part.offset = arg.offset
+    freeze(c, part).pos
+}
+
+// Project a neutral tail as needed. A conditional product can therefore
+// share the same branch lowering as a single field or a word array.
+fn runtime_tuple_value(c: *Compiler, inputs: *FiniteInput, t: *Term, ty: *Ty) -> i64 {
+    let result = zero_value(c, ty)
+    var rest = t
+    var f = ty.fields
+    while f != null {
+        let term = if f.next == null { rest } else { k_proj(c.kernel, K_FST, rest) }
+        let pos = runtime_code(c, inputs, term, words(f.ty), null, f.ty)
+        transfer_field(c, field_place(c, result, f), pos, true)
+        if f.next != null { rest = k_proj(c.kernel, K_SND, rest) }
+        f = f.next
+    }
+    result.pos
+}

@@ -1,5 +1,5 @@
 import "../../testing/fixtures.jhp" *
-import std.text { repeat }
+import std.text { count, repeat, replace }
 
 fn executable(ctx: *Context, opt: str, source: str) -> str {
     let file = format(ctx.mem, f"{ctx.tmp}/io{opt}")
@@ -21,6 +21,1492 @@ pub fn test_arguments(ctx: *Context) {
     expect_command(ctx, [program, "x y", "", "안녕 Ω", "--"], 255,
         exact("x y\n\n안녕 Ω\n--\n4\n"), exact("--\n안녕 Ω\n\nx y\n"))
     expect_command(ctx, [program], 255, exact("0\n"), exact(""))
+}
+
+// Evaluate all the requests before the first row, even for zero
+// arguments. A short argument list truncates both of the other lists.
+pub fn test_lockstep_requests(ctx: *Context) {
+    let source: str = `def names() : List String ! IO {
+    let word = readLine()
+    [word, word]
+}
+def main() : Unit ! IO {
+    for i, a in getArgs(), b in names(), c in names() {
+        println(showNat(i) ++ "=" ++ a ++ b ++ c)
+    }
+    let last = readLine()
+    println(last)
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "A\nB\nC\n", 0, exact("C\n"), exact(""))
+        expect_input(ctx, [program, "안녕"], "A\nB\nC\n", 0, exact("0=안녕AB\nC\n"), exact(""))
+        expect_input(ctx, [program, "x", "", "z"], "A\nB\nC\n", 0, exact("0=xAB\n1=AB\nC\n"), exact(""))
+    }
+}
+
+// A failed pattern skips the whole row, without shifting its weight
+// to a later input. A failed test keeps earlier writes in that row.
+pub fn test_lockstep_guards(ctx: *Context) {
+    let source: str = `def load(calls : &mut u8) : List (Option u8) ! State {
+    calls.* += 1
+    [none, some(0), some(1), some(2), none, some(3)]
+}
+def lookup(calls : &mut u8, n : u8) : Option String ! {IO, State} {
+    calls.* += 1
+    println(n)
+    readLineOption()
+}
+def main() : Unit ! {IO, State} {
+    var calls : u8 = 0
+    var total : u8 = 0
+    for i, let some(n) in load(&mut calls),
+        let some(w) in [some(1u8), some(2), some(3), none, some(4), some(5)] if n > 0,
+        let some(text) = lookup(&mut calls, n), text != "", calls > 1 {
+        total += n * w
+        println(showNat(i) ++ "=" ++ text)
+        println(total)
+    }
+    println(calls)
+    println(total)
+    let next = readLineOption()
+    println(valueOr(next, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "A\nB\nC\n", 0, exact("1\n2=A\n3\n3\n5=B\n18\n3\n18\nC\n"), exact(""))
+        expect_input(ctx, [program], "A\n\nC\n", 0, exact("1\n2=A\n3\n3\n3\n3\nC\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("1\n3\n3\n0\n<end>\n"), exact(""))
+    }
+}
+
+// Neither an element projection nor its pattern performs a request.
+pub fn test_lockstep_values(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let requests = [readLineOption(), pure(none(String)), readLineOption()]
+    for i, let readMaybe(_) in requests, label in ["a", "b", "c"] { println(showNat(i) ++ label) }
+    for i, label in ["x", "y", "z"], let readMaybe(_) in requests { println(showNat(i) ++ label) }
+    let first = readLineOption()
+    println(valueOr(first, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "A\nB\n", 0, exact("0a\n2c\n0x\n2z\nA\n"), exact(""))
+    }
+}
+
+// Each source may contain its own comma conditions or consume an
+// unparenthesized lambda, let, if expression or guarded match.
+pub fn test_lockstep_layout(ctx: *Context) {
+    let source: str = `def applyOne (f : Nat -> Nat) : List Nat = [f(2)]
+def main() : Unit ! IO {
+    let args = getArgs()
+    for x in reverseList if true, true then args else ["X"], y in [1, 2] if x != "" {
+        println(x ++ showNat(y))
+    }
+    for a in match args with | [s] if s != "", s != "n" => args | _ => ["none"],
+        b in reverseList let ys = [2, 3] in ys if b > 1 {
+        println(a ++ showNat(b))
+    }
+    for x in applyOne fn n => n + 1,
+        y in if let [s] = args, s != "z" then [7] else [9] if x > 0, y > 2 {
+        println(x + y)
+    }
+    for x in [1], let some(y) in match args with
+        | [s] if s != "", s != "x" => [some(6)]
+        | _ => [some(7)],
+        z in [3] if z > 0 {
+        println(x + y + z)
+    }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a"], 0, exact("a1\na3\n10\n10\n"), exact(""))
+        expect_command(ctx, [program, "x", "", "skip", "z"], 0, exact("z1\nskip2\nnone3\n12\n11\n"), exact(""))
+    }
+}
+
+// Run the list request once. A missed element or zero skips the
+// lookup. A blank label keeps its effects and skips only this body.
+pub fn test_for_guard_requests(ctx: *Context) {
+    let source: str = `def load(calls : &mut u8) : List (Option u8) ! State {
+    calls.* += 1
+    [none, some(0), some(1), some(2), none, some(3)]
+}
+def lookup(calls : &mut u8, n : u8) : Option String ! {IO, State} {
+    calls.* += 1
+    println(n)
+    readLineOption()
+}
+def main() : Unit ! {IO, State} {
+    var calls : u8 = 0
+    var total : u8 = 0
+    for i, let some(n) in load(&mut calls) if n > 0,
+        let some(label) = lookup(&mut calls, n), label != "",
+        calls == n + 1 {
+        total += n
+        println(showNat(i) ++ "=" ++ label)
+        println(total)
+    }
+    println(calls)
+    println(total)
+    let next = readLineOption()
+    println(valueOr(next, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "green\n\nblue\nend\n", 0,
+            exact("1\n2=green\n1\n2\n3\n5=blue\n4\n4\n4\nend\n"), exact(""))
+        expect_input(ctx, [program], "green\n", 0, exact("1\n2=green\n1\n2\n3\n4\n1\n<end>\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("1\n2\n3\n4\n0\n<end>\n"), exact(""))
+    }
+}
+
+// Parse each original argument. Failed pure tests leave the next
+// input line untouched and passing items retain their positions.
+pub fn test_for_guard_arguments(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    for i, arg in getArgs() if let some(n) = parseNat(arg), n > 0,
+        let some(label) = readLineOption(), label != "skip" {
+        println(showNat(i) ++ "=" ++ showNat(n) ++ ":" ++ label)
+    }
+    let next = readLineOption()
+    println(valueOr(next, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "14", "0", "bad", "28", "42"], "one\nskip\nthree\nlast\n", 0,
+            exact("0=14:one\n4=42:three\nlast\n"), exact(""))
+        expect_input(ctx, [program, "0", "bad"], "untouched\n", 0, exact("untouched\n"), exact(""))
+        expect_input(ctx, [program], "empty\n", 0, exact("empty\n"), exact(""))
+    }
+}
+
+// Each inner index resets to zero and each closure retains the
+// matching outer argument and the fields of the first alternative.
+pub fn test_for_guard_nested(ctx: *Context) {
+    let source: str = `def main() : Unit ! {IO, State} {
+    let args = getArgs()
+    var total : u8 = 0
+    for i, word in args if word != "" {
+        for j, let row @ [x, y] | row @ [y, x, ..] in [[], [word, "!"], [word, "?", word]]
+            if j > 0, let some(first) = headList(row), x != "skip" {
+            let label = fn (s : String) => showNat(i) ++ ":" ++ showNat(j) ++ "=" ++ x ++ s ++ y
+            total += 1
+            println(label(first))
+        }
+    }
+    println(total)
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "", "skip", "b"], 0,
+            exact("0:1=aa!\n0:2=?aa\n2:2=?skipskip\n3:1=bb!\n3:2=?bb\n5\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("0\n"), exact(""))
+    }
+}
+
+// Snapshot the bounds once, visit the maximum inclusive endpoint
+// exactly once, and perform no requests for an empty range.
+pub fn test_for_guard_range(ctx: *Context) {
+    let source: str = `def main() : Unit ! {IO, State} {
+    var end : u64 = 4
+    for i in 0..=end if i > 0, i % 2 == 0, let some(text) = readLineOption() {
+        end = 0
+        println(i)
+        println(text)
+    }
+    for n in 18446744073709551614u64..=18446744073709551615u64
+        if n == 18446744073709551615u64 { println(n) }
+    for i in 7..2 if let some(text) = readLineOption() { println(text) }
+    let last = readLineOption()
+    println(valueOr(last, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "two\nfour\nlast\n", 0,
+            exact("2\ntwo\n4\nfour\n18446744073709551615\nlast\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("18446744073709551615\n<end>\n"), exact(""))
+    }
+}
+
+// The elements describe requests. Only an explicit pattern test
+// reached in this iteration may run one.
+pub fn test_for_guard_descriptions(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let reads = [readLineOption(), readLineOption(), readLineOption(), readLineOption()]
+    for i, request in reads if i > 0, let some(text) = request, text != "" {
+        println(i)
+        println(text)
+    }
+    let last = readLineOption()
+    println(valueOr(last, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "a\n\nb\nend\n", 0, exact("1\na\n3\nb\nend\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("<end>\n"), exact(""))
+    }
+}
+
+// A failed nonzero test skips division. Exit skips later arguments
+// and the continuation after the loop.
+pub fn test_for_guard_demand(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    for i, s in getArgs() if let some(n) = parseUInt(s), n != 0, 42u64 / n > 0 {
+        println(i)
+        println(n)
+        if n == 7 { exit(7u8) }
+    }
+    println("done")
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "2", "", "0", "bad", "3"], 0, exact("0\n2\n4\n3\ndone\n"), exact(""))
+        expect_command(ctx, [program, "bad", "0", "7", "8"], 7, exact("2\n7\n"), exact(""))
+    }
+}
+
+// Capture a computed list without repeating the reversal. Different
+// iterations still have distinct input words.
+pub fn test_for_guard_subject(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    for i, word in args if word != "",
+        let row @ [x, ..xs] = reverseList(word :: args), x != "stop" {
+        println(i)
+        for value in row { println(value) }
+    }
+}`
+    let rebuilt = replace(ctx.mem, source, "in row", "in x :: xs")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, rebuilt))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("0\nb\na\na\n1\nb\na\nb\n"), exact(""))
+        expect_command(ctx, [program, "a", "stop"], 0, exact(""), exact(""))
+    }
+}
+
+// Keep conditional applications, guarded matches and conditional
+// range bounds in the source. Only the final unmatched if is a guard.
+pub fn test_for_guard_sources(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    for n in reverseList if true then args else ["old"] if n != "a" { println(n) }
+    for x in if false { ["X"] } else { args } if x != "" { println(x) }
+    for s in if let [x] = args, x != "a" then args else ["no"]
+        if if s == "none" then false else true { println(s) }
+    for x in match args { [s] if s != "" => args, _ => ["none"] }
+        if let some(t) = match x == "none" { true => none(String), false => some(x) } {
+        println(t)
+    }
+    for y in match args with | [s] if s != "" => args | _ => ["other"]
+        if let ready = y != "a" in ready { println(y) }
+    for i in 0..if true then 4 else 3 if i > 1 { println(i) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("b\na\nb\nno\nother\n2\n3\n"), exact(""))
+        expect_command(ctx, [program, "x"], 0, exact("x\nx\nx\nx\nx\n2\n3\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("no\nother\n2\n3\n"), exact(""))
+    }
+}
+
+// A complete if in a source or an unbraced match guard does not
+// introduce a filter, even when it follows a function name.
+pub fn test_for_condition_sources(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    for n in reverseList if true then args else ["old"] { println(n) }
+    for x in if false { ["X"] } else { args } { println(x) }
+    for s in if let [x] = args, x != "a" then args else ["no"] { println(s) }
+    for x in match args { [s] if s != "" => args, _ => ["none"] } { println(x) }
+    for y in match args with | [s] if s != "" => args | _ => ["other"] { println(y) }
+    for i in 0..if true then 2 else 3 { println(i) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("b\na\na\nb\nno\nnone\nother\n0\n1\n"), exact(""))
+        expect_command(ctx, [program, "x"], 0, exact("x\nx\nx\nx\nx\n0\n1\n"), exact(""))
+    }
+}
+
+// Consume only the inputs reached by a successful prefix. An invalid
+// number, zero, a blank label and EOF stop at different conditions.
+pub fn test_while_requests(ctx: *Context) {
+    let source: str = `def main() : Unit ! {IO, Div} {
+    while let some(line) = readLineOption(), let some(n) = parseNat(line),
+        n > 0, let some(label) = readLineOption(), label != "" {
+        println(label ++ "=" ++ showNat(n))
+    }
+    let next = readLineOption()
+    println(valueOr(next, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "14\none\n28\ntwo\nbad\nremaining\n", 0,
+            exact("one=14\ntwo=28\nremaining\n"), exact(""))
+        expect_input(ctx, [program], "0\nstill here\n", 0,
+            exact("still here\n"), exact(""))
+        expect_input(ctx, [program], "9\n\nlast\n", 0,
+            exact("last\n"), exact(""))
+        expect_input(ctx, [program], "3\n", 0,
+            exact("<end>\n"), exact(""))
+        expect_input(ctx, [program], "", 0,
+            exact("<end>\n"), exact(""))
+    }
+}
+
+// The final false result still increments the counter. It must
+// leave the next line for the explicit read after the loop.
+pub fn test_while_last_test(ctx: *Context) {
+    let source: str = `def more(calls : &mut u8) : Bool ! State {
+    calls.* += 1
+    calls <= 2
+}
+def main() : Unit ! {IO, State, Div} {
+    var calls : u8 = 0
+    while let true = more(&mut calls), let some(word) = readLineOption() {
+        println(calls)
+        println(word)
+    }
+    println(calls)
+    let next = readLineOption()
+    println(valueOr(next, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "one\ntwo\nthree\n", 0,
+            exact("1\none\n2\ntwo\n3\nthree\n"), exact(""))
+        expect_input(ctx, [program], "one\n", 0,
+            exact("1\none\n2\n<end>\n"), exact(""))
+        expect_input(ctx, [program], "", 0,
+            exact("1\n<end>\n"), exact(""))
+    }
+}
+
+// Each outer match supplies a fresh string to both iterations of
+// the inner loop, including a closure over the chosen alternative.
+pub fn test_while_nested(ctx: *Context) {
+    let source: str = `def main() : Unit ! {IO, State, Div} {
+    while let some(line) = readLineOption(), line != "stop" {
+        var i : u8 = 0
+        while i < 2, let [x, y] | [y, x, ..] = (if i == 0 then [line, "!"] else [line, "?", line]) {
+            i += 1
+            let f = fn (s : String) => x ++ s ++ y
+            println(f(line))
+        }
+    }
+    let next = readLineOption()
+    println(valueOr(next, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "one\ntwo\nstop\nlast\n", 0,
+            exact("oneone!\n?oneone\ntwotwo!\n?twotwo\nlast\n"), exact(""))
+        expect_input(ctx, [program], "stop\nnext\n", 0,
+            exact("next\n"), exact(""))
+        expect_input(ctx, [program], "", 0,
+            exact("<end>\n"), exact(""))
+    }
+}
+
+// Capturing the reversed list uses the same calls as rebuilding
+// it from the fields. Each new line supplies a different subject.
+pub fn test_while_subject(ctx: *Context) {
+    let source: str = `def main() : Unit ! {IO, Div} {
+    let args = getArgs()
+    while let some(text) = readLineOption(),
+        let words @ [x, ..xs] = reverseList(text :: args), text != "" {
+        for word in words { println(word) }
+    }
+    let next = readLineOption()
+    println(valueOr(next, "<end>"))
+}`
+    let rebuilt = replace(ctx.mem, source, "in words", "in x :: xs")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, rebuilt))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "a", "b"], "A\nB\n\nC\n", 0,
+            exact("b\na\nA\nb\na\nB\nC\n"), exact(""))
+        expect_input(ctx, [program], "word\n", 0,
+            exact("word\n<end>\n"), exact(""))
+    }
+}
+
+// Exiting the selected block skips the next test and the continuation.
+pub fn test_while_exit(ctx: *Context) {
+    let source: str = `def main() : Unit ! {IO, Div} {
+    while let some(word) = readLineOption() {
+        if word == "end" { exit(7u8) }
+        println(word)
+    }
+    println("done")
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "a\nend\nb\n", 7,
+            exact("a\n"), exact(""))
+        expect_input(ctx, [program], "a\nb\n", 0,
+            exact("a\nb\ndone\n"), exact(""))
+    }
+}
+
+// The failed zero test must keep the later quotient unevaluated.
+pub fn test_while_demand(ctx: *Context) {
+    let source: str = `def main() : Unit ! {IO, Div} {
+    while let some(text) = readLineOption(), let some(n) = parseUInt(text),
+        n != 0, 42u64 / n > 0 {
+        println(n)
+    }
+    let next = readLineOption()
+    println(valueOr(next, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "21\n42\n0\nlast\n", 0,
+            exact("21\n42\nlast\n"), exact(""))
+        expect_input(ctx, [program], "100\nafter\n", 0,
+            exact("after\n"), exact(""))
+    }
+}
+
+// Run the list-producing request once. Only matching items consume
+// input and update the total, with their unfiltered positions.
+pub fn test_indexed_loop_requests(ctx: *Context) {
+    let source: str = `def load(calls : &mut u8) : List (Option u8) ! {State, IO} {
+    calls.* += 1
+    let a = readLine()
+    let b = readLine()
+    [none, if a == "yes" then some(14) else none, none,
+        if b == "yes" then some(28) else none]
+}
+def main() : Unit ! {State, IO} {
+    var calls : u8 = 0
+    var total : u8 = 0
+    for i, let some(n) in load(&mut calls) {
+        total += n
+        println(i)
+        println(total)
+        let text = readLine()
+        println(text)
+    }
+    println(calls)
+    println(total)
+    let next = readLine()
+    println(next)
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "yes\nyes\na\nb\nlast\n", 0,
+            exact("1\n14\na\n3\n42\nb\n1\n42\nlast\n"), exact(""))
+        expect_input(ctx, [program], "no\nyes\nfirst\nlast\n", 0,
+            exact("3\n28\nfirst\n1\n28\nlast\n"), exact(""))
+        expect_input(ctx, [program], "no\nno\nlast\n", 0, exact("1\n0\nlast\n"), exact(""))
+    }
+}
+
+// Restart inner positions without changing the captured outer position.
+// A terminating action must leave later arguments untouched.
+pub fn test_indexed_loop_nested(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    for i, word in getArgs() {
+        let tag = fn (j : Nat) => showNat(i) ++ ":" ++ showNat(j)
+        for j, let [x, y] | [y, x, ..] in [[], [word, "!"], [word, "+", word]] {
+            println(tag(j) ++ "=" ++ x ++ y)
+        }
+        if word == "stop" { exit(7u8) }
+    }
+    println("done")
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "go", "then"], 0,
+            exact("0:1=go!\n0:2=+go\n1:1=then!\n1:2=+then\ndone\n"), exact(""))
+        expect_command(ctx, [program, "go", "stop", "wait"], 7,
+            exact("0:1=go!\n0:2=+go\n1:1=stop!\n1:2=+stop\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("done\n"), exact(""))
+    }
+}
+
+// A List of IO descriptions still runs an item only at the explicit
+// binding, so the skipped first item cannot consume an input line.
+pub fn test_indexed_loop_actions(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let inputs = [readLine(), readLine(), readLine()]
+    for i, request in inputs {
+        if i > 0 {
+            println(i)
+            let word = request
+            println(word)
+        }
+    }
+    let rest = readLine()
+    println(rest)
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program], "a\nb\nc\n", 0, exact("1\na\n2\nb\nc\n"), exact(""))
+    }
+}
+
+// Indexed loops and comprehensions can share a computed source and
+// refer to the current outer position inside their own guard and yield.
+pub fn test_indexed_loop_values(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    for i, let some(n) in [for x in args => parseNat(x)] {
+        let row = [for j, s in args if j <= i => showNat(i) ++ showNat(j) ++ s]
+        for k, value in row { println(showNat(k) ++ "=" ++ value) }
+        println(n)
+    }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "14", "bad", "28"], 0,
+            exact("0=0014\n14\n0=2014\n1=21bad\n2=2228\n28\n"), exact(""))
+        expect_command(ctx, [program, "bad"], 0, exact(""), exact(""))
+    }
+}
+
+// Ignore either binder and keep the private helper independent of
+// locals named after the checked constructors or the helper itself.
+pub fn test_indexed_loop_ignored(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    for _, x in args { println(x) }
+    let zero = 40
+    let succ = 1
+    let alephForIndexedList = 1
+    for i, _ in args { println(i + zero + succ + alephForIndexedList) }
+    for _, _ in args { println("ok") }
+    for _, let [x] in [args, ["end"]] { println(x) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("a\nb\n42\n43\nok\nok\nend\n"), exact(""))
+        expect_command(ctx, [program, "one"], 0, exact("one\n42\nok\none\nend\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("end\n"), exact(""))
+    }
+}
+
+// Run a request source once. Keep each loop's values across nested
+// iterations, including spaces and empty words, and stop immediately on exit.
+pub fn test_list_loop(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `def pair(count : &mut u8) : List String ! {State, IO} {
+    count.* += 1
+    let a = readLine()
+    let b = readLine()
+    [a, b]
+}
+def main() : Unit ! {IO, State} {
+    var count : u8 = 0
+    for line in pair(&mut count) {
+        println(line)
+        println(count)
+        count += 1
+    }
+    for _ in [readLine()] {}
+    let suffix = readLine()
+    for arg in getArgs() {
+        if arg == "stop" { exit(7u8) }
+        for x in [arg, suffix] {
+            count += 1
+            println(arg ++ ":" ++ x)
+        }
+    }
+    println(count)
+}`)
+        let input: str = "a\nb\n!\n"
+        expect_input(ctx, [program, "x y", ""], input, 0, exact("a\n1\nb\n2\nx y:x y\nx y:!\n:\n:!\n7\n"), exact(""))
+        expect_input(ctx, [program, "before", "stop", "after"], input, 7,
+            exact("a\n1\nb\n2\nbefore:before\nbefore:!\n"), exact(""))
+        expect_input(ctx, [program], input, 0, exact("a\n1\nb\n2\n3\n"), exact(""))
+    }
+}
+
+// Pattern misses leave the accumulator untouched. A single-constructor
+// pattern still introduces both fields in its own iteration.
+pub fn test_list_loop_patterns(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `data Row = row String Nat
+def main() : Unit ! {IO, State} {
+    let args = getArgs()
+    var total : u64 = 1
+    for let some(x) in [for s in args => parseUInt(s)] {
+        total = total * 10 + x
+        println(total)
+    }
+    for let [a, ..rest] in [args, [], ["last"]] {
+        for let row(s, n) in [row(a, lengthList(rest))] {
+            println(s ++ ":" ++ showNat(n))
+        }
+    }
+    for x in match args { [] => ["empty"], [first, ..] => [first] } { println(x) }
+}`)
+        expect_command(ctx, [program, "2", "bad", "", "3"], 0, exact("12\n123\n2:3\nlast:0\n2\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("last:0\nempty\n"), exact(""))
+    }
+}
+
+// The source outlives the scratch space for each item, even for a list
+// much longer than the native non-tail call limit.
+pub fn test_list_loop_depth(ctx: *Context) {
+    let program = executable(ctx, "-O3", `def bytesOf : String → List u8
+  | emptyString => []
+  | stringByte byte rest => byte :: bytesOf rest
+def main() : Unit ! {IO, State} {
+    let line = readLine()
+    var n : u64 = 0
+    for byte in bytesOf(line) {
+        for let some(x) in [none(u8), some(byte)] {
+            if x == 97u8 { n += 1 }
+        }
+    }
+    println(n)
+}`)
+    expect_input(ctx, [program], repeat(ctx.mem, "ab", 8192), 0, exact("8192\n"), exact(""))
+}
+
+// Spread dynamic arguments, a conditional tail and a comprehension.
+// Preserve empty words even when the last comprehension filters them out.
+pub fn test_list_spreads(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `def frame(xs : List String, prefix : String) : List String =
+    ["start", ..xs, "back", ..reverseList(xs), ..if prefix == "" then [] else [prefix]]
+def main() : Unit ! IO {
+    let args = getArgs()
+    let prefix = readLine()
+    let words = [..frame(args, prefix), ..[for s in args if s != "" => prefix ++ s]]
+    for x in words { println(x) }
+    let bytes : List u8 = [..[], 255 + 1, ..[for _ in args => 42]]
+    for byte in bytes { println(byte) }
+}`)
+        expect_input(ctx, [program, "a b", "", "셋"], ">\n", 0,
+            exact("start\na b\n\n셋\nback\n셋\n\na b\n>\n>a b\n>셋\n0\n42\n42\n42\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("start\nback\n0\n"), exact(""))
+    }
+}
+
+// Comprehensions preserve input order and capture a previous request's result.
+pub fn test_comprehension(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `def main() : Unit ! IO {
+    let words = getArgs()
+    let prefix = readLine()
+    let selected = [for text in words if text != "" if lengthString(text) < 4 => prefix ++ text]
+    forEach(selected, println)
+    let marked : List(u8) = [for _ in words => 255 + 1]
+    println(valueOr(headList(marked), 42u8))
+}`)
+        expect_input(ctx, [program, "a b", "", "long", "xy"], ">\n", 0, exact(">a b\n>xy\n0\n"), exact(""))
+        expect_input(ctx, [program, "long"], "", 0, exact("0\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("42\n"), exact(""))
+    }
+}
+
+// Earlier guards skip a division by zero. Later generators and
+// returned functions keep each iteration's own values and positions.
+pub fn test_comprehension_lets(ctx: *Context) {
+    let source: str = `def messages(xs : List String, prefix : String) =
+    [for i, word in xs if word != ""
+        let parsed = parseNat(word)
+        if let some(n) = parsed if n > 0
+        let label = prefix ++ showNat(i)
+        let twice = n+n
+        for j, x in [n,twice] let z = x+j if z > 1 =>
+            label ++ "=" ++ showNat(z)]
+def main() : Unit ! IO {
+    let args = getArgs()
+    let prefix = readLine()
+    for text in messages(args, prefix) { println(text) }
+    let safe = [for s in args if let some(n) = parseUInt(s)
+        if n > 0 let q = 42u64 / n if q > 0 => q]
+    for x in safe { println(x) }
+    let fs : List (Nat -> Nat) = [for x in args let n = lengthString(x)
+        let start = n+1 => fn k => start+k]
+    for f in fs { println(f(1)) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "1", "", "0", "bad", "3"], "P\n", 0,
+            exact("P0=3\nP4=3\nP4=7\n42\n14\n3\n2\n3\n5\n3\n"), exact(""))
+        expect_input(ctx, [program, "0", ""], "P\n", 0, exact("3\n2\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact(""), exact(""))
+    }
+}
+
+// Binding an IO value in a comprehension only describes a request.
+// The first actual read belongs to the statement after the list.
+pub fn test_comprehension_let_requests(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    let selected = [for x in args let request = readLineOption() if x != "" => request]
+    let head = readLineOption()
+    println(valueOr(head, "missing"))
+    for request in selected if let some(text) = request { println(text) }
+    let last = readLineOption()
+    println(valueOr(last, "end"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "", "one", "two"], "A\nB\nC\nD\nE\n", 0,
+            exact("A\nB\nC\nD\n"), exact(""))
+        expect_input(ctx, [program], "A\nB\nC\n", 0, exact("A\nB\n"), exact(""))
+    }
+}
+
+// Reusing the bound size in a filter and twice in the projection
+// introduces no extra direct calls compared with the explicit fold.
+pub fn test_comprehension_let_sharing(ctx: *Context) {
+    let source: str = `def sizes(xs : List String) : List (List Nat) =
+    [for x in xs let n = lengthString(x) if n > 0 => [n,n]]
+def explicit(xs : List String) : List (List Nat) =
+    foldList(fn x => fn rest =>
+        let n = lengthString(x) in if n > 0 then [n,n] :: rest else rest, [], xs)
+pub def same : sizes ≡ explicit by refl
+def main() : Unit ! IO {
+    let args = getArgs()
+    for row in sizes(args) { for n in row { println(n) } }
+}`
+    let ordinary = replace(ctx.mem, source, "in sizes(args)", "in explicit(args)")
+    let once = replace(ctx.mem, source, "[n,n]", "[n,0]")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, ordinary))
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, once))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "x", "", "long"], 0, exact("1\n1\n4\n4\n"), exact(""))
+    }
+}
+
+// A later guard can read the parsed value, with captures from an earlier request.
+pub fn test_pattern_guards(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `def main() : Unit ! IO {
+    let args = getArgs()
+    let bound = lengthList(args)
+    let prefix = readLine()
+    let messages = [for txt in args if txt != "" if let some(n) = parseNat(txt)
+        if n > bound if let succ(k) = n => prefix ++ showNat(k)]
+    forEach(messages, println)
+    let bytes : List(u8) = [for s in args if let some(n) = parseNat(s) => 255 + 1]
+    println(valueOr(headList(bytes), 99u8))
+}`)
+        expect_input(ctx, [program, "14", "bad", "", "0", "28"], "#\n", 0, exact("#13\n#27\n0\n"), exact(""))
+        expect_input(ctx, [program, "bad"], "", 0, exact("99\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("99\n"), exact(""))
+    }
+}
+
+// Preserve gaps from failed filters and give each dynamic row its own
+// index, including when the row is computed from the incoming arguments.
+pub fn test_indexed_generators(ctx: *Context) {
+    let source: str = `def tag(xs : List String) : List String =
+    [for i, s in xs if let some(n) = parseNat(s) if n > 0 =>
+        showNat(i) ++ ":" ++ showNat(n)]
+def grid(rows : List (List String)) : List String =
+    [for i, let [label, ..row] in rows
+        for j, s in row if s != "skip" =>
+            label ++ showNat(i) ++ ":" ++ showNat(j) ++ "=" ++ s]
+def main() : Unit ! IO {
+    let xs = getArgs()
+    for s in tag(xs) { println(s) }
+    for s in grid([["L", ..xs], [], ["R", ..reverseList(xs)]]) { println(s) }
+    let values = [for i, let some(n) in [for s in xs => parseNat(s)] if n > 0 => i]
+    for n in values { println(n) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "0", "6", "skip", "14"], 0,
+            exact("1:6\n3:14\nL0:0=0\nL0:1=6\nL0:3=14\nR2:0=14\nR2:2=6\nR2:3=0\n1\n3\n"), exact(""))
+        expect_command(ctx, [program, "a", "b"], 0,
+            exact("L0:0=a\nL0:1=b\nR2:0=b\nR2:1=a\n"), exact(""))
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
+}
+
+// A returned function must keep the position and the name from its
+// own successful alternative across later iterations.
+pub fn test_indexed_captures(ctx: *Context) {
+    let source: str = `def actions(rows : List (List String)) : List (String -> String) =
+    [for i, row in rows
+        for j, let [x] | [_, x] in [row, reverseList(row)] =>
+            fn text => text ++ showNat(i) ++ ":" ++ showNat(j) ++ x]
+def main() : Unit ! IO {
+    let args = getArgs()
+    let fs = actions([args, [], ["x"], ["y", "z"]])
+    for f in fs { println(f("p")) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("p0:0b\np0:1a\np2:0x\np2:1x\np3:0z\np3:1y\n"), exact(""))
+        expect_command(ctx, [program, "a", "b", "c"], 0, exact("p2:0x\np2:1x\np3:0z\np3:1y\n"), exact(""))
+    }
+}
+
+// An indexed source uses the same calls as an explicit single fold.
+pub fn test_indexed_source(ctx: *Context) {
+    let source: str = `def positions(xs : List String) : List Nat =
+    [for i, s in reverseList(xs) if s != "" => i]
+def manual(xs : List String) : List Nat =
+    foldList[String, Nat -> List Nat](fn s => fn rest => fn i =>
+        if s != "" then i :: rest(succ(i)) else rest(succ(i)), fn _ => [], reverseList(xs))(0)
+pub def same : positions ≡ manual by refl
+def main() : Unit ! IO {
+    let args = getArgs()
+    for i in positions(args) { println(i) }
+}`
+    let ordinary = replace(ctx.mem, source, "in positions(args)", "in manual(args)")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, ordinary))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "", "b"], 0, exact("0\n2\n"), exact(""))
+        expect_command(ctx, [program, "first", ""], 0, exact("1\n"), exact(""))
+    }
+}
+
+// Returned functions retain each successful row's own index and
+// fields. Every group in an inner generator restarts at zero.
+pub fn test_lockstep_generators(ctx: *Context) {
+    let source: str = `def labels(xs : List String, ys : List String) : List (String -> String) =
+    [for i, let some(n) in [for s in xs => parseNat(s)], label in ys,
+        let some(w) in [some(10),none,some(3),some(2),some(1)]
+        if n > 0 let points = n*w => fn prefix =>
+            prefix ++ showNat(i) ++ ":" ++ label ++ "=" ++ showNat(points)]
+def main() : Unit ! IO {
+    let args = getArgs()
+    let prefix = readLine()
+    for f in labels(args,reverseList(args)) { println(f(prefix)) }
+    let matrix = [for i, row in [args,[],reverseList(args)], label in ["L","M","R"]
+        for j, x in row, y in ["a","b"] if x!="" => label ++ showNat(i) ++ showNat(j) ++ y ++ x]
+    for s in matrix { println(s) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "4", "9", "2", "", "3", "skip"], "P\n", 0,
+            exact("P0:skip=40\nP2:=6\nP4:9=3\nL00a4\nL01b9\nR20askip\nR21b3\n"), exact(""))
+        expect_input(ctx, [program, "abc", "", "2", "7"], "Q\n", 0,
+            exact("Q2:=6\nQ3:abc=14\nL00aabc\nR20a7\nR21b2\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact(""), exact(""))
+    }
+}
+
+// A computed source and each remaining suffix use the same calls
+// as the direct structural definition.
+pub fn test_lockstep_source(ctx: *Context) {
+    let source: str = `def pairs {A B} : List A → List B → List(Sigma(_ : A, B))
+    | [], _ => []
+    | _, [] => []
+    | x :: xs, y :: ys => (x, y) :: pairs xs ys
+def lengths(xs : List String) =
+    [for i, a in reverseList(xs), b in xs if a != "" let n = lengthString(b) => i+n]
+def manual(xs : List String) =
+    [for i, p in pairs(reverseList(xs),xs) if fst(p) != ""
+        let n = lengthString(snd(p)) => i+n]
+pub def same : lengths ≡ manual by refl
+def main() : Unit ! IO {
+    let args = getArgs()
+    for n in lengths(args) { println(n) }
+}`
+    let ordinary = replace(ctx.mem, source, "in lengths(args)", "in manual(args)")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, ordinary))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "abc", "", "2", "7"], 0, exact("3\n1\n4\n"), exact(""))
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
+}
+
+// Test dependent sources and a Cartesian product of dynamic lists.
+// Closures retain the matching predecessor and a failed outer guard
+// skips a division by zero.
+pub fn test_nested_generators(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `def children(s : String) : List String = [s, s ++ "!"]
+def main() : Unit ! IO {
+    let args = getArgs()
+    let prefix = readLine()
+    let messages = [for p in args if p != "" for x in children(p) if x != "skip" => prefix ++ p ++ ":" ++ x]
+    for text in messages { println(text) }
+    let pairs = [for a in args if a != "" for b in args if b != "" if a != b => a ++ "/" ++ b]
+    for text in pairs { println(text) }
+    let fns : List (Nat -> Nat) = [for raw in args if let some(n) = parseNat(raw)
+        for let succ(k) in [n, n+1] => fn d => k + d]
+    for f in fns { println(f(2)) }
+    let safe = [for s in args if let some(n) = parseUInt(s) if n > 0 for q in [42u64 / n] => q]
+    for x in safe { println(x) }
+}`)
+        expect_input(ctx, [program, "3", "skip", "", "0"], ">\n", 0,
+            exact(">3:3\n>3:3!\n>skip:skip!\n>0:0\n>0:0!\n3/skip\n3/0\nskip/3\nskip/0\n0/3\n0/skip\n4\n5\n2\n14\n"),
+            exact(""))
+        expect_input(ctx, [program], "", 0, exact(""), exact(""))
+    }
+}
+
+// Selection of the request follows every pure guard. In particular
+// skip division when n is zero, and never consume a second reply.
+pub fn test_guard_requests(ctx: *Context) {
+    let source: str = `def reply(label : String) : String ! IO {
+    println(label)
+    readLine()
+}
+def main() : Unit ! IO {
+    let args = getArgs()
+    let answer = match args {
+        [s] if let some(n) = parseUInt(s), n > 0, 42u64 / n > 1 => reply("small"),
+        [s] if s == "0" => reply("zero"),
+        [s] => reply(s),
+        _ => reply("missing")
+    }
+    println(answer)
+    let more = readLine()
+    println(more)
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "7"], "one\ntwo\n", 0, exact("small\none\ntwo\n"), exact(""))
+        expect_input(ctx, [program, "0"], "one\ntwo\n", 0, exact("zero\none\ntwo\n"), exact(""))
+        expect_input(ctx, [program, "55"], "one\ntwo\n", 0, exact("55\none\ntwo\n"), exact(""))
+        expect_input(ctx, [program, "bad"], "one\ntwo\n", 0, exact("bad\none\ntwo\n"), exact(""))
+        expect_input(ctx, [program], "one\ntwo\n", 0, exact("missing\none\ntwo\n"), exact(""))
+    }
+}
+
+// Layout bars separate both alternatives and guarded arms in do.
+pub fn test_guard_do(ctx: *Context) {
+    let source: str = `def main : IO Unit = do
+    args ← getArgs
+    match args with
+    | [a, b] | [b, a, ..] if a != "skip" => println a
+    | [x, y] if x != y => println (x ++ ":" ++ y)
+    | _ => println "fallback"`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "skip", "b"], 0, exact("skip:b\n"), exact(""))
+        expect_command(ctx, [program, "skip", "b", "c"], 0, exact("b\n"), exact(""))
+        expect_command(ctx, [program, "skip", "skip"], 0, exact("fallback\n"), exact(""))
+        expect_command(ctx, [program, "one"], 0, exact("fallback\n"), exact(""))
+    }
+}
+
+// Evaluate the computed list once across guards, captures and results.
+pub fn test_guard_subject(ctx: *Context) {
+    let source: str = `def inspect(xs : List String) : List String =
+    match reverseList(xs) {
+        row @ [x, ..] if x != "skip", let some(first) = headList(row), first != "" => row,
+        rest @ [y, ..] if y != "" => y :: rest,
+        _ => []
+    }
+def explicit(xs : List String) : List String =
+    let row = reverseList(xs) in match row {
+        [x, ..] => if x != "skip", let some(first) = headList(row), first != ""
+            then row else if x != "" then x :: row else [],
+        [] => []
+    }
+pub def same : inspect ≡ explicit by refl
+def main() : Unit ! IO {
+    let args = getArgs()
+    for s in inspect(args) { println(s) }
+}`
+    let bound = replace(ctx.mem, source, "in inspect(args)", "in explicit(args)")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, bound))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("b\na\n"), exact(""))
+        expect_command(ctx, [program, "a", "skip"], 0, exact("skip\nskip\na\n"), exact(""))
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
+}
+
+// The recursive fallback must stay lazy. Reaching the empty row with
+// d = 0 identifies any extra evaluation after a successful parse.
+pub fn test_guard_demand(ctx: *Context) {
+    let source: str = `def choose : List String -> UInt64 -> UInt64
+  | [], d => 42u64 / d
+  | [s, ..], d if let some(n) = parseUInt(s), n > 0 => n
+  | [_, ..rest], d => choose rest d
+def main() : Unit ! IO {
+    let args = getArgs()
+    let raw = readLine()
+    println(choose(args, valueOr(parseUInt(raw), 0u64)))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "bad", "0", "42"], "0\n", 0, exact("42\n"), exact(""))
+        expect_input(ctx, [program, "bad", "0"], "0\n", 1, exact(""), includes("Jihoop division by zero"))
+        expect_input(ctx, [program, "bad", "0"], "3\n", 0, exact("14\n"), exact(""))
+    }
+}
+
+// A failed first request skips the second request. A later failure
+// still consumes exactly one line per reached guard.
+pub fn test_alternative_requests(ctx: *Context) {
+    let source: str = `data Event = left Nat | right Nat | hidden
+def fetch(calls : &mut u8) : Event ! {State, IO} {
+    calls.* += 1
+    let line = readLine()
+    if line == "left" { return left(14) }
+    else if line == "right" { return right(28) }
+    else { return hidden }
+}
+def main() : Unit ! {State, IO} {
+    var count : u8 = 0
+    if let left(x) | right(x) = fetch(&mut count), x > 0,
+        let left(y) | right(y) = fetch(&mut count) {
+        println(x + y)
+    } else { println("skip") }
+    println(count)
+    let next = readLine()
+    println(next)
+    let args = getArgs()
+    for let [x] | [_, x] in [args, [], ["end"]] { println(x) }
+    for let left(n) | right(n) in [right(1), hidden, left(2)] {
+        count += 1
+        println(n)
+        println(count)
+    }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "a", "b"], "left\nright\nnext\n", 0,
+            exact("42\n2\nnext\nb\nend\n1\n3\n2\n4\n"), exact(""))
+        expect_input(ctx, [program], "bad\nunused\n", 0,
+            exact("skip\n1\nunused\nend\n1\n2\n2\n3\n"), exact(""))
+        expect_input(ctx, [program, "one"], "right\nbad\nrest\n", 0,
+            exact("skip\n2\nrest\none\nend\n1\n3\n2\n4\n"), exact(""))
+    }
+}
+
+// A later false test does not retry a second matching alternative.
+// Each nested generator projects at most one value per iteration.
+pub fn test_alternative_values(ctx: *Context) {
+    let source: str = `def chosen(rows : List (List String)) =
+    [for let [a, b] | [b, a, ..] in rows if a != b => a ++ ":" ++ b]
+def main() : Unit ! IO {
+    let args = getArgs()
+    let rows = [args, [], ["x", "y"], ["x", "y", "z"]]
+    for s in chosen(rows) { println(s) }
+    if let [a, b] | [b, a, ..] = args, a != "skip" {
+        println(a)
+    } else { println("fallback") }
+    let marks = [for row in rows if let [x] | [_, x] = row
+        for let [y] | [_,y] in [[x], [x, x ++ "!"]] => y]
+    for text in marks { println(text) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b", "c"], 0, exact("b:a\nx:y\ny:x\nb\ny\ny!\n"), exact(""))
+        expect_command(ctx, [program, "skip", "b"], 0, exact("skip:b\nx:y\ny:x\nfallback\nb\nb!\ny\ny!\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("x:y\ny:x\nfallback\ny\ny!\n"), exact(""))
+    }
+}
+
+// Bar-separated arms in a do block retain their layout.
+pub fn test_alternative_do(ctx: *Context) {
+    let source: str = `def main : IO Unit = do
+    args ← getArgs
+    if let [x] | [_, x] = args then println x else println "skip"
+    match args with
+    | [a, b] | [b, a, ..] => println a
+    | _ => println "missing"`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("b\na\n"), exact(""))
+        expect_command(ctx, [program, "a", "b", "c"], 0, exact("skip\nb\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("skip\nmissing\n"), exact(""))
+    }
+}
+
+// Matching and returning a computed subject needs the same calls as
+// a single explicit binding, even if both patterns could succeed.
+pub fn test_alternative_subject(ctx: *Context) {
+    let source: str = `def choose(xs : List String) : List String =
+    if let row @ [a, b] | row @ [b, a, ..] = reverseList(xs) then a :: row else []
+def expanded(xs : List String) : List String =
+    let row = reverseList(xs) in
+    match row { [a, b] => a :: row, [b, a, ..] => a :: row, _ => [] }
+pub def same : choose ≡ expanded by refl
+def main() : Unit ! IO {
+    let xs = getArgs()
+    for word in choose(xs) { println(word) }
+}`
+    let explicit = replace(ctx.mem, source, "in choose(xs)", "in expanded(xs)")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, explicit))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("b\nb\na\n"), exact(""))
+        expect_command(ctx, [program, "a", "b", "c"], 0, exact("b\nc\nb\na\n"), exact(""))
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
+}
+
+// The checked width is also the runtime width. Parsing each word
+// feeds a UInt64 sum, and folding the extracted bytes can wrap earlier.
+pub fn test_fold_update_arguments(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    let sum = fold n = 0 for raw in args if let some(x) = parseUInt(raw), x > 0 => n+x
+    let bytes = [for raw in args if let some(x) = parseUInt(raw) => x as u8]
+    let narrow = fold n = 0 for x in bytes => n+x
+    let wide = fold n = 0 for x in bytes => n+(x as u16)
+    let count = fold n = 255 for x in bytes if x > 0 => n+1
+    let position = fold n = 0 for i,x in bytes if i > 0 => n+x
+    println(sum)
+    println(narrow)
+    println(wide)
+    println(count)
+    println(position)
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "255", "bad", "2", "0", "256"], 0, exact("513\n1\n257\n257\n2\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("0\n0\n0\n255\n0\n"), exact(""))
+    }
+}
+
+// A skipped denominator cannot reach the division. Indexed headers
+// have their own commas even inside an action condition or source.
+pub fn test_left_fold_arguments(ctx: *Context) {
+    let source: str = `def digits(words : List String) : Nat =
+    fold n = 0 for word in words
+        if let some(d) = parseNat(word), d < 10 => n * 10 + d
+def parse(words : List String) : List String =
+    fold seen = [] for i, raw in words, label in ["a","b","c","d","e","f"]
+        if let some(n) = parseUInt(raw), n > 0
+        let quotient = 42u64 / n
+        for j, value in [n,quotient] if value > 0 =>
+            (showNat(i) ++ label ++ showNat(j) ++ ":" ++ showUInt(value)) :: seen
+def main() : Unit ! IO {
+    let args = getArgs()
+    println(digits(args))
+    for s in parse(args) { println(s) }
+    if fold any = false for i, raw in args if i > 0, raw == "go" => true { println("yes") }
+    for x in fold stack : List String = [] for i, raw in args if i > 0, raw != "" => raw :: stack
+        if x != "skip" { println(x) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "4", "go", "0", "2", "", "12"], 0,
+            exact("402\n5f1:3\n5f0:12\n3d1:21\n3d0:2\n0a1:10\n0a0:4\nyes\n12\n2\n0\ngo\n"), exact(""))
+        expect_command(ctx, [program, "abc", "", "1"], 0, exact("1\n2c1:42\n2c0:1\n1\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("0\n"), exact(""))
+    }
+}
+
+// A closure retains the original position and the size of the
+// accumulator before the inner loop. A function can itself be the seed.
+pub fn test_left_fold_captures(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    let prefix = readLine()
+    let labels = fold fs : List (String -> String) = [] for i, x in args if x != ""
+        let rank = lengthList(fs)
+        for j, y in [x, x ++ "!"] => (fn p => p ++ showNat(i) ++ showNat(j) ++ ":" ++ y ++ showNat(rank)) :: fs
+    for f in labels { println(f(prefix)) }
+    let text = fold f : String -> String = fn x => x for i, raw in args if raw != "" =>
+        fn p => f(p) ++ showNat(i) ++ raw
+    println(text(prefix))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "abc", "", "1"], "P\n", 0,
+            exact("P21:1!2\nP20:12\nP01:abc!0\nP00:abc0\nP0abc21\n"), exact(""))
+        expect_input(ctx, [program], "Q\n", 0, exact("Q\n"), exact(""))
+    }
+}
+
+// A pure fold may select an IO description. Only the chosen request
+// is performed when the result is used in an action block.
+pub fn test_left_fold_requests(ctx: *Context) {
+    let source: str = `def select(xs : List String) : IO String =
+    fold read = readLine() for x in xs if x != "" => pure(x)
+def main() : Unit ! IO {
+    let args = getArgs()
+    let selected = select(args)
+    println(selected)
+    let tail = readLine()
+    println(tail)
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "x", "", "y"], "A\nB\n", 0, exact("y\nA\n"), exact(""))
+        expect_input(ctx, [program, ""], "A\nB\n", 0, exact("A\nB\n"), exact(""))
+    }
+}
+
+// A computed seed and source, and an alias shared by two guards
+// and the step, should emit exactly the calls of the explicit fold.
+pub fn test_left_fold_calls(ctx: *Context) {
+    let source: str = `def count(xs : List String) : Nat =
+    fold n = lengthList(xs) for x in reverseList(xs) let k = lengthString(x)
+        if k > 0, k <= n => n + k
+def manual(xs : List String) : Nat =
+    foldList[String, Nat -> Nat](fn x => fn next => fn n => next(
+        let k = lengthString(x) in if k > 0 then (if k <= n then n+k else n) else n),
+        fn n => n, reverseList(xs))(lengthList(xs))
+pub def same : count ≡ manual by refl
+def main() : Unit ! IO {
+    let args = getArgs()
+    println(count(args))
+}`
+    let manual = replace(ctx.mem, source, "println(count(args))", "println(manual(args))")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, manual))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "abc", "", "1"], 0, exact("7\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("0\n"), exact(""))
+    }
+}
+
+// A failed argument pin consumes no input. A failed guard pin
+// consumes one line and leaves the next request for another row.
+pub fn test_pin_requests(ctx: *Context) {
+    let source: str = `def main() : Unit ! {IO, State} {
+    let tag = "run"
+    var count : u64 = 0
+    for i, let ^tag in getArgs()
+        if let some(^tag) = readLineOption(), let some(text) = readLineOption(), text != "" {
+        count += 1
+        println(showNat(i) ++ ":" ++ text)
+    }
+    println(count)
+    let tail = readLineOption()
+    println(valueOr(tail, "<end>"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "run", "skip", "run", "run", "run"], "run\nA\nskip\nrun\n\nrun\nB\nC\n",
+            0, exact("0:A\n4:B\n2\nC\n"), exact(""))
+        expect_input(ctx, [program, "skip"], "A\n", 0, exact("0\nA\n"), exact(""))
+        expect_input(ctx, [program, "run"], "", 0, exact("0\n<end>\n"), exact(""))
+    }
+}
+
+// Keep each dynamic target in its own iteration. The two alternatives
+// obtain x from opposite sides of a pair.
+pub fn test_pin_loops(ctx: *Context) {
+    let source: str = `def main() : Unit ! IO {
+    let args = getArgs()
+    for key in args {
+        for i, let [^key, x] | [x, ^key] in [["a", "b"], ["x", "x"], ["b", "x"]] if x != "" {
+            println(key ++ showNat(i) ++ x)
+        }
+        for item in [for i, let ^key in args => showNat(i) ++ key] { println(item) }
+    }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b", "x"], 0,
+            exact("a0b\n0a\nb0a\nb2x\n1b\nx1x\nx2b\n2x\n"), exact(""))
+        expect_command(ctx, [program, "K", "", "K"], 0, exact("0K\n2K\n1\n0K\n2K\n"), exact(""))
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
+}
+
+// Capture one request result and keep its fields for the selected
+// action. A failed condition consumes just the first line as well.
+pub fn test_capture_requests(ctx: *Context) {
+    let source: str = `def next(count : &mut u8) : Option String ! {State, IO} {
+    count.* += 1
+    readLineOption()
+}
+def main() : Unit ! {State, IO} {
+    var count : u8 = 0
+    if let line @ some(text) = next(&mut count), text != "" {
+        println(valueOr(line, "?") ++ "/" ++ text)
+    } else { println("skip") }
+    println(count)
+    let nextLine = readLineOption()
+    println(valueOr(nextLine, "eof"))
+    let args = getArgs()
+    match args {
+        words @ [first, ..rest] => println(first ++ ":" ++ showNat(lengthList(words))),
+        [] => println("none")
+    }
+    for let row @ [x, ..xs] in [args, [], ["end"]] {
+        println(x ++ ":" ++ showNat(lengthList(row) + lengthList(xs)))
+    }
+    for let v @ some(n) in [for s in args => parseNat(s)] { println(n + valueOr(v, 0)) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "1", "2", "bad", "3"], "one\ntwo\n", 0,
+            exact("one/one\n1\ntwo\n1:4\n1:7\nend:1\n2\n4\n6\n"), exact(""))
+        expect_input(ctx, [program, "bad"], "\nleft\n", 0,
+            exact("skip\n1\nleft\nbad:1\nbad:1\nend:1\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("skip\n1\neof\nnone\nend:1\n"), exact(""))
+    }
+}
+
+// In do notation the selected expression is itself an IO value.
+pub fn test_capture_do(ctx: *Context) {
+    let source: str = `def main : IO Unit = do
+    args ← getArgs
+    if let answer @ some(text) = headList(args) then println(text ++ valueOr(answer, "-")) else println("none")
+    match args with
+    | row @ (first :: rest) => printlnNat (lengthList row + lengthList rest)
+    | [] => println "empty"`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "one", "two"], 0, exact("oneone\n3\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("none\nempty\n"), exact(""))
+    }
+}
+
+// Each recursive step must capture its own suffix, even when a
+// second parameter changes and the first argument is matched twice.
+pub fn test_recursive_captures(ctx: *Context) {
+    let source: str = `def suffixes {A} : List A → List (List A)
+  | [] => []
+  | row @ (x :: xs) => row :: suffixes xs
+def matched(xs : List Nat) : List (List Nat) =
+    match xs { [] => [], row @ [x, ..tail] => row :: matched(tail) }
+def sizes : List Nat → List Nat
+  | [] => []
+  | [x] => [1]
+  | full @ _ :: rest @ (y :: ys) => lengthList(full) :: sizes rest
+def ranked : List Nat -> Nat -> List Nat
+  | [], n => [n]
+  | row @ [x, ..xs] n => lengthList(row) :: ranked xs (n + x)
+def steps : Nat -> Nat
+  | zero => 0
+  | total @ succ(n) => total + steps n
+def main() : Unit ! IO {
+    let args = getArgs()
+    let ns = [for s in args if let whole @ some(n) = parseNat(s) if n > 0 => valueOr(whole, 0)]
+    for row in suffixes(ns) { println(lengthList(row)) }
+    for row in matched(ns) { println(lengthList(row)) }
+    for n in sizes(ns) { println(n) }
+    for n in ranked(ns, 10) { println(n) }
+    println(steps(lengthList(ns)))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "1", "0", "2", "bad", "3"], 0,
+            exact("3\n2\n1\n3\n2\n1\n3\n2\n1\n3\n2\n1\n16\n6\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("10\n0\n"), exact(""))
+    }
+}
+
+// Select one checked action at runtime and pass its result to the continuation.
+pub fn test_action_matches(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `def line(s : String) : String ! {} { s }
+def select(v : Option(String)) : String ! {} {
+    match v { some(text) => line(text), none => line("end") }
+}
+def show(s : String) : Unit ! IO { println(s) }
+def first(words : List(String)) : Unit ! IO {
+    match words { [] => show("missing"), [one] => show(one), [x, y, ..] => show(x ++ ":" ++ y) }
+}
+def main() : Unit ! IO {
+    let args = getArgs()
+    first(args)
+    let raw = readLineOption()
+    let value = select(raw)
+    println(value)
+}`)
+        expect_input(ctx, [program, "a b", "c", "d"], "ok\n", 0, exact("a b:c\nok\n"), exact(""))
+        expect_input(ctx, [program, "one"], "\n", 0, exact("one\n\n"), exact(""))
+        expect_input(ctx, [program], "", 0, exact("missing\nend\n"), exact(""))
+    }
+}
+
+// Match nested request results. A selected exit skips the continuation.
+pub fn test_if_let_io(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `data Entry A = missing | found A
+def payload(s : String) : Entry (List String) ! {} {
+    if s == "" { missing(List(String)) } else { found([s]) }
+}
+def main() : Unit ! IO {
+    if let [file, ..args] = getArgs() {
+        if let [missing] = [found(file)] { println("wrong tag") }
+        if let found [s] = payload(file) {
+            println(s)
+            println(lengthList(args))
+        } else { println("empty") }
+    } else { println("absent") }
+    if let some(text) = readLineOption() { println(text) }
+    else { println("eof") }
+    if let some(text) = readLineOption() { println(text); exit(7u8) }
+    else { println("eof"); exit(8u8) }
+    println("unreachable")
+}`)
+        expect_input(ctx, [program, "a b", "c"], "line\nsecond\n", 7, exact("a b\n1\nline\nsecond\n"), exact(""))
+        expect_input(ctx, [program, ""], "", 8, exact("empty\neof\neof\n"), exact(""))
+        expect_input(ctx, [program], "", 8, exact("absent\neof\neof\n"), exact(""))
+    }
+}
+
+// A skipped read leaves the next line available. A later failure
+// neither retries earlier reads nor runs the fallback more than once.
+pub fn test_if_chain_requests(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `def main() : Unit ! IO {
+    if let [mode] = getArgs(), mode == "run",
+        let some(s) = readLineOption(), let some(n) = parseNat(s), n > 0,
+        let some(t) = readLineOption(), let some(k) = parseNat(t) {
+        println(n + k)
+    } else { println("skip") }
+    if let some(next) = readLineOption() { println(next) }
+    else { println("done") }
+}`)
+        expect_input(ctx, [program, "run"], "14\n28\nlast\n", 0, exact("42\nlast\n"), exact(""))
+        expect_input(ctx, [program, "skip"], "14\n28\n", 0, exact("skip\n14\n"), exact(""))
+        expect_input(ctx, [program], "first\n", 0, exact("skip\nfirst\n"), exact(""))
+        expect_input(ctx, [program, "run"], "0\nsecond\n", 0, exact("skip\nsecond\n"), exact(""))
+        expect_input(ctx, [program, "run"], "bad\nsecond\n", 0, exact("skip\nsecond\n"), exact(""))
+        expect_input(ctx, [program, "run"], "7\nbad\n", 0, exact("skip\ndone\n"), exact(""))
+        expect_input(ctx, [program, "run"], "", 0, exact("skip\ndone\n"), exact(""))
+    }
+}
+
+// Neither a later test nor a shared fallback can divide by zero on
+// a path on which the checked decision would skip that expression.
+pub fn test_if_chain_values(ctx: *Context) {
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), `def safe(x : u64) : u64 =
+    if x > 0, 42u64 / x > 1 then x else 1
+def signed(x : u64) : u64 =
+    if let some(x) = some(x + 1), x > 1 then x else x
+def choose(x : u64) : u64 =
+    if x == 0, let some(n) = some(42u64) then n else 42u64 / x
+def main() : Unit ! IO {
+    for arg in getArgs() {
+        if let some(x) = parseUInt(arg), x < 100 {
+            println(safe(x))
+            println(signed(x))
+            println(choose(x))
+        } else { println("bad") }
+    }
+}`)
+        expect_command(ctx, [program, "0", "2", "50", "xx", "101"], 0,
+            exact("1\n0\n42\n2\n3\n21\n1\n51\n0\nbad\nbad\n"), exact(""))
+    }
+}
+
+// An induction hypothesis needs a real fold and cannot be read as a constructor field.
+pub fn test_recursive_action(ctx: *Context) {
+    let source: str = `def show(s : String) : Unit ! IO { println(s) }
+def last(words : List(String)) : Unit ! IO {
+    match words { [] => show("missing"), _ :: tail with (rest) => rest }
+}
+def main() : Unit ! IO {
+    let args = getArgs()
+    last(args)
+}`
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--checked", "-e", source],
+        1, exact(""), includes("cannot extract this residual checked action"))
+    // A unit base alone does not justify an unconditional list loop.
+    let conditional: str = `def done() : Unit ! IO {}
+def scan(xs : List String) : Unit ! IO {
+    match xs { [] => done(), x :: _ with (rest) => if x == "" then done() else rest }
+}
+def main() : Unit ! IO { let args = getArgs(); scan(args) }`
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--checked", "-e", conditional],
+        1, exact(""), includes("cannot extract this residual checked action"))
 }
 
 // Split CRLF across reads, retain a final bare CR and distinguish a blank line from EOF.
@@ -138,6 +1624,277 @@ def main : IO Unit = do
     let markers = repeat(ctx.mem, "0123456789abcdef0123456789abcdefA", 1024)
     let reversed = repeat(ctx.mem, "\0a", 512)
     expect_input(ctx, [program], input, 0, exact(format(ctx.mem, f"1025024\n{markers}{reversed}")), exact(""))
+}
+
+// A captured fold is shared within one traversal. Skipping every
+// selected item must leave its denominator unevaluated.
+pub fn test_captured_folds(ctx: *Context) {
+    let source: str = `def offsets(row : List String) : List Nat =
+    let size = lengthList(row) in
+    foldList(fn x => fn rest => (size + lengthString(x)) :: rest, [], row)
+def scores(row : List String, d : u64) : List u64 =
+    let score = foldList(fn _ => fn n => n + 1u64, 42u64 / d, row) in
+    foldList(fn x => fn rest => if x == "" then rest else score :: rest, [], row)
+def main() : Unit ! IO {
+    let args = getArgs()
+    let raw = readLine()
+    for row in [args, [..args, "new"]] {
+        for n in offsets(row) { println(n) }
+    }
+    for score in scores(args, valueOr(parseUInt(raw), 0u64)) { println(score) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "red", "", "b"], "7\n", 0, exact("6\n3\n4\n7\n4\n5\n7\n9\n9\n"), exact(""))
+        expect_input(ctx, [program, "", ""], "0\n", 0, exact("2\n2\n3\n3\n6\n"), exact(""))
+        expect_input(ctx, [program, "red"], "0\n", 1, exact("4\n5\n5\n"), includes("Jihoop division by zero"))
+    }
+}
+
+// A known inner list repeats the same pattern method with different
+// predecessors. A computed value must follow the innermost binding.
+pub fn test_fold_bindings(ctx: *Context) {
+    let source: str = `def offsets(xs : List Nat) : List Nat =
+    foldList(fn n => fn rest =>
+        foldList(fn x => fn tail =>
+            match x { zero => tail, succ(k) => (k + 1) :: tail },
+            rest, [n, n + 1]), [], xs)
+pub theorem sample : offsets [3,5] ≡ [3,4,5,6] by refl
+def main : IO Unit = do
+    args ← getArgs
+    let values := mapList (fn s => valueOr(parseNat(s), 0)) args
+    forEach (offsets values) printlnNat`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "3", "5"], 0, exact("3\n4\n5\n6\n"), exact(""))
+        expect_command(ctx, [program, "0", "1"], 0, exact("1\n1\n2\n"), exact(""))
+    }
+}
+
+// Each generated function has one call from dispatch. Count the other
+// calls so two equivalent programs may still have different closures.
+fn direct_calls(ctx: *Context, source: str) -> i64 {
+    let core = output(ctx, [candidate(ctx), "emit-core", "--checked", "--offline", "-O0", "-e", source])
+    expect_equal(core.code, 0)
+    count(core.stdout, "call omega") - count(core.stdout, "fn omega")
+}
+
+// Prefix fields consumed by earlier rows return to the middle in
+// order. Capturing a mapped source shares it with the final arm.
+pub fn test_suffix_arguments(ctx: *Context) {
+    let source: str = `def choose(xs : List String) : List String =
+    match xs {
+        [a, b, c, d, ..more] if a == "skip" => more
+        [..before, x, y] => [x, y, ..before]
+        [z] => [z, z]
+        [] => []
+    }
+def mark(xs : List String) : List String =
+    match xs {
+        [..before, x] if x == "head" => before
+        [a,b,..mid,c,d] => [a,c,..mid,b,d]
+        [_,_,_] => ["three"]
+        [_,_] => ["two"]
+        _ => []
+    }
+def inspect(xs : List String) : List String =
+    match mapList(fn x => x ++ ".", xs) {
+        row @ [.., x] => [showNat(lengthList(row)), x]
+        _ => []
+    }
+def main() : Unit ! IO {
+    let args = getArgs()
+    for s in choose(args) { println(s) }
+    println("--")
+    for s in mark(args) { println(s) }
+    println("--")
+    for s in inspect(args) { println(s) }
+}`
+    let simple = replace(ctx.mem, source, "lengthList(row)", "lengthList(xs)")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, simple))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b", "c", "d", "e", "f"], 0,
+            exact("e\nf\na\nb\nc\nd\n--\na\ne\nc\nd\nb\nf\n--\n6\nf.\n"), exact(""))
+        expect_command(ctx, [program, "a", "b", "c", "d", "head"], 0,
+            exact("d\nhead\na\nb\nc\n--\na\nb\nc\nd\n--\n5\nhead.\n"), exact(""))
+        expect_command(ctx, [program, "a", "b"], 0, exact("a\nb\n--\ntwo\n--\n2\nb.\n"), exact(""))
+        expect_command(ctx, [program], 0, exact("--\n--\n"), exact(""))
+    }
+}
+
+// Request subjects run once. Rejected suffixes skip a later request
+// and a failed while guard leaves subsequent input untouched.
+pub fn test_suffix_actions(ctx: *Context) {
+    let source: str = `def take() : List String ! IO {
+    let s = readLine()
+    if s == "stop" then [] else ["start", s, "end"]
+}
+def main() : Unit ! {IO, State, Div} {
+    var used = 0u64
+    if let [first, ..middle, last] = getArgs() {
+        println(first)
+        for i, let row @ [..before, x] in [middle, [first, ..middle], [], [last]]
+            if let [.., y] = before, y != "skip", let some(line) = readLineOption() {
+            println(i)
+            println(x ++ ":" ++ y ++ ":" ++ line)
+            println(lengthList(row))
+            used += 1
+        }
+        println(last)
+    } else { println("short") }
+    while let [_, ..inside, _] = take(), let [s] = inside, s != "" {
+        println(s)
+        used += 1
+    }
+    println(used)
+    let tail = readLineOption()
+    println(valueOr(tail, "end"))
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_input(ctx, [program, "start", "A", "B", "C", "end"], "first\nsecond\nthird\nstop\nlast\n",
+            0, exact("start\n0\nC:B:first\n3\n1\nC:B:second\n4\nend\nthird\n3\nlast\n"), exact(""))
+        expect_input(ctx, [program, "a", "skip", "b", "last"], "ok\n\nnext\n",
+            0, exact("a\nlast\nok\n1\nnext\n"), exact(""))
+        expect_input(ctx, [program], "stop\nlast\n", 0, exact("short\n0\nlast\n"), exact(""))
+    }
+}
+
+// Looking at the end of a computed list still shares the original
+// list with the successful arm, even inside a nested action closure.
+pub fn test_match_view(ctx: *Context) {
+    let source: str = `def inspect(xs : List String) : List String =
+    let row = mapList(fn x => x ++ ".", xs) in
+    match reverseList(row) {
+        [x, ..] => [showNat(lengthList(row)), x]
+        [] => []
+    }
+def main() : Unit ! IO {
+    let xs = getArgs()
+    for s in inspect(xs) { println(s) }
+    let row = reverseList(xs)
+    if let [x, ..] = reverseList(row) {
+        println(x)
+        for s in mapList(fn y => y ++ showNat(lengthList(row)), xs) { println(s) }
+    }
+}`
+    let simple = replace(ctx.mem, source, "lengthList(row)", "lengthList(xs)")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, simple))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("2\nb.\na\na2\nb2\n"), exact(""))
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
+}
+
+// Repeated uses of the same list fold can be separated by enough
+// checked applications to evict the first node from the sharing table.
+// Reuse the common prefix of both comparisons as for an explicit let.
+pub fn test_repeated_folds(ctx: *Context) {
+    let line: str = "    println(lengthList(args))\n"
+    let source = replace(ctx.mem, `def main() : Unit ! IO {
+    let args = getArgs()
+    println(lengthList(args) > 1)
+    println(lengthList(args))
+    println(lengthList(args) > 2)
+}`, line, repeat(ctx.mem, line, 35))
+    let uses = replace(ctx.mem, source, "lengthList(args)", "n")
+    let bound = replace(ctx.mem, uses, "let args = getArgs()", "let args = getArgs()\n    let n = lengthList(args)")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, bound))
+    let counts = repeat(ctx.mem, "2\n", 35)
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact(format(ctx.mem, f"true\n{counts}false\n")), exact(""))
+        // Identical methods on two distinct runtime inputs stay separate.
+        let distinct = executable(ctx, str(opt), `def main() : Unit ! IO {
+    let a = readLine()
+    let b = readLine()
+    println(lengthString(a))
+    println(lengthString(b))
+}`)
+        expect_input(ctx, [distinct], "ab\nx\n", 0, exact("2\n1\n"), exact(""))
+    }
+}
+
+// Returning the original subject through a nested match and a closure
+// needs no more calls than rebuilding the list from its fields. Each
+// iteration has its own subject even when the inner list is known.
+pub fn test_match_subjects(ctx: *Context) {
+    let source: str = `def saved(xs : List String) : String -> List String =
+    let row = reverseList xs in match row {
+        [x, y, ..rest] => fn ignored => row,
+        _ => fn ignored => []
+    }
+def main() : Unit ! IO {
+    let args = getArgs()
+    let reads : List (String -> List String) =
+        [for s in args for word in [s, s ++ "!"] => saved(word :: args)]
+    for read in reads { for word in read("") { println(word) } }
+}`
+    let rebuilt = replace(ctx.mem, source, "ignored => row", "ignored => x :: y :: rest")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, rebuilt))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b"], 0, exact("b\na\na\nb\na\na!\nb\na\nb\nb\na\nb!\n"), exact(""))
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
+}
+
+// Finite cases also allow a closure to outlive the selected branch,
+// whether the closure was returned by a pure match or built in an action.
+pub fn test_finite_subjects(ctx: *Context) {
+    let source: str = `def pick(xs : List String) : Nat -> Bool =
+    let large = lengthList(xs) > 1 in match large {
+        true => fn ignored => large,
+        false => fn ignored => false
+    }
+def main() : Unit ! IO {
+    let args = getArgs()
+    for f in [pick(args)] { println(f(0)) }
+    let large = lengthList(args) > 2
+    if let true = large {
+        let fs : List (Nat -> Bool) = [for s in args => fn ignored => large]
+        for f in fs { println(f(0)) }
+    }
+}`
+    let rebuilt = replace(ctx.mem, source, "ignored => large", "ignored => true")
+    expect_equal(direct_calls(ctx, source), direct_calls(ctx, rebuilt))
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program], 0, exact("false\n"), exact(""))
+        expect_command(ctx, [program, "a", "b"], 0, exact("true\n"), exact(""))
+        expect_command(ctx, [program, "a", "b", "c"], 0, exact("true\ntrue\ntrue\ntrue\n"), exact(""))
+    }
+}
+
+// Explicit induction refers to the original outer subject in every
+// method. A nested match can retain two distinct computed subjects.
+pub fn test_subject_scopes(ctx: *Context) {
+    let source: str = `def held(xs : List String) : List Nat =
+    let row = reverseList xs in match row {
+        [] => [],
+        x :: xs with (rest) => lengthList(row) :: rest
+    }
+def groups(xs : List String) : List String =
+    let row = reverseList xs in match row {
+        [x, y, ..rest] => let more = reverseList (x :: rest) in match more {
+            [] => row,
+            h :: t => [..row, ..more, h ++ y]
+        },
+        _ => row
+    }
+def main() : Unit ! IO {
+    let args = getArgs()
+    for n in held(args) { println(n) }
+    for word in groups(args) { println(word) }
+}`
+    for opt in ["-O0", "-O3"] {
+        let program = executable(ctx, str(opt), source)
+        expect_command(ctx, [program, "a", "b", "c"], 0, exact("3\n3\n3\nc\nb\na\na\nc\nab\n"), exact(""))
+        expect_command(ctx, [program, "x"], 0, exact("1\nx\n"), exact(""))
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
 }
 
 // A non-tail computation that needs each returned value keeps its live caller.

@@ -1,0 +1,199 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import std.text { join }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", ctx.opt, "-e", source], 0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Split a nested Option case into all its children, including a qualified nullary tag.
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `import std.option as opt
+fn unwrap(value: opt.Option(opt.Option(i64))) = match value {
+    opt.Some(opt.Some(x)) => x
+    opt.Some(opt.None) => -1
+    opt.None => 0
+}
+println(unwrap(opt.Some(opt.Some(42))), unwrap(opt.Some(opt.None)), unwrap(opt.None))`, "42 -1 0\n")
+}
+
+// Use earlier alternatives for reachability but commit their coverage only for an unguarded arm.
+pub fn test_guard(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+type Pair = Both(Option(i64), Option(i64))
+fn choose(pair: Pair, hits: *i64) = match pair {
+    Both(Some(x), _) | Both(_, Some(x)) if { *hits += 1; x > 0 } => x
+    Both(Some(_), _) => -2
+    Both(None(), Some(_)) => -1
+    Both(None(), None()) => 0
+}
+var hits = 0
+println(choose(Both(Some(-1), Some(42)), &hits), hits)
+println(choose(Both(None, Some(42)), &hits), hits)
+println(choose(Both(None, None), &hits), hits)`, "-2 1\n42 2\n0 2\n")
+}
+
+// Independent record fields can be tested in either order and earlier rows can overlap later ones.
+pub fn test_fields(ctx: *Context) {
+    check(ctx, `type Bit = A | B | C
+struct Row { left: Bit, right: Bit }
+fn pick(p: Row) = match p {
+    { left: B(), right: B() } => 4
+    { left: C(), .. } => 2
+    { right: A(), .. } => 1
+    { right: B(), left: A() } => 3
+    { right: C(), .. } => 0
+}
+for left in [A, B, C] {
+    println([for right in [A, B, C] => pick(Row { left: left, right: right })])
+}`, "[1, 3, 0]\n[1, 4, 0]\n[2, 2, 2]\n")
+}
+
+// A guard can change the original variable, but later arms still inspect the initial subject.
+pub fn test_snapshot(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+type Signal = Event(Option(i64)) | Idle
+var current = Event(Some(42))
+let value = match current {
+    Event(Some(x)) if { current = Idle; x == 1 } => 1
+    Event(Some(x)) => x
+    Event(None()) | Idle => -1
+}
+println(value, current)
+const FIRST = comptime {
+    let pair = [Some(42), Some(-1)]
+    match pair {
+        [Some(a), ..] | [.., Some(a)] => a
+        [None(), None()] => 0
+    }
+}
+println(FIRST)`, "42 Idle\n42\n")
+}
+
+// Preserve signed field widths, field aliases, vector lanes and fixed-size rest copies.
+pub fn test_layout(ctx: *Context) {
+    check(ctx, `struct Cell { n: i8, v: i16 }
+fn take(c: Cell) = match c { { v, n: delta } => v + (delta as i16) }
+let lanes = i32x4(-2, 20, 22, 0)
+let x = match lanes { [_, a, b, _] => a + b }
+let y = match [1, 20, 22, 3] { [_, ..mid, _] => mid[0] + mid[1] }
+println(take(Cell { n: -2, v: 44 }), x, y)`, "42 42 42\n")
+}
+
+// On three independent tags, removing any one combination makes the match incomplete.
+pub fn test_combinations(ctx: *Context) {
+    let bits: [2]str = ["A()", "B()"]
+    let arms = [for i in 0..8 => format(ctx.mem, f"[{bits[i / 4]}, {bits[(i / 2) % 2]}, {bits[i % 2]}] => {i}")]
+    let start: str = "type Bit = A | B\nfn f(p: [3]Bit) = match p { "
+    let all = join(ctx.mem, arms, ", ")
+    check(ctx, format(ctx.mem, start, all, " }\nprintln(f([B, A, B]), f([A, B, A]))"), "5 2\n")
+    for missing in 0..8 {
+        let subset = [for i in 0..8 if i != missing => arms[i]]
+        reject(ctx, format(ctx.mem, start, join(ctx.mem, subset, ", "), " }"), "non-exhaustive match")
+    }
+}
+
+// A rest skips its actual indices. Aliases, order and guard position cannot hide a duplicate.
+pub fn test_coverage(ctx: *Context) {
+    let decl: str = `type Bit = A | B
+type Pair = Both(Bit, Bit)
+struct Row { left: Bit, right: Bit }
+`
+    reject(ctx, format(ctx.mem, decl, "fn f(xs: [3]Bit) = match xs { [A(), ..] => 1, [A(), .., _] => 2, _ => 3 }"),
+        "unreachable pattern")
+    reject(ctx, format(ctx.mem, decl, "fn f(xs: [1]Bit) = match xs { [B(), ..] => 1, [.., B()] => 2, _ => 3 }"),
+        "unreachable pattern")
+    reject(ctx, format(ctx.mem, decl, `fn f(p: Row) = match p {
+    { left: A(), right: x } => 1
+    { right: y, left: A() } if true => 2
+    _ => 3
+}`), "unreachable pattern")
+    reject(ctx, format(ctx.mem, decl, "fn f(p: Pair) = match p { Both(A(), _) | Both(A(), A()) if true => 1, _ => 0 }"),
+        "duplicate pattern for Both")
+    reject(ctx, format(ctx.mem, decl, "fn f(p: Pair) = match p { Both(A(), _) => 0, Both(B(), _) if true => 1 }"),
+        "non-exhaustive match")
+    reject(ctx, format(ctx.mem, decl, "fn f(p: Pair) = match p { Both(A(), _) => 0, Both(B(), _) => 1, _ => 2 }"),
+        "unreachable match arm")
+}
+
+// Reject an escaping reference, a mismatched alternative, a repeated binder and a malformed name.
+pub fn test_errors(ctx: *Context) {
+    reject(ctx, `type S = Keep(*i64) | Empty
+type Wrapper = Wrap(S)
+fn bad() -> *i64 {
+    var n = 10
+    match Wrap(Keep(&n)) { Wrap(Keep(p)) => p, Wrap(Empty()) => null }
+}`, "cannot return a pointer to local storage")
+    reject(ctx, `type S = Keep(i64) | Empty
+type Pair = Both(S, S)
+fn bad(p: Pair) = match p { Both(Keep(x), _) | Both(_, Keep(y)) => x, _ => 0 }`, "first alternative does not bind y")
+    reject(ctx, `type S = Keep(i64) | Empty
+fn bad(xs: [2]S) = match xs { [Keep(x), Keep(x)] => x, _ => 0 }`, "duplicate binding x")
+    reject(ctx, "type T = A | B\nfn bad(p: T) = match p { A.nope => 1, B => 0 }", "unexpected token in match pattern")
+}
+
+// Show one concrete missing combination at the original match expression.
+pub fn test_missing(ctx: *Context) {
+    reject(ctx, `import std.option { Option, Some, None }
+fn f(p: Option(Option(i64))) = match p { Some(Some(x)) => x, None => 0 }`,
+        ":2:32: error: non-exhaustive match, missing Some(None())")
+    reject(ctx, `type Bit = A | B
+fn f(p: [2]Bit) = match p { [A(), A()] => 1, [B(), _] => 2 }`, "missing [A(), B()]")
+    reject(ctx, `type Bit = A | B
+struct Row { left: Bit, right: Bit }
+fn f(p: Row) = match p { { left: B(), right: A() } => 4, { left: A(), .. } => 2 }`,
+        "missing { left: B(), right: B(), .. }")
+    reject(ctx, `type Bit = A | B
+type Outer = Wrap([2]Bit) | Stop
+fn f(p: Outer) = match p { Wrap([B(), _]) => 0, Wrap([A(), B()]) => 1, Stop => 2 }`,
+        "missing Wrap([A(), A()])")
+}
+
+// The same local is visible in both alternatives, the guard and the body.
+pub fn test_scope(ctx: *Context) {
+    let line: str = "    [Some(x), ..] | [.., Some(x)] if x > 0 => x"
+    let file = l.uri(ctx, "nested.jhp")
+    let c = l.session(ctx)
+    let lines: [6]str = [
+        "import std.option { Some, None }", "let p = [Some(42), None]", "println(match p {",
+        line, "    _ => 0", "})",
+    ]
+    l.open(c, file, join(ctx.mem, lines, "\n"))
+    let at = l.index(line, "x >")
+    l.query(c, 1, "completion", file, 3, at)
+    l.query(c, 2, "definition", file, 3, at)
+    l.query(c, 3, "completion", file, 4, 9)
+    l.rename(c, 4, file, 3, at, "score")
+    l.run(c)
+    l.counts(c, file, [0])
+    expect(l.has_label(l.result(c, 1), "x"))
+    expect_equal(l.range(l.result(c, 2)), l.span(3, 10, 11))
+    expect(!l.has_label(l.result(c, 3), "x"))
+    expect_equal(l.count(l.changes(c, 4, file)), 4)
+}
+
+// Replay the four products of two tags on native and Wasm control flow.
+pub fn test_pcc(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/pair.jhp")
+    write(ctx, path, `type Bit = Zero | One
+type Pair = Bits(Bit, Bit)
+fn main(argc: i64) -> i64 {
+    let first = if (argc & 1) != 0 { One } else { Zero }
+    let second = if (argc & 2) != 0 { One } else { Zero }
+    match Bits(first, second) {
+        Bits(One(), Zero()) | Bits(Zero(), One()) => 42
+        Bits(One(), One()) => 11
+        Bits(Zero(), Zero()) => 0
+    }
+}`)
+    for target in ["x86_64", "wasm32"] {
+        let program = format(ctx.mem, f"{ctx.tmp}/pair-{target}")
+        expect_command(ctx, [candidate(ctx), "build", "--offline", "-O3", "--pcc", "--target", target, path, "-o", program],
+            0, AnyOutput, exact(""))
+        expect_command(ctx, [checker(ctx), program], 0, includes("checked control flow: 256 residue classes"), exact(""))
+    }
+}

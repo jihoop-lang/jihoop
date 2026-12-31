@@ -1,11 +1,15 @@
 // A str is a read-only view of bytes. Literals have a known byte count,
 // even when a zero inside the literal would terminate a C string.
+fn quoted_bytes(c: *Compiler, t: *Token, view: *Value) -> *Value {
+    view.quoted = t
+    view.view_extent = slice_extent(c, view, 0, t.size, true)
+    view
+}
+
 fn text_literal(c: *Compiler, t: *Token, location: *Label) -> *Value {
     let data = string_value(c, t, location)
     immediate(c, t.size)
-    let v = value(c, c.str_ty, data.pos)
-    v.quoted = t
-    return v
+    quoted_bytes(c, t, value(c, c.str_ty, data.pos))
 }
 
 // A quoted literal can fill a read-only byte slice with no scan or
@@ -19,9 +23,17 @@ fn literal_view(c: *Compiler, ty: *Ty) -> bool {
     ty == c.str_ty || byte_view(c, ty)
 }
 
+// The two read-only representations use the same captured length.
+// Keep a proven bound without introducing a C string conversion.
+fn byte_view_as(c: *Compiler, x: *Value, ty: *Ty) -> *Value {
+    let result = value(c, ty, x.pos)
+    result.view_extent = x.view_extent
+    result
+}
+
 fn view_as(c: *Compiler, x: *Value, ty: *Ty) -> *Value {
     let v = quoted_view(c, x)
-    if byte_view(c, ty) && v.ty == c.str_ty { return value(c, ty, v.pos) }
+    if byte_view(c, ty) && v.ty == c.str_ty { return byte_view_as(c, v, ty) }
     v
 }
 
@@ -147,14 +159,11 @@ fn quoted_view(c: *Compiler, x: *Value) -> *Value {
     if x.quoted == null || x.ty == c.str_ty { return x }
     let n = immediate(c, x.quoted.size)
     if n == x.pos + 1 && x.mode == VAL {
-        let adjacent = value(c, c.str_ty, x.pos)
-        adjacent.quoted = x.quoted
-        return adjacent
+        return quoted_bytes(c, x.quoted, value(c, c.str_ty, x.pos))
     }
     let result = pack_slice(c, x, n, false)
     result.ty = c.str_ty
-    result.quoted = x.quoted
-    return result
+    quoted_bytes(c, x.quoted, result)
 }
 
 // An omitted parameter has no C type to preserve. Keep the known
@@ -172,10 +181,12 @@ fn inferred_text(types: *TypeBinding, formal: *Field) -> bool {
 
 // Load a byte only inside the established length or under the caller's
 // explicit contract that the pointer addresses a NUL-terminated string.
-fn text_byte(c: *Compiler, data: i64, index: i64) -> i64 {
-    let addr = pointer_slot(c, binary(c, OP_ADD, data, index))
+fn text_byte(c: *Compiler, data: i64, index: i64, view: bool) -> i64 {
+    let step = binary(c, OP_ADD, data, index)
+    c.body.last.view_access = view
+    let addr = pointer_slot(c, step)
     let dst = slots(c, 1)
-    emit(c, OP_LOAD, dst, addr, 1)
+    emit(c, OP_LOAD, dst, addr, 1).view_access = view
     dst
 }
 
@@ -183,7 +194,7 @@ fn terminated_text(c: *Compiler, t: *Token, data: *Value) -> *Value {
     check_pointer(c, t, data.pos, null)
     let n = immediate(c, 0)
     let loop = begin_loop(c, null)
-    branch(c, OP_FALSE, text_byte(c, data.pos, n), loop.after)
+    branch(c, OP_FALSE, text_byte(c, data.pos, n, false), loop.after)
     emit(c, OP_ADD, n, n, immediate(c, 1))
     next_iteration(c, loop)
     add_ins(c, loop.after)
@@ -200,6 +211,7 @@ fn text_constructor(c: *Compiler, t: *Token) -> *Value {
         let data = value(c, pointer(c, c.byte_ty), array_start(c, arg, t))
         let result = pack_slice(c, data, immediate(c, arg.ty.count), false)
         result.ty = c.str_ty
+        result.view_extent = slice_extent(c, arg, 0, arg.ty.count, true)
         return result
     }
     let x = freeze(c, arg)
@@ -209,27 +221,42 @@ fn text_constructor(c: *Compiler, t: *Token) -> *Value {
         x.text_choice = false
         return x
     }
-    if slice_kind(x.ty) && x.ty.base == c.byte_ty { return value(c, c.str_ty, x.pos) }
+    if slice_kind(x.ty) && x.ty.base == c.byte_ty { return byte_view_as(c, x, c.str_ty) }
     if x.ty == pointer(c, c.byte_ty) { return terminated_text(c, t, x) }
     error(t, "str expects a string literal, bytes or a NUL-terminated *u8")
     return null
 }
 
-// All current targets are little-endian. Compare at most two scalar
-// chunks for a short literal. They may overlap, but every byte loaded
-// belongs to the view. A failed length test precedes even the first load.
-fn text_chunk(c: *Compiler, data: i64, t: *Token, offset: i64, width: i64, same: i64) {
+// All current targets are little-endian. Use the same scalar chunks
+// for a checked byte view and a part of a fixed array.
+fn text_width(t: *Token) -> i64 {
+    var width = 1
+    while width < 8 && 2 * width <= t.size { width *= 2 }
+    width
+}
+
+fn text_bits(t: *Token, offset: i64, width: i64) -> i64 {
     var bits = 0
     var i = 0
     while i < width {
         bits = bits | ((t.text[offset + i] as i64) << (8 * i))
         i += 1
     }
+    bits
+}
+
+// The two loads for a short literal may overlap, but every byte belongs
+// to the view. A failed length test precedes even the first load.
+fn text_chunk(c: *Compiler, data: i64, t: *Token, offset: i64, width: i64, same: i64) {
     var address = data
-    if offset != 0 { address = pointer_slot(c, binary(c, OP_ADD, data, immediate(c, offset))) }
+    if offset != 0 {
+        let step = binary(c, OP_ADD, data, immediate(c, offset))
+        c.body.last.view_access = true
+        address = pointer_slot(c, step)
+    }
     let actual = slots(c, 1)
-    emit(c, OP_LOAD, actual, address, width)
-    emit(c, OP_EQ, same, actual, immediate(c, bits));
+    emit(c, OP_LOAD, actual, address, width).view_access = true
+    emit(c, OP_EQ, same, actual, immediate(c, text_bits(t, offset, width)));
 }
 
 fn literal_test(c: *Compiler, a: *Value, t: *Token) -> i64 {
@@ -238,8 +265,7 @@ fn literal_test(c: *Compiler, a: *Value, t: *Token) -> i64 {
     if t.size == 0 { return same }
     let done = label(c)
     branch(c, OP_FALSE, same, done)
-    var width = 1
-    while width < 8 && 2 * width <= t.size { width *= 2 }
+    let width = text_width(t)
     text_chunk(c, a.pos, t, 0, width, same)
     if t.size > width {
         branch(c, OP_FALSE, same, done)
@@ -255,12 +281,14 @@ fn text_equal(c: *Compiler, a: *Value, b: *Value) -> i64 {
     let same = binary(c, OP_EQ, a.pos + 1, b.pos + 1)
     let done = label(c)
     branch(c, OP_FALSE, same, done)
-    branch(c, OP_FALSE, binary(c, OP_NE, a.pos, b.pos), done)
+    let different = binary(c, OP_NE, a.pos, b.pos)
+    c.body.last.view_access = true
+    branch(c, OP_FALSE, different, done)
     let i = immediate(c, 0)
     let loop = begin_loop(c, null)
     branch(c, OP_FALSE, binary(c, OP_LT, i, a.pos + 1), loop.after)
-    let left = text_byte(c, a.pos, i)
-    let right = text_byte(c, b.pos, i)
+    let left = text_byte(c, a.pos, i, true)
+    let right = text_byte(c, b.pos, i, true)
     emit(c, OP_EQ, same, left, right)
     branch(c, OP_FALSE, same, loop.after)
     emit(c, OP_ADD, i, i, immediate(c, 1))

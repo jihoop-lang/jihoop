@@ -230,6 +230,41 @@ checker symbolically executes every listed function. Calls normally
 target an earlier declaration. A function with a `decreases` line can
 also call itself after proving progress from its entry arguments.
 
+For a bounded loop the reader counts each successful entry, including
+one that ends with `break` or `return`. By default, the first `unless`
+that targets the loop exit tests entry. When several conditions must
+hold, `guard` on the `loop` line names the instruction that completes
+the test. The reader checks that it belongs to this loop and branches
+to its exit. Use a current `jproof` for files with `guard`. Regenerate
+older proofs of chained conditions if the first test alone can pass
+after the final iteration.
+
+For a [selected row](symbolic.md#check-a-row-or-an-array-field), the
+`permutation` line lists the first input word followed by one
+`axis slot count stride` per variable dimension, innermost first.
+The stride counts words and must cover the inner range. The checker
+proves each index bound on every return path, checks the whole range
+against the input layout and requires an `array_case` refutation to
+skip a row. Use a matching `jproof` for files containing `axis`.
+Fixed rows still use the single input offset.
+
+When several postconditions contain alternatives, a `reduce-call` line
+in the obligations selects a shorter derivation for one call. The checker
+substitutes the actual arguments and reconstructs the comparisons. An
+alternative that adds only true constant inequalities already covers
+the incoming path. To eliminate a false comparison, the proof must close
+each of its cases with a `call_condition` refutation. Other alternatives
+remain available to the caller. This leaves the expected Core unchanged.
+Use a matching `jproof` for new certificates. It also accepts earlier
+certificates that enumerate every combination.
+
+When disproving `(c && a) || (!c && b)`, a `split-if` line asks the
+checker to compare both occurrences of `c`, including every operand
+and array range. If they match, the checker considers `c && !a` and
+`!c && !b` separately. Both branches still need refutations. This
+avoids pairing failures from mutually exclusive branches of a callback.
+The same Core also accepts the longer derivation without `split-if`.
+
 For a procedure such as `fn idle() {}` in a [verified module](modules.md),
 the function header records zero result slots. When the procedure has no
 buffer, a separate `unit` line must follow the header. This makes an omitted

@@ -279,9 +279,15 @@ struct Value {
     quoted: *Token
     // For diagnostics, remember the local behind an immutable place.
     read_only: *Local
+    // A fact about this slice descriptor, independent of whether
+    // the underlying elements are writable.
+    view_extent: *SliceExtent
+    // Possible local locations of an indirectly accessed borrowed element.
+    view_origin: *IndexOffset
     // A nested aggregate still has an address for a read-only borrow.
     // Assignment, & and writable slices require an ordinary place.
     borrow_only: bool
+    view_access: bool
     is_literal: bool
     named_text: bool
     // An inferred join of quotes still has a NUL-terminated address.
@@ -349,8 +355,18 @@ fn transfer_field(c: *Compiler, v: *Value, slot: i64, write: bool) {
     } else {
         var k = OP_EXTRACT
         if write { k = OP_INSERT }
-        let part = emit(c, k, slot, at_byte, v.ty.size)
-        if v.dynamic != null { instruction_extra(c, part).dynamic = v.dynamic }
+        // Verified dynamic indexing models one signed word at a time.
+        // Keep the same checked offset for every part of a row or record.
+        // On a write the source was frozen before the first store.
+        if v.dynamic != null && v.ty.size > 8 && symbolic_lowering(c.body.func) && int_value(c, v.ty) {
+            for i in 0..words(v.ty) {
+                let part = emit(c, k, slot + i, at_byte + 8 * i, 8)
+                instruction_extra(c, part).dynamic = v.dynamic
+            }
+        } else {
+            let part = emit(c, k, slot, at_byte, v.ty.size)
+            if v.dynamic != null { instruction_extra(c, part).dynamic = v.dynamic }
+        }
         c.body.partial_fields = true
     }
 }
@@ -360,7 +376,10 @@ fn freeze(c: *Compiler, v: *Value) -> *Value {
     if v.mode == VAL || v.mode == FITS_BYTE { return v }
     let dst = slots(c, words(v.ty))
     if v.mode == INDIRECT {
-        emit(c, OP_LOAD, dst, v.pos, v.ty.size).memory = v.ty
+        let read = emit(c, OP_LOAD, dst, v.pos, v.ty.size)
+        read.memory = v.ty
+        read.view_access = v.view_access
+        if v.view_origin != null { instruction_extra(c, read).view_origin = v.view_origin }
     } else if v.mode == FIELD {
         transfer_field(c, v, dst, false)
     } else {
@@ -385,6 +404,20 @@ fn address(c: *Compiler, v: *Value, t: *Token) -> i64 {
     let owner = check_local_address(c, v, t)
     if v.mode == FIELD {
         let base = slots(c, 1)
+        // A statically selected row occupies consecutive signed words.
+        // Borrow just that range, including for the first row. A local
+        // view and its VC then carry the same extent and permissions.
+        if owner != null && v.dynamic == null && int_array(c, v.ty) {
+            let count = words(v.ty)
+            let start = v.offset / 8
+            if v.offset < 0 || v.offset % 8 != 0 || start + count > words(owner.ty) {
+                error(t, "array field outside verified storage")
+            }
+            let row = emit(c, OP_ADDR, base, v.pos + start, count)
+            row.memory = v.ty
+            row.immutable_address = !owner.writable
+            return base
+        }
         let addr = emit(c, OP_ADDR, base, v.pos, v.span)
         if owner != null {
             addr.memory = owner.ty
@@ -435,7 +468,9 @@ fn store_value(c: *Compiler, t: *Token, dst: *Value, v: *Value) {
     require_value(t, dst.ty, v)
     let src = freeze(c, v)
     if dst.mode == INDIRECT {
-        emit(c, OP_STORE, src.pos, dst.pos, dst.ty.size).memory = dst.ty
+        let write = emit(c, OP_STORE, src.pos, dst.pos, dst.ty.size)
+        write.memory = dst.ty
+        if dst.view_origin != null { instruction_extra(c, write).view_origin = dst.view_origin }
     } else if dst.mode == FIELD {
         transfer_field(c, dst, src.pos, true)
     } else {
@@ -443,9 +478,9 @@ fn store_value(c: *Compiler, t: *Token, dst: *Value, v: *Value) {
     }
 }
 
-fn local(c: *Compiler, name: *Token, ty: *Ty, slot: i64, writable: bool) {
-    if name.src != null && name.src.index != null { index_local(name, ty, writable, null, c.body.scope_end) }
-    push_local(c, name, ty, slot, writable)
+fn install_local(c: *Compiler, l: *Local, start: *Token, end: *Token) {
+    if l.name.src != null && l.name.src.index != null { index_local(l.name, l.ty, l.writable, start, end) }
+    enter_local(c, l)
 }
 
 fn remember_local(names: *name_map.Map(*u8, *Local), l: *Local) {
@@ -460,12 +495,20 @@ fn seed_local_names(names: *name_map.Map(*u8, *Local), l: *Local) {
     remember_local(names, l)
 }
 
-fn push_local(c: *Compiler, name: *Token, ty: *Ty, slot: i64, writable: bool) {
+fn make_local(c: *Compiler, name: *Token, ty: *Ty, slot: i64, writable: bool) -> *Local {
     let l = alloc_one(Local, c.mem)
     l.name = name
     l.ty = ty
     l.slot = slot
     l.writable = writable
+    l
+}
+
+fn push_local(c: *Compiler, name: *Token, ty: *Ty, slot: i64, writable: bool) {
+    enter_local(c, make_local(c, name, ty, slot, writable))
+}
+
+fn enter_local(c: *Compiler, l: *Local) {
     l.next = c.body.locals
     l.depth = if l.next == null { 1 } else { l.next.depth + 1 }
     if c.body.local_names != null {
@@ -475,7 +518,7 @@ fn push_local(c: *Compiler, name: *Token, ty: *Ty, slot: i64, writable: bool) {
         seed_local_names(c.body.local_names, l)
     }
     c.body.locals = l
-    if c.body.debug != null { debug_binding(c, name, ty, slot) }
+    if c.body.debug != null { debug_binding(c, l.name, l.ty, l.slot) }
 }
 
 fn restore_locals(body: *Body, saved: *Local) {
@@ -582,7 +625,11 @@ fn equality_type(ty: *Ty) -> bool {
 }
 
 fn pointer_slot(c: *Compiler, pos: i64) -> i64 {
-    if c.pointer_bytes == 4 { return binary(c, OP_AND, pos, immediate(c, 0xffffffff)) }
+    if c.pointer_bytes == 4 {
+        let masked = binary(c, OP_AND, pos, immediate(c, 0xffffffff))
+        c.body.last.view_access = true
+        return masked
+    }
     return pos
 }
 
@@ -598,6 +645,11 @@ fn offset_ptr(c: *Compiler, ptr: *Value, index: *Value, subtract: bool, t: *Toke
 // different proof obligations. Preserve the original index before byte
 // scaling. A raw displacement may reach an endpoint until dereferenced.
 fn pointer_step(c: *Compiler, ptr: *Value, index: *Value, op: i64, checked: bool, t: *Token) -> *Value {
+    indexed_pointer(c, ptr, index, op, checked, false, t)
+}
+
+fn indexed_pointer(c: *Compiler, ptr: *Value, index: *Value, op: i64, checked: bool,
+    view: bool, t: *Token) -> *Value {
     require_type(t, c.int_ty, index)
     layout(c, ptr.ty.base, t, 0)
     let size = ptr.ty.base.size
@@ -610,12 +662,20 @@ fn pointer_step(c: *Compiler, ptr: *Value, index: *Value, op: i64, checked: bool
     let addr = binary(c, k, ptr.pos, offset)
     let add = c.body.last
     add.token = t
+    add.view_access = view
+    if view && size != 1 { instruction_extra(c, add).view_operand = index.pos + 1 }
     let pos = pointer_slot(c, addr)
     if cell_type(c, ptr.ty) {
         let extra = instruction_extra(c, add)
         extra.subscript = index.pos + 1
         extra.subview = op != OP_INDEX
         add.checked_index = checked
+        if pos != addr { instruction_extra(c, c.body.last).subscript = -1 }
+    } else if checked && !view && op == OP_INDEX && symbolic_lowering(c.body.func) &&
+        (signed_array(c, ptr.ty.base) || int_record(c, ptr.ty.base)) {
+        // The fixed index check selects one aggregate within a borrowed
+        // record. Preserve its exact word span and the parent permission.
+        add.memory = ptr.ty.base
         if pos != addr { instruction_extra(c, c.body.last).subscript = -1 }
     }
     return value(c, ptr.ty, pos)
@@ -796,6 +856,9 @@ fn opcode(k: i64) -> *u8 {
     if k == OP_STRING { return "string" }
     if k == OP_COPY { return "copy" }
     if k == OP_ADDR { return "addr" }
+    if k == OP_EXTRACT { return "extract" }
+    if k == OP_INSERT { return "insert" }
+    if k == OP_SYMBOL { return "symbol" }
     if k == OP_LOAD { return "load" }
     if k == OP_STORE { return "store" }
     if k == OP_JUMP { return "jump" }
@@ -819,27 +882,37 @@ fn opcode(k: i64) -> *u8 {
     if k == OP_LT { return "lt" }
     if k == OP_LE { return "le" }
     if k == OP_GT { return "gt" }
-    return "ge"
+    if k == OP_GE { return "ge" }
+    if k == OP_BOTH { return "both" }
+    if k == OP_EITHER { return "either" }
+    return "unknown"
 }
 
-fn dump_name(f: *Function) {
-    put_declaration(1, f.name)
+// A proof can mention two instances with identical runtime types.
+// Keep their selectors visible both in diagnostics and in Core.
+fn put_instance_args(fd: i64, f: *Function) {
     if f.type_args != null || f.bound != null {
-        print("[")
+        put(fd, "[")
         var a = f.type_args
         while a != null {
-            put_type(1, a.ty)
-            if a.next != null || f.bound != null { print(", ") }
+            if a.length_name != null { put_int(fd, a.count) }
+            else { put_type(fd, a.ty) }
+            if a.next != null || f.bound != null { put(fd, ", ") }
             a = a.next
         }
         var b = f.bound
         while b != null {
-            put_declaration(1, b.target.name)
-            if b.next != null { print(", ") }
+            put_declaration(fd, b.target.name)
+            if b.next != null { put(fd, ", ") }
             b = b.next
         }
-        print("]")
+        put(fd, "]")
     }
+}
+
+fn dump_name(f: *Function) {
+    put_declaration(1, f.name)
+    put_instance_args(1, f)
 }
 
 fn dump_func(f: *Function) {

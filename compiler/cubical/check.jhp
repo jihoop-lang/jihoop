@@ -17,6 +17,10 @@ struct Logic {
     compiler: *Compiler
     k: *Kernel
     locals: *Assumption
+    action_arm: *AlephArm
+    if_fallback: *OmFallback
+    pattern_types: **OmPatternType
+    list_probe: *OmListProbe
     universes: *UniverseParam
     cell: *Cell
     header: *Higher
@@ -135,6 +139,35 @@ fn dependent_local(q: *Logic, name: *Token, ty: *Term) -> *Term {
 
 fn require_same(k: *Kernel, site: *Token, a: *Term, b: *Term, message: *u8) {
     compare_at(k, site, a, b, message, null, null, 0)
+}
+
+// Keep source groupings at use sites, including inside another
+// product. An explicit Sigma remains a view of the same kernel type.
+fn require_product_shape(k: *Kernel, site: *Token, a: *Term, b: *Term, message: *u8) {
+    if a == b { return }
+    let n = proof_tuple_arity(a)
+    if n != 0 && proof_tuple_arity(b) != 0 {
+        if n != proof_tuple_arity(b) { error(site, "tuple arity mismatch") }
+        spend(k)
+        require_product_shape(k, site, a.b, b.b, message)
+        if a.a != a.b || b.a != b.b { require_product_shape(k, site, a.a, b.a, message) }
+        return
+    }
+    if nested_word_shape(a) && nested_word_shape(b) && a.word_shape != b.word_shape {
+        message_prefix(site, 0, message, "")
+        put(2, message)
+        put(2, " (")
+        display_word_shape(a.word_shape)
+        put(2, " != ")
+        display_word_shape(b.word_shape)
+        put(2, ")\n")
+        finish_guided(site, 0)
+    }
+}
+
+fn require_input_type(k: *Kernel, site: *Token, a: *Term, b: *Term, message: *u8) {
+    require_product_shape(k, site, a, b, message)
+    require_same(k, site, a, b, message)
 }
 
 fn require_same_on(k: *Kernel, site: *Token, a: *Term, b: *Term, message: *u8, face: *Term, diagram: *FaceDiagram) {
@@ -399,6 +432,8 @@ fn check_line(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     return judgment(k, k_line(k, i, body.val), ty)
 }
 
+include "tuples.jhp"
+
 fn infer_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     let k = q.k
     if s.kind == S_BORROW { error(s.site, "a borrow requires a direct argument to an effectful call") }
@@ -417,9 +452,10 @@ fn infer_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
             (wanted == null || (wanted.kind != K_SIGMA && wanted.kind != K_WORD_TYPE)) {
             return omega_list(q, s, wanted)
         }
-        return check_word_array(q, s)
+        return check_word_array(q, s, wanted)
     }
     if s.kind == S_WORD_INDEX { return check_word_index(q, s) }
+    if s.kind == S_TUPLE_INDEX { return check_tuple_index(q, s) }
     if s.kind == S_RECORD_VALUE { return finite_record(q, s) }
     if s.kind == S_RECORD_FIELD { return finite_projection(q, s) }
     if s.kind == S_STRING { return omega_string(q, s.site) }
@@ -439,15 +475,33 @@ fn infer_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
         }
         let value = word_literal(k, n)
         if wanted != null && wanted.kind == K_MATH_TYPE { return judgment(k, embed_word(k, value), wanted) }
+        let upper = fin_endpoint(wanted)
+        if upper != null { return fin_literal(k, s.site, wanted, value, upper) }
         return judgment(k, value, word_type(k))
     }
-    if s.kind == S_NAME { return pure_name(q, s, wanted) }
+    if s.kind == S_NAME {
+        // Only compiler-created success leaves may enter the action block.
+        // Never dispatch on the spelling of a source identifier.
+        let arm = q.action_arm
+        if arm != null && s.site.omega != null && s.site.omega == arm.line.pattern.success {
+            return aleph_success(arm)
+        }
+        if q.if_fallback != null && s.site.omega == q.if_fallback.marker {
+            return omega_if_fallback(q, wanted)
+        }
+        return pure_name(q, s, wanted)
+    }
     if s.kind == S_CHAIN { return check_chain(q, s.a) }
     if s.kind == S_EQUATION { return inferred_path_type(q, s.site, s.a, s.b) }
     if s.kind == S_PI || s.kind == S_SIGMA { return check_binder(q, s) }
     if s.kind == S_LAMBDA { return check_lambda(q, s, wanted) }
     if s.kind == S_LINE { return check_line(q, s, wanted) }
     if s.kind == S_PAIR {
+        if s.name != null {
+            if wanted == null || wanted.kind == K_UNIV { return infer_proof_tuple(q, s) }
+            let arity = proof_tuple_arity(wanted)
+            if arity > 0 && (arity > 2) != proof_tuple_tail(s) { error(s.site, "tuple arity mismatch") }
+        }
         if wanted == null || wanted.kind != K_SIGMA { error(s.site, "pair requires a Sigma type") }
         let first = check_expr(q, s.a, wanted.b)
         let second = check_expr(q, s.b, k_sub(k, wanted.a, wanted.x, first.val))
@@ -456,7 +510,16 @@ fn infer_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     if s.kind == S_LET {
         var annotation: *Term = null
         if s.a != null { annotation = pure_type(q, s.a).val }
+        // An if chain binds its shared else outside the guards. It is
+        // still a result branch, including for [] and unsized literals.
+        if omega_if_marker(s.name) {
+            if wanted == null { return omega_infer_if(q, s) }
+            annotation = wanted
+        }
         let v = check_expr(q, s.b, annotation)
+        if s.name != null && s.name.omega != null && s.name.omega.pattern_group != null {
+            omega_pattern_type(q, s.name, v.ty)
+        }
         let saved = q.locals
         assume(q, s.name, v)
         let result = check_expr(q, s.c, wanted)
@@ -467,6 +530,9 @@ fn infer_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
         let subject = check_expr(q, s.a, null)
         if subject.ty.kind != K_HIT { error(s.site, "rewritten induction requires an inductive subject") }
         return check_hit_cases(q, s, subject, wanted)
+    }
+    if s.kind == S_CASE && s.site.omega != null && s.site.omega.alternatives {
+        return omega_alternatives(q, s, wanted)
     }
     if s.kind == S_CASE || s.kind == S_TABLE { return check_cases(q, s, wanted) }
     if s.kind == S_GENERAL_MATCH {
@@ -483,9 +549,12 @@ fn infer_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
         let op = operator(s.site)
         if op >= OP_ADD && op <= OP_GE {
             var hint: *Term = null
-            if s.site.src != null && s.site.src.omega && op < OP_EQ && wanted != null &&
-                (wanted.kind == K_BITS_TYPE || omega_type(q.compiler, wanted, "Nat")) {
-                hint = wanted
+            if op < OP_EQ && wanted != null {
+                let checked = s.site.src != null && s.site.src.omega
+                if (wanted.kind == K_BITS_TYPE && (checked || bits_context(s.a))) ||
+                    (checked && omega_type(q.compiler, wanted, "Nat")) {
+                    hint = wanted
+                }
             }
             return check_integer_op(q, s, check_expr(q, s.a, hint))
         }
@@ -493,6 +562,7 @@ fn infer_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     if s.kind == S_CALL {
         if s.site.src != null && s.site.src.omega {
             if s.a.kind == S_NAME && spelled(s.site, "++") { return omega_append(q, s, wanted) }
+            if s.a.kind == S_NAME && omega_generated_list_call(s.site) { return omega_list_application(q, s, wanted) }
             if s.a.kind == S_NAME && spelled(s.site, "**") {
                 check_arity(s, 2)
                 return apply_inputs(q, omega_member(q, "powNat"), supplied_inputs(q, null, s.b))
@@ -514,9 +584,10 @@ fn check_input_expr(q: *Logic, s: *Syntax, wanted: *Term, domain: *Term) -> *Jud
     q.depth += 1
     if q.depth > 192 { error(s.site, "cubical expression or dependency chain too deep") }
     q.k.site = s.site
-    let result = if domain == null { infer_expr(q, s, wanted) } else { lambda_body(q, s, domain, null) }
+    let inferred = if domain == null { infer_expr(q, s, wanted) } else { lambda_body(q, s, domain, null) }
     q.k.site = s.site
-    if wanted != null { require_same(q.k, s.site, result.ty, wanted, "cubical type mismatch") }
+    let result = widen_fin(q, s, inferred, wanted)
+    if wanted != null { require_input_type(q.k, s.site, result.ty, wanted, "cubical type mismatch") }
     q.depth -= 1
     return result
 }

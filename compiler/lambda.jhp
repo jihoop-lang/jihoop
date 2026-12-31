@@ -7,7 +7,8 @@ fn starts_lambda(t: *Token) -> bool {
     if !spelled(t, "fn") { return false }
     let next = t.next
     if next.kind == TK_NAME { return spelled(next.next, "=>") }
-    return spelled(next, "(") && next.close != null && spelled(next.close.next, "=>")
+    return next.close != null && spelled(next.close.next, "=>") &&
+        (spelled(next, "(") || spelled(next, "[") || spelled(next, "{"))
 }
 
 // Look up a value before considering globals. A shadowing local must not
@@ -202,6 +203,10 @@ fn runtime_lambda(c: *Compiler, signature: *Ty, types: *TypeBinding,
         }
     }
     let f = lambda_function(c, signature, types, false, callee, destination)
+    runtime_function(c, site, f)
+}
+
+fn runtime_function(c: *Compiler, site: *Token, f: *Function) -> *Value {
     let env = f.captures
     if env == null { return function_address(c, f, false, site) }
     let capacity = closure_words(env.closure)
@@ -221,28 +226,33 @@ fn runtime_lambda(c: *Compiler, signature: *Ty, types: *TypeBinding,
     value(c, ty, dst)
 }
 
+fn expression_function(c: *Compiler, site: *Token, prefix: *u8) -> *Function {
+    let f = alloc_one(Function, c.mem)
+    let location = join(c.mem, int_string(c.mem, site.line), join(c.mem, "_", int_string(c.mem, site.col)))
+    f.name = entry_token(c.mem, site, TK_NAME, join(c.mem, prefix, location), site.next)
+    f.name.scope = site.scope
+    f.label = alloc_one(Label, c.mem)
+    f.type_args = c.bindings
+    if c.active != null {
+        f.bound = c.active.bound
+        f.instantiation = c.active.instantiation
+    }
+    f
+}
+
 fn lambda_function(c: *Compiler, signature: *Ty, types: *TypeBinding, direct: bool,
     callee: *Function, destination: *Ty) -> *Function {
     if signature != null && signature.callback != null {
         let hint = signature.callback
-        let inputs = copy_evidence(c, hint.callee, hint.types)
+        let inputs = copy_evidence(c, hint.types)
         return lambda_function(c, hint.signature, inputs, direct, hint.callee, hint.destination)
     }
     let site = take(c)
-    let f = alloc_one(Function, c.mem)
-    let location = join(c.mem, int_string(c.mem, site.line), join(c.mem, "_", int_string(c.mem, site.col)))
-    f.name = entry_token(c.mem, site, TK_NAME, join(c.mem, "$lambda", location), site.next)
-    f.name.scope = site.scope
-    f.label = alloc_one(Label, c.mem)
-    f.type_args = c.bindings
+    let f = expression_function(c, site, "$lambda")
     if direct { f.captures = alloc_one(Captures, c.mem) }
     if signature != null && closure_type(signature) {
         f.captures = alloc_one(Captures, c.mem)
         f.captures.closure = signature
-    }
-    if c.active != null {
-        f.bound = c.active.bound
-        f.instantiation = c.active.instantiation
     }
     let contextual = signature != null && lambda_type(signature)
     var hint: *Field = null
@@ -251,31 +261,39 @@ fn lambda_function(c: *Compiler, signature: *Ty, types: *TypeBinding, direct: bo
     var link = &f.args
     var n = 0
     while !parens || !eat(c, ")") {
-        let name = identifier(c)
-        if !spelled(name, "_") && find_field(f.args, name.text) != null {
-            report(name, "duplicate function parameter ", name.text)
+        let name = c.tok
+        let p = alloc_one(Field, c.mem)
+        p.index = n
+        if parens || spelled(name, "[") || spelled(name, "{") { parameter_name(c, p) }
+        else { p.name = identifier(c) }
+        if !parens && p.parameter_pattern != null && c.prev != name.close {
+            error(name, "put parameter alternatives inside parentheses")
+        }
+        if !spelled(p.name, "_") && find_field(f.args, p.name.text) != null {
+            report(name, "duplicate function parameter ", p.name.text)
         }
         if contextual && hint == null { error(name, "too many parameters in function expression") }
-        let p = alloc_one(Field, c.mem)
-        p.name = name
-        p.index = n
         if parens && eat(c, ":") {
             p.ty = concrete_type(c)
-            if hint != null { infer(types, hint.ty, p.ty) }
+            if hint != null { infer(c, types, hint.ty, p.ty) }
         } else if hint != null {
             p.ty = substitute(c, hint.ty, types)
             if p.ty == null && callee != null {
                 // An untyped lambda needs its input before its body can
                 // be checked. Fill just that hole from the destination or
                 // a declared default. Leave any other evidence untouched.
-                let extra = copy_evidence(c, callee, types)
-                infer(extra, callee.result, destination)
+                let extra = copy_evidence(c, types)
+                infer(c, extra, callee.result, destination)
                 default_types(c, callee, extra)
                 p.ty = substitute(c, hint.ty, extra)
-                if p.ty != null { infer(types, hint.ty, p.ty) }
+                if p.ty != null { infer(c, types, hint.ty, p.ty) }
             }
         }
         if p.ty == null {
+            if p.parameter_pattern != null {
+                error_guided(name, advice.PARAMETER,
+                    "cannot infer the type of the pattern. Annotate the whole parameter, as in fn([x, y]: [2]i64) => x + y")
+            }
             let start = join(c.mem, "cannot infer the type of parameter ", name.text)
             error_guided(name, advice.PARAMETER, join(c.mem, start, ". Use a typed parameter such as fn(x: i64) => ..."))
         }

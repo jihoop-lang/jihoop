@@ -56,7 +56,6 @@ fn omega_demand(b: *OmegaBlock, local: *OmegaLocal) -> i64 {
 
 fn omega_method(b: *OmegaBlock, arm: *Term, subject: str) -> *Term {
     let k = b.program.k
-    let elim = b.function.term
     var method = arm.a
     var input = arm.symbol.cell.inputs
     var offset = 0
@@ -76,6 +75,7 @@ fn omega_method(b: *OmegaBlock, arm: *Term, subject: str) -> *Term {
             if input.ty.kind == K_PI {
                 // Reuse the kernel's pointwise induction rule. The resulting
                 // lambda calls this same fold on each actual response.
+                let elim = b.function.term
                 let image = cell_image(k, method.x, input.ty, elim.b, elim.c, null)
                 let result = omega_value(b, image)
                 b.locals = omega_local(b.mem, ih.x, result, b.locals)
@@ -96,11 +96,17 @@ fn omega_method(b: *OmegaBlock, arm: *Term, subject: str) -> *Term {
 // and returning early. Passing that child as an eager closure capture would
 // run the unused branch, e.g. when a search has already found its answer.
 fn omega_local_match(b: *OmegaBlock, t: *Term) -> bool {
-    if t.kind != K_ELIM || current_slot(t.c) != null { return false }
+    if t.kind != K_ELIM { return false }
     let k = b.program.k
     var local = b.locals
     while local != null && (local.child == 0 || !k_free(k, t.b, local.term)) { local = local.next }
-    if local == null { return false }
+    local != null && omega_plain_match(k, t)
+}
+
+// A direct split needs neither a recursive result nor a nested induction
+// slot. This also lets a checked action inspect fields without a closure.
+fn omega_plain_match(k: *Kernel, t: *Term) -> bool {
+    if current_slot(t.c) != null { return false }
     var arm = t.b
     while arm != null {
         if arm.c != null { return false }
@@ -116,7 +122,12 @@ fn omega_local_match(b: *OmegaBlock, t: *Term) -> bool {
     true
 }
 
-fn omega_split(b: *OmegaBlock, t: *Term, returning: bool, recursive: bool, pending: i64, root: i64) -> i64 {
+const SPLIT_VALUE = 1
+const SPLIT_RETURN = 2
+const SPLIT_ACTION = 3
+
+fn omega_split(b: *OmegaBlock, t: *Term, mode: i64, recursive: bool, pending: i64, root: i64) -> i64 {
+    let returning = mode == SPLIT_RETURN
     let subject = omega_value(b, t.a)
     let kind = omega_let(b, native_numbers(b.mem, "tag(v#)", [subject]))
     var result = 0
@@ -125,6 +136,7 @@ fn omega_split(b: *OmegaBlock, t: *Term, returning: bool, recursive: bool, pendi
         omega_line(b.code, native_numbers(b.mem, "var v# = 0", [result]))
     }
     let locals = b.locals
+    let outer = omega_enter_case(b, t.a, subject)
     let values = b.values
     var arm = t.b
     while arm != null {
@@ -133,7 +145,7 @@ fn omega_split(b: *OmegaBlock, t: *Term, returning: bool, recursive: bool, pendi
             let body = omega_method(b, arm, native_numbers(b.mem, "v#", [subject]))
             if returning { omega_return(b, body, recursive, pending, root) }
             else {
-                let value = omega_value(b, body)
+                let value = if mode == SPLIT_ACTION { aleph_emit(b, body) } else { omega_value(b, body) }
                 omega_line(b.code, native_numbers(b.mem, "v# = v#", [result, value]))
             }
             append_string(b.code, "}\n")
@@ -142,6 +154,7 @@ fn omega_split(b: *OmegaBlock, t: *Term, returning: bool, recursive: bool, pendi
         }
         arm = arm.b
     }
+    b.values = outer
     if returning { append_string(b.code, "impossible()\n") }
     result
 }
@@ -165,11 +178,33 @@ fn omega_complete(b: *OmegaBlock, pending: i64, value: i64) -> i64 {
     omega_let(b, native_numbers(b.mem, "completeResult(v#, v#)", [pending, value]))
 }
 
+fn omega_resume(b: *OmegaBlock, slot: i64) {
+    append_string(b.code, "current = field(stack, 1)\nresume = field(stack, 2)\n")
+    omega_line(b.code, native_numbers(b.mem, "setField(stack, resume + 2, v#)", [slot]))
+    append_string(b.code, "continue\n")
+}
+
+fn omega_done(b: *OmegaBlock, recursive: bool, slot: i64) {
+    if !recursive {
+        omega_line(b.code, native_numbers(b.mem, "return OmegaDone(v#)", [slot]))
+        return
+    }
+    omega_line(b.code, native_numbers(b.mem, "if stack == 0 { return OmegaDone(v#) }", [slot]))
+    omega_resume(b, slot)
+}
+
 // Generalized induction can return a chain of functions. A call in result
 // position hands the next closure and argument back to the dispatch loop.
 // Only a pending parent on the fold spine needs the result immediately.
 fn omega_return(b: *OmegaBlock, t: *Term, recursive: bool, pending: i64, root: i64) {
     let out = b.code
+    // A result in tail position can itself be a computed match subject.
+    // Return its slot before considering a jump to evaluate it again.
+    let cached = omega_cached(b, t)
+    if cached != null {
+        omega_done(b, recursive, omega_complete(b, pending, cached.slot))
+        return
+    }
     if (t.kind == K_CELL || t.kind == K_PAIR || t.kind == K_REPEAT || t.kind == K_OCTETS) && omega_wraps(t) {
         spend(b.program.k)
         var dst = 0
@@ -206,13 +241,14 @@ fn omega_return(b: *OmegaBlock, t: *Term, recursive: bool, pending: i64, root: i
     }
     if omega_local_match(b, t) {
         spend(b.program.k)
-        omega_split(b, t, true, recursive, pending, root)
+        omega_split(b, t, SPLIT_RETURN, recursive, pending, root)
         return
     }
     let head = omega_function_head(t)
     if head.kind == K_CASE {
         spend(b.program.k)
         let test = omega_value(b, head.a)
+        let saved = omega_enter_case(b, head.a, test)
         let outer = b.values
         var arm = head.b
         var i = 0
@@ -225,10 +261,10 @@ fn omega_return(b: *OmegaBlock, t: *Term, recursive: bool, pending: i64, root: i
             arm = arm.b
             i += 1
         }
+        b.values = saved
         append_string(out, "impossible()\n")
         return
     }
-    var slot = 0
     if t.kind == K_APP || t.kind == K_ELIM || t.kind == K_HTRANS {
         spend(b.program.k)
         var env = 0
@@ -248,28 +284,46 @@ fn omega_return(b: *OmegaBlock, t: *Term, recursive: bool, pending: i64, root: i
         }
         omega_line(out, native_fragment(b.mem, "if stack == 0 { return @ }", zeroed([]i64), jump))
         let value = omega_let(b, native_numbers(b.mem, "apply(a, v#, v#)", [env, arg]))
-        slot = omega_complete(b, pending, value)
+        omega_resume(b, omega_complete(b, pending, value))
     } else {
-        slot = omega_complete(b, pending, omega_value(b, t))
-        if !recursive {
-            omega_line(out, native_numbers(b.mem, "return OmegaDone(v#)", [slot]))
-            return
-        }
-        omega_line(out, native_numbers(b.mem, "if stack == 0 { return OmegaDone(v#) }", [slot]))
+        omega_done(b, recursive, omega_complete(b, pending, omega_value(b, t)))
     }
-    append_string(out, "current = field(stack, 1)\nresume = field(stack, 2)\n")
-    omega_line(out, native_numbers(b.mem, "setField(stack, resume + 2, v#)", [slot]))
-    append_string(out, "continue\n")
 }
 
 fn omega_result(b: *OmegaBlock, t: *Term, recursive: bool) {
     omega_return(b, t, recursive, 0, 0)
 }
 
+// A checked let is substituted into the fold's method. Computing a
+// captured row's length once per item would make a linear pass quadratic.
+// Never reuse a term that mentions the current item, a branch binding
+// or a suspended induction result.
+fn omega_loop_constant(b: *OmegaBlock, t: *Term) -> bool {
+    if b.loop == null || t.free == null || (t.kind != K_ELIM && t.kind != K_APP) { return false }
+    if !omega_reusable(b, t, b.loop.captures) { return false }
+    t.kind == K_APP || !omega_plain_match(b.program.k, t)
+}
+
+// Allocate the slots before the loop, but fill them only at the first
+// demand. A skipped branch must not force a division or a recursive call.
+fn omega_once(b: *OmegaBlock, t: *Term) -> i64 {
+    let loop = b.loop
+    let slot = omega_slot(b)
+    let ready = omega_slot(b)
+    omega_line(loop.declarations, native_numbers(b.mem, "var v# = 0\nvar v# = 0", [slot, ready]))
+    omega_line(b.code, native_numbers(b.mem, "if v# == 0 {", [ready]))
+    let values = b.values
+    b.loop = null
+    let value = omega_term(b, t)
+    b.loop = loop
+    b.values = values
+    omega_line(b.code, native_numbers(b.mem, "v# = v#\nv# = 1\n}", [slot, value, ready]))
+    slot
+}
+
 fn omega_fold(b: *OmegaBlock) {
     let t = b.function.term
     if omega_nat_fold(b, t) { return }
-    let out = b.code
     if t.kind == K_ELIM && current_slot(t.c) != null { error(b.program.site, "cannot extract a nested induction slot") }
     var arm = b.function.methods
     var recursive = false
@@ -277,6 +331,12 @@ fn omega_fold(b: *OmegaBlock) {
         if arm.c == null && omega_children(b.program, arm) > 0 { recursive = true }
         arm = arm.b
     }
+    var loop = OmegaLoop { captures: b.locals, declarations: b.code }
+    if recursive && b.locals != null && t.kind == K_ELIM {
+        b.loop = &loop
+        b.code = buffer(b.mem)
+    }
+    let out = b.code
     if recursive {
         append_string(out, `var stack = 0
 var current = v1
@@ -304,6 +364,12 @@ while true {
     }
     append_string(out, "impossible()\n")
     if recursive { append_string(out, "}\n") }
+    if b.loop != null {
+        b.loop = null
+        b.code = loop.declarations
+        if b.code.len + out.len > SOURCE_LIMIT { error(b.program.site, "Jihoop program exceeds the native extraction limit") }
+        append(b.code, out.data, out.len)
+    }
 }
 
 fn omega_emit_function(b: *OmegaBlock, f: *OmegaFunction) {
@@ -319,6 +385,12 @@ fn omega_emit_function(b: *OmegaBlock, f: *OmegaFunction) {
         let slot = omega_let(b, native_numbers(b.mem, "field(v0, #)", [it.slot]))
         b.locals = omega_local(b.mem, it.term, slot, b.locals)
         it = it.next
+    }
+    var subject = f.subjects
+    while subject != null {
+        let slot = omega_let(b, native_numbers(b.mem, "field(v0, #)", [subject.slot]))
+        omega_remember(b, subject.term, slot, true)
+        subject = subject.next
     }
     if f.term.kind == K_LAM {
         b.locals = omega_local(b.mem, f.term.x, 1, b.locals)

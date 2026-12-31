@@ -1,0 +1,373 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/mutation.jhp" { alter_copy }
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
+import std.text { contains, replace }
+
+fn replay(ctx: *Context, source: str) {
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    check_candidate(ctx, source, 1, includes(diagnostic))
+}
+
+// Infer both dimensions, transpose the grid, then flatten it in the new order.
+pub fn test_example(ctx: *Context) {
+    let file: str = "examples/verified_flatten.jhp"
+    let source = read(ctx, file)
+    for mode in ["--static-safety", "--certified"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", mode, ctx.opt, file],
+            0, exact("[1, 2, 3, 4, 5, 6]\n[1, 4, 2, 5, 3, 6]\n"), exact(""))
+    }
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "for row in rows for x in row", "for i in 0..H for x in rows[H - 1 - i]"),
+        "counterexample: flatten(rows = [[")
+    reject(ctx, replace(ctx.mem, source, "row[j]", "row[W - 1 - j]"), "counterexample: transpose(rows = [[")
+}
+
+// Offset a forward-declared record by its complete stride, then descend
+// through the field and both dimensions of an entry-state snapshot.
+pub fn test_records(ctx: *Context) {
+    let source: str = `verified fn pick(xs: [2]Item) -> i64
+    ensures result == old(xs[1].values[1][0])
+= xs[1].values[1][0]
+struct Item { tag: i64, values: [2][2]i64 }
+fn main(argc: i64) -> i64 {
+    let a = Item { tag: 11, values: [[0, 2], [4, 6]] }
+    let b = Item { tag: 18, values: [[1, 3], [argc, 7]] }
+    pick([a, b])
+}`
+    replay(ctx, source)
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "--certified", "-e", source],
+        1, exact(""), exact(""))
+    reject(ctx, replace(ctx.mem, source, "old(xs[1]", "old(xs[0]"), "could not prove integer postcondition")
+    reject(ctx, `module M { pub struct Point { private x: i64, y: i64 } }
+verified fn pick(xs: [2]M.Point) -> i64 ensures result == xs[0].x = xs[0].y`, "private field x")
+}
+
+// Fin(rows.len) counts rows. A selected row carries all its words.
+pub fn test_row(ctx: *Context) {
+    let source: str = `verified fn row(xs: [2][3]i64, i: Fin(xs.len)) -> [3]i64
+    ensures forall(j, 0, result.len, (i != 0 || result[j] == xs[0][j]) && (i != 1 || result[j] == xs[1][j]))
+= xs[i]
+fn main(argc: i64) -> i64 = row([[1, 2, 3], [4, argc, 6]], 1)[1]`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "Fin(xs.len)", "Fin(3)"), "array index may exceed bounds")
+    reject(ctx, replace(ctx.mem, source, "xs[1][j]", "xs[1][2 - j]"), "could not prove integer postcondition")
+}
+
+// A dynamic update can change just one word anywhere in the matrix.
+pub fn test_update(ctx: *Context) {
+    let source: str = `verified fn edit(rows: [2][2]i64, i: i64, j: i64, value: i64) -> [2][2]i64
+    requires 0 <= i && i < rows.len && 0 <= j && j < 2
+    ensures forall(k, 0, 2, forall(l, 0, 2, (k != i || l != j || result[k][l] == value) &&
+        ((k == i && l == j) || result[k][l] == old(rows[k][l]))))
+{
+    var updated = rows
+    updated[i][j] = value
+    updated
+}`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "updated[i][j]", "updated[j][i]"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "j < 2", "j <= 2"), "array index may exceed bounds")
+}
+
+// A typed row projection keeps its parent's extent and write permission.
+pub fn test_borrowed(ctx: *Context) {
+    let source: str = `struct Board { grid: [2][2]i64, tag: i64 }
+verified fn set(b: *Board, i: i64, x: i64) -> i64
+    requires owns(b)
+    requires 0 <= i < 2
+    ensures (i != 0 || b.grid[0][1] == x) && (i != 1 || b.grid[1][1] == x)
+    ensures b.grid[0][0] == old(b.grid[0][0]) && b.tag == old(b.tag)
+{
+    let before = b.grid[i][1]
+    b.grid[i][1] = x
+    before
+}
+fn main(argc: i64) -> i64 {
+    var board = Board { grid: [[0, 1], [2, 3]], tag: 7 }
+    set(&board, 1, argc)
+}`
+    for target in ["x86_64", "wasm32"] {
+        expect_command(ctx, [candidate(ctx), "check", "--offline", "--target", target, "-e", source],
+            0, exact(""), exact(""))
+    }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source], 3, exact(""), exact(""))
+    reject(ctx, replace(ctx.mem, source, "requires owns(b)", "requires reads(b)"), "exclusive cell ownership")
+    reject(ctx, replace(ctx.mem, source, "b.grid[i][1] = x", "b.grid[i][0] = x"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "i < 2", "i <= 2"), "array index may exceed bounds")
+}
+
+// Use the same flat Int64 tuple for the independent cubical model.
+pub fn test_words(ctx: *Context) {
+    let source: str = `verified fn last(xs: [2][2]i64) -> i64 ensures result == xs[1][1] = xs[1][1]
+theorem pick(a: [4]Int64) -> last(a) == a[3] by contract
+theorem closed : last([1, 2, 3, 4]) == 4 by refl`
+    replay_candidate_goals(ctx, source);
+    reject(ctx, replace(ctx.mem, source, "a[3]", "a[2]"), "no linear refutation")
+}
+
+// Keep both dimensions and the signs of entries in a concrete witness.
+pub fn test_witness(ctx: *Context) {
+    reject(ctx, `verified fn flip(xs: [2][2]i64) -> [2][2]i64
+    requires xs[0][0] == 7 && xs[0][1] == -2 && xs[1][0] == 3 && xs[1][1] == 4
+    ensures false
+= [xs[1], xs[0]]`, `counterexample: flip(xs = [[7, -2], [3, 4]])
+  result = [[3, 4], [7, -2]]`)
+}
+
+// A column outside its row must not select a word in a neighboring row.
+pub fn test_limits(ctx: *Context) {
+    let src: str = "verified fn f(xs: [2][2]i64) -> i64 ensures result == xs[0][2] = xs[1][0]"
+    reject(ctx, src, ":1:61: error: contract index must be a literal within the array")
+    reject(ctx, replace(ctx.mem, src, "xs[0][2]", "xs[2][0]"), "contract index must be a literal")
+    reject(ctx, replace(ctx.mem, src, "xs[0][2]", "xs[0][1 + 1]"), "contract index outside the array")
+    reject(ctx, "verified fn f(xs: [2][2]i64) -> i64 ensures sorted(xs) = xs[0][0]", "expected a fixed i64 array")
+    for ty in ["[2][2]u8", "[4][9]i64", "[2][1]*i64", "[2][2]bool"] {
+        reject(ctx, format(ctx.mem, f"verified fn f(xs: {ty}) -> i64 ensures true = 0"),
+            "record of up to 32 i64 words")
+    }
+}
+
+// A singleton dimension has a stride even though its sole index is zero.
+pub fn test_three_dimensions(ctx: *Context) {
+    let source: str = `verified fn flatten(a: [2][1][2]i64) -> [4]i64
+    ensures forall(i, 0, a.len, forall(j, 0, 2, result[2 * i + j] == a[i][0][j]))
+= [for sheet in a for row in sheet for x in row => x]
+fn main(argc: i64) -> i64 = flatten([[[1, 2]], [[3, argc]]])[3]`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "a[i][0]", "a[i][1]"), "contract index must be a literal")
+}
+
+// Read the count before layout and check the concrete element type afterwards.
+pub fn test_forward_length(ctx: *Context) {
+    let source: str = `verified fn column(rows: [2]Pair, i: Fin(rows.len)) -> i64
+    ensures (i != 0 || result == rows[0].y) && (i != 1 || result == rows[1].y)
+= rows[i].y
+struct Pair { x: i64, y: i64 }
+fn main(argc: i64) -> i64 = column([Pair {x: 0, y: 0}, Pair {x: 1, y: argc}], 1)`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "x: i64", "x: u8"), "Fin and Vec require i64")
+}
+
+// The same update for six cells has a million combinations of guards.
+// At a fixed position only one conjunct per cell constrains the result.
+const update: str = `verified fn edit(rows: [2][3]i64, i: i64, j: i64, value: i64) -> [2][3]i64
+    requires 0 <= i < rows.len && 0 <= j < 3
+    ensures forall(k, 0, 2, forall(l, 0, 3, (k != i || l != j || result[k][l] == value) &&
+        ((k == i && l == j) || result[k][l] == old(rows[k][l]))))
+{
+    var updated = rows
+    updated[i][j] = value
+    updated
+}
+verified fn caller(a: [2][3]i64, x: i64) -> i64 ensures result == x =
+    edit(a, 1, 1, x)[1][1]`
+
+// Keep the new value and all unchanged neighbors. Never transfer the
+// new value to another position or assume its previous value survives.
+pub fn test_call(ctx: *Context) {
+    check_candidate(ctx, update, 0, exact(""))
+    reject(ctx, replace(ctx.mem, update, "x)[1][1]", "x)[0][1]"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, update, "ensures result == x", "ensures result == a[1][1]"),
+        "could not prove integer postcondition")
+    let previous = replace(ctx.mem, update, "x)[1][1]", "x)[1][2]")
+    check_candidate(ctx, replace(ctx.mem, previous, "ensures result == x", "ensures result == a[1][2]"),
+        0, exact(""))
+}
+
+// A symbolic guard must leave both possible outcomes available to a caller.
+pub fn test_symbolic(ctx: *Context) {
+    let source: str = `verified fn select(x: i64, a: i64, b: i64) -> i64
+    ensures (x != 0 || result == a) && (x == 0 || result == b)
+= if x == 0 { a } else { b }
+verified fn caller(x: i64) -> i64 ensures result == 1 || result == 2 = select(x, 1, 2)`
+    check_candidate(ctx, source, 0, exact(""))
+    reject(ctx, replace(ctx.mem, source, " || result == 2", ""), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "result == 1 || ", ""), "could not prove integer postcondition")
+}
+
+// Prune the guard products independently in the producer and checker.
+pub fn test_call_replay(ctx: *Context) {
+    for target in ["x86_64", "wasm32"] {
+        let path = replay_candidate_vc(ctx, update, target)
+        let proof = read(ctx, path)
+        expect(contains(proof, "reduce-call\n") && contains(proof, " call_condition "))
+        expect(proof.len < 65536)
+    }
+}
+
+const selected: str = `verified fn select(x: i64) -> i64
+    ensures (x != 0 || result == 7) && (x == 0 || result == 9)
+= if x == 0 { 7 } else { 9 }
+verified fn fixed() -> i64 ensures result == 7 = select(0)`
+
+// A marker cannot replace a proof, alter its kind or remove a live path.
+pub fn test_call_rejections(ctx: *Context) {
+    let path = replay_candidate_vc(ctx, selected, "x86_64")
+    let core = format(ctx.mem, f"{ctx.tmp}/x86_64.jvir")
+    let bad = format(ctx.mem, f"{ctx.tmp}/bad.jvc")
+    let command = [checker(ctx), bad, core]
+    alter_copy(ctx, path, bad, "call_condition 1 0 1 1", "call_condition 0")
+    expect_command(ctx, command, 1, exact(""), includes("missing required VC refutation"))
+    alter_copy(ctx, path, bad, "call_condition", "call_result")
+    expect_command(ctx, command, 1, exact(""), includes("incorrect VC obligation kind"))
+    alter_copy(ctx, path, bad, "reduce-call\n", "")
+    expect_command(ctx, command, 1, exact(""), includes("incorrect VC obligation kind"))
+    alter_copy(ctx, path, bad, "reduce-call\n", "reduce-call\nreduce-call\n")
+    expect_command(ctx, command, 1, exact(""), includes("missing VC obligation"))
+    alter_copy(ctx, path, bad, "call_result 0", "call_result 1 0 1 1")
+    expect_command(ctx, command, 1, exact(""), includes("linear coefficient did not cancel"))
+}
+
+// Earlier certificates recorded all six call branches for this Core.
+// Recheck their full derivation against the current independent export.
+pub fn test_call_legacy(ctx: *Context) {
+    let path = replay_candidate_vc(ctx, selected, "x86_64")
+    let core = format(ctx.mem, f"{ctx.tmp}/x86_64.jvir")
+    let expanded = format(ctx.mem, f"{ctx.tmp}/expanded.jvc")
+    alter_copy(ctx, path, expanded, `reduce-call
+vc 21 1 2 call_condition 1 0 1 1
+vc 22 1 2 call_condition 1 0 1 1
+vc 23 1 2 call_result 0
+vc 24 1 3 postcondition 2 0 1 1 2 1 1
+vc 25 1 3 postcondition 2 1 1 1 0 1 1
+end 26 22`, `vc 21 1 2 call_result 0
+vc 22 1 2 call_result 2 0 1 1 3 1 1
+vc 23 1 2 call_result 1 2 1 1
+vc 24 1 2 call_result 1 2 1 1
+vc 25 1 2 call_result 1 2 1 1
+vc 26 1 2 call_result 1 2 1 1
+vc 27 1 3 postcondition 2 0 1 1 4 1 1
+vc 28 1 3 postcondition 2 3 1 1 0 1 1
+end 29 25`)
+    expect_command(ctx, [checker(ctx), expanded, core], 0, includes("matched expected Core"), exact(""))
+}
+
+// Use an array field before its record declaration and in the old frame.
+pub fn test_extents(ctx: *Context) {
+    let source: str = `verified fn pick(boards: [2]Board) -> i64
+    ensures boards.len == 2 && boards[1].rows.len == 2
+    ensures forall(i, 0, boards.len, forall(j, 0, boards[i].rows.len, boards[i].rows[j].len == 3))
+    ensures result == old(boards[1].rows[1][boards[0].rows[1].len - 1])
+= boards[1].rows[1][2]
+struct Board { rows: [2][3]i64 }
+fn main() {
+    let b = Board { rows: [[10, 20, 30], [12, 24, 42]] }
+    println(pick([b, b]))
+}`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "len == 3", "len == 2"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "len - 1", "len - 0"), "contract index outside the array")
+}
+
+// A record field named len is distinct from a projected array length.
+pub fn test_extent_permissions(ctx: *Context) {
+    let source: str = `struct Data { len: i64, cells: [2][2]i64 }
+verified fn read(d: *Data, x: i64) -> i64
+    requires owns(d)
+    requires d.len == d.cells.len
+    ensures result == old(d.cells[0][d.cells[1].len - 1])
+    ensures forall(i, 0, d.cells.len, d.cells[i].len == d.len)
+{
+    let y = d.cells[0][1]
+    d.cells[0][1] = x
+    y
+}
+fn main(argc: i64) -> i64 {
+    var d = Data { len: 2, cells: [[2, argc], [1, 3]] }
+    read(&d, 88)
+}`
+    for target in ["x86_64", "wasm32"] {
+        let file = format(ctx.mem, f"{ctx.tmp}/read-{target}")
+        expect_command(ctx, [candidate(ctx), "build", "--offline", "--certified", "--target", target, ctx.opt,
+                "-o", file, "-e", source], 0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), file], 0, includes("checked executable"), exact(""))
+    }
+    reject(ctx, replace(ctx.mem, source, "requires d.len == d.cells.len", ""), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "owns(d)", "reads(d)"), "exclusive cell ownership")
+}
+
+// Distinguish fixed projections from slice quantifiers, including nested indices.
+pub fn test_extent_domains(ctx: *Context) {
+    let source: str = `verified fn f(grid: [2][3]i64, s: []i64) -> i64
+    ensures forall(j, grid[0].len - 1, grid[grid[0].len - 2].len, result == grid[0][j])
+    ensures forall(i, 0, s.len, s[i] == old(s[i]))
+= grid[0][2]
+fn main() { let data = [1]; println(f([[2, 3, 42], [5, 7, 11]], data)) }`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "len - 2", "len - 1"), "contract index outside the array")
+    reject(ctx, replace(ctx.mem, source, "s.len", "grid[1].len"), "could not prove integer postcondition")
+    replay(ctx, `verified fn width(xs: [2][2]i64) -> i64
+    ensures forall(i, 0, xs.len, result == xs[i].len)
+{
+    let tmp = xs
+    for j in 0..1 invariant forall(k, 0, tmp[0].len, k < 2) {}
+    2
+}`)
+}
+
+// Type-level lengths do not bypass bounds, visibility, snapshot or depth checks.
+pub fn test_extent_errors(ctx: *Context) {
+    let source: str = "verified fn f(a: [2][3]i64) -> i64 ensures a[2].len == 3 = 0"
+    reject(ctx, source, ":1:46: error: contract index must be a literal within the array")
+    reject(ctx, replace(ctx.mem, source, "a[2]", "a[0][0]"), "an i64 value has no array length")
+    reject(ctx, replace(ctx.mem, source, "a[2].len", "old(result[0].len)"), "unknown integer contract name")
+    reject(ctx, `verified fn f(a: [2][3]i64) -> i64
+    ensures forall(i, 0, a[0].len, a[i].len == 3) = 0`, "quantified index outside the array")
+    reject(ctx, `module M { pub struct S { private data: [2]i64 } }
+verified fn size(s: M.S) -> i64 ensures result == s.data.len = 2`, "private field data")
+    var index: str = "0"
+    for i in 0..100 { index = format(ctx.mem, f"a[{index}].len - 3") }
+    reject(ctx, replace(ctx.mem, source, "a[2]", format(ctx.mem, f"a[{index}]")), "integer contract too deep")
+}
+
+// The first and last row have distinct writable ranges, even though they
+// share an owner. The middle row must survive the complete call.
+pub fn test_exchange(ctx: *Context) {
+    let source = read(ctx, "examples/exchange_rows.jhp")
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "--certified", "-e", source],
+        0, exact("[[5, 6], [3, 4], [1, 2]]\n"), exact(""))
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "changed[2]", "changed[0]"), "call requires disjoint slices")
+    reject(ctx, replace(ctx.mem, source, "changed[2]", "changed[1]"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "changed[2][..]", "changed[2][1..]"), "could not prove precondition")
+    reject(ctx, replace(ctx.mem, source, "var changed", "let changed"), "expected [var]i64, found []i64")
+}
+
+// Resolve the offset through arrays and records, including on an immutable source.
+pub fn test_row_views(ctx: *Context) {
+    let source: str = `import std.verified.slices { copy }
+struct Board { key: i64, rows: [2][2]i64 }
+fn duplicate(boards: [2]Board) -> [2]Board
+    ensures result[0] == boards[0]
+    ensures result[1].key == boards[1].key
+    ensures result[1].rows == [boards[0].rows[1], boards[1].rows[1]]
+{
+    var data = boards
+    copy(data[1].rows[0][..], boards[0].rows[1])
+    data
+}
+fn main() {
+    let left = Board { key: 0, rows: [[1, 2], [3, 4]] }
+    let right = Board { key: 1, rows: [[7, 8], [9, 10]] }
+    println(duplicate([left, right])[1].rows)
+}`
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "--certified", "-e", source],
+        0, exact("[[3, 4], [9, 10]]\n"), exact(""))
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "data[1].rows[0]", "data[0].rows[0]"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "boards[0].rows[1])", "data[1].rows[0])"), "call requires disjoint slices")
+}
+
+// A named row can be passed directly to a slice parameter with a pattern.
+pub fn test_row_parameters(ctx: *Context) {
+    let source: str = `fn head(xs @ [x, ..]: Vec(i64, 1 + 2)) -> i64
+    ensures forall(i, 0, xs.len, i != 0 || result == xs[i]) = x
+fn first(rows: [2][3]i64) -> i64 ensures result == rows[1][0] = head(rows[1])
+fn main() { println(first([[0, 1, 2], [42, 11, 13]])) }`
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "head(rows[1])", "head(rows[0])"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "head(rows[1])", "head(rows[1][..2])"), "could not prove precondition")
+}

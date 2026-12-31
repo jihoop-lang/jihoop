@@ -1,0 +1,443 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import std.text { count }
+
+fn both(ctx: *Context, source: str, expected: str) {
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", mode, "-e", source],
+            0, exact(expected), exact(""))
+    }
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(message))
+}
+
+// Exercise a different length, a different element type and a changed shape.
+pub fn test_dimensions(ctx: *Context) {
+    for level in ["-O0", "-O3"] {
+        for mode in ["--static-safety", "--runtime-checks"] {
+            expect_command(ctx, [candidate(ctx), "run", "--offline", level, mode, "examples/array_dimensions.jhp"],
+                0, exact("[4, 3, 2, 1] [false, true]\n[[1, 4], [2, 5], [3, 6]]\n[2, 3, 4] 3\n[30, 40, 50]\n"), exact(""))
+        }
+    }
+}
+
+// Different counts need distinct bodies. A repeated shape needs no new body or argument.
+pub fn test_instances(ctx: *Context) {
+    let source: str = `fn width(comptime N: i64, xs: [N]i64) -> i64 = N
+fn main() {
+    var calls = 0
+    println(width({ calls += 1; [1, 2] }), width([3, 4, 5]), width([6, 7]), calls)
+}`
+    both(ctx, source, "2 3 2 1\n")
+    let core = invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", "-e", source])
+    expect_equal(count(core, "fn width[2] (2 words) -> i64"), 1)
+    expect_equal(count(core, "fn width[3] (3 words) -> i64"), 1)
+}
+
+// Supply explicit element types and infer one or both dimensions from nested lists.
+pub fn test_literals(ctx: *Context) {
+    both(ctx, `fn transpose(comptime H: i64, comptime T: type, comptime W: i64, xs: [H][W]T) -> [W][H]T =
+    [for j in 0..W => [for i in 0..H => xs[i][j]]]
+fn add(comptime N: i64, a: [N]i64, b: [N]u8) -> [N]i64 =
+    [for i in 0..N => a[i] + (b[i] as i64)]
+let a: [3][2]u8 = transpose(u8, ([[1, 2, 3], [4, 5, 6]]))
+println(a, add([5, 6], [10, 20]))`, "[[1, 4], [2, 5], [3, 6]] [15, 26]\n")
+}
+
+// A concrete result, pointer or nested type argument can also supply a length.
+pub fn test_context(ctx: *Context) {
+    both(ctx, `import std.option { Option, Some }
+fn blank(comptime N: i64, comptime T: type = i64) -> [N]T = zeroed([N]T)
+fn size(comptime N: i64, comptime T: type, x: Option([N]T)) -> i64 = N
+fn bytes(comptime N: i64, a: *[N]u8) -> i64 = size_of([N + 1]u8)
+let xs: [2]i64 = blank()
+var ys: [3]u8 = blank()
+println(xs, ys, size(Some(xs)), size(Some(ys)), bytes(&ys))`, "[0, 0] [0, 0, 0] 2 3 4\n")
+}
+
+// Use both kinds of callbacks and a pipeline with the same generic function.
+pub fn test_callbacks(ctx: *Context) {
+    both(ctx, `fn reverse(comptime N: i64, comptime T: type, xs: [N]T) -> [N]T =
+    [for i in 0..N => xs[N - 1 - i]]
+fn apply(comptime N: i64, xs: [N]i64, comptime f: fn([N]i64) -> [N]i64) -> [N]i64 = f(xs)
+fn call(comptime N: i64, xs: [N]i64, f: fn([N]i64) -> [N]i64) -> [N]i64 = f(xs)
+const xs = reverse([1, 2, 3])
+let f: fn([2]i64) -> [2]i64 = &reverse
+println(f([4, 5]), xs |> apply(reverse), call([7, 8], &reverse), call(xs, fn row => reverse(row)))`,
+        "[5, 4] [1, 2, 3] [8, 7] [1, 2, 3]\n")
+}
+
+// Keep a length lexical across modules and do not capture a caller's names.
+pub fn test_imports(ctx: *Context) {
+    let main = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/rows.jhp"), `pub const N = 40
+const extra = 1
+pub fn row(comptime N: i64, xs: [N]i64) {
+    let bytes = size_of([N + extra]u8)
+    let n = N
+    let N = 5
+    println(n, bytes, N)
+}`)
+    write(ctx, main, `import "rows.jhp" as r
+const extra = 99
+fn main() { r.row([1, 2]); r.row([3, 4, 5]); println(r.N, extra) }`)
+    expect_command(ctx, [candidate(ctx), "run", "--offline", main], 0, exact("2 3 5\n3 4 5\n40 99\n"), exact(""))
+}
+
+// Reject inconsistent evidence from another argument, an output or a callback.
+pub fn test_mismatches(ctx: *Context) {
+    reject(ctx, `fn pair(comptime N: i64, a: [N]i64, b: [N]u8) = N
+println(pair([1, 2], [1u8]))`, "expected [2]u8, found [1]u8")
+    reject(ctx, `fn square(comptime N: i64, a: [N][N]i64) = N
+println(square([[1, 2, 3], [4, 5, 6]]))`, "expected [2][2]i64, found [2][3]i64")
+    reject(ctx, `fn keep(comptime N: i64, x: [N]i64) -> [N]i64 = x
+let a: [3]i64 = keep([1, 2])`, "expected [3]i64, found [2]i64")
+    reject(ctx, `fn keep(comptime N: i64, x: [N]u8) -> [N]u8 = x
+let f: fn([3]u8) -> [2]u8 = &keep`, "found fn([3]u8) -> [3]u8")
+}
+
+// Only fixed arrays supply evidence. A length is neither a type nor a supplied value.
+pub fn test_binders(ctx: *Context) {
+    reject(ctx, `fn size(comptime N: i64, xs: [N]i64) = N
+let a = [1, 2]
+println(size(a[..]))`, "cannot infer array length N")
+    reject(ctx, `fn size(comptime N: i64, xs: [N]i64) = N
+println(size([for i in 0..3 if i > 0 => i]))`, "cannot infer array length N")
+    reject(ctx, "fn size(comptime N: i64) = N\nprintln(size())", "cannot infer array length N")
+    reject(ctx, "fn size(comptime N: i64, x: [N]i64) = N\nprintln(size(2, [3, 4]))", "cannot infer array length N")
+    reject(ctx, "fn f(comptime N: i64 = 2, x: [N]u8) = x", "an array length is inferred")
+    reject(ctx, "fn f(comptime N: i64, N: i64) = N", "duplicate parameter N")
+    reject(ctx, "fn f(comptime N: i64, x: N) = x", "an array length cannot be used as a type")
+    reject(ctx, "fn f(comptime N: i64, x: [N]i64, g: fn[N + 1](i64)) = N", "a closure capacity in a signature")
+}
+
+// An expression constrains a shape, even when the bare length appears later.
+pub fn test_formulas(ctx: *Context) {
+    both(ctx, `fn concat(comptime N: i64, comptime M: i64, comptime T: type, a: [N]T, b: [M]T) -> [N + M]T {
+    var xs = zeroed([N + M]T)
+    for i, x in a { xs[i] = x }
+    for i, x in b { xs[N + i] = x }
+    xs
+}
+fn offset(comptime N: i64, xs: [N]i64, ys: [N + 1]i64) -> [N]i64 =
+    [for i in 0..N => xs[i] + ys[i + 1]]
+fn later(comptime N: i64, xs: [2 * (N + 1)]u8, ys: [N]u8) -> [N]u8 = ys
+println(concat([1, 2], [3, 4]), concat([1u8], [20, 30, 40]))
+println(offset([1, 2], [3, 4, 5]), later([1, 2, 3, 4], [7]))`,
+        "[1, 2, 3, 4] [1, 20, 30, 40]\n[5, 7] [7]\n")
+    reject(ctx, `fn zip(comptime N: i64, a: [N]i64, b: [N + 1]i64) = N
+println(zip([1, 2], [3, 4]))`, "expected [3]i64, found [2]i64")
+}
+
+// Solve each nested dimension independently, preserving literal element types.
+pub fn test_affine(ctx: *Context) {
+    both(ctx, `fn area(comptime H: i64, comptime W: i64, comptime T: type, xs: [H + 1][2 * W - 1]T) = H * W
+fn size(comptime N: i64, xs: [(N - 1) + N]u8) = N
+fn descending(comptime N: i64, xs: [9 - 2 * N]i64) = N
+fn negative(comptime N: i64, xs: [-N + 9]i64) = N
+fn grouped(comptime N: i64, xs: [2 * (N + 1) + (8 / 4)]u8) = N
+println(area(u8, [[1, 2, 3], [4, 5, 6]]), area([[true], [false], [true]]))
+println(size([1, 2, 3, 4, 5]), descending([1, 2, 3]), negative([2, 3]), grouped([1, 2, 3, 4, 5, 6]))`,
+        "2 2\n3 3 7 1\n")
+}
+
+// Revisit earlier dimensions when another input or output resolves one unknown.
+pub fn test_affine_later(ctx: *Context) {
+    both(ctx, `fn left(comptime N: i64, comptime M: i64, xs: [N + M]i64, ys: [M]i64) = N
+fn inner(comptime N: i64, comptime M: i64, xs: [N + M][M]u8) = N
+fn chain(comptime A: i64, comptime B: i64, comptime C: i64, xs: [A + B]i64, ys: [B * C]i64, zs: [C + 1]i64) =
+    100 * A + 10 * B + C
+fn split(comptime N: i64, comptime M: i64, xs: [N + M]i64) -> [M + 1]i64 = [for _ in 0..M + 1 => N]
+fn square(comptime N: i64, xs: [N * N]u8, ys: [N]u8) = N
+let row: [3]i64 = split([1, 2, 3, 4, 5])
+println(left([1, 2, 3, 4], [2]), inner([[1, 2], [3, 4], [5, 6]]), row)
+println(chain([1, 2, 3], [1, 2, 3, 4], [1, 2, 3]), square([1, 2, 3, 4], [1, 2]))`,
+        "3 1 [3, 3, 3]\n122 2\n")
+}
+
+// An expected result or a callback can supply the only evidence for a length.
+pub fn test_affine_context(ctx: *Context) {
+    both(ctx, `fn blank(comptime N: i64, comptime T: type) -> [N + 1]T = zeroed([N + 1]T)
+fn make(comptime N: i64, comptime T: type = [N]i64, xs: [N + 1]i64) -> T = zeroed(T)
+fn width(comptime N: i64, x: [N + 1]i64) -> i64 = N
+fn ready(x: [3]i64) -> i64 = x.len
+fn apply(comptime N: i64, comptime f: fn([N + 1]i64) -> i64) = N
+let a: [4]bool = blank()
+let b: [2]u8 = blank(u8)
+let f: fn([4]i64) -> i64 = &width
+println(a, b, make([1, 2, 3]), f([1, 2, 3, 4]), apply(ready))`,
+        "[false, false, false, false] [0, 0] [0, 0] 3 2\n")
+}
+
+// Require an exact positive solution and sufficient independent evidence.
+pub fn test_affine_errors(ctx: *Context) {
+    for expr in ["2 * N + 1", "N + 2", "N + 3", "N - 1048576", "N - N + 2", "N * 0 + 2",
+        "N / 2", "6 / N", "N % 3", "N << 1", "N + -9223372036854775808",
+        "N * 9223372036854775807 + N * 9223372036854775807 + 4"] {
+        reject(ctx, format(ctx.mem, f"fn f(comptime N: i64, x: [{expr}]u8) = N\nprintln(f([1, 2]))"),
+            "cannot infer array length N")
+    }
+    reject(ctx, `fn blank(comptime N: i64) -> [2 * N + 1]u8 = zeroed([2 * N + 1]u8)
+let z: [4]u8 = blank()`, "cannot infer array length N")
+    reject(ctx, `fn count(comptime N: i64, xs: [N * N]i64) = N
+println(count([1, 2, 3, 4]))`, "cannot infer array length N")
+    reject(ctx, `fn split(comptime N: i64, comptime M: i64, xs: [N + M]i64, ys: [N - M]i64) = N
+println(split([1, 2, 3, 4], [1]))`, "cannot infer array length N")
+    reject(ctx, `fn width(comptime N: i64, xs: [2 * N + 1]u8, ys: [N + 1]u8) = N
+println(width([1, 2, 3], [1, 2, 3]))`, "expected [2]u8, found [3]u8")
+    reject(ctx, `fn bad(comptime N: i64, xs: [N + 1]i64) -> []i64 = xs[..]
+println(bad([1, 2, 3]))`, "cannot return a view of local storage")
+}
+
+// Recheck the original computation even when its symbolic coefficients cancel.
+pub fn test_affine_limits(ctx: *Context) {
+    both(ctx, `fn upper(comptime N: i64, xs: [N - 1048575]u8) = N
+fn lower(comptime N: i64, xs: [N + 1]u8) = N
+fn exact(comptime N: i64, xs: [N - 9223372036854775807 + 9223372036854775807]u8) = N
+println(upper([7]), lower([1, 2]), exact([1, 2, 3]))`, "1048576 1 3\n")
+    for expr in ["N + 9223372036854775807 - 9223372036854775807",
+        "N * 9223372036854775807 - N * 9223372036854775806"] {
+        reject(ctx, format(ctx.mem, f"fn f(comptime N: i64, x: [{expr}]u8) = N\nprintln(f([1, 2]))"),
+            "i64 overflow in constant expression")
+    }
+}
+
+// Replay the ordinary checked specializations and reject invalid accesses or results.
+pub fn test_affine_proofs(ctx: *Context) {
+    let source: str = `verified fn middle(comptime N: i64, xs: [2 * N + 1]i64) -> i64 ensures true = xs[N]
+verified fn prefix(comptime N: i64, xs: [N + 1]i64) -> [N]i64
+    ensures forall(i, 0, N, result[i] == xs[i]) = [for i in 0..N => xs[i]]
+verified fn width(comptime N: i64, xs: [N + 1]i64) -> i64 ensures result == N = N
+fn main() {
+    println(middle([1, 2, 3]), middle([4, 5, 6, 7, 8]))
+    println(prefix([1, 2, 3, 4]), width([1, 2]), width([1, 2, 3]))
+}`
+    both(ctx, source, "2 6\n[1, 2, 3] 1 2\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, `verified fn bad(comptime N: i64, xs: [2 * N + 1]i64) -> i64 ensures result == 1 = N
+println(bad([1, 2, 3]), bad([4, 5, 6, 7, 8]))`, "could not prove integer postcondition")
+    reject(ctx, `verified fn bad(comptime N: i64, xs: [N + 1]i64) -> i64 ensures true = xs[N + 1]
+println(bad([1, 2, 3]))`, "array index may exceed bounds")
+}
+
+// Solve both orders and reuse a specialization without re-evaluating inputs.
+pub fn test_pairs(ctx: *Context) {
+    let source: str = `fn lengths(comptime N: i64, comptime M: i64, x: [N + M]i64, y: [2 * N + M]i64) = 10 * N + M
+fn reverse(comptime M: i64, comptime N: i64, y: [M + 2 * N]i64, x: [M + N]i64) = 10 * N + M
+fn split(comptime N: i64, comptime M: i64, xs: [N + M]i64, ys: [N - M]i64) = [N, M]
+fn main() {
+    var calls = 0
+    let a = lengths({ calls = calls * 10 + 1; [1, 2, 3] }, { calls = calls * 10 + 2; [1, 2, 3, 4, 5] })
+    println(a, lengths([1, 2, 3], [1, 2, 3, 4]), lengths([4, 5, 6], [5, 4, 3, 2, 1]), calls)
+    println(reverse([1, 2, 3, 4, 5], [1, 2, 3]), split([1, 2, 3], [1]))
+}`
+    both(ctx, source, "21 12 21 12\n21 [2, 1]\n")
+    let core = invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", "-e", source])
+    expect_equal(count(core, "fn lengths[2, 1] (8 words) -> i64"), 1)
+    expect_equal(count(core, "fn lengths[1, 2] (7 words) -> i64"), 1)
+}
+
+// Combine nested argument dimensions, expected result dimensions and callback signatures.
+pub fn test_pair_context(ctx: *Context) {
+    both(ctx, `fn dimensions(comptime N: i64, comptime T: type, comptime M: i64, x: [N + M][2 * N + M]T) = [N, M]
+fn table(comptime N: i64, comptime M: i64) -> [N + M][2 * N + M]i64 =
+    [for _ in 0..N + M => [for _ in 0..2 * N + M => 10 * N + M]]
+fn ratio(comptime N: i64, comptime M: i64, x: [1 + 2 * (N + M)]u8, y: [6 - M + N]u8) -> i64 = 10 * N + M
+let f: fn([7]u8, [5]u8) -> i64 = &ratio
+let grid: [3][5]i64 = table()
+println(dimensions(grid), dimensions(u8, [[1, 2, 3], [1, 2, 3]]), grid[2][4])
+println(f([1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5]))`, "[2, 1] [1, 1] 21\n12\n")
+    reject(ctx, `fn center(comptime N: i64, comptime M: i64, xs: [N + M]i64) -> [N - M]i64 = zeroed([N - M]i64)
+let xs: [2]i64 = center([1, 2, 3])`, "cannot infer array length N")
+}
+
+// Revisit only matching unknowns after an independent dimension becomes known.
+pub fn test_pair_later(ctx: *Context) {
+    both(ctx, `fn last(comptime A: i64, comptime B: i64, comptime C: i64, x: [A + B + C]u8, y: [2 * A + B + C]u8, z: [C]u8) =
+    [A, B, C]
+fn first(comptime A: i64, comptime B: i64, comptime C: i64, x: [B + C]u8, y: [A + B]u8, z: [A + 2 * B]u8) =
+    [A, B, C]
+fn product(comptime A: i64, comptime B: i64, x: [A * B]u8, y: [A + B]u8, z: [A + 2 * B]u8) = A
+println(last([1, 2, 3, 4], [1, 2, 3, 4, 5, 6], [1]), first([1, 2], [1, 2, 3], [1, 2, 3, 4]))
+println(product([1, 2], [1, 2, 3], [1, 2, 3, 4]))`, "[2, 1, 1] [2, 1, 1]\n2\n")
+    reject(ctx, `fn three(comptime A: i64, comptime B: i64, comptime C: i64, x: [A + B]u8, y: [B + C]u8, z: [A + C]u8) = A
+println(three([1, 2, 3], [1, 2, 3, 4, 5], [1, 2, 3, 4]))`, "cannot infer array length A")
+}
+
+// Keep the declaration's length identities across fields, delayed arms and call signatures.
+pub fn test_pair_families(ctx: *Context) {
+    both(ctx, `struct Rows(comptime N: i64, comptime M: i64, T) { one: [N + M]T, two: [2 * N + M]T }
+type Choice(comptime A: i64, comptime B: i64) = One([A + B]i64) | Two([2 * A + B]i64)
+fn choose(b: bool) = if b { One([1, 2, 3]) } else { Two([1, 2, 1, 2, 3]) }
+fn dims(comptime A: i64, comptime B: i64, rows: Rows(A, B, u8), x: Choice(A, B)) = [A, B]
+println(dims(Rows { two: [1, 2, 1, 2, 3], one: [1, 2, 3] }, choose(false)))`, "[2, 1]\n")
+    both(ctx, `type Block(comptime N: i64, comptime M: i64) = Ok([N + M]i64) | Err([2 * N + M]u8)
+fn extend(x: Block(2, 1)) = try { let [a, b, c] = x?; [a, b, c, 42] }
+let y: Block(1, 3) = extend(Ok([1, 2, 3]))
+println(y, extend(Err([1, 2, 3, 4, 5])))`, "Ok([1, 2, 3, 42]) Err([1, 2, 3, 4, 5])\n")
+}
+
+// Reject dependent or inconsistent rows and any nonintegral or nonpositive component.
+pub fn test_pair_errors(ctx: *Context) {
+    for [x, y] in [
+        ["N + M", "M + N"], ["N + M", "2 * (M + N)"], ["N + M", "N - M + 1"],
+        ["N + M", "N - M"], ["N + M", "2 * N + M"], ["N + M", "2 * N + M + 1"],
+        ["N + M - 1048576", "N - M - 1048574"], ["2 * N + M - 2", "4 * N + M - 3"],
+        ["N * M", "N + M - 1"], ["N / 2 + M", "N + M - 1"]
+    ] {
+        reject(ctx, format(ctx.mem, f"fn f(comptime N: i64, comptime M: i64, a: [{x}]u8, b: [{y}]u8) = N\nprintln(f([1, 2], [1, 2]))"),
+            "cannot infer array length N")
+    }
+    reject(ctx, `fn sizes(comptime N: i64, comptime M: i64, x: [N + M]u8, y: [2 * N + M]u8, z: [N + 2 * M]u8) = N
+println(sizes([1, 2, 3], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5]))`, "expected [4]u8, found [5]u8")
+    reject(ctx, `fn sizes(comptime N: i64, comptime M: i64, x: [N * M]u8, y: [N + M]u8, z: [2 * N + M]u8) = N
+println(sizes([1, 2, 3], [1, 2, 3], [1, 2, 3, 4, 5]))`, "expected [2]u8, found [3]u8")
+    reject(ctx, `fn width(comptime N: i64, comptime M: i64, comptime T: type, x: [N + M]T, y: [2 * N + M]T) = N
+println(width(u8, [1, 2, 3], [1, 2, 3, 4, 5u16]))`, "expected u8, found u16")
+}
+
+// Keep elimination checked, including cancellation, signed minima and both row orders.
+pub fn test_pair_limits(ctx: *Context) {
+    both(ctx, `fn upper(comptime N: i64, comptime M: i64, a: [N + M - 1048575]u8, b: [N - M - 1048574]u8) = [N, M]
+println(upper([1, 2], [1]))`, "[1048576, 1]\n")
+    for [x, y, a, b] in [
+        ["3037000500 * (N - M) + 2", "3037000501 * (N - M) + M + 1", "2", "2"],
+        ["4611686018427387903 * (N - 1) + M", "N + 2 * M", "1", "3"],
+        ["(N - 1) * 4611686018427387904 - M + 2", "N - N + 4 - 2 * M", "1", "2"],
+        ["N + M", "2 * N + M + 9223372036854775807", "1", "1"]
+    ] {
+        let first = format(ctx.mem, f"fn f(comptime N: i64, comptime M: i64, a: [{x}]u8, b: [{y}]u8) = N")
+        let second = format(ctx.mem, f"fn f(comptime N: i64, comptime M: i64, b: [{y}]u8, a: [{x}]u8) = N")
+        reject(ctx, format(ctx.mem, f"{first}\nprintln(f(zeroed([{a}]u8), zeroed([{b}]u8)))"), "cannot infer array length N")
+        reject(ctx, format(ctx.mem, f"{second}\nprintln(f(zeroed([{b}]u8), zeroed([{a}]u8)))"), "cannot infer array length N")
+    }
+    reject(ctx, `fn f(comptime N: i64, comptime M: i64, x: [N + M]u8,
+    y: [N + 9223372036854775807 - 9223372036854775807 + 2 * M]u8) = N
+println(f([1, 2], [1, 2, 3]))`, "i64 overflow in constant expression")
+}
+
+// Recheck each specialization and replay the precise array lengths on both targets.
+pub fn test_pair_proofs(ctx: *Context) {
+    let source: str = `verified fn prefix(comptime N: i64, comptime M: i64, xs: [N + M]i64, ys: [2 * N + M]i64) -> [N]i64
+    ensures forall(i, 0, N, result[i] == xs[i]) = [for i in 0..N => xs[i]]
+fn main() { println(prefix([1, 2, 3], [1, 2, 3, 4, 5]), prefix([4, 5, 6], [4, 5, 6, 7])) }`
+    both(ctx, source, "[1, 2] [4]\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, `verified fn width(comptime N: i64, comptime M: i64, x: [N + M]i64, y: [2 * N + M]i64) -> i64
+    ensures result == 2 = N
+println(width([1, 2, 3], [1, 2, 3, 4, 5]), width([1, 2, 3], [1, 2, 3, 4]))`, "could not prove integer postcondition")
+    reject(ctx, `fn width(comptime N: i64, comptime M: i64, x: [N + M]i64, y: [2 * N + M]i64) -> i64 ensures result == N = N
+theorem bad(n: Int64) -> width[Int64](n) == n by contract`, "expected a positive array length literal in the proof selector")
+}
+
+// Resolve forward names in the declaring module, including a global shadowed by N.
+pub fn test_formula_imports(ctx: *Context) {
+    let main = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/rows.jhp"), `import "size.jhp" as width
+pub fn grow(comptime N: i64, xs: [N]i64) -> [N + EXTRA + width.N]u8 =
+    zeroed([N + EXTRA + width.N]u8)
+pub fn source(comptime N: i64, xs: [N + EXTRA + width.N]u8) = N
+const EXTRA = N - 5
+pub const N = 7`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/size.jhp"), "pub const N = 1")
+    write(ctx, main, `import "rows.jhp" as rows
+const EXTRA = 100
+const N = 90
+fn main() {
+    let a: [5]u8 = rows.grow([1, 2])
+    let b: [7]u8 = rows.grow([1, 2, 3, 4])
+    println(a.len, b.len, rows.N, N, EXTRA, rows.source(a), rows.source(b))
+}`)
+    expect_command(ctx, [candidate(ctx), "run", "--offline", main], 0, exact("5 7 7 90 100 2 4\n"), exact(""))
+    expect_input(ctx, [candidate(ctx), "check", "--offline", "--incremental", main],
+        "\n", 0, exact(""), includes("check passed"))
+}
+
+// Check expressions inside an explicit callback type and a comptime parameter.
+pub fn test_formula_callbacks(ctx: *Context) {
+    both(ctx, `pure fn grow(comptime N: i64, xs: [N]i64) -> [N + 1]i64 = zeroed([N + 1]i64)
+fn apply(comptime N: i64, xs: [N]i64, comptime f: fn([N]i64) -> [N + 1]i64) -> [N + 1]i64 = f(xs)
+fn call(comptime N: i64, xs: [N]i64, f: fn([N]i64) -> [N + 1]i64) -> [N + 1]i64 = f(xs)
+const table = grow([1])
+let g: fn([3]i64) -> [4]i64 = &grow
+println(g([1, 2, 3]), apply([1], grow), call(table, &grow))`, "[0, 0, 0, 0] [0, 0] [0, 0, 0]\n")
+}
+
+// Check name and operand types immediately. Evaluate signed arithmetic per use.
+pub fn test_formula_errors(ctx: *Context) {
+    reject(ctx, "fn f(comptime N: i64, x: [N]u8) -> [N == 2]u8 = x", "expected i64, found bool")
+    reject(ctx, "fn f(comptime N: i64, x: [N]u8, n: i64) -> [N + n]u8 = x", "expected a fixed array length")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [N + EXTRA]u8 = x
+const EXTRA = width()
+fn width() = 3`, "expected a fixed array length")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [N + X]u8 = x
+const X = Y + 1
+const Y = X + 2`, "cycle evaluating constant X")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [N - 1]u8 = x
+println(f([1u8]))`, "array length must be between")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [N + (1 << 17)]i64 = x
+println(f([1u8]))`, "array exceeds 1 MiB")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [1 / (N - 1)]u8 = x
+println(f([1u8]))`, "division by zero in comptime")
+    reject(ctx, `fn f(comptime N: i64, x: [N]u8) -> [9223372036854775807 + N + 9223372036854775807 + 3]u8 = x
+println(f([1u8]))`, "i64 overflow in constant expression")
+}
+
+// Replay concrete output layouts and still check every generated subscript.
+pub fn test_formula_proofs(ctx: *Context) {
+    let source: str = `verified fn grow(comptime N: i64, xs: [N]i64) -> [N + 1]i64
+    ensures result.len == N + 1 = [for i in 0..N + 1 => if i < N { xs[i] } else { 0 }]
+fn main() { println(grow([1, 2]), grow([3, 4, 5])) }`
+    both(ctx, source, "[1, 2, 0] [3, 4, 5, 0]\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, `verified fn grow(comptime N: i64, xs: [N]i64) -> [N + 1]i64
+    ensures result.len == N + 1 = [for i in 0..N + 1 => xs[i]]
+println(grow([1, 2]))`, "array index may exceed bounds")
+}
+
+// Specialized array types keep the ordinary layout and lifetime rules.
+pub fn test_limits(ctx: *Context) {
+    reject(ctx, `fn shrink(comptime N: i64, x: [N]u8) = zeroed([N - 1]u8)
+println(shrink([1u8]))`, "array length must be between")
+    reject(ctx, `fn grow(comptime N: i64, x: [N]u8) = size_of([N + (1 << 17)]i64)
+println(grow([1u8]))`, "array exceeds 1 MiB")
+    reject(ctx, `fn escape(comptime N: i64, xs: [N]i64) -> []i64 = xs[..]
+println(escape([1, 2]))`, "cannot return a view of local storage")
+}
+
+// Recheck every concrete contract and replay the exact array and refinement slots.
+pub fn test_proofs(ctx: *Context) {
+    let source: str = `const N = 99
+verified fn width(comptime N: i64, xs: [N]i64) -> i64 ensures result == N = N
+verified fn keep(comptime N: i64, xs: [N]i64) -> [N]i64 ensures forall(i, 0, N, result[i] == xs[i]) = xs
+fn at(comptime N: i64, xs: [N]i64, i: Fin(N)) -> i64 = xs[i]
+fn last(comptime N: i64, xs: [N]i64) -> Fin(xs.len) = N - 1
+fn main() {
+    let a = [1, 2, 3]
+    println(width(a), width([1, 2]), keep(a), at(a, last(a)))
+}`
+    both(ctx, source, "3 2 [1, 2, 3] 3\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    both(ctx, `const N = 8
+verified fn bytes(comptime N: i64, xs: *[N]u8) -> u8 ensures result == N as u8 = N as u8
+var a = zeroed([3]u8)
+println(bytes(&a))`, "3\n")
+}
+
+// An earlier valid specialization cannot discharge a later obligation.
+pub fn test_obligations(ctx: *Context) {
+    reject(ctx, `verified fn width(comptime N: i64, xs: [N]i64) -> i64 ensures result == N = 3
+println(width([1, 2, 3]), width([1, 2]))`, "could not prove integer postcondition")
+    reject(ctx, `fn at(comptime N: i64, xs: [N]i64, i: Fin(N)) -> i64 = xs[i]
+println(at([1, 2], 2))`, "could not prove precondition of at")
+    reject(ctx, `fn same(comptime N: i64, xs: [N]i64, ys: Vec(i64, N)) -> i64 = N
+println(same([1, 2], [3]))`, "could not prove precondition of same")
+    reject(ctx, `fn at(comptime N: i64, xs: [N]u8, i: Fin(xs.len)) -> i64 = 0
+println(at([1u8], 0))`, "Fin and Vec require i64")
+    reject(ctx, `fn width(comptime N: i64, xs: [N]i64) -> i64 ensures result == N = N
+theorem bad(n: Int64) -> width[Int64](n) == n by contract`, "expected a positive array length literal in the proof selector")
+}

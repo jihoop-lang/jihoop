@@ -1,0 +1,251 @@
+// A bare name binds the element unless let asks for a constructor test.
+// Save a pattern's extent and read it after the source has been evaluated
+// and a single element has been captured.
+struct ForBinding {
+    name: *Token
+    keyword: *Token
+    after: *Token
+}
+
+// During entry collection delimiter links have not been built yet.
+// Patterns after an initial sequence, record or literal can have aliases.
+fn for_pattern_end(open: *Token) -> *Token {
+    var t = open
+    while pattern_alias(t) { t = t.next.next }
+    // This is still speculative. The name for can be the left operand of XOR.
+    if spelled(t, "^") { return if t.next.kind == TK_NAME { named_operand_end(t.next) } else { null } }
+    if t.close == null && product_open(t) { return entry_group_end(t) }
+    single_pattern_end(t)
+}
+
+// Require the final in even after | so bitwise expressions such as
+// for[0] | mask and calls, records and fields named for keep working.
+fn begins_for(t: *Token) -> bool {
+    if !spelled(t, "for") || t.next == null || !same_line(t, t.next) { return false }
+    let open = t.next
+    if open.kind == TK_NAME { return !spelled(open, "as") }
+    if open.src != null && open.src.omega { return false }
+    var end = for_pattern_end(open)
+    while end != null && end.next != null && pattern_separator(end.next) { end = for_pattern_end(end.next.next) }
+    end != null && end.next != null && same_line(end, end.next) && spelled(end.next, "in")
+}
+
+fn for_names(c: *Compiler, counter: *ForCounter) -> ForBinding {
+    var keyword = c.prev
+    if c.tok.kind == TK_NAME && spelled(c.tok.next, ",") {
+        counter.index_name = identifier(c)
+        take(c)
+    }
+    let filter = eat(c, "let")
+    if filter { keyword = c.prev }
+    let name = c.tok
+    var item = ForBinding { name: name, keyword: keyword, after: null }
+    if !filter && name.kind == TK_NAME && !pattern_alias(name) &&
+        !spelled(name.next, "(") && !spelled(name.next, ".") && !pattern_separator(name.next) {
+        identifier(c)
+        if counter.index_name != null && equal(name.text, counter.index_name.text) {
+            error(name, "use different names for the index and element")
+        }
+    } else {
+        let last = binding_end(name)
+        if last == null { error(name, "expected an element name or a binding pattern") }
+        if spelled(last, "in") && !spelled(last.next, "in") && spelled(single_pattern_end(name).next, "|") {
+            error(last, "expected a pattern after |")
+        }
+        item.after = last.next
+        c.prev = last
+        c.tok = last.next
+    }
+    if filter && spelled(c.tok, ",") {
+        error(name, "put the index before let, as in for i, let Some(x) in values")
+    }
+    expect(c, "in")
+    item
+}
+
+// One index advances every input in a comma-separated group. Evaluate
+// all sources before introducing any names from this iteration.
+struct ForInput {
+    binding: ForBinding
+    site: *Token
+    items: *Value
+    next: *ForInput
+}
+
+fn input_length(items: *Value) -> i64 {
+    if fixed_sequence(items.ty) { return items.ty.count }
+    if items.view_extent != null && items.view_extent.exact { return items.view_extent.capacity }
+    if items.ty.kind == TY_STR && items.quoted != null { return items.quoted.size }
+    -1
+}
+
+fn lockstep_error(site: *Token) {
+    error(site, "lockstep iteration needs arrays, SIMD vectors, slices or text. Use a separate loop for ranges or iterators")
+}
+
+fn for_inputs(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> ForInput {
+    var first = zeroed(ForInput)
+    first.binding = for_names(c, counter)
+    first.site = c.tok
+    first.items = for_source(c, counter, first.binding, fixed)
+    if !spelled(c.tok, ",") { return first }
+    var part = &first
+    var shortest = -1
+    var variable = false
+    while true {
+        var n = input_length(part.items)
+        if n < 0 {
+            variable = true
+            if fixed != null && part.items.view_extent != null { n = part.items.view_extent.capacity }
+        }
+        if n >= 0 && (shortest < 0 || n < shortest) { shortest = n }
+        if !eat(c, ",") { break }
+        if c.tok.kind == TK_NAME && spelled(c.tok.next, ",") {
+            error(c.tok, "put the shared index before the first element, as in for i, x in xs, y in ys")
+        }
+        part.next = alloc_one(ForInput, c.mem)
+        part = part.next
+        part.binding = for_names(c, counter)
+        part.site = c.tok
+        part.items = for_source(c, null, part.binding, null)
+    }
+    if fixed != null {
+        if shortest < 0 {
+            error(first.site, "a lockstep comprehension needs at least one fixed length or bounded array view. Use a for loop for unbounded inputs")
+        }
+        fixed.count = shortest
+        fixed.bounded_view = variable || shortest == 0
+        if fixed.bounded_view && symbolic_lowering(c.body.func) {
+            error(first.site, "a variable-length comprehension produces a slice. Use a fixed array or an explicit loop in a verified function")
+        }
+    }
+    // Keep the setup together, even when a later source was itself a
+    // comprehension. A statement needs no static capacity.
+    counter.start = literal(c, 0)
+    counter.stop = if shortest >= 0 { immediate(c, shortest) } else { first.items.pos + 1 }
+    counter.trips = if variable { 0 } else { shortest }
+    first
+}
+
+fn input_filter(first: *ForInput) -> *Token {
+    var part = first
+    while part != null {
+        if spelled(part.binding.keyword, "let") { return part.binding.keyword }
+        part = part.next
+    }
+    null
+}
+
+// Check every remaining length before the first access. A descending
+// loop tests the lower end at its head. Keep the upper test for slices
+// whose length may come from a pointer load or a terminated string scan.
+fn check_input_lengths(c: *Compiler, first: *ForInput, loop: *Loop) {
+    let counter = loop.counter
+    if first.items == null || (first.next == null && counter.stride >= 0) { return }
+    var part = first
+    while part != null {
+        let items = part.items
+        if input_length(items) < 0 && counter.stop != items.pos + 1 {
+            branch(c, OP_FALSE, binary(c, OP_LT, counter.slot, items.pos + 1), loop.after)
+        }
+        part = part.next
+    }
+}
+
+// The final index is the shortest actual length. When one varying
+// descriptor always fits all other sources, preserve its length word
+// so indexing either the result or that input can reuse the same proof.
+fn lockstep_length(first: *ForInput, capacity: i64, index: i64) -> i64 {
+    var length = 0
+    var part = first
+    while part != null {
+        let items = part.items
+        if input_length(items) < 0 {
+            if items.view_extent == null || items.view_extent.capacity > capacity { return index }
+            if length != 0 && length != items.pos + 1 { return index }
+            length = items.pos + 1
+        }
+        part = part.next
+    }
+    if length == 0 { index } else { length }
+}
+
+// A local array needs one checked subscript. Let the pattern snapshot
+// just its selected fields before the body runs. This also keeps each
+// signed word available to the verifier as an ordinary scalar extract.
+fn iteration_entry(c: *Compiler, binding: ForBinding, items: *Value, site: *Token, i: *Value) -> *Value {
+    if binding.after != null && items.ty.kind == TY_ARRAY && items.mode != INDIRECT {
+        return index_array(c, items, site, i)
+    }
+    iteration_value(c, items, site, i)
+}
+
+// A comprehension shares its skip label with later guards. A statement
+// loop only skips the body if a pattern can actually fail.
+fn bind_iteration(c: *Compiler, counter: *ForCounter, item: ForBinding, entry: *Value,
+    end: *Token, skip: *Ins) -> *Ins {
+    let name = item.name
+    if item.after == null {
+        push_local(c, name, entry.ty, entry.pos, false)
+        if name.src.index != null { index_local(name, entry.ty, false, c.tok, end) }
+        return null
+    }
+    var pattern = zeroed(LocalPattern)
+    // Ask the binding checker to record every fallible test, including
+    // dynamic length tests. A plain iteration always runs its body.
+    pattern.failure = if skip == null { label(c) } else { skip }
+    let fallible = read_binding(c, &pattern, item.keyword, name, item.after, entry)
+    if fallible && !spelled(item.keyword, "let") {
+        error(name, "this pattern can fail. Put let before the element pattern to skip nonmatching items")
+    }
+    if counter.index_name != null {
+        var arg = pattern.first
+        while arg != null {
+            if equal(arg.t.text, counter.index_name.text) {
+                error(arg.t, "use different names for the index and element")
+            }
+            arg = arg.next
+        }
+    }
+    install_bindings(c, &pattern, c.tok, end)
+    if !fallible {
+        // An exhaustive set still emitted its final failure edge. A
+        // filtered comprehension owns its skip label in the enclosing loop.
+        if pattern.test != null && skip == null { add_ins(c, pattern.failure) }
+        return null
+    }
+    pattern.failure
+}
+
+// Shadowing an outer name is fine, but a group binds each name once.
+// With the local name index, a long list of inputs stays linear.
+fn check_input_names(c: *Compiler, saved: *Local, outer: *Local) {
+    var bound = c.body.locals
+    while bound != saved {
+        var prior = bound.shadowed
+        if c.body.local_names == null {
+            prior = saved
+            while prior != outer && !equal(bound.name.text, prior.name.text) { prior = prior.next }
+        }
+        if prior != null && (outer == null || prior.depth > outer.depth) && !spelled(bound.name, "_") {
+            report(bound.name, "duplicate binding ", bound.name.text)
+        }
+        bound = bound.next
+    }
+}
+
+// Match in order, keeping one failure destination for every input.
+fn bind_inputs(c: *Compiler, counter: *ForCounter, first: *ForInput, i: *Value, end: *Token, skip: *Ins) -> *Ins {
+    let outer = c.body.locals
+    var part = first
+    var next = skip
+    while part != null {
+        let saved = c.body.locals
+        let entry = iteration_entry(c, part.binding, part.items, part.site, i)
+        let miss = bind_iteration(c, counter, part.binding, entry, end, next)
+        if miss != null { next = miss }
+        if saved != outer { check_input_names(c, saved, outer) }
+        part = part.next
+    }
+    next
+}

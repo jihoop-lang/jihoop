@@ -14,6 +14,7 @@ fn aleph_emit_case(b: *OmegaBlock, t: *Term, application: *Term) -> i64 {
     let test = omega_value(b, t.a)
     let dst = omega_slot(b)
     omega_line(b.code, native_numbers(b.mem, "var v# = 0", [dst]))
+    let saved = omega_enter_case(b, t.a, test)
     let outer = b.values
     var arm = t.b
     var index = 0
@@ -26,6 +27,7 @@ fn aleph_emit_case(b: *OmegaBlock, t: *Term, application: *Term) -> i64 {
         index += 1
         arm = arm.b
     }
+    b.values = saved
     dst
 }
 
@@ -84,6 +86,83 @@ fn aleph_emit_range(b: *OmegaBlock, args: *Term) -> i64 {
     // A closed range may end at the largest unsigned word.
     if flag.n == 1 { omega_line(inner.code, native_numbers(b.mem, "if v# == v# { break }", [i, last])) }
     omega_line(inner.code, native_numbers(b.mem, "v# = ((v# as u64) + 1u64) as i64", [i, i]))
+    aleph_loop(b, header, &inner)
+}
+
+// Recognize the normalized List fold, independent of its source spelling.
+// Only the final continuation can demand the recursive action, exactly
+// once. The step cannot inspect the tail or invoke its result itself.
+// The indexed fold starts at zero and passes exactly succ(i) to rest.
+fn aleph_emit_list(b: *OmegaBlock, application: *Term) -> i64 {
+    let c = b.program.source
+    let k = b.program.k
+    let indexed = application.kind == K_APP
+    let t = if indexed { application.a } else { application }
+    if t.kind != K_ELIM || current_slot(t.c) != null { return -1 }
+    if indexed && (application.b.kind != K_CELL || application.b.symbol != omega_global(c, "zero")) { return -1 }
+    var base: *Term = null
+    var head: *Term = null
+    var arm = t.b
+    while arm != null {
+        if arm.c != null { return -1 }
+        if arm.symbol == omega_global(c, "nil") { base = arm.a }
+        else if arm.symbol == omega_global(c, "cons") { head = arm.a }
+        else { return -1 }
+        arm = arm.b
+    }
+    if base == null { return -1 }
+    if indexed {
+        if base.kind != K_LAM { return -1 }
+        base = base.a
+    }
+    if base.kind != K_CELL || base.symbol != aleph_global(c, "alephDone") { return -1 }
+    let result = aleph_arguments(b, base, 3).b.b.a
+    if result.kind != K_CELL || result.symbol != omega_global(c, "unit") { return -1 }
+    if head == null || head.kind != K_METHOD { return -1 }
+    let tail = head.a
+    if tail.kind != K_REC_METHOD || tail.b != null || k_free(k, tail.a, tail.x) { return -1 }
+    let rest = tail.a
+    if rest.kind != K_METHOD { return -1 }
+    var action = rest.a
+    var index: *Term = null
+    if indexed {
+        if action.kind != K_LAM { return -1 }
+        index = action.x
+        action = action.a
+    }
+    if action.kind != K_CELL || action.symbol != aleph_global(c, "alephBind") { return -1 }
+    let args = aleph_arguments(b, action, 7)
+    if !omega_type(c, args.b.b.a, "Unit") || !omega_type(c, args.b.b.b.a, "Unit") { return -1 }
+    let actions = args.b.b.b.b.b
+    let step = actions.a
+    let next = actions.b.a
+    if next.kind != K_LAM || k_free(k, step, rest.x) { return -1 }
+    if indexed {
+        let call = next.a
+        if call.kind != K_APP || call.a != rest.x || nat_stride(c, call.b, index) != 1 { return -1 }
+        if !k_free(k, step, index) { index = null }
+    } else if next.a != rest.x { return -1 }
+
+    // Evaluate once outside the per-iteration arena. Each tail is part
+    // of that original value and stays live when the arena is reset.
+    let source = omega_value(b, t.a)
+    let cursor = omega_slot(b)
+    omega_line(b.code, native_numbers(b.mem, "var v# = v#", [cursor, source]))
+    var i = -1
+    if index != null {
+        i = omega_slot(b)
+        omega_line(b.code, native_numbers(b.mem, "var v# = nat(a, 0)", [i]))
+    }
+    let header = native_numbers(b.mem, "while tag(v#) == # {", [cursor, omega_global(c, "cons").cell.index])
+    var inner = aleph_loop_body(b)
+    if index != null { inner.locals = omega_local(b.mem, index, i, inner.locals) }
+    if k_free(k, step, head.x) {
+        let value = omega_let(&inner, native_numbers(b.mem, "field(v#, 0)", [cursor]))
+        inner.locals = omega_local(b.mem, head.x, value, inner.locals)
+    }
+    aleph_emit(&inner, step);
+    if index != null { omega_line(inner.code, native_numbers(b.mem, "v# = successors(a, 1, v#)", [i, i])) }
+    omega_line(inner.code, native_numbers(b.mem, "v# = field(v#, 1)", [cursor, cursor]))
     aleph_loop(b, header, &inner)
 }
 
@@ -207,6 +286,11 @@ fn aleph_command(b: *OmegaBlock, t: *Term) -> i64 {
     spend(p.k)
     let head = omega_function_head(t)
     if head.kind == K_CASE { return aleph_emit_case(b, head, t) }
+    if head.kind == K_ELIM && c.target != UEFI {
+        if t == head && omega_plain_match(p.k, t) { return omega_split(b, t, SPLIT_ACTION, false, 0, 0) }
+        let loop = aleph_emit_list(b, t)
+        if loop >= 0 { return loop }
+    }
     if t.kind != K_CELL || t.symbol.higher.symbol != aleph_global(c, "AlephAction") {
         error(p.site, "cannot extract this residual checked action")
     }

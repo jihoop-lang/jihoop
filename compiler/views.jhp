@@ -1,7 +1,7 @@
 // Check the lifetime of the storage that a slice or str borrows. Trace
 // only the pointer words of views, while Core still distinguishes copies
-// and array elements. A raw memory load, indirect call or external routine
-// has no known source here. This is not a general pointer lifetime checker.
+// and array elements. Only checked loads with a bounded local source can
+// identify the source words of a slice element.
 struct BorrowedItem {
     store: *Ins
     site: *Token
@@ -9,6 +9,20 @@ struct BorrowedItem {
     start: i64
     frontier: i64
     next: *BorrowedItem
+}
+
+// A stored element or the next accumulator can outlive this iteration.
+// Check its source words just before the store, when all calls are known.
+fn check_iteration_borrow(c: *Compiler, site: *Token, ty: *Ty, start: i64, frontier: i64) {
+    if !ty.has_view || frontier == 0 { return }
+    let item = alloc_one(BorrowedItem, c.mem)
+    item.store = c.body.last
+    item.site = site
+    item.ty = ty
+    item.start = start
+    item.frontier = frontier
+    item.next = c.body.borrowed_items
+    c.body.borrowed_items = item
 }
 
 fn view_word(ty: *Ty, word: i64) -> bool {
@@ -77,6 +91,10 @@ fn view_edge(mem: *Arena, link: **ViewEdge, tail: i64) {
     *link = edge
 }
 
+fn view_store(i: *Ins) -> bool {
+    i.kind == OP_INSERT || (i.kind == OP_STORE && i.extra != null && i.extra.view_origin != null)
+}
+
 // Index definitions in reverse order. A branch target joins every
 // predecessor. The first instruction has position 1, leaving 0 for entry.
 fn view_index(s: *ViewScan) {
@@ -96,7 +114,7 @@ fn view_index(s: *ViewScan) {
         point.boundary = boundary
         i.position = pos
         let k = i.kind
-        if k == OP_LABEL || k == OP_JUMP || k == OP_RETURN || k == OP_INSERT {
+        if k == OP_LABEL || k == OP_JUMP || k == OP_RETURN || view_store(i) {
             boundary = pos
         } else {
             let count = if k == OP_EXTRACT { (i.y + 7) / 8 } else { written(i) }
@@ -201,28 +219,35 @@ fn view_write_offset(part: *IndexOffset, word: i64) -> i64 {
     offset % stride
 }
 
-fn view_transfer(s: *ViewScan, i: *Ins, slot: i64) {
-    let part = instruction_offset(i)
-    if part == null || i.x % 8 != 0 { return }
+// Stop looking for older contents only after a definite whole-word write.
+fn view_transfer(s: *ViewScan, i: *Ins, slot: i64) -> bool {
+    let indirect = i.kind == OP_STORE || i.kind == OP_LOAD
+    var part = instruction_offset(i)
+    if indirect && i.extra != null { part = i.extra.view_origin }
+    if part == null || (!indirect && i.x % 8 != 0) { return false }
     var dim = part
     while dim != null {
-        if dim.stride < 8 || dim.stride % 8 != 0 { return }
+        if dim.stride < 8 || dim.stride % 8 != 0 { return false }
         dim = dim.outer
     }
-    let start = i.x / 8
-    if i.kind == OP_INSERT {
+    let start = if indirect { part.start } else { i.x / 8 }
+    if view_store(i) {
         let offset = view_write_offset(part, slot - start)
-        if offset >= 0 && offset * 8 < i.y { view_path(s, i.position, i.dst + offset) }
+        if offset >= 0 && offset * 8 < i.y {
+            view_path(s, i.position, i.dst + offset)
+            return indirect && part.count == 1 && part.outer == null && (offset + 1) * 8 <= i.y
+        }
     } else {
         view_read(s, i.position, part, start + slot - i.dst)
     }
+    false
 }
 
 // For an unannotated parameter the concrete element type is known at
 // the offending call. Suggest the borrowed spelling at its declaration.
 // An editor validates the change against every other use before offering it.
 fn local_view_error(s: *ViewScan, i: *Ins) {
-    if i.token != null && spelled(i.token, "if") {
+    if i.token != null && (spelled(i.token, "if") || spelled(i.token, "let")) {
         error_guided(i.token, advice.LOCAL_VIEW, "cannot return a filtered slice of local storage. Return a fixed array or use std.slice.retain on a writable slice parameter")
     }
     let f = s.flow.body.func
@@ -259,8 +284,8 @@ fn view_source(s: *ViewScan, before: i64, source: i64, result: i64, frontier: i6
             if boundary == 0 { record_view_input(s, result, slot); return }
             pos = boundary
             let point = s.points + pos
-            if point.ins.kind == OP_INSERT {
-                view_transfer(s, point.ins, slot)
+            if view_store(point.ins) {
+                if view_transfer(s, point.ins, slot) { return }
                 continue
             }
             if point.ins.kind != OP_LABEL || seen_view(s, point, slot) { return }
@@ -295,7 +320,7 @@ fn view_source(s: *ViewScan, before: i64, source: i64, result: i64, frontier: i6
             }
             return
         } else {
-            if i.kind == OP_EXTRACT { view_transfer(s, i, slot) }
+            if i.kind == OP_EXTRACT || i.kind == OP_LOAD { view_transfer(s, i, slot); }
             return
         }
     }

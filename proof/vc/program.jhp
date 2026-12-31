@@ -37,6 +37,7 @@ struct Instruction {
     start: i64
     span: i64
     parent: i64
+    entry_test: i64
     prefix: i64
     cursor: i64
     accumulator: i64
@@ -55,6 +56,7 @@ struct Function {
     length: i64
     code: *Instruction
     original: i64
+    axes: *PermutationAxis
     buffer: i64
     first_buffer: *BufferArg
     buffers: [VARIABLES]*BufferArg
@@ -295,6 +297,10 @@ fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64, bits: bool) {
         if ins.y == 0 {
             ins.invariant = predicate(r, f, f.slots, false)
             ins.measure = read_measure(r, f, f.slots)
+        } else if starts(r, " guard ") {
+            expect(r, " guard")
+            ins.entry_test = natural(r, f.length - 1)
+            if ins.entry_test <= pc || ins.entry_test >= ins.target { fatal("invalid VC loop entry test") }
         }
     } else if equal(s, "copy") {
         ins.op = COPY
@@ -381,7 +387,7 @@ fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64, bits: bool) {
     expect(r, "\n")
 }
 
-fn control_flow(f: *Function) {
+fn control_flow(f: *Function, optimized: bool) {
     var stack = zeroed([64]i64)
     var depth = 0
     var pc = 0
@@ -390,6 +396,7 @@ fn control_flow(f: *Function) {
         let i = f.code + pc
         i.parent = if depth > 0 { stack[depth - 1] } else { -1 }
         if i.op == LOOP {
+            if optimized && i.entry_test != 0 { fatal("unexpected optimized VC entry test") }
             // A loop summary only accounts for direct slot writes. A
             // local view can update a different slot through a call.
             if f.locals && i.y == 0 { fatal("VC local views require bounded loops") }
@@ -409,6 +416,10 @@ fn control_flow(f: *Function) {
                 fatal("VC back edge needs an enclosing loop")
             }
             if depth > 0 && i.target > f.code[stack[depth - 1]].target { fatal("VC jump skips loop exit") }
+            if !optimized && i.op == UNLESS && i.parent >= 0 {
+                let loop = f.code + i.parent
+                if loop.y > 0 && loop.target == i.target && loop.entry_test == 0 { loop.entry_test = pc }
+            }
         }
         pc += 1
     }
@@ -418,6 +429,13 @@ fn control_flow(f: *Function) {
         let i = f.code + pc
         if (i.op == JUMP || i.op == UNLESS) && f.code[i.target].parent > pc {
             fatal("VC jump enters loop body")
+        }
+        if i.op == LOOP && i.y > 0 && !optimized {
+            if i.entry_test == 0 { fatal("missing VC loop entry test") }
+            let test = f.code + i.entry_test
+            if test.op != UNLESS || test.parent != pc || test.target != i.target {
+                fatal("invalid VC loop entry test")
+            }
         }
         pc += 1
     }
@@ -465,14 +483,47 @@ fn function_header(r: *Reader, f: *Function, id: i64) {
     f.original = -1
 }
 
-fn function_body(r: *Reader, functions: *Function, f: *Function) {
+fn function_body(r: *Reader, functions: *Function, f: *Function, optimized: bool) {
     expect(r, "code\n")
     f.code = alloc_array(Instruction, r.mem, f.length)
     var pc = 0
     while pc < f.length { instruction(r, functions, f, pc, false); pc += 1 }
     expect(r, "endfn\n")
-    control_flow(f)
+    control_flow(f, optimized)
     if f.traversal != null { traversal_body(functions, f) }
+}
+
+// Axes are given innermost first. Each stride must cover the whole
+// inner selection. The span grows at least twofold per axis and fits
+// in one input frame, bounding both the recursion and the row count.
+fn read_permutation(r: *Reader, f: *Function) {
+    if f.outputs == 0 { fatal("VC permutation requires a result") }
+    if f.boolean { fatal("invalid VC Boolean permutation") }
+    expect(r, "permutation")
+    let inputs = input_count(f)
+    f.original = natural(r, inputs - f.outputs)
+    var span = f.outputs
+    var link = &f.axes
+    while starts(r, " axis") {
+        expect(r, " axis")
+        let axis = alloc_one(PermutationAxis, r.mem)
+        axis.slot = natural(r, inputs - 1)
+        axis.count = natural(r, inputs)
+        axis.stride = natural(r, inputs)
+        if axis.count < 2 || axis.stride < span || f.buffers[buffer_slot(axis.slot)] != null {
+            fatal("invalid VC permutation axis")
+        }
+        span += (axis.count - 1) * axis.stride
+        if span > inputs - f.original { fatal("VC permutation outside input") }
+        *link = axis
+        link = &axis.next
+    }
+    for i in 0..inputs {
+        if i >= f.original && i < f.original + span && f.buffers[i] != null {
+            fatal("VC permutation needs signed words")
+        }
+    }
+    expect(r, "\n")
 }
 
 fn read_program(e: *Engine) {
@@ -551,13 +602,7 @@ fn read_program(e: *Engine) {
             f.sorting = !f.delegated
             expect(r, "\n")
         }
-        if starts(r, "permutation") {
-            if f.outputs == 0 { fatal("VC permutation requires a result") }
-            if f.boolean { fatal("invalid VC Boolean permutation") }
-            expect(r, "permutation")
-            f.original = natural(r, f.inputs - f.outputs)
-            expect(r, "\n")
-        }
+        if starts(r, "permutation") { read_permutation(r, f) }
         expect(r, "requires")
         if starts(r, " none") { expect(r, " none") }
         else { f.guard = predicate(r, f, 2 * f.inputs, false) }
@@ -569,7 +614,7 @@ fn read_program(e: *Engine) {
         }
         if end - first > 1 && f.measure == null { fatal("missing VC mutual measure") }
         expect(r, "\n")
-        function_body(r, e.functions, f)
+        function_body(r, e.functions, f, false)
         id += 1
         if id == end && end - first > 1 { link_group(e, first, end) }
     }

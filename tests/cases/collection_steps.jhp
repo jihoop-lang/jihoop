@@ -1,0 +1,453 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/mutation.jhp" { changed }
+import "../../testing/driver.jhp" as driver
+
+fn check(ctx: *Context, source: str, answer: str) {
+    for mode in ["--static-safety", "--runtime-checks"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "-e", source],
+            0, exact(answer), exact(""))
+    }
+}
+
+fn verify(ctx: *Context, source: str, answer: str) {
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target) }
+    check(ctx, source, answer)
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--static-safety", "--lib", "-e", source],
+        1, exact(""), includes(message))
+}
+
+// Preserve the source indices for even and odd lengths, empty slices and SIMD lanes.
+pub fn test_index(ctx: *Context) {
+    check(ctx, `let xs = [1, 2, 3, 4, 5, 6]
+for i, x in xs by -2 { println(i, x) }
+println(fold n = 0 for i, x in xs by 2 => n * 10 + x)
+println(fold n = 0 for i, x in xs by -2 => n * 10 + x)`,
+        "5 6\n3 4\n1 2\n135\n642\n")
+    check(ctx, `pub fn visit(xs: []i64) -> i64 {
+    fold n = 0 for i, x in xs by -2 => n + x + xs[i]
+}
+println(visit([1, 2, 3, 4, 5]), visit([1, 2, 3, 4]), visit([1][..0]))`,
+        "18 12 0\n")
+    check(ctx, `let xs = i32x4(10, 20, 30, 40)
+let a: [2]i32 = [for i, x in xs by -2 => x]
+let b = [for i, x in xs by 2 => [i, x as i64]]
+println(a, b)`,
+        "[40, 20] [[0, 10], [2, 30]]\n")
+    check(ctx, `let data = [8, 9, 10, 11, 12, 13]
+const FILTER = 2
+let count = fold n = 0 for i, x in data by -FILTER => n + x
+println(count, [for i, x in data by data.len - 2 => [i, x]])`,
+        "33 [[0, 8], [4, 12]]\n")
+}
+
+// Bindings and guards skip one visit. Nested generators each have their own step.
+pub fn test_patterns(ctx: *Context) {
+    check(ctx, `var trace = 0
+var xs = [1, 2, 3, 4, 5, 6, 7, 8]
+for i, x in xs by -2 if i < 7 {
+    if i == 3 { continue }
+    trace = trace * 10 + i
+    if i == 1 { break }
+}
+println(trace)`,
+        "51\n")
+    check(ctx, `import std.option { Some, None }
+let xs = [None, Some(1), Some(2), None, Some(4), Some(5)]
+for i, let Some(x) in xs by -2 if x > 0 { println(i, x) }
+println(fold n = 0 for i, let Some(x) in xs by 2 => n + x)`,
+        "5 5\n1 1\n6\n")
+    check(ctx, `import std.option { Some, None }
+let choices = [None, Some(3), Some(4), None, Some(6), Some(9)]
+let out = [for i, let Some(x) in choices by -2 => [i, x]]
+let rows = [[1, 2], [3, 4], [5, 6]]
+println(out, [for i, [x, y] in rows by -2 if x > 1 => [i, x, y]])`,
+        "[[5, 9], [1, 3]] [[2, 5, 6]]\n")
+    check(ctx, `let xs = [[1, 2], [3, 4], [5, 6]]
+let ys = [for i, row in xs by -2 for j, x in row by -1 => [i, j, x]]
+println(ys)`,
+        "[[2, 1, 6], [2, 0, 5], [0, 1, 2], [0, 0, 1]]\n")
+    check(ctx, `let rows = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+println(fold n = 0 for i, row in rows by -2 for j, x in row by 2 => n * 10 + x)`,
+        "7913\n")
+}
+
+// Capture the descriptor once, then read elements as each position is reached.
+pub fn test_storage(ctx: *Context) {
+    check(ctx, `var xs = [10, 20, 30, 40, 50, 60]
+var row = xs[..]
+for i, x in row by -2 {
+    println(i, x)
+    if i == 5 { row = xs[..0]; xs[1] = 42; xs[3] = 18 }
+}
+println(row, xs)`,
+        "5 60\n3 18\n1 42\n[] [10, 42, 30, 18, 50, 60]\n")
+    check(ctx, `fn source() { print("owner "); [10, 20, 30, 40, 50] }
+fn low() { print("low "); 1 }
+fn high() { print("high "); 5 }
+let picked = [for i, x in source()[low()..high()] by -2 if x > 10 => [i, x]]
+println(picked)`,
+        "owner low high [[3, 50], [1, 30]]\n")
+    check(ctx, `pub fn show(lo: i64, hi: i64) {
+    var xs = [10, 20, 30, 40, 50, 60]
+    if lo < 0 || lo > hi || hi > xs.len { return }
+    let v = xs[lo..hi]
+    let r = [for i, x in v by -2 => {
+            if i == 4 { xs[1] = 42; xs[3] = 70 }
+            [i, x]
+        }]
+    println(r)
+}
+show(1, 6)
+show(1, 1)
+show(0, 6)`,
+        "[[4, 60], [2, 70], [0, 42]]\n[]\n[[5, 60], [3, 40], [1, 20]]\n")
+    check(ctx, `pub fn run(xs: []i64, ys: []i64) {
+    var v = xs
+    let n = fold n = 0 for i, x in v by -2 => { v = ys; n * 10 + x }
+    println(n, v)
+}
+run([1, 2, 3, 4, 5], [8, 9])`,
+        "531 [8, 9]\n")
+}
+
+// The magnitude of the minimum signed step cannot fit a positive i64.
+pub fn test_extremes(ctx: *Context) {
+    check(ctx, `pub fn visit(xs: []i64) {
+    for i, x in xs by -9223372036854775808 { println(i, x) }
+    for i, x in xs by 9223372036854775807 { println(i, x) }
+}
+visit([10, 20, 30])
+visit([10][..0])`,
+        "2 30\n0 10\n")
+    check(ctx, `let xs = [5, 6, 7]
+let a: [1]i64 = [for x in xs by -9223372036854775808 => x]
+let b: [1]i64 = [for x in xs by 9223372036854775807 => x]
+println(a, b)`,
+        "[7] [5]\n")
+    check(ctx, `pub fn f(k: i64) {
+    let xs = [10, 20, 30, 40, 50]
+    if k < 0 || k > xs.len { return }
+    let a = [for i, x in xs[..k] by -9223372036854775808 => [i, x]]
+    let b = [for i, x in xs[..k] by 9223372036854775807 => [i, x]]
+    println(a, b)
+}
+f(0)
+f(1)
+f(5)`,
+        "[] []\n[[0, 10]] [[0, 10]]\n[[4, 50]] [[0, 10]]\n")
+}
+
+// Infer the exact width after stepping, keeping the ordinary unit-step path.
+pub fn test_fixed(ctx: *Context) {
+    check(ctx, `fn rev(comptime N: i64, comptime T: type, xs: [N]T) -> [N]T = [for x in xs by -1 => x]
+fn alternate(comptime N: i64, xs: [N]i64) -> [(N + 1) / 2]i64 = [for x in xs by 2 => x]
+println(rev([10, 20, 30]), rev([4u8, 5, 6, 7]), alternate([1, 2, 3, 4, 5]))`,
+        "[30, 20, 10] [7, 6, 5, 4] [1, 3, 5]\n")
+    check(ctx, `let xs = [10, 20, 30, 40, 50, 60]
+let view = xs[1..]
+let keep: [3]i64 = [for i, x in view by -2 => i + x]
+let skip: [2]i64 = [for i, x in view by 4 => i + x]
+println(keep, skip)`,
+        "[64, 42, 20] [20, 64]\n")
+    check(ctx, `let xs = [1, 2, 3]
+let keep: [3]i64 = [for i, x in xs by 1 => x + i]
+let nested = [for i, x in xs by 1 for j in 0..i => x + j]
+println(keep, nested)`,
+        "[1, 3, 5] [2, 3, 4]\n")
+    reject(ctx, `let a: [3]i64 = [for x in [1, 2, 3, 4] by -2 => x]`, "expected [3]i64, found [2]i64")
+}
+
+// Pack only successful visits and keep enough capacity for later comprehensions.
+pub fn test_views(ctx: *Context) {
+    check(ctx, `pub fn use(k: i64) {
+    let xs = [10, 20, 30, 40, 50, 60, 70]
+    if k < 0 || k > xs.len { return }
+    let view = xs[..k]
+    let a = [for i, x in view by -2 => i + x]
+    let b = [for y in a by -2 => y]
+    println(a, b, [0, ..a])
+}
+use(0)
+use(1)
+use(3)
+use(6)
+use(7)`,
+        `[] [] [0]
+[10] [10] [0, 10]
+[32, 10] [10] [0, 32, 10]
+[65, 43, 21] [21, 65] [0, 65, 43, 21]
+[76, 54, 32, 10] [10, 54] [0, 76, 54, 32, 10]
+`)
+    check(ctx, `let xs = [10, 20, 30]
+let v = xs[2..2]
+let a = [for x in v by -2 => x]
+let b = [for x in v by 2 => x]
+let c: [2]i64 = [1, ..a, ..b, 2]
+println(a, b, c)`,
+        "[] [] [1, 2]\n")
+    check(ctx, `fn f(n: i64) -> i64 {
+    let xs = zeroed([1025]u8)
+    if n < 0 || n > xs.len { return 0 }
+    let pick = [for i, x in xs[..n] by -1025 for j in 0..1024 => i + j]
+    if pick.len == 0 { return 0 }
+    pick[0]
+}
+println(f(0), f(1), f(1025))`,
+        "0 0 1024\n")
+    reject(ctx, `pub fn f(n: i64) {
+    let xs = zeroed([1025]u8)
+    if n < 0 || n > xs.len { return }
+    let pick = [for i, x in xs[..n] by -2 for j in 0..2048 => x]
+}`, "array comprehension is too large")
+}
+
+// Preserve proven lengths through the exit of a bounded input, even with a filter.
+pub fn test_bounds(ctx: *Context) {
+    check(ctx, `pub fn f(k: i64) {
+    let xs = [10, 20, 30, 40, 50]
+    if k < 0 || k > xs.len { return }
+    let view = xs[..k]
+    let a = [for x in view by -2 if x > 10 => x]
+    let p = [for i, y in a => [y, view[i]]]
+    println(p)
+}
+f(0)
+f(1)
+f(5)`,
+        "[]\n[]\n[[50, 10], [30, 20]]\n")
+    reject(ctx, `pub fn bad(xs: [5]i64, hi: i64) {
+    if hi < 0 || hi > xs.len { return }
+    let v = xs[..hi]
+    let selected = [for x in v by -2 => x]
+    for i, x in v { println(selected[i]) }
+}`, "could not prove the index")
+    reject(ctx, `pub fn bad(xs: []i64, ys: []i64) {
+    var v = xs
+    for i, x in v by -2 { v = ys; println(v[i]) }
+}`, "could not prove the index")
+    reject(ctx, `pub fn bad(xs: []i64) {
+    for i, x in xs by -2 { println(xs[i + 1]) }
+}`, "could not prove the index")
+    reject(ctx, `pub fn f(xs: [5]i64, k: i64) {
+    let result = [for i, x in xs[..k] by -2 => i + x]
+}`, "could not prove the slice range")
+}
+
+// Preserve the lifetime of a borrowed row and reject a reused iteration temporary.
+pub fn test_borrows(ctx: *Context) {
+    check(ctx, `var rows = [[1, 2], [3, 4], [5, 6]]
+let views = [for i, x in rows by -2 => rows[i][..]]
+rows[0][1] = 42
+println(views)`,
+        "[[5, 6], [1, 42]]\n")
+    check(ctx, `fn use(rows: [3][]i64, k: i64) {
+    if k < 0 || k > rows.len { return }
+    let selected = [for row in rows[..k] by -2 => row]
+    let more = [for row in selected by -1 => row]
+    println(selected, more)
+}
+let a = [1, 2]
+let b = [3, 4]
+let c = [5, 6]
+use([a[..], b[..], c[..]], 3)
+use([a[..], b[..], c[..]], 1)
+use([a[..], b[..], c[..]], 0)`,
+        "[[5, 6], [1, 2]] [[1, 2], [5, 6]]\n[[1, 2]] [[1, 2]]\n[] []\n")
+    reject(ctx, `let xs = [[1, 2], [3, 4], [5, 6]]
+let rows = [for x in xs by -2 => x[..]]`, "cannot keep a view of a temporary")
+    reject(ctx, `fn bad(xs: [3][2]i64) -> [2][]i64 = [for i, x in xs by -2 => xs[i][..]]`,
+        "cannot return a view of local storage")
+}
+
+// Count literal bytes, including embedded zero and each byte of a UTF-8 character.
+pub fn test_text(ctx: *Context) {
+    check(ctx, `let word: str = "a\0bcd"
+let whole: [5]u8 = [for b in str("a\0bcd") => b]
+let back: [3]u8 = [for b in word by -2 => b]
+let bytes: [3]u8 = [for b in "abc" by 1 => b]
+let inner: [2]u8 = [for b in "abcde"[1..4] by -2 => b]
+println(whole, back, bytes, inner)`,
+        "[97, 0, 98, 99, 100] [100, 98, 97] [97, 98, 99] [100, 98]\n")
+    check(ctx, `let bytes: [3]u8 = [for b in "hello" by -2 => b]
+let all: [3]u8 = [for b in "한" => b]
+let every: [2]u8 = [for b in "한" by 2 => b]
+println(bytes, all, every)`,
+        "[111, 108, 104] [237, 149, 156] [237, 156]\n")
+    check(ctx, `let none = [for b in "" by -2 => b]
+let all = [for b in "" => b]
+let more: [2]u8 = [10, ..none, ..all, 42]
+println(none, all, more)`,
+        "[] [] [10, 42]\n")
+    check(ctx, `let a = [10u8, 20, 30, 40, 50]
+let b: []u8 = "abcde"
+let c: [3]u8 = [for x in str(a) by 2 => x]
+let d: [3]u8 = [for x in b by -2 => x]
+println(c, d)`,
+        "[10, 30, 50] [101, 99, 97]\n")
+    check(ctx, `pub fn show(k: i64) {
+    var data = [10u8, 20, 30, 40, 50, 60]
+    if k < 0 || k > data.len { return }
+    let word = str(data[..k])
+    let xs = [for i, b in word by -2 => {
+            if i == 5 { data[1] = 42 }
+            b
+        }]
+    println(xs)
+}
+show(0)
+show(2)
+show(5)
+show(6)`,
+        "[]\n[20]\n[50, 30, 10]\n[60, 40, 42]\n")
+    reject(ctx, `let word: str = "abc"
+let p: *u8 = word`, "expected *u8, found str")
+}
+
+// Keep the upper check when a length comes from a pointer or a C string scan.
+pub fn test_indirect(ctx: *Context) {
+    check(ctx, `pub fn inspect(row: *u8) {
+    let text = str(row)
+    for i, b in text by -2 { println(i, b) }
+    println(fold n = 0 for i, b in text by -2 => n + (b as i64))
+}
+inspect("abcde")
+inspect("")`,
+        "4 101\n2 99\n0 97\n297\n0\n")
+    check(ctx, `struct Data { val: []i64 }
+pub fn inspect(row: *Data) {
+    for i, x in row.val by -2 { println(i, x) }
+}
+let xs = [1, 2, 3, 4]
+var d = Data { val: xs[..] }
+inspect(&d)`,
+        "3 4\n1 2\n")
+    reject(ctx, `fn f(word: *u8) { let selected = [for x in str(word) by -2 => x] }`, "needs a fixed length")
+}
+
+// Require a single indexable input and a known nonzero step.
+pub fn test_invalid(ctx: *Context) {
+    reject(ctx, `for n in [1, 2, 3] by 0 { println(n) }`, "range step cannot be zero")
+    reject(ctx, `println([for n in [1, 2, 3] by 9223372036854775807 + 1 => n])`, "i64 overflow in range step")
+    reject(ctx, `fn f(items: []i64, step: i64) {
+    for i, x in items by step { println(i, x) }
+}`, "range step must be a fixed i64")
+    reject(ctx, `let s = 2
+println([for b in "ABCD" by s => b])`, "range step must be a fixed i64")
+    reject(ctx, `var x = 0
+let data = [for i, y in [10, 20, 30] by ({ x += 1; 2 }) => y]`, "range step must be a fixed i64")
+    reject(ctx, `import std.text { words }
+for word in words("a b c") by -1 { println(word) }`, "by requires an indexable source")
+    reject(ctx, `for i, x in [1, 2] by -2, y in [3, 4] { println(x + y) }`, "by needs a single source")
+    reject(ctx, `for i, x in [1, 2], y in [3, 4] by -2 { println(x + y) }`, "by needs a single source")
+    reject(ctx, `let data = [for x in [1, 2], y in [3, 4] by 2 => x + y]`, "by needs a single source")
+    reject(ctx, `let total = fold n = 0 for i, x in "abc" by 2, y in "abc" => n + 1`, "by needs a single source")
+    reject(ctx, `fn f(items: []i64) { let selected = [for x in items by -2 => x] }`, "needs a fixed length")
+    reject(ctx, `fn f(word: str) { let selected = [for x in word by 2 => x] }`, "needs a fixed length")
+    reject(ctx, `var xs = [1, 2, 3]
+var v = xs[..]
+let out = [for x in v by -2 => x]`, "needs a fixed length")
+    reject(ctx, `var s: str = "hello"
+let b = [for x in s by -2 => x]`, "needs a fixed length")
+    reject(ctx, `var data = [1, 2, 3]
+for i, x in data by -1 { i += 1 }`, "'i' is read-only")
+    reject(ctx, `var data = [1, 2, 3]
+for i, x in data by -1 { x += 1 }`, "'x' is read-only")
+}
+
+// Bounds errors in the original view and additional body loads must still trap.
+pub fn test_traps(ctx: *Context) {
+    let src = format(ctx.mem, f"{ctx.tmp}/steps.jhp")
+    let exe = format(ctx.mem, f"{ctx.tmp}/steps")
+    write(ctx, src, `fn main(argc: i64) {
+    let xs = [10, 20, 30]
+    var v = xs[..]
+    if argc == 1 { for x in xs[..argc + 3] by -2 { println(x) } }
+    if argc == 2 { for i, x in v by -2 { v = xs[..0]; println(v[i]) } }
+    if argc == 3 { println(fold n = 0 for i, x in v by -1 => n + v[i + 1]) }
+    if argc == 4 { println([for x in xs[..argc] by 2 => x]) }
+}`)
+    driver.silent(ctx, [candidate(ctx), "build", "--offline", "--runtime-checks", ctx.opt, src, "-o", exe])
+    driver.bounds_traps(ctx, [exe], driver.machine(), 0, 4)
+}
+
+// Replay each fixed subscript and the exit after the last selected element.
+pub fn test_bounded(ctx: *Context) {
+    let array: str = `verified fn reverse(xs: [5]i64) -> [3]i64
+    ensures result[0] == xs[4]
+    ensures result[1] == xs[2]
+    ensures result[2] == xs[0] {
+    [for x in xs by -2 => x]
+}
+println(reverse([1, 2, 3, 4, 5]))`
+    let unrolled: str = `verified fn pick(xs: [4]i64) -> i64 ensures result == xs[1] {
+    var n = 0
+    for i, x in xs by -2 unroll 2 { n = x }
+    n
+}
+println(pick([10, 20, 30, 40]))`
+    verify(ctx, array, "[5, 3, 1]\n")
+    verify(ctx, unrolled, "20\n")
+    reject(ctx, changed(ctx, array, "== xs[4]", "== xs[3]"), "could not prove integer postcondition")
+    reject(ctx, changed(ctx, unrolled, "unroll 2", "unroll 1"), "loop may exceed unroll bound")
+    verify(ctx, `verified fn trim(xs: [6]i64) -> [2]i64
+    ensures result[0] == xs[4]
+    ensures result[1] == xs[2] {
+    [for i, x in xs[1..5] by -2 => x]
+}
+println(trim([1, 2, 3, 4, 5, 6]))`,
+        "[5, 3]\n")
+    verify(ctx, `verified fn ends(xs: [4]i64) -> i64 ensures result == xs[3] {
+    fold n = 0 for i, x in xs by -9223372036854775808 => x
+}
+println(ends([11, 22, 33, 44]))`,
+        "44\n")
+}
+
+// The loop head sees the actual descending index, including for an empty input.
+pub fn test_induction(ctx: *Context) {
+    let reverse: str = `verified fn count(xs: []i64) -> i64 ensures result == xs.len {
+    fold n = 0 for i, x in xs by -1
+        invariant n >= 0
+        invariant n + i + 1 == xs.len
+    => n + 1
+}
+println(count([10, 20, 30]), count([1][..0]), count(zeroed([125]i64)))`
+    let guard: str = `verified fn count(xs: []i64) -> i64 ensures 0 <= result <= xs.len {
+    fold n = 0 for i, x in xs by -2 if x > 0
+        invariant 0 <= n <= xs.len
+        invariant n + i < xs.len
+    => n + 1
+}
+println(count([1, 2, 0, 3, 4]), count([1][..0]))`
+    verify(ctx, reverse, "3 0 125\n")
+    verify(ctx, guard, "2 0\n")
+    reject(ctx, changed(ctx, reverse, "by -1", "by -2"), "loop invariant not preserved")
+    reject(ctx, changed(ctx, reverse, "=> n + 1", "=> { let z = xs[i + 1]; n + 1 }"), "slice index may exceed bounds")
+    reject(ctx, changed(ctx, guard, "=> n + 1", "decreases 0 => n + 1"), "loop measure does not strictly decrease")
+    verify(ctx, `verified fn count(xs: []i64) -> i64 ensures 0 <= result <= xs.len {
+    var n = 0
+    for i, x in xs by -2 invariant 0 <= n <= xs.len invariant n + i < xs.len {
+        if x <= 0 { continue }
+        n += 1
+    }
+    n
+}
+println(count([1, 2, 0, 3, 4]), count([1][..0]))`,
+        "2 0\n")
+    verify(ctx, `verified fn visit(xs: [var]i64) -> i64 ensures result == xs.len {
+    fold n = 0 for i, x in xs by -1
+        invariant n >= 0
+        invariant n + i + 1 == xs.len
+    => {
+        xs[i] = 42
+        n + 1
+    }
+}
+var xs = [10, 20, 30]
+println(visit(xs[..]), xs)`,
+        "3 [42, 42, 42]\n")
+}

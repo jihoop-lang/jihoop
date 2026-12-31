@@ -1,0 +1,187 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import std.text { join }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", ctx.opt, "-e", source], 0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--lib", "-e", source], 1, exact(""), includes(diagnostic))
+}
+
+// Match nested tags and fields once and keep the outer x visible on either failure.
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `import std.option as opt
+struct Entry { key: i64, payload: [2]i64 }
+type Read = Got(opt.Option(Entry)) | Missing
+fn probe(r: Read, calls: *i64) { *calls += 1; r }
+fn extract(r: Read, calls: *i64) {
+    let x = 99
+    let Got(opt.Some({ payload: [x, y], .. })) = probe(r, calls) else { return x }
+    x + y
+}
+var calls = 0
+let read = Got(opt.Some(Entry { key: 0, payload: [20, 22] }))
+println(extract(read, &calls), extract(Got(opt.Option(Entry).None), &calls), extract(Missing, &calls), calls)`,
+        "42 99 99 3\n")
+}
+
+// Leave the failed iteration with its deferred calls in reverse order.
+pub fn test_cleanup(ctx: *Context) {
+    check(ctx, `import std.input { parse_int, Ok }
+import std.option { Some, None }
+fn mark(t: *i64, x: i64) { *t = *t * 10 + x }
+fn positive(n) = if n > 0 { Some(n) } else { None }
+fn inspect(log: *i64) -> i64 {
+    defer mark(log, 9)
+    var total = 0
+    for i, text in ["22", "oops", "20", "-1", "999"] {
+        defer mark(log, i + 1)
+        var Ok(n) = parse_int(text) else { defer mark(log, 8); continue }
+        let Some(k) = positive(n) else { break }
+        n += 1
+        total += k
+    }
+    total
+}
+var log = 0
+println(inspect(&log), log)`, "42 182349\n")
+}
+
+// Handle nullary cases, arrays of sums and a single-constructor type.
+pub fn test_shapes(ctx: *Context) {
+    check(ctx, `import std.option { Some, None, Option }
+type Pair = Both(i64, i64)
+fn add(p: Pair) {
+    let Both(x, y) = p
+    x + y
+}
+fn combine(list: [3]Option(i64)) {
+    let [Some(a), .., Some(b)] = list else { return 0 }
+    a + b
+}
+fn empty(v: Option(i64)) {
+    let None = v else { return false }
+    true
+}
+fn absent(v: Option(Option(i64))) {
+    let Some(None()) = v else { return false }
+    true
+}
+println(add(Both(20, 22)), combine([Some(20), None, Some(22)]), combine([None, Some(10), None]))
+println(empty(None), empty(Some(4)), absent(Some(None)), absent(Some(Some(2))))`, "42 42 0\ntrue false true false\n")
+}
+
+// Let the annotation guide a generic call, including when the call ends directly before else.
+pub fn test_context(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+fn empty(comptime T: type) -> Option(T) = None
+fn value() {
+    let Some(n): Option(i64) = empty() else { return -1 }
+    n
+}
+fn get(flag: bool) {
+    let Some(n): Option(u8) = if flag { Some(255) } else { None } else { return 42u8 }
+    n + 1
+}
+println(value(), get(false), get(true))`, "-1 42 0\n")
+}
+
+// Infer a partial return and preserve ? propagation at runtime and compile time.
+pub fn test_returns(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+fn twice(v: Option(i64)) {
+    let Some(n) = v else { return None }
+    Some(n * 2)
+}
+fn answer(v: Option(i64)) = Some(twice(v)? + 2)
+const YES = answer(Some(20))
+const NO = answer(None)
+println(YES, NO, twice(Some(21)), answer(None))`, "Some(42) None Some(42) None\n")
+}
+
+// Match before writing a copy, and allow an explicit never call in the failure arm.
+pub fn test_mutable(ctx: *Context) {
+    check(ctx, `import std.io { exit }
+type State = Ready(i64) | Off
+var state = Ready(1)
+var Ready(n) = state else { exit(1) }
+n += 41
+println(n, state)`, "42 Ready(1)\n")
+}
+
+// A failure block cannot fall through or read any of the new bindings.
+pub fn test_failure(ctx: *Context) {
+    let decl: str = "type State = Ready(i64) | Off\n"
+    reject(ctx, format(ctx.mem, decl, "fn f(v: State) { let Ready(x) = v }"), "this constructor can fail to match")
+    reject(ctx, format(ctx.mem, decl, "fn f(v: State) { let Ready(x) = v else { 0 }; x }"), "the else block must exit")
+    reject(ctx, format(ctx.mem, decl, "fn f(v: State) { let Ready(x) = v else { return x }; x }"), "unknown name x")
+    reject(ctx, format(ctx.mem, decl, "fn f(v: State) { let Ready(x) = v else { if true { return 0 } }; x }"),
+        "the else block must exit")
+    reject(ctx, format(ctx.mem, decl, "fn f(v: State) { let Off.nope = v else { return } }"),
+        "expected = after the binding pattern")
+    reject(ctx, format(ctx.mem, decl, "fn f(v: State) { let Off(n) = v else { return } }"), "has no payload")
+    reject(ctx, "type Only = One(i64)\nfn f(v: Only) { let One(x) = v else { return 0 }; x }", "always matches")
+}
+
+// Read a nested tag and two bytes without copying the entire payload.
+pub fn test_sparse(ctx: *Context) {
+    let source: str = `type Item = Put([530000]u8) | Empty
+struct Data { item: Item }
+fn pick(d: Data) {
+    let { item: Put([a, .., b]) } = d else { return 0u8 }
+    a + b
+}`
+    expect_command(ctx, [candidate(ctx), "check", "--lib", "-e", source], 0, exact(""), exact(""))
+}
+
+// Validate every binding against its constructor's payload and original lifetime.
+pub fn test_payload(ctx: *Context) {
+    let decl: str = "type Pair = Both(i64, i64)\n"
+    reject(ctx, format(ctx.mem, decl, "fn f(v: Pair) { let Both(x) = v }"), "too few bindings for Both")
+    reject(ctx, format(ctx.mem, decl, "fn f(v: Pair) { let Both(x, y, z) = v }"), "too many bindings for Both")
+    reject(ctx, format(ctx.mem, decl, "fn f(v: Pair) { let Both(x, x) = v }"), "duplicate binding x")
+    reject(ctx, format(ctx.mem, decl, "fn f(v: Pair) { let Both(x, _) = v; x = 0 }"), "writable place")
+    reject(ctx, `type S = Cell(*i64) | Missing
+fn f() -> *i64 { var n = 42; let Cell(p) = Cell(&n) else { return null }; p }`,
+        "cannot return a pointer to local storage")
+}
+
+// Keep the scope after the fallback, outside its block and the subject.
+pub fn test_scope(ctx: *Context) {
+    let file = l.uri(ctx, "match.jhp")
+    let lines: [5]str = [
+        "type State = Ready(i64) | Off",
+        "fn f(v: State) {",
+        "    let Ready(val) = v else { return 0 }",
+        "    val",
+        "}",
+    ]
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, lines, "\n"))
+    l.query(c, 1, "completion", file, 2, l.index(lines[2], "v else"))
+    l.query(c, 2, "completion", file, 2, l.index(lines[2], "return"))
+    l.query(c, 3, "completion", file, 3, 4)
+    l.query(c, 4, "definition", file, 3, 4)
+    l.run(c)
+    l.counts(c, file, [0])
+    for id in [1, 2, 3] { expect_equal(l.has_label(l.result(c, id), "val"), id == 3) }
+    expect_equal(l.range(l.result(c, 4)), l.span(2, 14, 17))
+}
+
+// Replay the generated successful path and the early exit with the standalone checker.
+pub fn test_pcc(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/input.jhp")
+    let exe = format(ctx.mem, f"{ctx.tmp}/program")
+    write(ctx, path, `type Choice = Yes(i64) | No
+fn main(argc: i64) -> i64 {
+    let choice = if (argc & 1) == 1 { Yes(argc) } else { No }
+    let Yes(n) = choice else { return 0 }
+    n + 41
+}`)
+    expect_command(ctx, [candidate(ctx), "build", "-O3", "--pcc", path, "-o", exe], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker(ctx), exe], 0, includes("checked control flow: 256 residue classes"), exact(""))
+    expect_command(ctx, [exe], 42, exact(""), exact(""))
+    expect_command(ctx, [exe, "arg"], 0, exact(""), exact(""))
+}

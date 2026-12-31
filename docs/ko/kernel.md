@@ -58,6 +58,7 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 | `opaque h : T { t }` | 본문을 검사한 뒤 다른 식을 계산할 때는 펼치지 않습니다. |
 | `[A: Type]`, `.{u}` | 암묵적 인자와 [우주 매개변수](cubical.md#우주-매개변수)를 선언합니다. |
 | `Sigma(x: A, B)` | 두 번째 필드의 타입이 첫 번째 값에 의존하는 쌍입니다. |
+| `(A, B, C)`, `(a, b, c)`, `p.1` | 튜플 타입과 값을 만들고 두 번째 필드를 읽습니다. |
 | `Path(x, y)`, `Path(A, x, y)` | 같은 타입 안의 경로입니다. 끝점에서 타입을 추론하거나 `A`를 직접 씁니다. |
 | `PathP(p, x, y)` | `p`를 따라 타입이 변하는 [의존 경로](cubical.md#항-작성하기)입니다. |
 | `hit`, `mutual` | [생성자와 경계](hit.md)를 선언하거나 [여러 타입족](families.md)을 함께 정의합니다. |
@@ -66,6 +67,33 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 `Path(0, n)`과 `Path(n, 0)` 모두 숫자 `0`을 한 바이트로 검사합니다. 두 끝점만으로
 타입과 우주를 알아낼 수 없다면 `Path(Bool -> Bool, fn x => x, fn y => y)`처럼
 타입을 직접 쓰세요. 목표에는 경로의 타입까지 표시되므로 추론 결과를 확인할 수 있습니다.
+
+## 증명에서 튜플 사용하기
+
+괄호 안에 원소를 두 개 이상 씁니다. 필드 번호는 0부터 시작하며 괄호를 묶은
+방식을 따릅니다. `(a, b, c)`의 `.1`은 `b`이고, `(a, (b, c))`의 `.1`은
+안쪽 쌍 전체입니다.
+
+```jihoop check
+def turn(p: (Int64, Bool, Int64)) -> (Int64, Bool, Int64) {
+    (p.2, p.1, p.0)
+}
+theorem twice(p: (Int64, Bool, Int64)) -> turn(turn(p)) == p by refl
+theorem inner(p: (Bool, (Int64, Bool))) -> p.1.0 == fst(snd(p)) by refl
+theorem packed(p: Sigma(A: Type, A)) -> p.1 == snd(p) by refl
+```
+
+모든 원소가 타입이면 기본적으로 튜플 타입으로 해석합니다. 두 타입을 값으로
+저장할 때는 `Sigma(A: Type, Type)`처럼 원하는 타입을 지정하세요. 튜플 타입은
+오른쪽으로 중첩된 `Sigma` 쌍으로 풀이됩니다. 직접 쓴 `Sigma`의 필드는 두
+번째 값이 쌍이어도 `.0`과 `.1` 두 개입니다. `p: Sigma(A: Type, A)`라면
+`p.1`의 타입은 `p.0`입니다.
+
+구체적인 `def`는 중첩된 튜플이나 고정 정수 배열을 담은 튜플도 인자로 받고
+반환할 수 있습니다. 번호가 붙는 필드는 모두 실행할 때 표현할 수 있어야 합니다.
+실행 시 지울 증명은 `Sigma`의 두 번째 필드에 넣으세요.
+[세 채널 순환 예제](../../examples/proof_tuples.jhp)는 같은 정의를 정리와
+검증된 함수에서 함께 씁니다.
 
 ## 유한한 레코드와 생성자 사용하기
 
@@ -132,6 +160,31 @@ println(clamp(2, -5), clamp(2, 100))
 넘길 수 있습니다. `omega`와 `by contract`는 `snd(i)`를 가정으로 쓸 수
 있습니다. 일반 코드에서 같은 인자는 `i64` 하나입니다.
 
+[유한 인덱스 예제](../../examples/finite_lookup.jhp)에서는 함수와 정리가
+같은 `Fin` 첨자로 고정 배열을 읽습니다. 정리에서는 `xs`의 길이로
+인스턴스를 추론합니다. `get[4](xs, i)`라고 직접 써도 증명 목표가 같습니다.
+`by contract`는 가능한 인덱스마다
+정리에서 고른 원소가 함수의 증명서가 보장하는 원소와 같은지 확인합니다.
+
+```jihoop check
+fn get(comptime N: i64, xs: [N]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
+theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
+theorem third(xs: [4]i64) -> get(xs, 2) == xs[2] by contract
+theorem prefix(xs: [4]i64, i: Fin(2)) -> get(xs, i) == xs[i] by contract
+```
+
+여기서 `2`는 `Fin(4)`에 맞는지 확인한 뒤 `(2, refl)`과 같은 쌍과 증명으로
+바뀝니다. 반환값에도 `def second: Fin(3) { 1 }`처럼 쓸 수 있습니다.
+상한을 상수로 계산할 수 있고 숫자가 그 범위에 들어야 합니다. 인덱스가
+일반 정수이거나 상한이 아직 정해지지 않았다면 `h: 0 <= i < n`을 증명해서
+`(i, h)`를 넘기세요.
+
+`prefix`에서 `get`이 받는 타입은 `Fin(4)`입니다. 컴파일러는 값 `fst(i)`를
+그대로 쓰고 `snd(i)`를 가정으로 삼아 `omega`로 더 넓은 범위를 증명합니다.
+두 상한이 모두 양의 상수라면 인자와 반환값에 이 규칙을 쓸 수 있습니다.
+새 증명도 검사를 거치며 신뢰 요약에 표시됩니다. 범위를 좁히려면 직접
+증명을 제공해야 합니다.
+
 `fn`의 반환 타입 `Sigma(y: T, P)`에서 이름 `y`는 `P` 안에서만 쓸 수 있습니다.
 본문은 `T` 값을 반환하며 컴파일러는 그 값이 `P`를 만족하는지 증명합니다.
 입력의 전제조건은 반환 타입 뒤에 적습니다. `P`가 사후조건이므로 `ensures`는
@@ -150,7 +203,7 @@ println(clamp(2, -5), clamp(2, 100))
 - 정수나 고정 배열을 다루는 함수는 증명 안에서 이름으로 호출할 수 있습니다.
   `int_model(f)`와 `bv_model(f)`는 값만 주고 `certificate(f)`는 기존
   증명서를 줍니다. 슬라이스에는 [스냅샷 모델](#배열과-슬라이스-증명서)을 씁니다.
-- `def`에서는 쌍의 두 성분을 직접 작성합니다. 두 번째 성분이 경로나 경로를 반환하는 함수라면
+- `def`에서는 `Sigma`의 두 성분을 직접 작성합니다. 두 번째 성분이 경로나 경로를 반환하는 함수라면
   실행할 때는 첫 번째 성분만 돌려줍니다.
   [원소 두 개 정렬하기](../../examples/cubical_runtime.jhp)에서는 순서와
   원소 보존을 증명하고 일반 배열을 반환합니다. 실행할 수 있는 연산은
@@ -367,9 +420,26 @@ theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
 `a[2]`도 그대로 쓸 수 있습니다. 증명에서는 부호 있는 정수 1개부터 32개까지
 허용합니다. 인덱스에는 0부터 시작하는 정수 리터럴을 쓸 수 있습니다.
 길이가 `n`인 고정 배열에서 인덱스가 변수라면 `i: Fin(n)`을 받아
-`a[i]`로 읽으세요. 증명에서 `fst(i)`만 넘기면 범위 정보가 사라집니다.
+`a[i]`로 읽으세요. 상한이 더 작은 양수여도 됩니다. 예를 들어 `i: Fin(2)`로
+`[4]i64` 배열의 앞 두 원소 중 하나를 고를 수 있습니다. 증명에서
+`fst(i)`만 넘기면 범위 정보가 사라집니다.
 [배열 뒤집기](../../examples/learn/reverse.jhp)에서 같은 입력을 정리와
 프로그램에 넣어 보세요.
+
+다차원 배열은 각 차원에 맞는 인덱스로 읽습니다.
+
+```jihoop check
+def row(xs: [2][3]i64, i: Fin(2)) -> [3]i64 { xs[i] }
+theorem corner() -> row([[1, 2, 3], [4, 5, 42]], 1)[2] == 42 by refl
+theorem direct(xs: [2][3]i64, i: Fin(2), j: Fin(3)) ->
+    row(xs, i)[j] == xs[i][j] by refl
+```
+
+모든 행의 모양이 같아야 하며 전체 원소 수는 32개까지입니다. 증명에서
+위 배열은 행 순서로 펼친 `[6]Int64`와 같은 곱 타입입니다. 부호 있는 정수
+함수의 모델에는 펼친 배열도 넘길 수 있습니다. 양쪽 모두 여러 차원을 명시하면
+각 차원의 길이가 일치해야 합니다. [배열 예제](../../examples/proof_grid.jhp)에서는
+정의를 직접 실행하고 두 행을 두 번 바꾸면 원래 배열이 된다는 사실도 증명합니다.
 
 `[3]Int64`를 풀어 쓰면 `Sigma(x: Int64, Sigma(y: Int64, Int64))`이고,
 `a[2]`는 `snd(snd(a))`입니다. 원소가 하나뿐인 `[x]`와 `x`는 같은 정수를
@@ -570,6 +640,18 @@ theorem ordered(n: Int64, a: Int64 -> Int64, key: Int64,
 하나만 쓰고 접미사나 기대 타입이 없으면 기본값은 `Int64`입니다. 0으로 나누는
 식의 값은 축약하지 않습니다. 검증 프로그램에서는 그런 나눗셈을 실행하지
 않음을 증명해야 합니다.
+
+`wrapped`에서는 안쪽 덧셈에도 기대 타입 `UInt8`이 적용되어 나눗셈 전에
+`255 + 1`이 0이 됩니다. `widened`에서는 접미사 덕분에 마지막 형 변환
+직전까지 16비트로 계산합니다.
+
+```jihoop check
+theorem wrapped : Path(UInt8, (255 + 1) / 2, 0) by refl
+theorem widened : Path(UInt8, ((255u16 + 1) / 2) as u8, 128) by refl
+```
+
+시프트 횟수의 비트 수는 별도로 정합니다. `x << (1 + 2)`에서 `x`의 타입이
+`UInt8`이어도 시프트 횟수의 기본 타입은 `UInt64`입니다.
 
 [검증한 부호 없는 정수 함수](symbolic.md)가 일반 값을 반환하면 증명에서
 `f(x)`는 `bv_model(f)(x)`를 뜻합니다. `Sigma`를 반환하면 `snd`로 증명도
@@ -918,6 +1000,13 @@ out/jproof out/scores.jcube out/scores.jgoals
 따라서 산술 계산에는 `b`가 한 번만 들어갑니다. 예전 `linear` 형식에서는
 중복된 행까지 그대로 세어 기존 행 번호와 분기 지시를 보존합니다.
 
+`linear`나 `linear shared` 뒤에 `choices`가 있으면 정수 비교로 값을
+고르는 비의존 조건식을 두 경우로 나눕니다. 검사기가 타입을 확인한 항에서
+각 조건과 피연산자를 직접 구합니다. 두 분기가 같은 비교식을 검사하면
+양쪽에서 같은 경우를 선택해야 합니다. 참인 경우와 거짓인 경우 모두
+반증이 필요합니다. 예전 증명처럼 `choices`가 없으면 조건식 전체를
+하나의 변수로 다룹니다.
+
 ```sh
 out/jihoop check --cubical-proof out/count.jcube examples/verified_recursion.jhp
 out/jihoop check --cubical-goals out/count.jgoals examples/verified_recursion.jhp
@@ -980,7 +1069,9 @@ out/jproof out/split.jcube out/split.jgoals
 `Int64`입니다. 닫힌 호출에서는 각 튜플을 선언된 슬롯에 풀어 넣고 모든 결과
 워드를 순서대로 돌려줍니다. 순열 조건이 있으면 호출자에게 결과를 복사하기 전에
 원래 배열과 값별 등장 횟수를 비교합니다. 길이가 `n`이면 이 과정에 작업량
-`n*n`이 추가됩니다.
+`n*n`이 추가됩니다. 행이나 배열 필드는 입력 묶음 안쪽에서 시작할 수
+있습니다. JVC에 기록한 시작 위치부터 결과 길이만큼의 구간 전체가
+한 묶음 안에 들어가야 합니다.
 
 [정렬 비교](../../examples/sort_equivalence.jhp)는 두 함수의 증명서를 결합합니다.
 `permutation`이 있으면 증명서마다 임의의 정수를 하나 정해 입력과 출력에서

@@ -1,26 +1,310 @@
+fn omega_fold_call(t: *Token) -> bool {
+    spelled(t, "$foldList") || spelled(t, "$foldIndexedList")
+}
+
+fn omega_comprehension_call(t: *Token) -> bool {
+    spelled(t, "$mapList") || spelled(t, "$filterList") || omega_fold_call(t)
+}
+
+fn omega_left_fold_call(t: *Token) -> bool {
+    spelled(t, "$foldLeft") || spelled(t, "$foldIndexedLeft")
+}
+
+fn omega_left_fold_syntax(s: *Syntax) -> bool {
+    s.kind == S_CALL && s.a.kind == S_NAME && omega_left_fold_call(s.site)
+}
+
+fn omega_generated_list_call(t: *Token) -> bool {
+    spelled(t, "$reverseList") || spelled(t, "$zipLists") || omega_comprehension_call(t) || omega_left_fold_call(t)
+}
+
+struct OmListProbe {
+    outer: *Assumption
+    serial: i64
+    leaf: *OmTokenInfo
+    unit: *Judgment
+    result: *Term
+    syntax: *Syntax
+    root: *OmListProbe
+    next: *OmListProbe
+}
+
+fn omega_list_application(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    if spelled(s.site, "$zipLists") { return omega_zip_lists(q, s) }
+    if omega_left_fold_call(s.site) { return omega_left_fold(q, s, wanted) }
+    let name = s.site.text + 1
+    let helper = if spelled(s.site, "$foldIndexedList") { omega_private_definition(q.compiler, s.site, name) }
+    else { omega_global(q.compiler, name) }
+    if helper.logic == null { report(s.site, "expected a checked Jihoop prelude definition for ", name) }
+    let member = use_definition(q, helper, null)
+    let saved = q.list_probe
+    if saved == null && omega_fold_call(s.site) {
+        let root = alloc_one(OmListProbe, q.k.mem)
+        root.root = root
+        root.outer = q.locals
+        root.serial = q.k.serial
+        q.list_probe = root
+    }
+    let result = apply_implicit(q, s, helper.logic, member, wanted)
+    q.list_probe = saved
+    result
+}
+
+fn omega_list_type_arg(q: *Logic, site: *Token, ty: *Term) -> *Judgment {
+    let level = known_level(q, ty)
+    if level == null { error(site, "cannot determine the universe of this list element") }
+    judgment(q.k, ty, level)
+}
+
+fn omega_list_source(q: *Logic, input: *InferenceInput, folding: bool) -> *Term {
+    let site = input.syntax.site
+    if omega_empty_list(input.syntax) {
+        if folding { error(site, "an empty fold source needs a list type, as in nil(Nat)") }
+        error(site, "an empty comprehension source needs a list type, as in nil(Nat)")
+    }
+    let xs = synthesize_input(q, input)
+    if !omega_type(q.compiler, xs.ty, "List") { error(site, "expected a List after in") }
+    omega_source_element(q, site, xs.ty)
+}
+
+fn omega_source_element(q: *Logic, site: *Token, family: *Term) -> *Term {
+    let cons = omega_list_constructor(q, site, family, "cons")
+    if cons.ty.kind != K_PI { error(site, "invalid Jihoop cons signature") }
+    cons.ty.b
+}
+
+fn omega_list_binder(q: *Logic, site: *Token, kind: i64, name: *u8, body: *Syntax) -> *Syntax {
+    let t = proof_token(q, site, name)
+    let binder = syntax(q.compiler, kind, t)
+    binder.name = t
+    binder.a = body
+    binder
+}
+
+// A left fold is a right fold into B -> B, applied to the seed.
+// The seed determines B before we check the method. Neither the
+// source nor the seed has to be elaborated again at the call site.
+fn omega_left_fold(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    check_arity(s, 3)
+    let site = s.site
+    let k = q.k
+    var seed: *Judgment = null
+    if wanted != null || !omega_contextual_seed(s.b.next) { seed = check_expr(q, s.b.next, wanted) }
+    let input = supplied_inputs(q, null, s.b.next.next)
+    let a = omega_list_source(q, input, true)
+    if seed == null {
+        let hint = omega_update_word(q, s, a, null, q.depth)
+        seed = check_expr(q, s.b.next, hint)
+    }
+    let transform = k_pi(k, k_var(k, null, false), seed.ty, seed.ty)
+    let member = if spelled(site, "$foldIndexedLeft") {
+        use_definition(q, omega_private_definition(q.compiler, site, "foldIndexedList"), null)
+    } else { omega_member(q, "foldList") }
+    let fold = omega_argument(q, site, member, omega_list_type_arg(q, site, a))
+    let head = omega_argument(q, site, fold, omega_list_type_arg(q, site, transform))
+    let ref = syntax(q.compiler, S_NAME, proof_token(q, site, "$seed"))
+    let identity = omega_list_binder(q, site, S_LAMBDA, "$seed", ref)
+    let args = supplied_inputs(q, null, s.b)
+    args.next = supplied_inputs(q, null, identity)
+    args.next.next = input
+    omega_argument(q, site, apply_inputs(q, head, args), seed)
+}
+
+// fn x => fn next => fn ys => match ys {
+//     nil => [], cons(y, tail) => [(x, y)] ++ next(tail)
+// }
+// Build ordinary syntax so that the method, both branches and the
+// element types are checked by the same rules as a handwritten fold.
+fn omega_zip_step(q: *Logic, site: *Token) -> *Syntax {
+    let c = q.compiler
+    let pair = syntax(c, S_PAIR, site)
+    pair.a = syntax(c, S_NAME, proof_token(q, site, "$x"))
+    pair.b = syntax(c, S_NAME, proof_token(q, site, "$y"))
+    let single = syntax(c, S_WORD_ARRAY, site)
+    single.a = pair
+    let tail = syntax(c, S_NAME, proof_token(q, site, "$tail"))
+    single.next = proof_call(q, proof_token(q, site, "$next"), tail)
+    let rows = proof_call(q, proof_token(q, site, "++"), single)
+    let cell = omega_list_binder(q, site, S_BIND, "cons", rows)
+    cell.b = omega_list_binder(q, site, S_BIND, "$y", null)
+    cell.b.next = omega_list_binder(q, site, S_BIND, "$tail", null)
+    let split = syntax(c, S_CASE, site)
+    split.a = syntax(c, S_NAME, proof_token(q, site, "$ys"))
+    split.b = omega_list_binder(q, site, S_BIND, "nil", syntax(c, S_WORD_ARRAY, site))
+    split.b.next = cell
+    let cursor = omega_list_binder(q, site, S_LAMBDA, "$ys", split)
+    let step = omega_list_binder(q, site, S_LAMBDA, "$next", cursor)
+    omega_list_binder(q, site, S_LAMBDA, "$x", step)
+}
+
+// Fold the first list into a function List(B) -> List(Sigma(_: A, B)).
+// Each call inspects just one second head, passing its tail unchanged.
+fn omega_zip_lists(q: *Logic, s: *Syntax) -> *Judgment {
+    check_arity(s, 2)
+    let site = s.site
+    let left = supplied_inputs(q, null, s.b)
+    let right = next_input(q, left)
+    let a = omega_list_source(q, left, false)
+    let b = omega_list_source(q, right, false)
+    let k = q.k
+    let pair = k_bind(k, K_SIGMA, k_var(k, null, false), b, a, null)
+    let rows = omega_argument(q, site, omega_member(q, "List"), omega_list_type_arg(q, site, pair))
+    let consume = k_pi(k, k_var(k, null, false), right.checked.ty, rows.val)
+    let fold = omega_argument(q, site, omega_member(q, "foldList"), omega_list_type_arg(q, site, a))
+    let head = omega_argument(q, site, fold, omega_list_type_arg(q, site, consume))
+    let step = omega_zip_step(q, site)
+    step.next = omega_list_binder(q, site, S_LAMBDA, "_", syntax(q.compiler, S_WORD_ARRAY, site))
+    let args = supplied_inputs(q, null, step)
+    next_input(q, args).next = left
+    apply_inputs(q, head, args)
+}
+
+// The step receives an element, an optional position, then the tail.
+fn omega_fold_rest(s: *Syntax) -> *Syntax {
+    if spelled(s.site, "$foldIndexedList") { return s.b.a.a }
+    s.b.a
+}
+
+// The empty seed of a guarded fold cannot determine its element type.
+// Without an annotation, check the guards at Unit to learn the type of
+// the singleton under the successful bindings. Discard the trial term.
+// The ordinary application checker still checks every branch at List(B).
+fn omega_fold_type(q: *Logic, s: *Syntax, ty: *Term) -> *Term {
+    let root = q.list_probe.root
+    var known = root.next
+    while known != null {
+        spend(q.k)
+        if known.syntax == s { return known.result }
+        known = known.next
+    }
+    let step = s.b
+    let rest = omega_fold_rest(s)
+    if ty.kind != K_PI || ty.a.kind != K_PI || ty.a.b.kind != K_PI {
+        error(s.site, "invalid Jihoop foldList signature")
+    }
+    // Nested generators use this same accumulator. Follow their
+    // successful steps to the single projection for the whole chain.
+    var leaf = rest.a
+    while true {
+        if leaf.kind == S_LET { leaf = leaf.c }
+        else if leaf.kind == S_CASE { leaf = if leaf.c != null { leaf.b } else { leaf.b.a } }
+        else if leaf.kind == S_CALL && omega_fold_call(leaf.site) { leaf = omega_fold_rest(leaf).a }
+        else { break }
+    }
+    if leaf.kind != S_CALL || !spelled(leaf.site, "++") { fatal("invalid checked comprehension expansion") }
+    let probe = alloc_one(OmListProbe, q.k.mem)
+    probe.root = root
+    probe.syntax = s
+    probe.outer = q.locals
+    probe.serial = q.k.serial
+    probe.leaf = leaf.site.omega
+    probe.unit = omega_member(q, "unit")
+    var trial = *q
+    trial.list_probe = probe
+    new_local(&trial, step.name, ty.a.b.b);
+    if spelled(s.site, "$foldIndexedList") {
+        if ty.a.b.a.kind != K_PI { error(s.site, "invalid Jihoop foldIndexedList signature") }
+        new_local(&trial, step.a.name, ty.a.b.a.b);
+    }
+    assume(&trial, rest.name, probe.unit)
+    check_expr(&trial, rest.a, probe.unit.ty);
+    // Nested guards can themselves contain comprehensions. Reuse their
+    // type hints across passes only if no temporary binder can escape.
+    if !omega_local_dependency(q, probe.outer, root.outer, root.serial, probe.result) {
+        probe.next = root.next
+        root.next = probe
+    }
+    probe.result
+}
+
+fn omega_fold_element(q: *Logic, probe: *OmListProbe, element: *Syntax) -> *Judgment {
+    let value = check_expr(q, element, null)
+    if omega_local_dependency(q, q.locals, probe.outer, probe.serial, value.ty) {
+        error(element.a.site, "a list element type cannot depend on a comprehension variable")
+    }
+    if probe.result == null { probe.result = value.ty }
+    else { require_same(q.k, element.a.site, value.ty, probe.result, "incompatible comprehension elements") }
+    probe.unit
+}
+
+fn omega_spread(s: *Syntax) -> bool {
+    s.kind == S_CALL && s.a.kind == S_NAME && spelled(s.site, "..")
+}
+
 fn omega_empty_list(s: *Syntax) -> bool {
     if s.kind == S_CALL && s.a.kind == S_NAME && spelled(s.site, "++") {
         return omega_empty_list(s.b) && omega_empty_list(s.b.next)
     }
-    s.kind == S_WORD_ARRAY && s.a == null && s.name == null && s.site.src != null && s.site.src.omega
+    if s.kind != S_WORD_ARRAY || s.name != null || s.site.src == null || !s.site.src.omega { return false }
+    var item = s.a
+    while item != null {
+        if !omega_spread(item) || !omega_empty_list(item.b) { return false }
+        item = item.next
+    }
+    true
+}
+
+const OM_LIST_DEFAULT = 1
+const OM_LIST_CONTEXTUAL = 2
+const OM_LIST_INDEPENDENT = 3
+
+// Keep an expression such as -1 + 2 ahead of a plain numeral so that
+// [1, -1 + 2] still infers MathInt. A typed spread can in turn guide
+// arithmetic and nested literals, as in [255 + 1, ..bytes].
+fn omega_item_evidence(q: *Logic, item: *Syntax) -> i64 {
+    if omega_spread(item) { return omega_append_evidence(q, item.b) }
+    // A literal seed can get its type from the surrounding list.
+    if omega_left_fold_syntax(item) { return omega_item_evidence(q, item.b.next) }
+    if item.kind == S_WORD_ARRAY && item.name == null {
+        let rank = omega_append_evidence(q, item)
+        return if rank == OM_LIST_DEFAULT { OM_LIST_CONTEXTUAL } else { rank }
+    }
+    if omega_pending_cell(q, item) { return 0 }
+    if item.kind == S_OP && literal_shift_count(item, q.depth) { return OM_LIST_CONTEXTUAL }
+    if independent_input(item) { return OM_LIST_INDEPENDENT }
+    if default_input(input_body(item)) { return OM_LIST_DEFAULT }
+    0
+}
+
+struct OmListWitness { item: *Syntax, rank: i64 }
+
+fn omega_list_witness(q: *Logic, s: *Syntax) -> OmListWitness {
+    var best = zeroed(OmListWitness)
+    var item = s.a
+    while item != null {
+        spend(q.k)
+        let rank = omega_item_evidence(q, item)
+        if rank > best.rank { best = OmListWitness { item, rank } }
+        if rank == OM_LIST_INDEPENDENT { break }
+        item = item.next
+    }
+    best
 }
 
 // An empty list depends on context. A list of numerals can synthesize
 // Nat, but a known element type on the other side takes priority.
 fn omega_append_evidence(q: *Logic, s: *Syntax) -> i64 {
-    if omega_pending_cell(q, s) { return 0 }
-    if s.kind != S_WORD_ARRAY || s.name != null { return if independent_input(s) { 2 } else { 1 } }
-    var item = s.a
-    var rank = 0
-    while item != null {
+    if omega_left_fold_syntax(s) { return omega_append_evidence(q, s.b.next) }
+    if s.kind == S_CALL && s.a.kind == S_NAME && spelled(s.site, "++") {
         spend(q.k)
-        if !omega_pending_cell(q, item) {
-            if independent_input(item) { return 2 }
-            if default_input(input_body(item)) { rank = 1 }
-        }
-        item = item.next
+        let left = omega_append_evidence(q, s.b)
+        if left == OM_LIST_INDEPENDENT { return left }
+        let right = omega_append_evidence(q, s.b.next)
+        let rank = if right > left { right } else { left }
+        return if rank == OM_LIST_DEFAULT { OM_LIST_CONTEXTUAL } else { rank }
     }
-    rank
+    if s.kind == S_WORD_ARRAY && s.name == null { return omega_list_witness(q, s).rank }
+    if omega_pending_cell(q, s) { return 0 }
+    if independent_input(s) { return OM_LIST_INDEPENDENT }
+    OM_LIST_DEFAULT
+}
+
+fn omega_list_append(q: *Logic, site: *Token, family: *Term) -> *Judgment {
+    let append = omega_member(q, "appendList")
+    if append.ty.kind != K_PI || append.ty.a.kind != K_PI { error(site, "invalid Jihoop appendList signature") }
+    let elem = implicit_value(q, append.ty, append.ty.a.b, family)
+    if elem == null { error(site, "cannot infer the element type for ++") }
+    apply_checked(q.k, append, elem)
 }
 
 // Resolve ++ against the checked prelude, independent of local aliases.
@@ -28,6 +312,9 @@ fn omega_append_evidence(q: *Logic, s: *Syntax) -> i64 {
 // appends must not synthesize their entire prefix twice.
 fn omega_append(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     check_arity(s, 2)
+    if q.list_probe != null && s.site.omega != null && s.site.omega == q.list_probe.leaf {
+        return omega_fold_element(q, q.list_probe, s.b)
+    }
     let c = q.compiler
     let left = supplied_inputs(q, null, s.b)
     let right = next_input(q, left)
@@ -37,11 +324,7 @@ fn omega_append(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
         ty = synthesize_input(q, if use_right { right } else { left }).ty
     }
     if omega_type(c, ty, "List") {
-        let append = omega_member(q, "appendList")
-        if append.ty.kind != K_PI || append.ty.a.kind != K_PI { error(s.site, "invalid Jihoop appendList signature") }
-        let elem = implicit_value(q, append.ty, append.ty.a.b, ty)
-        if elem == null { error(s.site, "cannot infer the element type for ++") }
-        return apply_inputs(q, apply_checked(q.k, append, elem), left)
+        return apply_inputs(q, omega_list_append(q, s.site, ty), left)
     }
     if omega_type(c, ty, "String") && !omega_empty_list(left.syntax) && !omega_empty_list(right.syntax) {
         return apply_inputs(q, omega_member(q, "appendString"), left)
@@ -50,25 +333,9 @@ fn omega_append(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     null
 }
 
-// As with ordinary polymorphic calls, prefer an element with an independent
-// type to a numeral or a lambda that might need its context.
-fn omega_list_witness(q: *Logic, s: *Syntax) -> *Syntax {
-    var arg = s.a
-    var fallback: *Syntax = null
-    while arg != null {
-        spend(q.k)
-        if !omega_pending_cell(q, arg) {
-            if independent_input(arg) { return arg }
-            if fallback == null && default_input(input_body(arg)) { fallback = arg }
-        }
-        arg = arg.next
-    }
-    if fallback == null { error(s.site, "cannot infer the element type, give the list a type annotation") }
-    fallback
-}
-
 struct OmListElement {
     site: *Token
+    spread: bool
     value: *Judgment
     prev: *OmListElement
 }
@@ -81,20 +348,25 @@ fn omega_list_constructor(q: *Logic, site: *Token, family: *Term, name: *u8) -> 
     at_parameters(q.k, check_higher(q, g), family)
 }
 
-// Build a spine of ordinary, checked cons and nil applications. Keeping
-// the literal flat until here avoids adding one parser frame per item.
+// An element checks against A and a spread against List(A). Reuse the
+// checked witness when visiting the rest of the items in source order.
 fn omega_list(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     let c = q.compiler
     var family = wanted
     var witness: *Syntax = null
     var first: *Judgment = null
     if !omega_type(c, wanted, "List") {
-        witness = omega_list_witness(q, s)
-        first = check_expr(q, witness, null)
-        let level = known_level(q, first.ty)
-        if level == null { error(witness.site, "cannot determine the universe of this list element") }
-        let elem = judgment(q.k, first.ty, level)
-        family = omega_argument(q, witness.site, omega_member(q, "List"), elem).val
+        witness = omega_list_witness(q, s).item
+        if witness == null { error(s.site, "cannot infer the element type, give the list a type annotation") }
+        if omega_spread(witness) {
+            first = check_expr(q, witness.b, null)
+            if !omega_type(c, first.ty, "List") { error(witness.site, "a list spread expects a List") }
+            family = first.ty
+        } else {
+            first = check_expr(q, witness, null)
+            let elem = omega_list_type_arg(q, witness.site, first.ty)
+            family = omega_argument(q, witness.site, omega_member(q, "List"), elem).val
+        }
     }
     let cons = omega_list_constructor(q, s.site, family, "cons")
     var result = omega_list_constructor(q, s.site, family, "nil")
@@ -104,13 +376,25 @@ fn omega_list(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     while arg != null {
         let element = alloc_one(OmListElement, q.k.mem)
         element.site = arg.site
-        element.value = if arg == witness { first } else { check_expr(q, arg, cons.ty.b) }
+        element.spread = omega_spread(arg)
+        element.value = if arg == witness { first }
+        else if element.spread { check_expr(q, arg.b, family) }
+        else { check_expr(q, arg, cons.ty.b) }
         element.prev = items
         items = element
         arg = arg.next
     }
+    // A final spread is already the tail. Right-associated appends
+    // traverse each earlier spread once, without copying a growing prefix.
+    if items != null && items.spread {
+        result = items.value
+        items = items.prev
+    }
+    var append: *Judgment = null
     while items != null {
-        let cell = omega_argument(q, items.site, cons, items.value)
+        if items.spread && append == null { append = omega_list_append(q, items.site, family) }
+        let build = if items.spread { append } else { cons }
+        let cell = omega_argument(q, items.site, build, items.value)
         result = omega_argument(q, items.site, cell, result)
         items = items.prev
     }

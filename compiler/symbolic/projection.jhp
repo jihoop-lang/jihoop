@@ -1,0 +1,209 @@
+// Locate the type before parsing a formula. A finite binder shadows an
+// array even when both names would have the same numerical value.
+fn contract_root(scope: *FormulaScope, t: *Token) -> *Ty {
+    if t.kind != TK_NAME || scope.f == null || scope.template != null || bound_index(scope, t) != null { return null }
+    if scope.loop {
+        let l = lookup_local(scope.c, t.text)
+        if l == null { return null }
+        return l.ty
+    }
+    if scope.result && !scope.old && result_name(scope.f, t) { return scope.f.result }
+    let p = find_field(scope.f.args, t.text)
+    if p == null { return null }
+    // A pointer alone is not a value comparison. Only follow it to a
+    // field through the record's permission.
+    if record_pointer(scope.c, p.ty) && spelled(t.next, ".") { return p.ty.base }
+    p.ty
+}
+
+// Look ahead without evaluating subscripts or recording field references.
+// A field called len on a record is distinct from the length of an array.
+// The consuming pass below checks visibility, permissions and all indices.
+fn after_contract_aggregate(scope: *FormulaScope, t: *Token) -> *Token {
+    var ty = contract_root(scope, t)
+    if ty == null || !int_value(scope.c, ty) { return null }
+    var next = t.next
+    while true {
+        if ty.kind == TY_ARRAY {
+            if !spelled(next, "[") { return next }
+            if next.close == null { return null }
+            next = next.close.next
+            ty = ty.base
+        } else if ty.kind == TY_RECORD {
+            if !spelled(next, ".") { return next }
+            if next.next.kind != (if ty.tuple { TK_NUM } else { TK_NAME }) { return null }
+            let field = find_field(ty.fields, next.next.text)
+            if field == null { return null }
+            next = next.next.next
+            ty = field.ty
+        } else { return null }
+    }
+    null
+}
+
+fn after_fixed_extent(scope: *FormulaScope, t: *Token) -> *Token {
+    if t.kind != TK_NAME || (!spelled(t.next, ".") && !spelled(t.next, "[")) { return null }
+    let next = after_contract_aggregate(scope, t)
+    if next == null || !spelled(next, ".") || !spelled(next.next, "len") { return null }
+    next.next.next
+}
+
+// Keep the checked axes as well as their combined word offset. A
+// sequence predicate can select a whole row without trying every word
+// between two possible row starts.
+struct ProjectionAxis {
+    index: *IntExpr
+    stride: i64
+    count: i64
+    next: *ProjectionAxis
+}
+
+// The offset is in the value's layout. A borrowed record can span the
+// argument slot and a separate tail, so map each word only after indexing.
+struct ContractPlace {
+    ty: *Ty
+    record: *RecordArgument
+    slot: i64
+    offset: i64
+    entry: i64
+    position: *IntExpr
+    last: i64
+    axes: *ProjectionAxis
+}
+
+fn place_word(p: *ContractPlace, i: i64) -> i64 {
+    p.entry + record_word(p.record, p.slot, p.offset + i)
+}
+
+// A finite binder or a ghost shadows the parameter even if it has the
+// same spelling. Only use Fin when its signature alone proves the bound.
+fn projection_index(scope: *FormulaScope, count: i64) -> *Refinement {
+    let t = scope.c.tok
+    if t.kind != TK_NAME || !spelled(t.next, "]") || scope.loop || scope.f == null ||
+        scope.template != null || bound_index(scope, t) != null || entry_ghost(scope, t) != null { return null }
+    var r: *Refinement = null
+    if scope.result && !scope.old && result_name(scope.f, t) {
+        if returns_fin(scope.f) { r = scope.f.refinements }
+    } else {
+        let p = find_field(scope.f.args, t.text)
+        if p == null || p.ty != scope.c.int_ty { return null }
+        r = field_refinement(scope.f, p)
+    }
+    if r == null { return null }
+    if r.ceiling <= 0 || r.ceiling > count {
+        error(t, "the Fin bound must fit this array dimension")
+    }
+    if r.field != null { index_reference(t, r.field.name) }
+    r
+}
+
+// Accumulate the variable part of the row-major offset. The largest
+// possible offset is computed separately from the same checked bounds.
+fn select_dimension(scope: *FormulaScope, p: *ContractPlace, r: *Refinement, t: *Token) {
+    if r.ceiling == 1 { return }
+    let c = scope.c
+    let stride = words(p.ty.base)
+    var slot = 2 * scope.law.width
+    // Fin parameters are immutable value inputs. Keep the same selector
+    // for old(a[i]) and a[i], even though the two arrays use separate slots.
+    if r.field != null { slot = parameter_offset(c, scope.f, r.field) }
+    var step = seq_atom(c, t, OP_COPY, slot)
+    let axis = alloc_one(ProjectionAxis, c.mem)
+    axis.index = step
+    axis.stride = stride
+    axis.count = r.ceiling
+    axis.next = p.axes
+    p.axes = axis
+    if stride > 1 { step = int_node(c, t, OP_MUL, step, seq_atom(c, t, OP_IMM, stride)) }
+    if p.position == null { p.position = step }
+    else { p.position = int_node(c, t, OP_ADD, p.position, step) }
+    p.last += (r.ceiling - 1) * stride
+}
+
+fn project_contract(scope: *FormulaScope, t: *Token, extent: bool) -> ContractPlace {
+    let c = scope.c
+    var p = zeroed(ContractPlace)
+    if scope.loop {
+        let l = lookup_local(c, t.text)
+        if l == null { report(t, "expected an i64 local: ", t.text) }
+        index_reference(t, l.name)
+        p.slot = l.slot
+        p.ty = l.ty
+    } else if scope.result && !scope.old && result_name(scope.f, t) {
+        p.slot = 2 * scope.law.width
+        p.ty = scope.f.result
+    } else {
+        p.slot = parameter_slot(c, scope.f, t)
+        p.ty = find_field(scope.f.args, t.text).ty
+        if record_pointer(c, p.ty) {
+            p.record = record_argument(scope.law, p.slot)
+            if p.record == null { error(t, "missing record permission") }
+            p.ty = p.ty.base
+        }
+        if scope.old { p.entry = scope.law.width }
+    }
+    if !int_value(c, p.ty) { return p }
+    // Check every dimension before selecting a word. In particular, a
+    // column just past a row cannot select the next row's first element.
+    while true {
+        if p.ty.kind == TY_ARRAY && eat(c, "[") {
+            // All rows have the same type. A length projection only
+            // needs the index proof, and never reads a row or its offset.
+            var index: *Refinement = null
+            if extent || scope.predicate_context { index = projection_index(scope, p.ty.count) }
+            if index != null {
+                let name = take(c)
+                if !extent { select_dimension(scope, &p, index, name) }
+                expect(c, "]")
+            } else { p.offset += contract_index(scope, p.ty.count) * words(p.ty.base) }
+            p.ty = p.ty.base
+        } else if p.ty.kind == TY_RECORD && eat(c, ".") {
+            let field = record_field(p.ty, field_name(c, p.ty))
+            p.offset += field.offset / 8
+            p.ty = field.ty
+        } else { break }
+    }
+    p
+}
+
+fn contract_place(scope: *FormulaScope, t: *Token) -> ContractPlace {
+    project_contract(scope, t, false)
+}
+
+// A selection exists only while elaborating a predicate. Direct tests
+// can use at_index. Arithmetic distributes over a finite tree of words.
+const FORM_SELECT = 107
+
+fn projection_word(c: *Compiler, site: *Token, p: *ContractPlace, i: i64) -> *IntExpr {
+    let base = place_word(p, i)
+    if p.position == null { return seq_atom(c, site, OP_COPY, base) }
+    if p.record != null || p.last < 1 || p.last >= LIN_VARS {
+        error(site, "a Fin projection needs a contiguous fixed value")
+    }
+    let word = int_node(c, site, FORM_SELECT, null, null)
+    word.left = p.position
+    word.size += p.position.size
+    word.height = p.position.height + 1
+    word.sequence = Sequence { slot: base, count: p.last + 1, search: false }
+    word
+}
+
+fn select_word(c: *Compiler, x: *IntExpr, low: i64, high: i64) -> *IntExpr {
+    if high == low + 1 { return seq_atom(c, x.site, OP_COPY, x.sequence.slot + low) }
+    let mid = (high + low) / 2
+    let test = int_node(c, x.site, OP_LT, x.left, seq_atom(c, x.site, OP_IMM, mid))
+    callback_choice(c, x.site, test, select_word(c, x, low, mid), select_word(c, x, mid, high))
+}
+
+fn expand_selection(c: *Compiler, x: *IntExpr) -> *IntExpr {
+    if x.op == FORM_SELECT { return select_word(c, x, 0, x.sequence.count) }
+    x
+}
+
+fn take_fixed_extent(scope: *FormulaScope, t: *Token) -> i64 {
+    if after_fixed_extent(scope, t) == null { return -1 }
+    let p = project_contract(scope, t, true)
+    expect(scope.c, ".")
+    expect(scope.c, "len")
+    p.ty.count
+}

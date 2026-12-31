@@ -1,0 +1,308 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import "../../testing/mutation.jhp" { alter_copy, changed }
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
+import std.text { contains }
+
+fn verified_run(ctx: *Context, source: str, expected: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--certified", ctx.opt, "-e", source],
+        0, exact(expected), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, before: str, after: str, message: str) {
+    check_candidate(ctx, changed(ctx, source, before, after), 1, includes(message))
+}
+
+// A failed guard still consumes an iteration. Use two specializations.
+pub fn test_span(ctx: *Context) {
+    let source = read(ctx, "examples/verified_span.jhp")
+    verified_run(ctx, source, "[-1, 42] [42, 42]\n")
+    replay_candidate_goals(ctx, source);
+    reject(ctx, source, "unroll N", "unroll N - 1", "loop may exceed unroll bound")
+    reject(ctx, source, "unroll N", "unroll i", "unroll bound must be a fixed integer expression")
+    reject(ctx, source, "unroll N", "unroll xs[0]", "unroll bound must be a fixed integer expression")
+}
+
+// Resolve the length before proof export without changing executable Core.
+pub fn test_same_program(ctx: *Context) {
+    let source = read(ctx, "examples/verified_span.jhp")
+    let explicit = changed(ctx, source, "unroll N", "unroll xs.len")
+    let larger = changed(ctx, source, "unroll N", "unroll 4")
+    let core = format(ctx.mem, f"{ctx.tmp}/expected.jvir")
+    for target in ["x86_64", "wasm32"] {
+        let proof = replay_candidate_vc(ctx, source, str(target))
+        expect_command(ctx, [candidate(ctx), "check", "--offline", "--target", str(target), "--vc-core", core, "-e", explicit],
+            0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+        expect_command(ctx, [candidate(ctx), "check", "--offline", "--target", str(target), "--vc-core", core, "-e", larger],
+            0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), proof, core], 1, exact(""), includes("VC program differs from expected Core"))
+    }
+    let program = invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", "-e", source])
+    expect(contains(program, "jump L"))
+    expect(program == invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", "-e", larger]))
+}
+
+// Use the array, its length parameter and a forward module constant together.
+pub fn test_arithmetic(ctx: *Context) {
+    let source: str = `verified fn width(comptime N: i64, xs: [N]i64) -> i64 ensures result == N {
+    var i = 0
+    while i < N unroll xs.len + (N % STEP) { i += 1 }
+    i
+}
+const STEP = 2
+theorem exact(xs: [4]i64) -> width[4](xs) == 4 by contract
+fn main() { println(width([1, 2, 3, 4]), width([42])) }`
+    verified_run(ctx, source, "4 1\n")
+    replay_candidate_goals(ctx, source);
+    replay_candidate_vc(ctx, source, "x86_64");
+    let bound = "xs.len + (N % STEP)"
+    verified_run(ctx, changed(ctx, source, bound, "(-(-N) * STEP + 1) / STEP"), "4 1\n")
+    reject(ctx, source, bound, "N - 1", "loop may exceed unroll bound")
+    reject(ctx, source, bound, "N + 9223372036854775807", "i64 overflow in unroll bound")
+    reject(ctx, source, bound, "N / (STEP - 2)", "division by zero in fixed contract expression")
+    reject(ctx, source, bound, "N % (STEP - 2)", "division by zero in fixed contract expression")
+    reject(ctx, source, bound, "N >= 1", "unroll bound must be a fixed integer expression")
+    reject(ctx, source, "const STEP = 2", "const STEP = 2u8", "integer contract constant must have type i64")
+}
+
+// Combine a record projection, a fixed subscript and a loop-expression exit.
+pub fn test_projected(ctx: *Context) {
+    let source: str = `struct Row { items: [3]i64 }
+verified fn cells(rows: [2]Row) -> i64 ensures result == 6 {
+    var i = 0
+    loop unroll rows.len * rows[rows.len - 1].items.len {
+        i += 1
+        if i == 6 { break }
+    }
+    i
+}
+fn main() { println(cells([Row { items: [0, 1, 2] }, Row { items: [3, 4, 5] }])) }`
+    verified_run(ctx, source, "6\n")
+    replay_candidate_vc(ctx, source, "wasm32");
+    reject(ctx, source, "rows.len - 1", "rows.len", "outside the array")
+}
+
+// Never treat a runtime value as its shadowed constant or size parameter.
+pub fn test_scope(ctx: *Context) {
+    let source: str = `const COUNT = 4
+verified fn count(comptime N: i64, xs: [N]i64) -> i64 ensures result == N {
+    let a = xs
+    var n = 0
+    for i in 0..N unroll a.len { n += 1 }
+    n
+}
+fn main() { println(count([1, 2, 3, 4])) }`
+    verified_run(ctx, source, "4\n")
+    verified_run(ctx, changed(ctx, source, "unroll a.len", "unroll COUNT"), "4\n")
+    let why = "unroll bound must be a fixed integer expression"
+    reject(ctx, source, "for i in 0..N unroll a.len", "for N in 0..a.len unroll N", why)
+    reject(ctx, source, "for i in 0..N unroll a.len", "for COUNT in 0..N unroll COUNT", why)
+    reject(ctx, source, "unroll a.len", "unroll n", why)
+    check_candidate(ctx, `verified fn copy(xs: []i64) -> i64 ensures true {
+    var n = 0
+    for x in xs unroll xs.len { n += 1 }
+    n
+}`, 1, includes(why))
+}
+
+// The same limits apply to a computed bound, even when the loop exits immediately.
+pub fn test_limits(ctx: *Context) {
+    let source: str = `const A = 8
+verified fn value() -> i64 ensures result == 42 {
+    while false unroll A * A {}
+    42
+}
+fn main() { println(value()) }`
+    verified_run(ctx, source, "42\n")
+    for expr in ["A * A + 1", "A - A", "A - 9", "-1"] {
+        reject(ctx, source, "A * A", str(expr), "unroll bound must be between 1 and 64")
+    }
+    reject(ctx, source, "A * A", "-9223372036854775808 / -1", "i64 division overflow in fixed contract expression")
+}
+
+fn inferred(ctx: *Context, source: str, bound: i64) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--explain", "-e", source],
+        0, exact(""), includes(format(ctx.mem, f"inferred unroll bound {bound}\n")))
+}
+
+fn reject_proof(ctx: *Context, proof: str, before: str, after: str, message: str) {
+    let copy = format(ctx.mem, f"{ctx.tmp}/changed.jvc")
+    alter_copy(ctx, proof, copy, before, after)
+    expect_command(ctx, [checker(ctx), copy], 1, exact(""), includes(message))
+}
+
+// Use the largest reachable round and replay it against a separately written bound.
+pub fn test_inferred(ctx: *Context) {
+    let source: str = `verified fn count(n: i64) -> i64 requires 0 <= n <= 6 ensures result == n {
+    var i = 0
+    while i < n unroll { i += 1 }
+    i
+}
+theorem work(n: Int64, h: 0 <= n <= 6) -> count(n) == n by contract
+fn main() { println(count(0), count(6)) }`
+    verified_run(ctx, source, "0 6\n")
+    inferred(ctx, source, 6)
+    replay_candidate_goals(ctx, source);
+    let literal = changed(ctx, source, "unroll {", "unroll 6 {")
+    let core = format(ctx.mem, f"{ctx.tmp}/literal.jvir")
+    for target in ["x86_64", "wasm32"] {
+        let proof = replay_candidate_vc(ctx, source, str(target))
+        expect_command(ctx, [candidate(ctx), "check", "--offline", "--target", str(target), "--vc-core", core, "-e", literal],
+            0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+    }
+    reject(ctx, source, "unroll {", "unroll 5 {", "counterexample: count(n = 6)")
+    reject(ctx, source, "result == n", "result < 6", "counterexample: count(n = 6)")
+}
+
+// The final iteration of a loop expression supplies the result.
+pub fn test_break_value(ctx: *Context) {
+    let source: str = `verified fn step(n: i64) -> i64
+    requires 0 <= n <= 12
+    ensures n <= result <= n + 2
+{
+    var i = 0
+    loop unroll {
+        if i >= n { break i }
+        i += 3
+    }
+}
+theorem high(n: Int64, h: 0 <= n <= 12) -> step(n) <= n + 2 by contract
+fn main() { println(step(0), step(4), step(12)) }`
+    verified_run(ctx, source, "0 6 12\n")
+    inferred(ctx, source, 5)
+    let proof = replay_candidate_vc(ctx, source, "x86_64")
+    reject_proof(ctx, proof, "loop 17 5", "loop 17 4", "incorrect VC obligation")
+    reject_proof(ctx, proof, "unless 3 17", "jump 17", "missing VC loop entry test")
+    reject_proof(ctx, proof, "loop 17 5", "loop 17 5 guard 7", "invalid VC loop entry test")
+    replay_candidate_goals(ctx, source);
+    reject(ctx, source, "unroll {", "unroll 4 {", "loop may exceed unroll bound")
+}
+
+// The inner bound is the maximum across separate visits, including empty ones.
+pub fn test_nested(ctx: *Context) {
+    let source: str = `verified fn pairs(n: i64) -> i64
+    requires 0 <= n <= 4
+    ensures 0 <= result <= 6
+{
+    var seen = 0
+    for i in 0..n unroll {
+        for j in i + 1..n unroll { seen += 1 }
+    }
+    seen
+}
+fn main() { println(pairs(4), pairs(2), pairs(0)) }`
+    verified_run(ctx, source, "6 1 0\n")
+    inferred(ctx, source, 4)
+    inferred(ctx, source, 3)
+    let proof = replay_candidate_vc(ctx, source, "wasm32")
+    reject_proof(ctx, proof, "loop 24 4", "loop 24 4 guard 12", "invalid VC loop entry test")
+    reject(ctx, source, "i + 1..n unroll", "i + 1..n unroll 2", "counterexample: pairs(n = 4)")
+}
+
+// An element skipped by a guard or continue still consumes a round.
+pub fn test_skipped(ctx: *Context) {
+    let source: str = `verified fn sum() -> i64 ensures result == 42 {
+    var n = 0
+    for i, x in [0, 20, -4, 22, -1, 0] if x >= 0, let [v] = [x] unroll {
+        if v == 0 { continue }
+        n += v
+    }
+    n
+}
+fn main() { println(sum()) }`
+    verified_run(ctx, source, "42\n")
+    inferred(ctx, source, 6)
+    replay_candidate_vc(ctx, source, "x86_64");
+    reject(ctx, source, "unroll {", "unroll 5 {", "loop may exceed unroll bound")
+}
+
+// Count until the break even when the precondition permits larger inputs.
+pub fn test_shorter(ctx: *Context) {
+    let source: str = `verified fn until(n: i64) -> i64
+    requires 1 <= n <= 64
+    ensures result == 3 || result == n
+{
+    var i = 0
+    while i < n unroll {
+        i += 1
+        if i == 3 { break }
+        continue
+    }
+    i
+}
+fn main() { println(until(2), until(64)) }`
+    verified_run(ctx, source, "2 3\n")
+    inferred(ctx, source, 3)
+    replay_candidate_vc(ctx, source, "wasm32");
+}
+
+// Use the minimum positive bound on dead loops. Report an input requiring a 65th round.
+pub fn test_ceiling(ctx: *Context) {
+    let source: str = `verified fn count(n: i64) -> i64 requires 0 <= n <= 64 ensures result == n {
+    var i = 0
+    while i < n unroll { i += 1 }
+    i
+}
+fn main() { println(count(0)) }`
+    inferred(ctx, source, 64)
+    replay_candidate_vc(ctx, source, "x86_64");
+    let dead = changed(ctx, source, "n <= 64", "n <= 0")
+    inferred(ctx, dead, 1)
+    replay_candidate_vc(ctx, dead, "wasm32");
+    reject(ctx, source, "n <= 64", "n <= 65", "counterexample: count(n = 65)")
+    reject(ctx, source, "i += 1", "continue", "loop may exceed 64 iterations")
+}
+
+// Reaching the first clause alone is not enough to start a round.
+pub fn test_chain(ctx: *Context) {
+    let source: str = `verified fn chain(n: i64) -> i64 requires 0 <= n <= 10 ensures result == n {
+    var i = 0
+    while i <= 10, i < n unroll { i += 1 }
+    i
+}
+fn main() { println(chain(10)) }`
+    inferred(ctx, source, 10)
+    let proof = replay_candidate_vc(ctx, source, "wasm32")
+    let header = "loop 15 10 guard 9"
+    reject_proof(ctx, proof, header, "loop 15 10", "incorrect VC obligation")
+    reject_proof(ctx, proof, header, "loop 15 9 guard 9", "incorrect VC obligation")
+    for bad in ["2", "5", "15", "16"] {
+        reject_proof(ctx, proof, header, format(ctx.mem, f"loop 15 10 guard {bad}"), "invalid VC loop entry test")
+    }
+    let pair = format(ctx.mem, f"{ctx.tmp}/pair")
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "-O3", "--vc-proof", pair, "-e", source],
+        0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), pair], 0, includes("validated optimized integer Core"), exact(""))
+    reject_proof(ctx, pair, "loop 10 10", "loop 10 10 guard 6", "unexpected optimized VC entry test")
+}
+
+// A closed range tests for its last element before the increment.
+pub fn test_inclusive(ctx: *Context) {
+    let source: str = `verified fn closed(n: i64) -> i64 requires 0 <= n <= 3 ensures result == n + 1 {
+    var x = 0
+    for i in 0..=n unroll { x += 1 }
+    x
+}
+fn main() { println(closed(3)) }`
+    inferred(ctx, source, 4)
+    let proof = replay_candidate_vc(ctx, source, "x86_64")
+    reject_proof(ctx, proof, "loop 16 4", "loop 16 3", "incorrect VC obligation")
+}
+
+// Even a return from the body has passed its entry test.
+pub fn test_early(ctx: *Context) {
+    let source: str = `verified fn early(n: i64) -> i64 requires 0 <= n <= 12 ensures result == n {
+    var i = 0
+    while i <= n unroll {
+        if i == n { return i }
+        i += 1
+    }
+    0
+}
+fn main() { println(early(12)) }`
+    inferred(ctx, source, 13)
+    let proof = replay_candidate_vc(ctx, source, "wasm32")
+    reject_proof(ctx, proof, "loop 17 13", "loop 17 12", "incorrect VC obligation")
+}

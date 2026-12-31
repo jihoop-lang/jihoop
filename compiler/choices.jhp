@@ -1,4 +1,4 @@
-// A constructor can omit a type that is only used by another variant.
+// A constructor can omit a type or length only used by another variant.
 // Check and freeze its payload at the original position. Delay just the
 // tag, copies and zero padding until another exit supplies the layout.
 struct Choice {
@@ -11,14 +11,17 @@ struct Choice {
 
 fn constructor_args(c: *Compiler, family: *Ty, context: *Ty) -> *TypeBinding {
     let types = fresh_args(c, family.params)
-    if context == null { return types }
+    if types == null || context == null || context.type_args == null { return types }
+    types.equations = context.type_args.equations
     var a = types
     var p = context.type_args
     while p != null {
         a.ty = p.ty
+        a.count = p.count
         // A later arm may be a call that needs the consumer's result.
         // Preserve the hint without using it to complete this constructor.
         a.fallback = p.fallback
+        a.fallback_count = p.fallback_count
         a.result_only = p.result_only
         a = a.next
         p = p.next
@@ -26,30 +29,65 @@ fn constructor_args(c: *Compiler, family: *Ty, context: *Ty) -> *TypeBinding {
     types
 }
 
+// A literal can use a caller's hints without fixing the types that
+// the constructor will infer from the actual payload.
+fn literal_arguments(c: *Compiler, types: *TypeBinding) -> *TypeBinding {
+    var p = types
+    while p != null && p.fallback == null && p.fallback_count == 0 { p = p.next }
+    if p == null { return types }
+    let extra = copy_evidence(c, types)
+    var a = extra
+    p = types
+    while a != null {
+        if !known_argument(a) { a.ty = p.fallback; a.count = p.fallback_count }
+        a = a.next
+        p = p.next
+    }
+    extra
+}
+
 // A partial constructor can guide a call in another arm. Leave an
 // error hint available to that call until the question mark itself.
-fn fill_constructor_types(family: *Ty, types: *TypeBinding, dest: *Ty, defer_error: bool) -> bool {
+fn fill_constructor_types(c: *Compiler, family: *Ty, types: *TypeBinding, dest: *Ty, defer_error: bool) -> bool {
+    if types == null { return true }
     var t: *TypeBinding = null
     if dest != null && dest.family == family { t = dest.type_args }
     var a = types
-    var complete = true
-    while a != null {
-        if a.ty == null && !defer_error && !a.result_only { a.ty = a.fallback }
-        if t != null {
-            if a.ty == null { a.ty = t.ty }
-            t = t.next
+    while !defer_error && a != null {
+        if !known_argument(a) && !a.result_only {
+            a.ty = a.fallback
+            a.count = a.fallback_count
         }
-        if a.ty == null { complete = false }
-        else { a.fallback = null; a.result_only = false }
         a = a.next
     }
+    retry_dimensions(c, types)
+    if t != null && missing_length(types) {
+        // With Ok([N]T) and Err([N + M]E), changing N also changes M.
+        // Only the whole error payload has to match the destination.
+        infer_error_arguments(c, family, types, error_payload(c, dest))
+    }
+    a = types
+    var complete = true
+    while a != null {
+        if t != null {
+            if !known_argument(a) { a.ty = t.ty; a.count = t.count }
+            t = t.next
+        }
+        if !known_argument(a) { complete = false }
+        else { a.fallback = null; a.fallback_count = 0; a.result_only = false }
+        a = a.next
+    }
+    if complete { types.equations = null }
     complete
 }
 
 fn missing_constructor_type(site: *Token, args: *TypeBinding) {
     var a = args
     while a != null {
-        if a.ty == null {
+        if !known_argument(a) {
+            if a.length_name != null {
+                report_guided(site, advice.TYPE_ARGUMENT, "qualify this constructor with a concrete type, cannot infer array length ", a.param.name)
+            }
             report_guided(site, advice.TYPE_ARGUMENT, "qualify this constructor with a concrete type, cannot infer ", a.param.name)
         }
         a = a.next
@@ -85,11 +123,51 @@ fn choice_block(c: *Compiler, expected: *Ty) -> *Value {
     v
 }
 
+// A prior ? fixes the wrapper and error but need not fix the successful
+// payload. Use its layout only after all branches, elements or returns
+// have had a chance to supply missing arguments.
+fn inherited_sum(c: *Compiler, family: *Ty) -> *Ty {
+    if c.body.attempt != null || c.body.failures == null || c.body.func.result != null { return null }
+    let dest = propagation_result(c)
+    if dest != null && dest.family == family { return dest }
+    null
+}
+
+fn inherited_choice(c: *Compiler, hint: *Ty) -> *Ty {
+    let dest = inherited_sum(c, hint.family)
+    if dest == null { return null }
+    let args = constructor_args(c, hint.family, hint)
+    fill_constructor_types(c, hint.family, args, dest, false)
+    let ty = applied(c, hint.family, args)
+    layout(c, ty, hint.choices.name, 0)
+    ty
+}
+
+fn finish_choice_type(c: *Compiler, hint: *Ty) -> *Ty {
+    let ty = inherited_choice(c, hint)
+    if ty == null { missing_constructor_type(hint.choices.name, hint.type_args) }
+    ty
+}
+
+fn finish_choice(c: *Compiler, v: *Value) -> *Value {
+    if v.ty.kind != TY_HINT { return v }
+    complete_choice(c, v, finish_choice_type(c, v.ty))
+}
+
 fn check_choice(c: *Compiler, v: *Value) -> *Value {
-    if v.ty.kind == TY_HINT && c.body.choice_end != c.prev {
-        missing_constructor_type(v.ty.choices.name, v.ty.type_args)
-    }
+    if c.body.choice_end != c.prev { return finish_choice(c, v) }
     v
+}
+
+// Equal payload sizes are not enough. Even an empty variant belongs to
+// one particular instantiation of its sum.
+fn check_choice_argument(c: *Compiler, site: *Token, expected: *TypeBinding, actual: *TypeBinding) {
+    if !known_argument(expected) || !known_argument(actual) { return }
+    if expected.count != actual.count {
+        let found = join(c.mem, ", found ", int_string(c.mem, actual.count))
+        report_guided(site, advice.TYPE, "expected array length ", join(c.mem, int_string(c.mem, expected.count), found))
+    }
+    if actual.ty != expected.ty { bad_type(site, expected.ty, actual.ty) }
 }
 
 // Write each pending alternative directly into the same destination.
@@ -101,7 +179,7 @@ fn complete_choice(c: *Compiler, pending: *Value, ty: *Ty) -> *Value {
     var a = hint.type_args
     var b = ty.type_args
     while a != null {
-        if a.ty != null && a.ty != b.ty { bad_type(hint.choices.name, b.ty, a.ty) }
+        check_choice_argument(c, hint.choices.name, b, a)
         a = a.next
         b = b.next
     }
@@ -133,19 +211,26 @@ fn choice_type(c: *Compiler, x: *Ty, y: *Ty) -> *Ty {
     if x.family != y.family { bad_type(y.choices.name, x, y) }
     var a = x.type_args
     var b = y.type_args
-    var complete = true
     while a != null {
-        if b.ty == null && a.ty != null {
+        check_choice_argument(c, y.choices.name, a, b)
+        if !known_argument(b) && known_argument(a) {
             b.ty = a.ty
+            b.count = a.count
             b.fallback = null
+            b.fallback_count = 0
             b.result_only = false
         }
-        if b.ty == null { complete = false }
-        else if a.ty != null && a.ty != b.ty { bad_type(y.choices.name, a.ty, b.ty) }
         a = a.next
         b = b.next
     }
-    if !complete { return y }
+    // A second payload can determine one of the dimensions in an
+    // earlier payload. Separate arguments need not share a context.
+    merge_dimensions(c, y.type_args, x.type_args)
+    b = y.type_args
+    while b != null {
+        if !known_argument(b) { return y }
+        b = b.next
+    }
     let ty = applied(c, y.family, y.type_args)
     layout(c, ty, y.choices.name, 0)
     ty
@@ -170,15 +255,33 @@ fn accepts_choice(pattern: *Ty) -> bool {
     pattern.kind == TY_PARAM || (pattern.kind == TY_SUM && pattern.family != null)
 }
 
+// In id(Ok(x))? the call needs the whole wrapper, including the error.
+// Try the question mark's context on a copy. A later concrete argument
+// or callback can still determine the specialization instead.
+fn choice_fallback(c: *Compiler, hint: *Ty, inherited: *Ty) -> *Ty {
+    let prop = hint.propagation
+    if prop == null && inherited == null { return null }
+    let args = constructor_args(c, hint.family, hint)
+    var dest = inherited
+    if prop != null {
+        dest = prop.result
+        if prop.fallback_payload != null {
+            let ok = success_variant(hint.family)
+            if ok != null { infer(c, args, ok.payload.ty, prop.fallback_payload) }
+        }
+        // In try/catch the error alone can finish a shared dimension
+        // once the actual Ok payload has supplied its length.
+        if dest == null { infer_error_arguments(c, hint.family, args, prop.error_ty) }
+    }
+    if !fill_constructor_types(c, hint.family, args, dest, false) { return null }
+    applied(c, hint.family, args)
+}
+
 // In an inferred function, a previous question mark can supply a
 // missing type. Keep it separate until later arguments and callbacks
 // have had their turn, as in value_or(None, 255u8) after Some(42)?.
 fn infer_choice(c: *Compiler, types: *TypeBinding, pattern: *Ty, hint: *Ty) {
-    var dest: *Ty = null
-    if c.body.failures != null && c.body.func.result == null {
-        let result = propagation_result(c)
-        if result != null && result.family == hint.family { dest = result }
-    }
+    let dest = inherited_sum(c, hint.family)
     if pattern.kind == TY_PARAM {
         var a = types
         while a != null {
@@ -188,11 +291,7 @@ fn infer_choice(c: *Compiler, types: *TypeBinding, pattern: *Ty, hint: *Ty) {
                 if a.fallback != null { partial = choice_type(c, a.fallback, hint) }
                 if partial.kind == TY_HINT {
                     a.fallback = partial
-                    if dest != null {
-                        let args = constructor_args(c, partial.family, partial)
-                        fill_constructor_types(partial.family, args, dest, false)
-                        a.inherited = applied(c, partial.family, args)
-                    }
+                    a.inherited = choice_fallback(c, partial, dest)
                 } else { a.ty = partial }
                 return
             }
@@ -200,21 +299,40 @@ fn infer_choice(c: *Compiler, types: *TypeBinding, pattern: *Ty, hint: *Ty) {
         }
     }
     if pattern.family != hint.family { bad_type(hint.choices.name, pattern, hint) }
-    var p = pattern.type_args
-    var q = hint.type_args
-    while p != null {
-        infer(types, p.ty, q.ty)
-        p = p.next
-        q = q.next
-    }
+    infer_family(c, types, pattern, hint, false)
     if dest == null { return }
     var inherited = fresh_args(c, types)
-    infer(inherited, pattern, dest)
+    infer(c, inherited, pattern, dest)
     var a = types
     while a != null {
-        if a.ty == null && a.inherited == null { a.inherited = inherited.ty }
+        if !known_argument(a) && a.inherited == null && a.inherited_count == 0 {
+            a.inherited = inherited.ty
+            a.inherited_count = inherited.count
+        }
         a = a.next
         inherited = inherited.next
+    }
+}
+
+// In use(Joined(xs), suffix), xs may supply N + M while suffix supplies
+// M. Complete the constructor in its own scope and transfer the new
+// counts through the formal parameter, including any renamed lengths.
+fn resolve_choice_dimensions(c: *Compiler, types: *TypeBinding, inputs: *Field, first: *Arg) {
+    var changed = true
+    while changed {
+        changed = false
+        var item = first
+        var p = inputs
+        while item != null && p != null {
+            let hint = item.v.ty
+            if hint.kind == TY_HINT && hint.type_args != null && hint.type_args.equations != null &&
+                p.ty.family == hint.family && project_lengths(c, hint.type_args, p.ty.type_args, types) {
+                infer_family(c, types, p.ty, hint, false)
+                changed = true
+            }
+            p = p.next
+            item = item.next
+        }
     }
 }
 
@@ -239,7 +357,9 @@ fn finish_arguments(c: *Compiler, types: *TypeBinding, inputs: *Field, first: *A
     var a = types
     while a != null {
         a.fallback = null
+        a.fallback_count = 0
         a.inherited = null
+        a.inherited_count = 0
         a = a.next
     }
     count

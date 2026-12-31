@@ -1,0 +1,458 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { join, replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Swap values and compute a pair from the old state.
+pub fn test_swap(ctx: *Context) {
+    check(ctx, `var a = 20
+var b = 22
+[a, b] = [b, a]
+println(a, b)
+[a, b] = [a + b, a - b]
+println(a, b)`, "22 20\n42 2\n")
+}
+
+// A declaration may separate earlier statements from record assignment.
+pub fn test_record(ctx: *Context) {
+    check(ctx, `var x = 1
+var y = 2
+struct Point { x: i64, y: i64 }
+{ x, y } = Point { x: 20, y: 22 }
+println(x, y)
+{ x: y, y: x } = Point { x, y }
+println(x, y)`, "20 22\n22 20\n")
+}
+
+// Evaluate a call once and preserve the order of effects within the source.
+pub fn test_source(ctx: *Context) {
+    check(ctx, `fn pair(a: *i64, b: *i64, calls: *i64) -> [2]i64 {
+    *calls += 1
+    [*b, *a]
+}
+fn step(p: *i64) -> i64 { *p += 1; *p }
+var x = 20
+var y = 21
+var calls = 0
+[x, y] = pair(&x, &y, &calls)
+println(x, y, calls)
+[x, y] = [step(&x), x + y]
+println(x, y)`, "21 20 1\n22 42\n")
+}
+
+// Mix nested arrays, record projections, aliases and ignored fields.
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `struct Row { cells: [2]i64, tag: u8 }
+var a = [0, 0]
+var b = 0
+var c = 0
+var row = [[1, 2], [3, 4]]
+[a, [b, c]] = row
+println(a, b, c)
+{ cells: [c, b], .. } = Row { cells: [20, 22], tag: 1 }
+[a @ [b, c], _] = [[c, b], a]
+println(a, b, c)`, "[1, 2] 3 4\n[20, 22] 20 22\n")
+}
+
+// Read through the old slice before writing its backing array.
+pub fn test_alias(ctx: *Context) {
+    check(ctx, `struct Update { next: [2]i64, old: []i64 }
+var row = [20, 22]
+var x = 0
+var y = 0
+let packet = Update { next: [1, 2], old: row[..] }
+{ next: row, old: [x, y] } = packet
+println(row, x, y)`, "[1, 2] 20 22\n")
+}
+
+// Read the entire indexed source before changing the index.
+pub fn test_dynamic(ctx: *Context) {
+    check(ctx, `fn read(rows: [2][2]i64, i: i64) -> [2]i64 {
+    if i < 0 || i >= rows.len { return [0, 0] }
+    var a = i
+    var b = 0
+    [a, b] = rows[a]
+    [a, b]
+}
+println(read([[0, 7], [0, 42]], 1))`, "[0, 42]\n")
+}
+
+// Selecting two elements should fit even when a second full copy would exceed the frame limit.
+pub fn test_sparse(ctx: *Context) {
+    check(ctx, `fn read() -> u8 {
+    var data = zeroed([530000]u8)
+    data[0] = 20
+    data[529999] = 22
+    var a = 0u8
+    var b = 0u8
+    [a, .., b] = data
+    a + b
+}
+println(read())`, "42\n")
+}
+
+// Copy the middle lanes and infer the byte type of an array literal.
+pub fn test_vector(ctx: *Context) {
+    check(ctx, `var a = 0i32
+var b = 0i32
+var middle: [2]i32 = [0, 0]
+[a, ..middle, b] = i32x4(-1, 20, -3, 4)
+println(a, middle, b)
+var x = 0u8
+var y = 0u8
+[x, y] = [255, 42]
+[x, y] = [y, x + 1]
+println(x, y)`, "-1 [20, -3] 4\n42 0\n")
+}
+
+// Propagate a shared element type through nested literals and floats.
+pub fn test_typed(ctx: *Context) {
+    check(ctx, `var a = 0u8
+var b = 0u8
+var pair = [0u8, 0u8]
+[pair, [a, b]] = [[20, 22], [4, 2]]
+println(pair, a, b)
+var x = 0f32
+var y = 0f32
+[x, y] = [1.5, 2.5]
+println(x, y)`, "[20, 22] 4 2\n1.5 2.5\n")
+}
+
+// A pair of slices need not have the fixed array type suggested by the targets.
+pub fn test_allchecked(ctx: *Context) {
+    check(ctx, `fn f(xs: []i64, ys: []i64) -> i64 {
+    var x = 0
+    var y = 0
+    [[x], [y]] = [xs, ys]
+    x + y
+}
+println(f([20], [22]))`, "42\n")
+}
+
+// Keep the permissions and origin of a borrowed rest.
+pub fn test_borrowed(ctx: *Context) {
+    check(ctx, `fn tail(xs: [var]u64) -> [var]u64 {
+    if xs.len == 0 { return xs }
+    var rest = xs
+    var head = 0u64
+    [head, ..rest] = xs
+    if rest.len > 0 { rest[0] += head }
+    rest
+}
+var row = [20u64, 22, 0]
+println(tail(row[..]), row)`, "[42, 0] [20, 42, 0]\n")
+}
+
+// Swap pointer and slice values with their original lifetimes.
+pub fn test_pointer(ctx: *Context) {
+    check(ctx, `fn pick(xs: []i64, ys: []i64) -> []i64 {
+    var a = xs
+    var b = ys
+    [a, b] = [b, a]
+    a
+}
+var x = 20
+var y = 22
+var p = &x
+var q = &y
+[p, q] = [q, p]
+*p += *q
+println(x, y, pick([1, 2], [42]))`, "20 42 [42]\n")
+}
+
+// A closure keeps its captured values and can swap its own locals.
+pub fn test_capture(ctx: *Context) {
+    check(ctx, `fn call(comptime f: fn(i64) -> i64) = f(22)
+var a = 20
+var b = 10
+let old: fn[2](i64) -> i64 = fn n => n + a - b
+[a, b] = [b, a]
+let value = call(fn n => {
+    var x = a
+    var y = b
+    [x, y] = [y, x]
+    x + n
+})
+println(old(32), value, a, b)`, "42 42 10 20\n")
+}
+
+// An early exit from a later element leaves both targets unchanged for defer.
+pub fn test_propagate(ctx: *Context) {
+    check(ctx, `import std.option { Some, None, Option }
+fn show(a: *i64, b: *i64) { println(*a, *b) }
+fn read(input: Option(i64)) -> Option(i64) {
+    var a = 20
+    var b = 22
+    defer show(&a, &b)
+    [a, b] = [40, input?]
+    Some(a + b)
+}
+println(read(None))
+println(read(Some(2)))`, "20 22\nNone\n40 2\nSome(42)\n")
+}
+
+// Use both forms as unit-valued arms.
+pub fn test_arms(ctx: *Context) {
+    check(ctx, `struct P { x: i64, y: i64 }
+fn change(b: bool) {
+    var x = 20
+    var y = 22
+    match b {
+        true => [x, y] = [y, x]
+        false => { x, y } = P { x: 40, y: 2 }
+    }
+    [x, y]
+}
+println(change(true), change(false))`, "[22, 20] [40, 2]\n")
+}
+
+// Allow exhaustive alternatives and constructors inside a record.
+pub fn test_alternatives(ctx: *Context) {
+    check(ctx, `type Side = Left(i64) | Right(i64)
+type Box = Pack(i64)
+struct Pair { a: Side, b: Box }
+var x = 0
+var y = 0
+{ a: Left(x) | Right(x), b: Pack(y) } = Pair { a: Right(20), b: Pack(22) }
+println(x, y)`, "20 22\n")
+}
+
+// A qualified pattern resolves its module even if a local has the same name.
+pub fn test_qualified(ctx: *Context) {
+    check(ctx, `import std.result as m
+var target = 0
+let src: [1]m.Result(i64, i64) = [m.Ok(20)]
+var m = 2
+[m.Ok(target) | m.Err(target)] = src
+println(target, m)`, "20 2\n")
+}
+
+// Keep continue, indexed stores, comparisons and ordinary blocks distinct.
+pub fn test_control(ctx: *Context) {
+    check(ctx, `var a = 1
+var b = 2
+for i in 0..5 {
+    [a, b] = if i == 2 { continue } else { [b, a] }
+    if i == 3 { break }
+}
+println(a, b)
+let x = { a }
+var row = [0, 0]
+row[0] = 40
+row[1] += x
+println(row, [a, b] == [2, 1], { a } == b)`, "2 1\n[40, 2] true false\n")
+}
+
+// Use the same assignments in constant evaluation.
+pub fn test_comptime(ctx: *Context) {
+    check(ctx, `fn flip(xs: [2]i64) -> [2]i64 {
+    var a = 0
+    var b = 0
+    [a, b] = xs
+    [a, b] = [b, a]
+    [a, b]
+}
+const pair = flip([20, 22])
+println(pair)`, "[22, 20]\n")
+}
+
+// Each destination must occur once per path.
+pub fn test_duplicate(ctx: *Context) {
+    reject(ctx, `fn f() { var a = 1; [a, a] = [1, 2] }`,
+        ":1:25: error: duplicate assignment target a")
+    reject(ctx, `fn f() { var a = 1; [[a, _], [_, a]] = [[1, 2], [3, 4]] }`,
+        "duplicate assignment target a")
+    reject(ctx, `fn f() { var a = [1, 2]; [a @ [a, _]] = [[1, 2]] }`,
+        "duplicate assignment target a")
+}
+
+// Resolve assignments to existing writable locals.
+pub fn test_target(ctx: *Context) {
+    reject(ctx, `fn f() { var a = 1; let b = 2; [a, b] = [b, a] }`,
+        "Change 'let b' to 'var b'")
+    reject(ctx, `fn f(x: i64) { var y = 2; [x, y] = [y, x] }`,
+        "'x' is read-only")
+    reject(ctx, `fn f() { var a = 1; [a, missing] = [1, 2] }`,
+        "unknown assignment target missing")
+    reject(ctx, `const k = 2
+fn f() { var a = 1; [a, k] = [1, 2] }`,
+        "assignment requires a mutable local, found k")
+    reject(ctx, `fn f() { [_, _] = [1, 2] }`,
+        "an assignment pattern needs a mutable local name")
+}
+
+// Disallow computed targets even inside a nested group.
+pub fn test_places(ctx: *Context) {
+    reject(ctx, `fn f() { var a = 1; var xs = [2]; [a, xs[0]] = [1, 2] }`,
+        "use mutable local names as assignment targets")
+    reject(ctx, `struct P { x: i64 }
+fn f() { var p = P { x: 1 }; [p.x] = [2] }`,
+        "use mutable local names as assignment targets")
+    reject(ctx, `fn f(p: *i64) { [*p] = [2] }`,
+        "use mutable local names as assignment targets")
+}
+
+// Check destination types, shapes and literal bounds.
+pub fn test_shapes(ctx: *Context) {
+    reject(ctx, `fn f() { var a = 1; var b = true; [a, b] = [1, 2] }`,
+        "expected bool, found i64")
+    reject(ctx, `fn f() { var a = 1; var b = 2; [a, b] = 42 }`,
+        "an array pattern needs an array")
+    reject(ctx, `fn f() { var a = 1; [a] = [1, 2] }`,
+        "expected [1]i64, found [2]i64")
+    reject(ctx, `fn f() { var a = 1; var b = 2; [a, b] = [1] }`,
+        "expected [2]i64, found [1]i64")
+    reject(ctx, `fn f(xs: [2]u8) { var a = 0u8; var b = 0u8; [a,b] = [1,256] }`,
+        "expected u8, found i64")
+}
+
+// An assignment has no failure branch.
+pub fn test_refutable(ctx: *Context) {
+    reject(ctx, `fn f() { var a = 1; [a, 0] = [1, 0] }`,
+        "an assignment pattern must always match")
+    reject(ctx, `type M = Some(i64) | None
+fn f(xs: [1]M) { var a = 1; [Some(a)] = xs }`,
+        "an assignment pattern must always match")
+    reject(ctx, `fn f(xs: []i64) { var a = 1; [a, ..] = xs }`,
+        "could not prove the length matches the pattern")
+}
+
+// Apply ordinary closure and function pointer restrictions.
+pub fn test_captures(ctx: *Context) {
+    reject(ctx, `fn f() { var a = 1; let update: fn[1](i64) -> i64 = fn n => { [a] = [n]; a } }`,
+        "'a' is read-only")
+    reject(ctx, `fn f() { var a = 1; let update: fn(i64) -> i64 = fn n => { [a] = [n]; a } }`,
+        "function pointer cannot capture a local")
+}
+
+// Do not leak local storage or turn a shared view into a writable one.
+pub fn test_lifetimes(ctx: *Context) {
+    reject(ctx, `fn leak(s: []i64) -> []i64 { var a = s; let xs = [1, 2]; [a] = [xs[..]]; a }`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn leak(s: []i64) -> []i64 { var a = s; let xs = [1, 2]; [..a] = xs[..]; a }`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn leak(p: *i64) -> *i64 { var q = p; var x = 1; [q] = [&x]; q }`,
+        "cannot return a pointer to local storage")
+    reject(ctx, `fn f(xs: []i64, ys: [var]i64) { var a = ys; [..a] = xs }`,
+        "expected [var]i64, found []i64")
+}
+
+// Only = at a statement or arm boundary starts a pattern assignment.
+pub fn test_position(ctx: *Context) {
+    reject(ctx, `fn f() {var a=1; var b=2; [a,b] += [1,2] }`,
+        "operator '+=' does not accept")
+    reject(ctx, `fn f() { var a=1; var b=2; if [a,b] = [1,2] { a } else { b } }`,
+        "use '==' to compare values in a condition")
+    reject(ctx, `fn f() { var a=1; var b=2; println([a,b] = [1,2]) }`,
+        "expected comma or newline")
+}
+
+// Check simultaneous assignment, indexing and slice bounds against independent Core.
+pub fn test_proof(ctx: *Context) {
+    let code: str = `fn reverse(xs: [2]i64) -> [2]i64
+    ensures result[0] == xs[1]
+    ensures result[1] == xs[0]
+{
+    var [x, y] = xs
+    [x, y] = [y, x]
+    [x, y]
+}
+struct P { x: i64, y: i64 }
+fn read(p: P) -> i64 ensures result == p.y {
+    var a = 0
+    var b = 0
+    { x: a, y: b } = p
+    [a, b] = [b, a]
+    a
+}
+fn second(xs: []i64) -> i64
+    requires xs.len == 2
+    ensures forall(i, 1, 2, result == xs[i])
+{
+    var x = 0
+    var y = 0
+    [x, y] = xs
+    y
+}
+fn element(a: [2][2]i64) -> i64 ensures result == a[1][0] {
+    var x = [0, 0]
+    var y = 0
+    var z = 0
+    [x, [y, z]] = a
+    y
+}
+fn left(a: [2][2]i64, i: i64) -> i64
+    requires i == 1
+    ensures result == a[1][0]
+{
+    var x = 0
+    var y = 0
+    [x, y] = a[i]
+    x
+}
+fn main() -> i64 {
+    let row = [1, 42]
+    let grid = [row, [42, 1]]
+    let point = P { x: 20, y: 42 }
+    if reverse(row)[0] == 42 && read(point) == 42 && element(grid) == 42 && left(grid, 1) == 42 {
+        return second(row)
+    }
+    0
+}`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, code, str(target)); }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--verified", ctx.opt, "-e", code],
+        42, exact(""), exact(""))
+    reject(ctx, replace(ctx.mem, code, "[x, y] = [y, x]", "[x, y] = [x, y]"),
+        "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, code, "xs.len == 2", "xs.len >= 2"), "slice index may exceed bounds")
+}
+
+// Resolve every alternative to the original declaration.
+pub fn test_editor(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let lines: [4]str = [
+        "type S = Left(i64) | Right(i64)",
+        "var x = 1",
+        "[Left(x) | Right(x)] = [Right(42)]",
+        "println(x)",
+    ]
+    let c = l.session(ctx)
+    l.open(c, uri, join(ctx.mem, lines, "\n"))
+    let pos = l.index(lines[2], "Right(x)") + 6
+    l.query(c, 1, "definition", uri, 2, pos)
+    l.rename(c, 2, uri, 2, pos, "amount")
+    l.run(c)
+    l.counts(c, uri, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(1, 4, 5))
+    expect_equal(l.count(l.changes(c, 2, uri)), 4)
+}
+
+// Renaming a destination in a shorthand keeps the original field.
+pub fn test_rename(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let c = l.session(ctx)
+    l.open(c, uri, `struct P { x: i64, y: i64 }
+var x = 1
+var y = 2
+{ x, y } = P { x: 3, y: 4 }
+println(x, y)`)
+    l.rename(c, 1, uri, 3, 2, "value")
+    l.run(c)
+    l.counts(c, uri, [0])
+    l.strings(l.changes(c, 1, uri), "newText", ["value", "x: value", "value"])
+}
+
+pub fn test_format(ctx: *Context) {
+    expect_input(ctx, [candidate(ctx), "fmt", "-"], "[a,b]=[b,a]\n{x:target,row:[head,..rest]}=v\nrows[0]=[1,2]\n",
+        0, exact("[a, b] = [b, a]\n{ x: target, row: [head, ..rest] } = v\nrows[0] = [1, 2]\n"), exact(""))
+}

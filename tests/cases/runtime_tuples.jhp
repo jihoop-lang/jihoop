@@ -1,0 +1,112 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
+import "../../testing/mutation.jhp" { changed }
+
+fn check(ctx: *Context, source: str, expected: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--static-safety", ctx.opt, "-e", source],
+        0, exact(expected), exact(""))
+    replay_candidate_goals(ctx, source);
+}
+
+// Copy packed integers at byte offsets and retain the outer grouping.
+pub fn test_packed(ctx: *Context) {
+    let source: str = `def turn(p: (Int64, Bool, Int64)) -> (Int64, Bool, Int64) { (p.2, p.1, p.0) }
+def twice(p) = turn(turn(p))
+def unpack(p: ((UInt8, UInt16, UInt8), [2]i64, Bool)) -> (Int64, (UInt8, UInt8, UInt16)) {
+    (if p.2 { p.1[1] } else { p.1[0] }, (p.0.2, p.0.0, p.0.1))
+}
+def branch(b: Bool, p: (UInt8, Bool, UInt32)) -> (UInt8, Bool, UInt32) {
+    if b { p } else { (p.0 + 1, !p.1, p.2 + 1) }
+}
+theorem undo(p: (Int64, Bool, Int64)) -> twice(p) == p by refl
+theorem packed() -> unpack(((10u8, 1000u16, 7u8), [3, 42], true)).0 == 42 by refl
+fn main(argc: i64) {
+    println(turn((argc, true, 42)), twice((argc, false, 42)))
+    println(unpack(((10, 1000, 7), [3, 42], argc == 1)))
+    println(branch(argc != 1, (255, false, 4294967295u32)))
+}`
+    check(ctx, source, "(42, true, 1) (1, false, 42)\n(42, (7, 10, 1000))\n(0, true, 0)\n")
+}
+
+// Project through a dynamic branch and preserve nested singleton, record and row layouts.
+pub fn test_neutral(ctx: *Context) {
+    let source: str = `type Shade = Light | Dark
+struct Flag { on: bool, tint: Shade }
+def project(b: Bool, p: (UInt8, UInt16, UInt8)) -> (UInt8, UInt16, UInt8) {
+    let group = if b { (p, true, 7) } else { ((p.2, p.1, p.0), false, 42) }
+    group.0
+}
+def boxed(p: (Flag, [1]Int64, [2][2]Int64)) -> (Bool, [1]Int64, Flag, [2]Int64) {
+    (p.0.on, p.1, p.0, p.2[1])
+}
+def explicit(x: Bool) -> Sigma(z: (Bool, Int64), Path(Bool, z.0, x)) = ((x, 42), refl)
+theorem first(x: Bool) -> explicit(x).0.0 == x by refl
+fn main(argc: i64) {
+    println(project(argc != 1, (20, 65535, 22)))
+    let box = boxed((Flag { on: true, tint: Dark }, [3], [[7, 8], [20, 22]]))
+    println(box.0, box.1, box.2.tint, box.3)
+    println(explicit(argc == 1))
+}`
+    check(ctx, source, "(22, 65535, 20)\ntrue [3] Dark [20, 22]\n(true, 42)\n")
+}
+
+// Expand a pure tuple result in a verified loop and expose it to a pipeline spread.
+pub fn test_verified(ctx: *Context) {
+    let source: str = `def flip(p: (Int64, Int64)) -> (Int64, Int64) = (p.1, p.0)
+def mid(p: (Int64, Int64, Int64)) -> Int64 = p.1
+def step(p: ((Int64, Int64), Int64)) -> (Int64, Int64, Int64) = (p.1, p.0.0, p.0.1)
+verified fn add(a: i64, b: i64) -> i64
+    requires 0 <= a <= 50
+    requires 0 <= b <= 50
+    ensures result == a + b = a + b
+verified fn score() -> i64 ensures result == 42 {
+    let total = fold n = 0 for i in 7..=1 by -2 => flip((i, n)) |> add(.._)
+    mid(step(((total, 7), 8))) |> add(26, _)
+}
+verified fn swap(p: (i64, i64)) -> (i64, i64)
+    ensures result.0 == p.1 && result.1 == p.0 = flip(p)
+theorem exact -> score() == 42 by refl
+theorem flipped(p: (Int64, Int64)) -> flip(flip(p)) == p by refl
+fn main() { println(score(), swap((19, 23))) }`
+    check(ctx, source, "42 (23, 19)\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    check_candidate(ctx, changed(ctx, source, "(p.1, p.0)", "(p.0, p.1)"), 1,
+        includes("could not prove integer postcondition"))
+}
+
+// A source tuple must have a runtime representation for every field.
+pub fn test_erasure(ctx: *Context) {
+    check_candidate(ctx, `def pair(x: Bool) -> (Bool, Path(Bool, x, x)) = (x, refl)
+fn main() { println(pair(true)) }`, 1, includes("Use Sigma"))
+    check_candidate(ctx, `def read(p: (Fin(2), Bool)) = p.0.0
+fn main() { println(read((9, true))) }`, 1, includes("runtime def requires"))
+    check_candidate(ctx, `def stored(p: (Bool, Int64)) = p
+fn main() { println(stored((1, true))) }`, 1, includes("expected bool"))
+}
+
+// Run one definition from a theorem, an ordinary call and an integer contract.
+pub fn test_example(ctx: *Context) {
+    let source = read(ctx, "examples/proof_tuples.jhp")
+    check(ctx, source, "(20, 42, 10) (42, 10, 20)\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+}
+
+// Verify that partial callbacks see the original row indices in a descending comprehension.
+pub fn test_stepped_callback(ctx: *Context) {
+    let source: str = `def flip(p: (Int64, Int64)) -> (Int64, Int64) = (p.1, p.0)
+
+verified fn position(value: i64, index: i64) -> i64 ensures result == index = index
+verified fn apply(x: i64, comptime f: fn(i64) -> i64) -> i64 ensures result == x = f(x)
+verified fn ends(xs: [5]i64) -> (i64, i64)
+    ensures result == (xs[4], xs[0]) {
+    let ys = [for i, x in xs by -2 let (v, j) = flip((i, x)) => apply(j, position(v, _))]
+    flip((xs[ys[2]], xs[ys[0]]))
+}
+theorem lastFirst(xs: [5]Int64) -> ends(xs) == (xs[4], xs[0]) by contract
+fn main() { println(ends([20, 3, 8, 4, 22])) }`
+    check(ctx, source, "(22, 20)\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    for change in [("by -2", "by 2"), ("position(v, _)", "position(_, v)"), ("ys[2]", "ys[1]")] {
+        check_candidate(ctx, changed(ctx, source, change.0, change.1), 1, includes("could not prove integer postcondition"))
+    }
+}

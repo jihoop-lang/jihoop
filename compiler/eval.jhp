@@ -9,6 +9,7 @@ const COMPTIME_FUEL: i64 = 1000000
 struct Evaluation {
     addresses: **Ins
     static_offset: i64
+    used_views: bool
     partial: bool
     projection: *Logic
     verifying: bool
@@ -37,7 +38,9 @@ fn evaluation_limit(e: *Evaluation) {
 struct ConstantIssue { origin: *Token, message: *u8 }
 
 fn track_constant(c: *Compiler, site: *Token) -> bool {
-    c.body.initializer != null || proof_scope(c, site)
+    // A signature can be shared by ordinary and verified clients. Preserve
+    // checked arithmetic before interning the type erases its dependencies.
+    c.body.initializer != null || c.body.signature_length || proof_scope(c, site)
 }
 
 fn constant_issue(c: *Compiler, site: *Token, message: *u8) {
@@ -70,18 +73,28 @@ fn check_constant_use(c: *Compiler, site: *Token, g: *Global) {
     if parent != null && parent.constant_issue == null { parent.constant_issue = issue }
 }
 
-fn checked_constant(c: *Compiler, i: *Ins, x: i64, y: i64) -> i64 {
-    if i.kind == OP_SUB {
+// Inference can abandon a tentative calculation. Evaluation reports the
+// same overflow at the original operation in the constant expression.
+fn exact_arithmetic(kind: i64, x: i64, y: i64, out: *i64) -> bool {
+    if kind == OP_SUB {
         if (y > 0 && x < -9223372036854775808 + y) || (y < 0 && x > 9223372036854775807 + y) {
-            constant_issue(c, i.token, "i64 overflow in constant expression")
+            return false
         }
-        return x - y
+        *out = x - y
+        return true
     }
-    let result = if i.kind == OP_ADD { checked_add(x, y) } else { checked_mul(x, y) }
+    if kind != OP_ADD && kind != OP_MUL { return false }
+    let result = if kind == OP_ADD { checked_add(x, y) } else { checked_mul(x, y) }
     match result {
-        eval_option.Some(n) => return n
-        eval_option.None => constant_issue(c, i.token, "i64 overflow in constant expression")
+        eval_option.Some(n) => { *out = n; true }
+        eval_option.None => false
     }
+}
+
+fn checked_constant(c: *Compiler, i: *Ins, x: i64, y: i64) -> i64 {
+    var result = 0
+    if exact_arithmetic(i.kind, x, y, &result) { return result }
+    constant_issue(c, i.token, "i64 overflow in constant expression")
     eval_binary(i, x, y)
 }
 
@@ -176,7 +189,16 @@ fn eval_span(frame: [var]i64, start: i64, count: i64) -> [var]i64 {
     rest[..count]
 }
 
+include "eval_views.jhp"
+
+// Proof evaluation, projections and partial evaluation do not interpret
+// views. Only an ordinary systems constant opts in at its entry point.
 fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
+    eval_frame(e, b, args, out, depth, false, null)
+}
+
+fn eval_frame(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64,
+    allow_views: bool, borrowed: **EvalView) {
     if depth > 128 {
         if e.partial { e.fuel = -1; return }
         error(e.site, "comptime call depth exceeded")
@@ -185,6 +207,14 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
     let frame = alloc_slice(i64, e.mem, b.slots)
     let inputs = eval_span(frame, 0, b.inputs)
     for n in 0..inputs.len { inputs[n] = args[n] }
+    let views = allow_views && !b.raw_memory && b.borrowed_items == null &&
+        (b.func == null || b.func.contract_item == null)
+    if borrowed != null && !views { error(e.site, "pointer operations are unavailable in comptime") }
+    var refs: **EvalView = null
+    if views && (b.has_strings || b.has_array_views || borrowed != null) {
+        refs = alloc_array(*EvalView, e.mem, b.slots)
+        if borrowed != null { copy_array(*EvalView, refs, borrowed, b.inputs) }
+    }
     var pc = b.first
     while pc != null {
         if !consume_fuel(e, 1) { return }
@@ -198,13 +228,33 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
         if k == OP_IMM || k == OP_SYMBOL || (k == OP_FUNCTION && e.addresses != null) {
             if k == OP_SYMBOL && e.addresses == null { error(i.token, "expected a constant without a linker address") }
             if dst < 0 || dst >= frame.len { fatal("invalid comptime destination") }
+            if refs != null { refs[dst] = null }
             frame[dst] = if k == OP_FUNCTION { 0 } else { x }
+        } else if k == OP_STRING && refs != null {
+            if dst < 0 || dst >= frame.len { fatal("invalid comptime string slot") }
+            e.used_views = true
+            let source = alloc_one(EvalView, e.mem)
+            source.bytes = token_bytes(i.token)
+            source.element = e.compiler.byte_ty
+            refs[dst] = source
+            frame[dst] = 0
+        } else if k == OP_ADDR && refs != null && i.view_access {
+            if dst < 0 || dst >= frame.len { fatal("invalid comptime array slot") }
+            e.used_views = true
+            refs[dst] = eval_array_view(e, i, frame, refs)
+            frame[dst] = 0
+        } else if k == OP_LOAD && refs != null {
+            eval_view_load(e, i, frame, refs)
+        } else if (k == OP_INDEX || k == OP_END) && views {
+            e.used_views = true
+            eval_view_bound(i, frame, refs)
         } else if k == OP_COPY {
             if !consume_fuel(e, i.y) { return }
             let src = eval_span(frame, x, y)
             let dest = eval_span(frame, dst, y)
             // Both decoded spans have y words. Preserve forward overlap.
             copy_array(i64, dest.data, src.data, y)
+            if refs != null { copy_array(*EvalView, refs + dst, refs + x, y) }
         } else if k == OP_EXTRACT || k == OP_INSERT {
             // Local array displacements use the same bounds checks as
             // runtime indexing. They never represent host pointers.
@@ -214,11 +264,14 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
             if part != null {
                 let index = part.slot
                 if index < 0 || index >= frame.len { fatal("invalid comptime displacement slot") }
+                eval_plain(i, refs, index, 1)
                 offset += frame[index]
             }
             if offset < 0 || offset > b.slots * 8 - i.y { error_guided(i.token, advice.INDEX, "array index out of bounds") }
             let field = (frame.data as *u8) + offset
             let region = eval_span(frame, dst, (y + 7) / 8)
+            eval_plain(i, refs, offset / 8, ((offset & 7) + y + 7) / 8)
+            eval_plain(i, refs, dst, region.len)
             let data = region.data as *u8
             if e.addresses != null {
                 let width = address_width(e.compiler)
@@ -241,6 +294,7 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
             pc = i.target
         } else if k == OP_FALSE || k == OP_BOUNDS {
             if x < 0 || x >= frame.len { fatal("invalid comptime test operand") }
+            eval_plain(i, refs, x, 1)
             let test = frame[x]
             if k == OP_FALSE {
                 if test == 0 { pc = i.target }
@@ -255,13 +309,19 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
             } else if e.verifying {
                 verified_call(i, params.data, result.data, e.enforce_guard)
             } else {
+                let aliases = eval_view_args(i, params, refs)
                 if !e.partial && b.func == null { save_constant_guard(e.compiler, i, params.data) }
                 if i.func.code == null { resolve(e.compiler, i.func, null) }
                 if i.func.code == null { report(i.token, "cycle evaluating function ", i.func.name.text) }
-                eval_body(e, i.func.code, params.data, result.data, depth + 1)
+                if params.len != i.func.code.inputs { fatal("invalid comptime argument span") }
+                eval_frame(e, i.func.code, params.data, result.data, depth + 1, views, aliases)
+                if refs != null {
+                    for n in 0..result.len { refs[dst + n] = null }
+                }
             }
         } else if k == OP_RETURN {
             let result = eval_span(frame, x, y)
+            eval_plain(i, refs, x, y)
             for n in 0..result.len { out[n] = result[n] }
             return
         } else if k == OP_HOST {
@@ -272,6 +332,12 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
         } else if k == OP_FUNCTION || k == OP_INVOKE {
             error(i.token, "function addresses are unavailable in comptime")
         } else if k == OP_VECTOR {
+            if refs != null {
+                eval_plain(i, refs, x, 2)
+                eval_plain(i, refs, y, 2)
+                refs[dst] = null
+                refs[dst + 1] = null
+            }
             eval_vector(e, i, frame.data)
         } else if k == OP_FLOAT || unsigned_op(k) || i.checked_constant || (k >= OP_ADD && k <= OP_GE) {
             if dst < 0 || dst >= frame.len { fatal("invalid comptime destination") }
@@ -279,6 +345,13 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
             if y < 0 || y >= frame.len { fatal("invalid comptime right operand") }
             let left = frame[x]
             let right = frame[y]
+            if refs != null {
+                if refs[x] != null || refs[y] != null {
+                    frame[dst] = eval_offset(e, i, refs, frame, left, right)
+                    continue
+                }
+                refs[dst] = null
+            }
             if k == OP_FLOAT { frame[dst] = eval_float(e, i, left, right) }
             else if unsigned_op(k) { frame[dst] = eval_unsigned(i, left, right) }
             else if i.checked_constant { frame[dst] = checked_constant(e.compiler, i, left, right) }
@@ -302,6 +375,10 @@ fn constant_words(c: *Compiler, site: *Token, v: *Value) -> *i64 {
 // a symbol beside each word. Neither form allows a load through an address.
 fn evaluate_words(c: *Compiler, site: *Token, v: *Value, static_offset: i64) -> *i64 {
     return_value(c, site, v.ty, v)
+    interpret_words(c, site, v.ty, static_offset, null)
+}
+
+fn interpret_words(c: *Compiler, site: *Token, ty: *Ty, static_offset: i64, inputs: *i64) -> *i64 {
     if static_offset < 0 && track_constant(c, site) {
         // A branch folded away before verification must not hide an
         // unchecked call or a memory operation unavailable to the evaluator.
@@ -320,7 +397,7 @@ fn evaluate_words(c: *Compiler, site: *Token, v: *Value, static_offset: i64) -> 
             i = i.next
         }
     }
-    let result = alloc_array(i64, c.mem, words(v.ty))
+    let result = alloc_array(i64, c.mem, words(ty))
     let mem = arena()
     let e = alloc_one(Evaluation, mem)
     if static_offset >= 0 {
@@ -331,7 +408,11 @@ fn evaluate_words(c: *Compiler, site: *Token, v: *Value, static_offset: i64) -> 
     e.mem = mem
     e.fuel = COMPTIME_FUEL
     e.site = site
-    eval_body(e, c.body, null, result, 0)
+    let views = inputs == null && static_offset < 0 && c.body.constant_views && !proof_scope(c, site)
+    eval_frame(e, c.body, inputs, result, 0, views, null)
+    if e.used_views && track_constant(c, site) {
+        constant_issue(c, site, "pointer operations are unavailable in verified constant expressions")
+    }
     release(mem)
     return result
 }
@@ -339,6 +420,7 @@ fn evaluate_words(c: *Compiler, site: *Token, v: *Value, static_offset: i64) -> 
 fn comptime_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     var saved = c.body
     c.body = alloc_one(Body, c.mem)
+    c.body.constant_views = !saved.length_expr
     c.body.initializer = saved.initializer
     if saved.resolved_operand == t { c.body.resolved_operand = c.tok }
     c.expected = expected
@@ -362,11 +444,13 @@ fn comptime_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
 fn lower_constant(c: *Compiler, item: *Item) {
     let g = item.symbol
     c.body = alloc_one(Body, c.mem)
+    c.body.constant_views = true
     c.body.initializer = g
     c.tok = g.init
     let v = freeze(c, typed_expr(c, g.ty))
     if c.tok != item.end { error(c.tok, "unexpected token after constant") }
     if g.ty == null { g.ty = v.ty } else { require_value(g.token, g.ty, v) }
     if !named_literals(c, g, v) { g.value = constant_words(c, g.token, v) }
+    if g.length_value != null { check_length_value(c, g) }
     if g.token.src.index != null { index_constant(g, c.prev) }
 }

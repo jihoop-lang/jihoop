@@ -114,6 +114,23 @@ first output word equals the last input word. Fixed arrays use the same
 brackets here as in the theorem. A large repeated expression may end in
 `...`. This shortens the display only.
 
+For a large array lookup, `contract` can split the `Fin` coordinates
+automatically. A function contract may describe one flat offset while
+the theorem reads a row and then a column. Checking each cell separately
+avoids comparing every possible offset with every pair of coordinates.
+
+```jihoop check
+fn cell(xs: [5][6]i64, i: Fin(xs.len), j: Fin(xs[i].len)) -> i64
+    ensures result == xs[i][j] = xs[i][j]
+
+theorem access(xs: [5][6]i64, i: Fin(5), j: Fin(6)) ->
+    cell(xs, i, j) == xs[i][j] by contract
+```
+
+This shortcut applies to one direct word lookup with only the index
+bounds as preconditions. It considers at most 32 combinations of visible
+indices. Each branch still checks the call and its certificate.
+
 ### Use a slice contract at a read
 
 The [copy function](../lib/std/verified/slices.jhp) promises equality
@@ -335,6 +352,25 @@ the type of the next argument.
 
 ## Case analysis and induction
 
+For a variable `i: Fin(n)` with a constant bound from 1 to 32, `cases i`
+runs the remaining steps once for each value of `fst(i)` in the goal.
+This also specializes array reads such as `xs[i]`.
+
+```jihoop check
+theorem choose(i: Fin(3)) ->
+    (if fst(i) == 0 { 0 } else { if fst(i) == 1 { 1 } else { 2 } }) == fst(i) by {
+    cases i
+    refl
+}
+```
+
+The tactic splits the range in halves. Each branch uses `omega` with
+`snd(i)` and the comparisons along that branch to prove the index value.
+Transport applies the proof at that value to the original goal. The
+other assumptions keep their original types. To examine both coordinates
+of a grid, write `by { cases i; cases j; contract }`. This checks a proof
+for each cell, so the number of branches multiplies.
+
 On `Bool`, [finite records and sums](kernel.md#use-finite-records-and-variants),
 `cases x` runs the rest of the current block separately for each value.
 Use `{ cases x; refl }` to keep the split inside one subgoal. For a sum,
@@ -370,6 +406,19 @@ uses it to verify a three-step cycle. Change the theorem to two steps
 to see the input `Amber` and the unequal endpoints `Green` and `Amber`.
 The number of cases can grow exponentially. The usual
 [checker limits](cubical.md#scope-and-trust) apply.
+
+`decide` also handles the same `Fin` projections as `cases`. It uses
+`omega` when splitting a bounded index. This example checks all six
+entries of a table against its transpose.
+
+```jihoop check
+theorem table(i: Fin(2), j: Fin(3)) ->
+    [[1,2,3],[4,5,6]][i][j] == [[1,4],[2,5],[3,6]][j][i] by decide
+```
+
+Replace the `5` in the first table with `9`. The diagnostic shows
+`i : Fin(2) = 1` and `j : Fin(3) = 1` with `left = 9, right = 5`.
+If a symbolic endpoint remains open, you see the remaining goal.
 
 ### Structural induction
 
@@ -1262,6 +1311,16 @@ Use `omega` for Boolean combinations of comparisons, including negation,
 conjunction, disjunction and `if`. Both handle `Path(Int64, x, y)`,
 `Path(MathInt, x, y)` and a comparison asserted true or false.
 `omega` also proves that two comparison formulas agree.
+
+An integer comparison can select a value inside an arithmetic expression.
+`omega` checks both branches, including the effect of the selection on
+`+`, `-` and `*`. In this example each choice of signs gives linear
+inequalities. Use `nlinarith` if the branches also need product bounds.
+
+```jihoop check
+def abs(x: MathInt) -> MathInt = if x < 0 { 0 - x } else { x }
+theorem triangle(x: MathInt, y: MathInt) -> abs(x + y) <= abs(x) + abs(y) by omega
+```
 
 `omega` and `nlinarith` can simplify a condition that appears again
 in one of its own branches. Even if a definition repeats its argument

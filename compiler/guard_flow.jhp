@@ -1,4 +1,5 @@
 include "effects.jhp"
+include "guard_returns.jhp"
 
 // The caller may contain arbitrary ordinary code. An unknown word always
 // ranges over the whole machine domain. Keep only the values that feed a
@@ -7,6 +8,7 @@ struct GuardFlow {
     static_safety: bool
     exec: *Execution
     last: *Ins
+    instructions: **Ins
     needed: *bool
     addressable: *bool
     addressed: bool
@@ -14,6 +16,8 @@ struct GuardFlow {
     packed: bool
     orders: *GuardEvidence
     loads: *GuardEvidence
+    triangles: *TriangleCursor
+    returns: *GuardReturn
 }
 
 // Slots appended to each path retain an address and the value observed
@@ -252,6 +256,7 @@ fn guard_inputs(g: *GuardFlow) -> *Ins {
         i = i.next
     }
     let instructions = alloc_array(*Ins, a, count)
+    g.instructions = instructions
     i = e.body.first
     while i != null {
         instructions[i.position - 1] = i
@@ -305,6 +310,14 @@ fn guard_dependencies(g: *GuardFlow, instructions: **Ins, start: *Ins) -> *Ins {
             if op == OP_INDEX || op == OP_END { use[i.x] = true; use[i.y] = true }
         }
         if guard_interest(g, i) { first = i }
+        if op == OP_CALL {
+            let mask = length_sources(g, i)
+            var j = 0
+            while mask != 0 && j < i.y {
+                if (mask & (1 << j)) != 0 { use[i.x + j] = true }
+                j += 1
+            }
+        }
         if op == OP_CALL && (guarded_call(i.func) || (g.memory && (symbolic_function(i.func) ||
                     decides_order(e.prover.q.compiler, i.func))) || (symbolic_function(i.func) && guard_interest(g, i))) {
             first = i
@@ -407,42 +420,233 @@ fn guard_counter(g: *GuardFlow, head: *Ins, limit: *Ins) -> i64 {
     if wrote { slot } else { -1 }
 }
 
-// In a filter, at most one result is written per input. Both cursors
-// start at zero. The input advances on the only back edge, the output
-// advances at most once, and neither is addressable. Thus 0 <= kept <= i
-// at the loop head, even when the predicate is unknown. Since the input
-// step cannot overflow, neither can the output step.
-fn filter_counter(g: *GuardFlow, p: *IntPath, head: *Ins, counter: i64) -> i64 {
-    let v = g.exec.prover
-    let start = p.frame[counter]
-    if start == null || start.location != null || !linear_constant(v, start) || word_operand(v, start) != 0 {
-        return -1
+// Find a constant in the straight-line setup of a counted loop. At a
+// join there might be another definition. An exposed word can also
+// change without a direct assignment.
+fn filter_initial(g: *GuardFlow, head: *Ins, slot: i64) -> i64 {
+    var n = head.position - 1
+    var source = slot
+    while n > 0 {
+        if g.addressable[source] { return -1 }
+        n -= 1
+        let i = g.instructions[n]
+        if i.kind == OP_LABEL { return -1 }
+        var first = 0
+        let count = guard_writes(i, &first)
+        if source < first || source >= first + count { continue }
+        if i.kind == OP_IMM { return i.x }
+        if i.kind != OP_COPY || i.y != 1 { return -1 }
+        source = i.x
     }
-    var step: *Ins = null
-    var i = head.next
+    -1
+}
+
+// guard_counter establishes the unit step. Require an invariant upper
+// bound and an initial zero before using the trip count as a multiplier.
+fn counted_filter(g: *GuardFlow, head: *Ins, counter: i64) -> bool {
+    let test = head.next
+    if counter < 0 || test.kind != OP_LT || test.x != counter ||
+        filter_initial(g, head, counter) != 0 || g.addressable[test.y] { return false }
+    var i = test
     while i != head.target {
-        if (i.kind == OP_JUMP || i.kind == OP_FALSE) && i.target.position <= i.position &&
-            (i.kind != OP_JUMP || i.target != head || i.next != head.target) { return -1 }
-        var slot = -1
-        if i.kind == OP_COPY && i.y == 1 { slot = i.x }
-        if i.kind == OP_IMM && i.x == 1 && i.next.kind == OP_ADD { slot = i.next.x }
-        if step == null && slot >= 0 && slot != counter && g.needed[slot] && !g.addressable[slot] {
-            let x = p.frame[slot]
-            if x != null && x.location == null && linear_constant(v, x) && word_operand(v, x) == 0 {
-                step = guard_unit_write(i, slot)
+        var first = 0
+        let count = guard_writes(i, &first)
+        if first <= test.y && test.y < first + count { return false }
+        i = i.next
+    }
+    true
+}
+
+fn filter_trips(g: *GuardFlow, head: *Ins, counter: i64) -> i64 {
+    if !counted_filter(g, head, counter) { return -1 }
+    filter_initial(g, head, head.next.y)
+}
+
+// A fixed outer count and an inner limit of i, C + i or C - i give
+// nonnegative row lengths in arithmetic progression. Read the actual
+// Core that sets the inner limit, stopping at a join or another write.
+fn triangular_capacity(g: *GuardFlow, inner: *Ins, counter: i64, rows: i64) -> i64 {
+    if rows <= 0 || rows > 0x100000 { return 0 }
+    let stop = inner.next.y
+    if stop == counter { return rows * (rows - 1) / 2 }
+    var n = inner.position - 1
+    while n > 0 {
+        n -= 1
+        let i = g.instructions[n]
+        if i.kind == OP_LABEL { return 0 }
+        var from = 0
+        let count = guard_writes(i, &from)
+        if stop < from || stop >= from + count { continue }
+        if i.kind != OP_ADD && i.kind != OP_SUB { return 0 }
+        let other = if i.y == counter { i.x } else if i.kind == OP_ADD && i.x == counter { i.y } else { return 0 }
+        let first = filter_initial(g, i, other)
+        if first < 0 || first > 0x100000 { return 0 }
+        let last = if i.kind == OP_ADD { first + rows - 1 } else { first - (rows - 1) }
+        if last < 0 || last > 0x100000 { return 0 }
+        return (first + last) * rows / 2
+    }
+    0
+}
+
+fn enters_filter(i: *Ins, head: *Ins) -> bool {
+    head.position <= i.target.position && i.target.position < head.target.position &&
+        (i.position < head.position || i.position >= head.target.position)
+}
+
+// Both resets must dominate the corresponding test and every visit to
+// the write must pass through both tests. A break can only reduce the
+// count. No other back edge may repeat the write.
+fn triangular_edges(g: *GuardFlow, outer: *Ins, inner: *Ins, step: *Ins) -> bool {
+    var i = g.exec.body.first
+    while i != null {
+        linear_step(g.exec.prover)
+        if i.kind == OP_JUMP || i.kind == OP_FALSE {
+            if enters_filter(i, outer) || enters_filter(i, inner) { return false }
+            if i.position < outer.target.position &&
+                ((i.position >= step.position && i.target.position <= step.position) ||
+                (i.position >= inner.position && i.target.position <= inner.position)) {
+                if i.kind != OP_JUMP || (i.target != outer && i.target != inner) || i.next != i.target.target {
+                    return false
+                }
             }
         }
         i = i.next
     }
-    if step == null { return -1 }
+    true
+}
+
+struct TriangleCursor {
+    head: *Ins, slot: i64, total: i64
+    entry: *Linear, next: *TriangleCursor
+}
+
+struct FilterCounter {
+    slot: i64
+    initial: *Linear
+    rate: i64
+    triangle: *TriangleCursor
+}
+
+// The output advances at most once per innermost trip. Each enclosing
+// counted loop multiplies this rate by its fixed width. At a loop head
+// the output lies between its value on entry and entry + rate * i.
+// Validate the actual writes and back edges, including in ordinary for
+// loops. A comprehension carries no special assumption about its index.
+fn filter_counter(g: *GuardFlow, p: *IntPath, head: *Ins, counter: i64, kept: *FilterCounter) {
+    let v = g.exec.prover
+    let start = p.frame[counter]
+    if start == null || start.location != null || !linear_constant(v, start) || word_operand(v, start) != 0 {
+        return
+    }
+    // Only on entry to this row can we subtract its entire width. On
+    // the outer exit path the cursor may already equal the capacity.
+    var row = g.triangles
+    while row != null {
+        if row.head == head && row.entry == p.frame[row.slot] {
+            let width = guard_value(g.exec, p, head.next.y)
+            if width.location != null { return }
+            let prior = linear_add(v, linear_number(v, row.total), width, -1)
+            p.facts = relation(v, p.facts, OP_LE, row.entry, prior).facts
+            kept.slot = row.slot
+            kept.initial = row.entry
+            kept.rate = 1
+            return
+        }
+        row = row.next
+    }
+    var step: *Ins = null
+    var best = 0
+    var i = head.next
+    while i != head.target {
+        var slot = -1
+        if i.kind == OP_COPY && i.y == 1 { slot = i.x }
+        if i.kind == OP_IMM && i.x == 1 && i.next.kind == OP_ADD { slot = i.next.x }
+        if slot >= 0 && slot != counter && g.needed[slot] && !g.addressable[slot] {
+            let x = p.frame[slot]
+            if x != null && x.location == null {
+                let write = guard_unit_write(i, slot)
+                if write != null {
+                    // Prefer a private output cursor to incidental increments
+                    // in a user predicate or body.
+                    let rank = if i.kind == OP_IMM { 3 }
+                    else if linear_constant(v, x) && word_operand(v, x) == 0 { 2 }
+                    else { 1 }
+                    if rank > best { step = write; best = rank }
+                }
+            }
+        }
+        i = i.next
+    }
+    if step == null { return }
+    var rate = 1
+    var nested = 0
+    var dynamic: *Ins = null
     i = head.next
     while i != head.target {
         var from = 0
         let count = guard_writes(i, &from)
-        if i != step && from <= step.dst && step.dst < from + count { return -1 }
+        if i != step && from <= step.dst && step.dst < from + count { return }
+        if (i.kind == OP_JUMP || i.kind == OP_FALSE) && i.target.position <= i.position {
+            let inner = i.target
+            if i.kind != OP_JUMP || inner.target == null || inner.position < head.position { return }
+            if inner.position < step.position && step.position < inner.target.position {
+                // One back edge at the end. In particular no continue
+                // can repeat the step without advancing the counter.
+                if i.next != inner.target { return }
+                if inner != head {
+                    nested += 1
+                    if !counted_filter(g, inner, guard_counter(g, inner, inner.next)) { return }
+                    let width = filter_initial(g, inner, inner.next.y)
+                    if width < 1 { dynamic = inner }
+                    else {
+                        if rate <= 0 || width > LIN_COEFF / rate { return }
+                        rate *= width
+                    }
+                }
+            }
+        }
         i = i.next
     }
-    step.dst
+    let initial = p.frame[step.dst]
+    if dynamic != null {
+        if nested != 1 || !linear_constant(v, initial) || word_operand(v, initial) != 0 ||
+            filter_initial(g, head, step.dst) != 0 { return }
+        let total = triangular_capacity(g, dynamic, counter, filter_trips(g, head, counter))
+        if total <= 0 || total > 0x100000 || !triangular_edges(g, head, dynamic, step) { return }
+        kept.triangle = alloc_one(TriangleCursor, v.mem)
+        kept.triangle.head = dynamic
+        kept.triangle.slot = step.dst
+        kept.triangle.total = total
+    } else if rate != 1 || !linear_constant(v, initial) || word_operand(v, initial) != 0 {
+        let width = filter_trips(g, head, counter)
+        if width < 1 || rate <= 0 || width > 9223372036854775807 / rate { return }
+        let limit = linear_number(v, 9223372036854775807 - width * rate)
+        if !guard_relation(v, p.facts, OP_GE, initial, linear_number(v, 0)) ||
+            !guard_relation(v, p.facts, OP_LE, initial, limit) { return }
+    }
+    kept.slot = step.dst
+    kept.initial = initial
+    kept.rate = rate
+}
+
+// A unit step can run only after all the adjacent tests on this
+// counter succeeded. Each strict upper bound also holds inclusively
+// at the next head, even when an earlier test exits first. Use only
+// invariant words left in the frame after forgetting the loop's writes.
+fn guard_other_limits(g: *GuardFlow, p: *IntPath, head: *Ins, counter: i64, start: *Linear, index: *Linear) {
+    let test = head.next
+    if test.kind != OP_LT || test.x != counter { return }
+    let v = g.exec.prover
+    var gate = test.next.next
+    while gate.kind == OP_LT && gate.x == counter && gate.next.kind == OP_FALSE &&
+        gate.next.x == gate.dst && gate.next.target == head.target {
+        let bound = p.frame[gate.y]
+        if bound != null && bound.location == null && gate.y != counter && !g.addressable[gate.y] &&
+            guard_relation(v, p.facts, OP_LE, start, bound) {
+            p.facts = relation(v, p.facts, OP_LE, index, bound).facts
+        }
+        gate = gate.next.next
+    }
 }
 
 // Execute an arbitrary iteration once. Forget every destination in the
@@ -452,8 +656,8 @@ fn guard_loop(g: *GuardFlow, p: *IntPath, head: *Ins) {
     let v = e.prover
     let test = guard_limit(g, head)
     let counter = guard_counter(g, head, test)
-    var kept = -1
-    if g.static_safety && counter >= 0 { kept = filter_counter(g, p, head, counter) }
+    var kept = zeroed(FilterCounter)
+    if g.static_safety && counter >= 0 { filter_counter(g, p, head, counter, &kept) }
     var start: *Linear = null
     if counter >= 0 { start = p.frame[counter] }
     var i = head.next
@@ -476,10 +680,19 @@ fn guard_loop(g: *GuardFlow, p: *IntPath, head: *Ins) {
     if start != null && start.location == null {
         let x = guard_value(e, p, counter)
         p.facts = relation(v, p.facts, OP_GE, x, start).facts
-        if kept >= 0 {
-            let n = guard_value(e, p, kept)
-            p.facts = linear_fact(v, n, p.facts)
-            p.facts = relation(v, p.facts, OP_LE, n, x).facts
+        if g.static_safety { guard_other_limits(g, p, head, counter, start, x) }
+        if kept.initial != null {
+            let n = guard_value(e, p, kept.slot)
+            var upper: *Linear = null
+            if kept.triangle == null { upper = linear_add(v, kept.initial, linear_scale(v, x, kept.rate), 1) }
+            else {
+                upper = linear_number(v, kept.triangle.total)
+                kept.triangle.entry = n
+                kept.triangle.next = g.triangles
+                g.triangles = kept.triangle
+            }
+            p.facts = relation(v, p.facts, OP_GE, n, kept.initial).facts
+            p.facts = relation(v, p.facts, OP_LE, n, upper).facts
         }
         let bound = if test.kind == OP_IMM {
             linear_number(v, test.x + ((test.next.kind == OP_LE) as i64))
@@ -709,7 +922,7 @@ fn guard_call(g: *GuardFlow, p: *IntPath, i: *Ins) -> bool {
         // reassigns the source variable. Give the base a fresh identity.
         if g.needed[i.dst] { fresh_integer(e, p, i.dst) }
         if g.needed[i.dst + 1] { p.frame[i.dst + 1] = guard_value(e, p, i.x + 1) }
-    }
+    } else if !summary { guard_return_length(g, p, i) }
     if !summary {
         remember_order(g, p, i)
         return true

@@ -58,6 +58,7 @@ a goal for each input and `refl` compares the computed endpoints of each goal.
 | `opaque h : T { t }` | Check the body and hide it during subsequent computation. |
 | `[A: Type]`, `.{u}` | Declare implicit arguments and [universe parameters](cubical.md#universe-parameters). |
 | `Sigma(x: A, B)` | Form a pair whose second field's type depends on its first value. |
+| `(A, B, C)`, `(a, b, c)`, `p.1` | Form a product type, construct a tuple and project its second field. |
 | `Path(x, y)`, `Path(A, x, y)` | Give a path in one type. Infer the type from an endpoint or write `A` explicitly. |
 | `PathP(p, x, y)` | Give a [dependent path](cubical.md#writing-terms) over the changing type `p`. |
 | `hit`, `mutual` | Declare [constructors and boundaries](hit.md) or define [several families](families.md) together. |
@@ -67,6 +68,34 @@ Either endpoint can supply the type. If `n` has type `UInt8`, both
 endpoint determines a type and its universe, give the type explicitly,
 as in `Path(Bool -> Bool, fn x => x, fn y => y)`. Goals show the full
 path so you can see which type the checker chose.
+
+## Tuples in proofs
+
+Write two or more components in parentheses. The zero-based field
+numbers follow the parentheses. In `(a, b, c)`, field `.1` is `b`.
+In `(a, (b, c))`, the same field holds the whole inner pair.
+
+```jihoop check
+def turn(p: (Int64, Bool, Int64)) -> (Int64, Bool, Int64) {
+    (p.2, p.1, p.0)
+}
+theorem twice(p: (Int64, Bool, Int64)) -> turn(turn(p)) == p by refl
+theorem inner(p: (Bool, (Int64, Bool))) -> p.1.0 == fst(snd(p)) by refl
+theorem packed(p: Sigma(A: Type, A)) -> p.1 == snd(p) by refl
+```
+
+The checker interprets a tuple of types as a product type unless the
+context asks for a pair of values. An annotation such as
+`Sigma(A: Type, Type)` lets you store two types as data. Each product
+expands into right-associated `Sigma` pairs. An explicit `Sigma` still
+has two fields, `.0` and `.1`, even when its second field is another
+pair. For `p: Sigma(A: Type, A)`, the type of `p.1` is `p.0`.
+
+A concrete `def` can take and return ordinary tuples, including nested
+tuples and fixed word arrays. All numbered fields must have a runtime
+representation. Put a proof in the second field of an explicit `Sigma`
+to erase it at runtime. The [sample rotation](../examples/proof_tuples.jhp)
+uses the same definition in a theorem and a verified function.
 
 ## Use finite records and variants
 
@@ -133,6 +162,31 @@ For example, the [reverse index](../examples/dependent_indices.jhp) takes
 straight to a second call. Both `omega` and `by contract` can use `snd(i)`
 as a premise. In ordinary code the same argument is one `i64`.
 
+In the [finite lookup example](../examples/finite_lookup.jhp), a function
+reads a fixed array with a `Fin` argument. The proof infers the
+four-element instance from `xs`. Writing `get[4](xs, i)` explicitly
+gives the same goal. For each possible index, `by contract` matches the selected
+array word with the one in the function's certificate.
+
+```jihoop check
+fn get(comptime N: i64, xs: [N]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
+theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
+theorem third(xs: [4]i64) -> get(xs, 2) == xs[2] by contract
+theorem prefix(xs: [4]i64, i: Fin(2)) -> get(xs, i) == xs[i] by contract
+```
+
+Here `2` is checked against `Fin(4)`. It gives the same pair and proof
+as `(2, refl)`. This also works for a return value such as
+`def second: Fin(3) { 1 }`. The numeral must fit the bound, which must
+reduce to a constant. For a plain word or an unknown upper bound,
+provide the pair `(i, h)` with `h: 0 <= i < n`.
+
+In `prefix`, `get` expects `Fin(4)`. Jihoop keeps the value `fst(i)`
+and uses `omega` with `snd(i)` to prove the wider bound. This works for
+arguments and results when both bounds are positive constants. The new
+proof is checked and appears in the trust summary. Narrowing a bound
+still requires a proof.
+
 In a `fn` result, the binder in `Sigma(y: T, P)` is local to `P`. The
 body returns a `T` and the compiler must prove `P` for that value. Write
 any input preconditions after the result. The property takes the place
@@ -152,7 +206,7 @@ of `ensures`. The verifier checks the function even if nobody calls it.
   `int_model(f)` and `bv_model(f)` still project the value alone, and
   `certificate(f)` gives the original certificate. For slices, use the
   [snapshot model](#array-and-slice-certificates).
-- A `def` supplies both parts of a pair itself. A runtime call keeps the
+- A `def` supplies both parts of a `Sigma` itself. A runtime call keeps the
   first component when the second is a path or a function returning a
   path. The [two-element sort](../examples/cubical_runtime.jhp)
   proves ordering and preservation of the inputs, then returns an ordinary
@@ -376,9 +430,27 @@ Write `[3]i64` in both the proof and the program. The spelling
 `[3]Int64` in a proof denotes the same type. You can use
 `[1, 2, 3]` and `a[2]` directly. A proof accepts 1 to 32 signed words and
 literal indices starting at zero. For a variable index into a fixed
-array of length `n`, use `i: Fin(n)` and write `a[i]`. In a proof,
-`fst(i)` alone loses the bound. The [reversal](../examples/learn/reverse.jhp)
+array of length `n`, use `i: Fin(n)` and write `a[i]`. A smaller positive
+bound works too. For example, `i: Fin(2)` selects one of the first two
+words of a `[4]i64` array. In a proof, `fst(i)` alone loses the bound.
+The [reversal](../examples/learn/reverse.jhp)
 uses the same input in the theorem and the program.
+
+For a grid, use a separate index for each dimension.
+
+```jihoop check
+def row(xs: [2][3]i64, i: Fin(2)) -> [3]i64 { xs[i] }
+theorem corner() -> row([[1, 2, 3], [4, 5, 42]], 1)[2] == 42 by refl
+theorem direct(xs: [2][3]i64, i: Fin(2), j: Fin(3)) ->
+    row(xs, i)[j] == xs[i][j] by refl
+```
+
+Each row must have the same shape. The limit is 32 words across all
+dimensions. In a proof, the grid uses the same row-major product as
+`[6]Int64`. You can still give the flat product to a signed function
+model. If both sides specify nested dimensions, their axes must agree.
+The [grid example](../examples/proof_grid.jhp) also runs the definitions
+and proves that swapping the two rows twice leaves the grid unchanged.
 
 The type `[3]Int64` expands to `Sigma(x: Int64, Sigma(y: Int64, Int64))`.
 The projection `a[2]` expands to `snd(snd(a))`. A singleton is just a
@@ -587,6 +659,18 @@ Arithmetic wraps after each operation. Use a literal suffix such as
 Cast with `x as u32`. An unsuffixed literal by itself still defaults to
 `Int64` within its signed range. A quotient with zero divisor stays
 neutral. A verified program must rule out evaluation of such a division.
+
+In `wrapped`, the expected `UInt8` reaches the inner addition, so
+`255 + 1` wraps to zero before division. In `widened` the suffix keeps
+the calculation at 16 bits until the final cast.
+
+```jihoop check
+theorem wrapped : Path(UInt8, (255 + 1) / 2, 0) by refl
+theorem widened : Path(UInt8, ((255u16 + 1) / 2) as u8, 128) by refl
+```
+
+Shift counts have their own width. In `x << (1 + 2)` the count defaults
+to `UInt64` even when `x` has type `UInt8`.
 
 For a [verified unsigned function](symbolic.md) with a plain result,
 `f(x)` in a proof means `bv_model(f)(x)`. A `Sigma` result also exposes
@@ -976,6 +1060,13 @@ its branch. The resulting arithmetic rows mention `b` once. The reader
 also supports the earlier `linear` encoding with both copies, preserving
 its row indices and required splits.
 
+The optional `choices` after `linear` or `linear shared` allows a
+nondependent integer value to split on an integer comparison. The
+checker reconstructs the two guarded operands from the typed terms.
+If two pending splits use the same checked comparison, both must take
+the same branch. Each side still requires a refutation. Earlier proofs
+without `choices` keep the conditional value as a single atom.
+
 ```sh
 out/jihoop check --cubical-proof out/count.jcube examples/verified_recursion.jhp
 out/jihoop check --cubical-goals out/count.jgoals examples/verified_recursion.jhp
@@ -1042,7 +1133,9 @@ these lines in the goals. A one-element array has the type `Int64`.
 A closed call flattens each tuple into the declared slots and returns
 all result words in order. The checker compares multiplicities against
 the original array before copying the result back to the caller. This
-costs an extra `n*n` work units for a permutation of length `n`.
+costs an extra `n*n` work units for a permutation of length `n`. A row
+or array field can start inside an input group. The JVC offset and
+result width must select a range wholly within that group.
 
 The [sorting comparison](../examples/sort_equivalence.jhp) combines two
 receipts. For `permutation`, each receipt quantifies over an arbitrary

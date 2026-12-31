@@ -1,0 +1,184 @@
+// An unsized seed normally means Nat. A word used in the update can
+// determine its width, as in n + x for x : u8. A word used only in a
+// test, a shift count or an unused binding must not narrow a counter.
+fn omega_contextual_seed(s: *Syntax) -> bool {
+    if s.kind == S_WORD { return s.site.kind == TK_NUM && s.name == null && s.site.number >= 0 }
+    // An explicit accumulator type is a checked let around the seed.
+    // Otherwise use the same contexts as a word operand. The normal
+    // checker enforces every explicit width in the branches.
+    if s.kind == S_LET && s.a != null { return false }
+    bits_context(s)
+}
+
+// Shadow even when the type is unknown. Keep hints separate from the
+// actual checking environment. Only a word type may leave this walk.
+struct OmFoldLocal {
+    name: *Token
+    ty: *Term
+    next: *OmFoldLocal
+}
+
+fn omega_fold_local(q: *Logic, scope: *OmFoldLocal, name: *Token, ty: *Term) -> *OmFoldLocal {
+    if name == null || spelled(name, "_") { return scope }
+    let local = alloc_one(OmFoldLocal, q.k.mem)
+    *local = OmFoldLocal { name, ty, next: scope }
+    local
+}
+
+fn omega_fold_name_type(q: *Logic, scope: *OmFoldLocal, name: *Token, annotation: bool) -> *Term {
+    if name.resolved != null || spelled(name, "_") { return null }
+    var local = scope
+    while local != null {
+        spend(q.k)
+        if equal(local.name.text, name.text) { return if annotation { null } else { local.ty } }
+        local = local.next
+    }
+    let outer = named_assumption(q, name)
+    if outer != null {
+        if annotation || outer.location { return null }
+        return outer.term.ty
+    }
+    let g = lookup(q.compiler, name)
+    if annotation {
+        let ty = if g == null { logical_unsigned(q.compiler, name) }
+        else if g.token == null { g.ty } else { null }
+        if ty != null && unsigned_width(ty) > 1 { return bits_type(q.k, ty) }
+        return null
+    }
+    if g == null || g.logic == null || g.logic.active || g.logic.action != null ||
+        g.logic.universes != null || g.logic.hidden != null { return null }
+    check_definition(q, g).ty
+}
+
+// A pattern may expose a word inside an Option, List or user data
+// type. Use only already checked constructor fields, stopping at the
+// first dependency on a bound value. Check the full pattern later.
+fn omega_fold_fields(q: *Logic, scope: *OmFoldLocal, family: *Term, arm: *Syntax) -> *OmFoldLocal {
+    var signature: *Term = null
+    if arm.b != null && family != null && family.kind == K_HIT && !family.symbol.higher.group.active {
+        let g = pattern_symbol(q, arm.name)
+        if g != null && g.cell != null && g.higher.symbol == family.symbol && g.cell.checked != null {
+            signature = at_parameters(q.k, g.cell.checked, family).ty
+        }
+    }
+    var locals = scope
+    var field = arm.b
+    while field != null {
+        spend(q.k)
+        let known = signature != null && signature.kind == K_PI
+        locals = omega_fold_local(q, locals, field.name, if known { signature.b } else { null })
+        signature = if known && !k_free(q.k, signature.a, signature.x) { signature.a } else { null }
+        field = field.next
+    }
+    locals
+}
+
+// The generated method is fn item => [fn i =>] fn next => fn acc =>
+// next(update). Neither i nor the unknown accumulator supplies a width.
+fn omega_update_word(q: *Logic, s: *Syntax, item: *Term, outer: *OmFoldLocal, depth: i64) -> *Term {
+    var scope = omega_fold_local(q, outer, s.b.name, item)
+    var rest = s.b.a
+    if spelled(s.site, "$foldIndexedLeft") {
+        scope = omega_fold_local(q, scope, rest.name, null)
+        rest = rest.a
+    }
+    let acc = rest.a
+    scope = omega_fold_local(q, scope, acc.name, null)
+    let result = omega_fold_hint(q, acc.a.b, scope, depth + 1)
+    if result == null || result.kind != K_BITS_TYPE { return null }
+    result
+}
+
+// An inner source may be a row variable or a literal such as [x, y].
+// Look at its elements without checking a second copy of the source.
+fn omega_nested_item(q: *Logic, s: *Syntax, scope: *OmFoldLocal, depth: i64) -> *Term {
+    if depth > 192 { return null }
+    if s.kind == S_WORD_ARRAY && s.name == null {
+        var item = s.a
+        while item != null {
+            let ty = if omega_spread(item) { omega_nested_item(q, item.b, scope, depth + 1) }
+            else { omega_fold_hint(q, item, scope, depth + 1) }
+            if ty != null { return ty }
+            item = item.next
+        }
+        return null
+    }
+    let xs = omega_fold_hint(q, s, scope, depth)
+    if !omega_type(q.compiler, xs, "List") { return null }
+    omega_source_element(q, s.site, xs)
+}
+
+// Follow only operands constrained to have the result type. The hint
+// never supplies a value. The ordinary checker still visits every
+// branch and rejects any conflicting width, including on empty inputs.
+fn omega_fold_hint(q: *Logic, s: *Syntax, scope: *OmFoldLocal, depth: i64) -> *Term {
+    if s == null || depth > 192 { return null }
+    spend(q.k)
+    if s.kind == S_NAME && s.a == null && s.name == null { return omega_fold_name_type(q, scope, s.site, false) }
+    if s.kind == S_WORD && s.site.kind == TK_SIZED {
+        let ty = sized_literal_type(q.compiler, s.site)
+        if unsigned_width(ty) > 1 { return bits_type(q.k, ty) }
+    }
+    if s.kind == S_BITS_CAST {
+        let dest = binding(q.compiler.builtins, s.name.text)
+        if dest != null && dest.global != null && dest.global.ty != null && unsigned_width(dest.global.ty) > 1 {
+            return bits_type(q.k, dest.global.ty)
+        }
+    }
+    if s.kind == S_OP && bits_context(s) {
+        let left = omega_fold_hint(q, s.a, scope, depth + 1)
+        let op = operator(s.site)
+        if left != null || op == OP_SHL || op == OP_SHR { return left }
+        return omega_fold_hint(q, s.b, scope, depth + 1)
+    }
+    if s.kind == S_LET {
+        var ty: *Term = null
+        if s.a == null { ty = omega_fold_hint(q, s.b, scope, depth + 1) }
+        else if s.a.kind == S_NAME && s.a.a == null && s.a.name == null {
+            ty = omega_fold_name_type(q, scope, s.a.site, true)
+        }
+        return omega_fold_hint(q, s.c, omega_fold_local(q, scope, s.name, ty), depth + 1)
+    }
+    if s.kind == S_CASE && s.motives == null {
+        if s.c != null {
+            let yes = omega_fold_hint(q, s.b, scope, depth + 1)
+            if yes != null { return yes }
+            return omega_fold_hint(q, s.c, scope, depth + 1)
+        }
+        let family = omega_fold_hint(q, s.a, scope, depth + 1)
+        var arm = s.b
+        while arm != null {
+            if arm.c == null {
+                let locals = omega_fold_fields(q, scope, family, arm)
+                let ty = omega_fold_hint(q, arm.a, locals, depth + 1)
+                if ty != null { return ty }
+            }
+            arm = arm.next
+        }
+    }
+    if omega_left_fold_syntax(s) {
+        let seed = omega_fold_hint(q, s.b.next, scope, depth + 1)
+        if seed != null { return seed }
+        let item = omega_nested_item(q, s.b.next.next, scope, depth + 1)
+        return omega_update_word(q, s, item, scope, depth + 1)
+    }
+    if s.kind != S_CALL || s.a.kind != S_NAME || s.a.a != null || s.a.name != null || s.c != null { return null }
+    // Lockstep generators introduce ordinary projections of the row.
+    if spelled(s.site, "fst") || spelled(s.site, "snd") {
+        let pair = omega_fold_hint(q, s.b, scope, depth + 1)
+        if pair == null || pair.kind != K_SIGMA { return null }
+        if spelled(s.site, "fst") { return pair.b }
+        return if k_free(q.k, pair.a, pair.x) { null } else { pair.a }
+    }
+    // A call with a fixed result, such as parseUInt(raw), can also
+    // supply the subject of a pattern. Never evaluate its arguments.
+    var ty = omega_fold_name_type(q, scope, s.site, false)
+    var arg = s.b
+    while arg != null {
+        spend(q.k)
+        if ty == null || ty.kind != K_PI || k_free(q.k, ty.a, ty.x) { return null }
+        ty = ty.a
+        arg = arg.next
+    }
+    ty
+}

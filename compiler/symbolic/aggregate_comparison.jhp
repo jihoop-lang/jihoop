@@ -1,0 +1,175 @@
+// Retain the type of each operand until every dimension and record
+// declaration agrees. Only then compare its words with scalar formulas.
+struct ContractAggregate { count: i64, parts: [LIN_VARS]*IntExpr }
+
+fn contract_part(a: *ContractAggregate, part: *IntExpr) {
+    let n = a.count
+    if n < 0 || n >= LIN_VARS {
+        error(part.site, "contract comparisons have at most 32 elements after expanding all rows and fields")
+    }
+    a.parts[n] = part
+    a.count = n + 1
+}
+
+fn contract_literal(c: *Compiler, t: *Token) -> bool {
+    spelled(t, "[") || (spelled(t, "(") && tuple_start(c, t))
+}
+
+fn aggregate_operand_end(scope: *FormulaScope, t: *Token) -> *Token {
+    if t.kind != TK_NAME { return null }
+    if spelled(t, "old") && spelled(t.next, "(") {
+        let first = t.next.next
+        if contract_literal(scope.c, first) && first.close != null && first.close.next == t.next.close {
+            return t.next.close.next
+        }
+        var inner = *scope
+        inner.old = true
+        let end = after_contract_aggregate(&inner, first)
+        if end == null || end != t.next.close { return null }
+        return end.next
+    }
+    let end = after_contract_aggregate(scope, t)
+    if end != null && spelled(end, ".") { return null }
+    end
+}
+
+fn starts_aggregate_comparison(scope: *FormulaScope, t: *Token) -> bool {
+    if contract_literal(scope.c, t) { return true }
+    let end = aggregate_operand_end(scope, t)
+    if end == null { return false }
+    let kind = operator(end)
+    kind >= OP_EQ && kind <= OP_GE
+}
+
+// Equality reads every field, just like an executable comparison.
+fn comparable_contract_fields(site: *Token, ty: *Ty) {
+    if ty.kind == TY_ARRAY { comparable_contract_fields(site, ty.base); return }
+    if ty.kind != TY_RECORD { return }
+    var f = ty.fields
+    while f != null {
+        if !field_visible(f, site) { error(site, "compare private fields inside their declaring module") }
+        comparable_contract_fields(site, f.ty)
+        f = f.next
+    }
+}
+
+// A spread has already appended its words. Copy just its immediate
+// component types, leaving the interned source fields untouched.
+fn contract_component(c: *Compiler, link: **Field, site: *Token, ty: *Ty) -> **Field {
+    let field = alloc_one(Field, c.mem)
+    field.name = site
+    field.ty = ty
+    *link = field
+    &field.next
+}
+
+fn contract_aggregate(scope: *FormulaScope, depth: i64, a: *ContractAggregate) -> *Ty {
+    let c = scope.c
+    let site = c.tok
+    if depth > 96 { error(site, "integer contract too deep") }
+    if spelled(site, "old") && spelled(site.next, "(") {
+        if scope.loop { error(site, "old in a loop needs a slice subscript") }
+        take(c)
+        expect(c, "(")
+        let saved = scope.old
+        scope.old = true
+        let ty = contract_aggregate(scope, depth + 1, a)
+        scope.old = saved
+        expect(c, ")")
+        return ty
+    }
+    if contract_literal(c, site) {
+        let tuple = spelled(take(c), "(")
+        let close = if tuple { ")" } else { "]" }
+        var fields: *Field = null
+        var link = &fields
+        var count = 0
+        var base: *Ty = null
+        while !eat(c, close) {
+            let spread = eat(c, "..")
+            let start = c.tok
+            var ty = c.int_ty
+            if contract_literal(c, start) || aggregate_operand_end(scope, start) != null {
+                ty = contract_aggregate(scope, depth + 1, a)
+            } else {
+                if spread && tuple { error(start, "a tuple spread in a contract needs a tuple") }
+                if spread { error(start, "a contract spread needs a fixed array") }
+                let part = int_expr(scope, 1, depth + 1)
+                if part.predicate {
+                    if tuple { error(part.site, "expected an integer in the tuple comparison") }
+                    error(part.site, "expected an integer in the array comparison")
+                }
+                contract_part(a, part)
+            }
+            if tuple {
+                if spread {
+                    if !ty.tuple { error(start, "a tuple spread in a contract needs a tuple") }
+                    var field = ty.fields
+                    while field != null {
+                        link = contract_component(c, link, start, field.ty)
+                        field = field.next
+                    }
+                } else { link = contract_component(c, link, start, ty) }
+                separator(c, close)
+                continue
+            }
+            // Both forms have already appended the same scalar words.
+            // A spread removes just the outer array dimension.
+            if spread {
+                if ty.kind != TY_ARRAY { error(start, "a contract spread needs a fixed array") }
+                count += ty.count
+                ty = ty.base
+            } else { count += 1 }
+            if base == null { base = ty }
+            else if ty != base { bad_type(start, base, ty) }
+            separator(c, "]")
+        }
+        if tuple {
+            let ty = tuple_type(c, fields, site)
+            layout(c, ty, site, 0)
+            return ty
+        }
+        if count == 0 { error(site, "empty array in contract") }
+        return array_type(c, base, count, site)
+    }
+    let end = after_contract_aggregate(scope, site)
+    if end == null || spelled(end, ".") {
+        error(site, "expected a fixed i64 array, tuple or signed record in the comparison")
+    }
+    var p = contract_place(scope, identifier(c))
+    comparable_contract_fields(site, p.ty)
+    let width = int_width(c, p.ty, site)
+    for i in 0..width {
+        contract_part(a, projection_word(c, site, &p, i))
+    }
+    p.ty
+}
+
+fn aggregate_comparison(scope: *FormulaScope, depth: i64) -> *IntExpr {
+    let c = scope.c
+    let a = alloc_one(ContractAggregate, c.mem)
+    let left = contract_aggregate(scope, depth, a)
+    let site = c.tok
+    let op = operator(site)
+    if op != OP_EQ && op != OP_NE {
+        if left.tuple { error(site, "compare tuples using == or !=") }
+        if left.kind == TY_RECORD { error(site, "compare records using == or !=") }
+        error(site, "compare fixed arrays using == or !=")
+    }
+    take(c)
+    let b = alloc_one(ContractAggregate, c.mem)
+    let right = contract_aggregate(scope, depth, b)
+    if left.kind == TY_ARRAY && right.kind == TY_ARRAY && left.count != right.count {
+        error(site, "arrays in a contract comparison must have the same length")
+    }
+    if left != right { bad_type(site, left, right) }
+    let count = a.count
+    if count < 1 || count > LIN_VARS || count != b.count { error(site, "inconsistent contract comparison width") }
+    let join_op = if op == OP_EQ { OP_BOTH } else { OP_EITHER }
+    var result = int_node(c, site, op, a.parts[0], b.parts[0])
+    for i in 1..count {
+        let part = int_node(c, site, op, a.parts[i], b.parts[i])
+        result = int_node(c, site, join_op, result, part)
+    }
+    result
+}

@@ -92,13 +92,55 @@ fn join_alternatives(a: *Alternatives, b: *Alternatives) -> *Alternatives {
 
 fn restrict_formula(v: *Prover, facts: *Fact, frame: **Linear,
     x: *IntExpr, truth: bool) -> *Alternatives {
+    formula_cases(v, facts, frame, x, truth, false)
+}
+
+// At a call site a quantified condition such as i != 2 can already
+// be constant. Keep just the incoming assumptions if a branch adds
+// only true constant inequalities. Discard a false branch only after
+// replaying its contradiction, as in the ordinary call rule.
+fn constant_cases(v: *Prover, facts: *Fact, cases: *Alternatives) -> *Alternatives {
+    var branch = cases
+    while branch != null {
+        var test = branch.facts
+        while test != facts {
+            if !linear_constant(v, test.form) { return cases }
+            if test.form.hi < 0 { break }
+            test = test.next
+        }
+        if test == facts { return alternative(v, facts, null) }
+        if !inconsistent(v, branch.facts) { return cases }
+        branch = branch.next
+    }
+    null
+}
+
+fn formula_cases(v: *Prover, facts: *Fact, frame: **Linear,
+    x: *IntExpr, truth: bool, specialize: bool) -> *Alternatives {
     linear_step(v)
+    // Negating (test && yes) || (!test && no) by distributing both
+    // failures takes a product of unrelated paths. The selector shared
+    // by the two arms already gives an exhaustive, disjoint partition.
+    if !truth && x.op == OP_EITHER && x.left.op == OP_BOTH && x.right.op == OP_BOTH &&
+        x.right.left.op == OP_FALSE && same_guard(x.left.left, x.right.left.left) {
+        var branches: *Alternatives = null
+        for bit in 0..2 {
+            let arm = if bit == 1 { x.left } else { x.right }
+            var active = formula_cases(v, facts, frame, arm.left, true, specialize)
+            while active != null {
+                let failed = formula_cases(v, active.facts, frame, arm.right, false, specialize)
+                branches = join_alternatives(failed, branches)
+                active = active.next
+            }
+        }
+        return branches
+    }
     if x.op == FORM_INDEX { return restrict_index(v, facts, frame, x, truth) }
     if x.op == OP_COPY && x.predicate {
         let result = read_int(v, frame, x.value)
         return relation(v, facts, if truth { OP_EQ } else { OP_NE }, result, linear_number(v, 1))
     }
-    if x.op == OP_FALSE { return restrict_formula(v, facts, frame, x.left, !truth) }
+    if x.op == OP_FALSE { return formula_cases(v, facts, frame, x.left, !truth, specialize) }
     if (x.op == OP_EQ || x.op == OP_NE) && x.left.predicate {
         // For equality the two propositions have the same truth value.
         // Negation swaps the requested relation before either is split.
@@ -106,9 +148,9 @@ fn restrict_formula(v: *Prover, facts: *Fact, frame: **Linear,
         var branches: *Alternatives = null
         var bit = 0
         while bit < 2 {
-            var left = restrict_formula(v, facts, frame, x.left, bit == 1)
+            var left = formula_cases(v, facts, frame, x.left, bit == 1, specialize)
             while left != null {
-                let right = restrict_formula(v, left.facts, frame, x.right, (bit == 1) == agree)
+                let right = formula_cases(v, left.facts, frame, x.right, (bit == 1) == agree, specialize)
                 branches = join_alternatives(right, branches)
                 left = left.next
             }
@@ -117,14 +159,18 @@ fn restrict_formula(v: *Prover, facts: *Fact, frame: **Linear,
         return branches
     }
     if x.op == OP_BOTH || x.op == OP_EITHER {
-        var first = restrict_formula(v, facts, frame, x.left, truth)
+        var first = formula_cases(v, facts, frame, x.left, truth, specialize)
         if (x.op == OP_BOTH) != truth {
-            let second = restrict_formula(v, facts, frame, x.right, truth)
+            // A disjunct already covering the incoming path subsumes
+            // every other case. Do this before the next conjunction.
+            if specialize && first != null && first.facts == facts { return first }
+            let second = formula_cases(v, facts, frame, x.right, truth, specialize)
+            if specialize && second != null && second.facts == facts { return second }
             return join_alternatives(first, second)
         }
         var branches: *Alternatives = null
         while first != null {
-            let next = restrict_formula(v, first.facts, frame, x.right, truth)
+            let next = formula_cases(v, first.facts, frame, x.right, truth, specialize)
             branches = join_alternatives(next, branches)
             first = first.next
         }
@@ -133,7 +179,9 @@ fn restrict_formula(v: *Prover, facts: *Fact, frame: **Linear,
     let a = formula_value(v, frame, x.left)
     let b = formula_value(v, frame, x.right)
     let op = if truth { x.op } else { opposite_relation(x.op) }
-    return relation(v, facts, op, a, b)
+    let cases = relation(v, facts, op, a, b)
+    if specialize { return constant_cases(v, facts, cases) }
+    return cases
 }
 
 fn refute_formula(e: *Execution, facts: *Fact) -> bool {

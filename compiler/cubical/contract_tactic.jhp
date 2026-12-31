@@ -293,6 +293,56 @@ fn contract_observe(q: *Logic, facts: *ContractFacts, r: *Rewrite, name: *Token,
     proof_call(q, name, arg)
 }
 
+// A row-major projection adds the axes, multiplying outer coordinates
+// by constant strides. Ignore Fin arguments used only as ordinary data.
+fn contract_axis(k: *Kernel, pos: *IntExpr, slot: i64) -> bool {
+    spend(k)
+    if pos.op == OP_COPY { return pos.value == slot }
+    if pos.op == OP_MUL && pos.right.op == OP_IMM { return contract_axis(k, pos.left, slot) }
+    pos.op == OP_ADD && (contract_axis(k, pos.left, slot) || contract_axis(k, pos.right, slot))
+}
+
+// A receipt tests the flat offset. A nested read tests each axis. A
+// direct arithmetic proof can cross every hit with every read, in both
+// directions of equality. For large lookups specialize one coordinate
+// and retry on the smaller goal, checking the same receipt at each leaf.
+fn contract_grid(q: *Logic, step: *Syntax, call: *Term, wanted: *Term) -> *Syntax {
+    let law = call.symbol.definition.contract.integer
+    let x = law.ensures
+    if law.buffer != null || x == null || x.op != FORM_INDEX || x.sequence.search ||
+        x.right.op != OP_COPY || x.right.value != 2 * law.width { return null }
+    let n = x.sequence.count
+    if law.width < LIN_VARS && (x.left.op == OP_COPY || 2 * n * n < ARITH_BRANCHES) { return null }
+    let f = law.signed.program
+    // Keep explicit preconditions in their original context.
+    if f.refinements == null || f.refinements.rest != null || returns_fin(f) { return null }
+    var param = f.args
+    var field = call.a
+    var slot = 0
+    var chosen: *Assumption = null
+    var budget = LIN_VARS
+    while param != null && field != null {
+        let v = field.a
+        if v.kind == K_FST && v.a.kind == K_VAR && v.a.name != null && contract_axis(q.k, x.left, slot) {
+            let local = named_assumption(q, v.a.name)
+            if local == null || local.term.val != v.a || !visible_assumption(q, local) { return null }
+            let limit = fin_limit(q.k, local.term.ty)
+            if limit == null || limit.n < 1 || limit.n > budget { return null }
+            budget /= limit.n
+            if chosen == null { chosen = local }
+        }
+        slot += int_width(q.compiler, param.ty, param.name)
+        param = param.next
+        field = field.b
+    }
+    if chosen == null || param != null || field != null { return null }
+    let script = syntax(q.compiler, S_BY, step.site)
+    script.name = step.site
+    script.a = step
+    let subject = syntax(q.compiler, S_NAME, proof_token(q, step.site, chosen.name.text))
+    fin_cases(q, step.site, subject, chosen.term, script, wanted)
+}
+
 fn tactic_contract(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
     let site = step.site
     var plan = zeroed(ContractPlan)
@@ -304,6 +354,11 @@ fn tactic_contract(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
     }
     let issue = plan_contract(q, &plan, site, wanted)
     if issue != null { goal_error(q, site, wanted, issue) }
+    if plan.count == 1 && plan.requested.count == 0 && wanted.a.kind == K_WORD_TYPE &&
+        (wanted.b == plan.calls[0] || wanted.c == plan.calls[0]) {
+        let grid = contract_grid(q, step, plan.calls[0], wanted)
+        if grid != null { return grid }
+    }
     if plan.requested.count == 0 { contract_cuts(q, &plan, wanted) }
     var attempt = zeroed(QuoteAttempt)
     attempt.remaining = 2048

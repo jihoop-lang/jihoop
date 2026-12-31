@@ -81,6 +81,281 @@ pub fn test_loop_errors(ctx: *Context) {
     check_error(ctx, "def f(): Unit ! IO { for i in 0..2 {}; println(i) }", "unknown cubical name i")
 }
 
+// A list source releases its buffer borrow before iteration. Updating
+// the next byte cannot change that byte in the original snapshot.
+pub fn test_indexed_loop_snapshot(ctx: *Context) {
+    run_both(ctx, `def snapshot(b : &Bytes) : List (Option u8) ! State {
+    let first = getByte(b, 0)
+    let absent = getByte(b, 2)
+    let second = getByte(b, 1)
+    [first, absent, second]
+}
+def main() : Unit ! {Alloc, State, IO} {
+    with b = bytes("AB") {
+        for i, let before @ some(n) in snapshot(&b) {
+            let pos : Nat = i
+            println(pos)
+            println(valueOr(before, 0u8))
+            let ok = putByte(b, 1, n + 2)
+        }
+        for offset, byte in b { let pos : u64 = offset; println(pos); println(byte) }
+    } else { exit(2u8) }
+}`, "0\n65\n2\n66\n0\n65\n1\n68\n")
+    check_error(ctx, "def f(b : &Bytes) : Unit ! State { for i, byte in b { let n : Nat = i } }",
+        "UInt64 != Nat")
+}
+
+// A read in the guard ends before the body writes its buffer.
+// The next iteration reads that changed byte at its original offset.
+pub fn test_for_guard_bytes(ctx: *Context) {
+    run_both(ctx, `def main() : Unit ! {IO, State, Alloc} {
+    with b = bytes("ABC!") {
+        for i, byte in b if byte >= 'A', let some(next) = getByte(b, i + 1), next >= 'A' {
+            let ok = putByte(b, i + 1, next + 32)
+            println(i)
+            println(byte)
+            println(next)
+        }
+        let text = copyBytes(b)
+        println(text)
+        for i, cp, ok in utf8(b) if ok, cp >= 97 { println(i); println(cp) }
+    } else { exit(1u8) }
+}`, "0\n65\n66\n1\n98\n67\nAbc!\n1\n98\n2\n99\n")
+    check_error(ctx, `def f(buf : &Bytes) : Unit ! State {
+    for x in buf if let some(b) = some(buf) {}
+}`, "a borrowed reference cannot escape")
+    check_error(ctx, `def f(buf : &Bytes) : Unit ! State {
+    for i, b in buf if let true = putByte(buf, i, b) {}
+}`, "read-only buffer")
+    check_error(ctx, `def f(buf : &mut Bytes) : Unit ! State {
+    with w = window(buf, 0, 1) { for x in w if let some(b) = getByte(buf, 0) {} } else {}
+}`, "cannot use a buffer while its window is live")
+}
+
+// The borrow ends before the loop writes the same buffer. Captures
+// keep their old byte, and each later check reads the updated offset.
+pub fn test_while_bytes(ctx: *Context) {
+    run_both(ctx, `def read(b : &Bytes, i : u64) : Option u8 ! State {
+    getByte(b, i)
+}
+def main() : Unit ! {IO, State, Alloc, Div} {
+    with buf = bytes("ABC!") {
+        var i : u64 = 0
+        while let prior @ some(c) = read(&buf, i), c != '!' {
+            let ok = putByte(buf, i, c + 32)
+            i += 1
+            println(valueOr(prior, 0u8))
+        }
+        let text = copyBytes(buf)
+        println(text)
+        while let some(byte) = getByte(buf, i) {
+            println(byte)
+            i += 1
+        }
+    } else { exit(3u8) }
+}`, "65\n66\n67\nabc!\n33\n")
+    check_error(ctx, "def f(b : &Bytes) : Unit ! {State, Div} { while let some(x) = some(b) {} }",
+        "a borrowed reference cannot escape")
+    check_error(ctx, `def f(b : &Bytes) : Unit ! {State, Div} {
+    while let some(x) = getByte(b, 0) { let ok = putByte(b, 0, x) }
+}`, "read-only buffer")
+    check_error(ctx, `def f(b : &mut Bytes) : Unit ! {State, Div} {
+    with w = window(b, 0, 1) { while let some(x) = getByte(b, 0) {} } else {}
+}`, "cannot use a buffer while its window is live")
+}
+
+// Guarding a snapshot preserves the completed read and cannot extend
+// the borrowed buffer's lifetime into a later operation.
+pub fn test_guard_snapshot(ctx: *Context) {
+    run_both(ctx, `def read(b : &Bytes, pos : u64) : u8 ! State {
+    let snapshot = getByte(b, pos)
+    match snapshot {
+        some(n) if n > 64 => n,
+        some(n) => 1,
+        none => 0
+    }
+}
+def old(b : &Bytes, pos : u64) : u8 ! State {
+    let snapshot = getByte(b, pos)
+    match snapshot { some(n) => if n > 64 then n else 1, none => 0 }
+}
+pub def same : read ≡ old by refl
+def main() : Unit ! {IO, Alloc, State} {
+    with b = bytes("A!") {
+        let a = read(&b, 0)
+        let z = putByte(b, 0, 42)
+        let n = read(&b, 0)
+        let missing = read(&b, 2)
+        println(a)
+        println(n)
+        println(missing)
+    } else { exit(2u8) }
+}`, "65\n1\n0\n")
+    check_error(ctx, "def bad(b : &Bytes) : Unit ! State { match unit { _ if let all @ some(n) = some(b) => unit, _ => unit } }",
+        "a borrowed reference cannot escape")
+}
+
+// The original option and its payload are snapshots. Neither holds
+// the read loan open while the success branch writes the same buffer.
+pub fn test_pattern_captures(ctx: *Context) {
+    run_both(ctx, `def main() : Unit ! {State, Alloc, IO} {
+    with b = bytes("AB") {
+        if let snapshot @ some(n) = getByte(b, 0) {
+            let written = putByte(b, 0, 67)
+            println(n)
+            println(valueOr(snapshot, 0u8))
+            if let new @ some(after) = getByte(b, 0) { println(valueOr(new, 0u8)) }
+        }
+    } else { exit(8u8) }
+}`, "65\n65\n67\n")
+    check_error(ctx, "def f(buf : &Bytes) : Unit ! State { if let all @ some(n) = some(buf) {} }",
+        "a borrowed reference cannot escape")
+    check_error(ctx, "def f(v : Option Nat) : Unit ! State { if let all @ some(n) = v { all = some(7) } }",
+        "assignment needs a mutable location")
+    check_error(ctx, "def f() : Unit ! {} { if let all @ some(n) = readLineOption() {} }", "missing IO")
+    check_error(ctx, "def f(v : Option Nat) : Unit ! {} { if let all @ some(n) = v {} else { let w = all } }",
+        "unknown cubical name all")
+    check_error(ctx, "def f(v : List Nat) : Unit ! {} { for let row @ [x, ..] in [v] {}; let n = row }",
+        "unknown cubical name row")
+}
+
+// A read finishes before the branch borrows or mutates its buffer.
+pub fn test_if_let_bytes(ctx: *Context) {
+    run_both(ctx, `def read(header : &Bytes, index : u64) : u16 ! State {
+    if let some(word) = getU16BE(header, index) { return word } else { return 0 }
+}
+def main() : Unit ! {State, Alloc, IO} {
+    with buf = bytes("ABC") {
+        if let some(word) = getU16BE(buf, 0) {
+            println(word)
+            let ok = putByte(buf, 0, 88)
+            if let some(first) = getByte(buf, 0) { println(first) }
+        } else { exit(9u8) }
+        let value = read(&buf, 1)
+        println(value)
+        if let some(word) = getU16BE(buf, 2) { println(word) }
+        else { println("short") }
+        if let some(text) = sliceBytes(buf, 0, 3) { println(text) }
+    } else { exit(8u8) }
+}`, "16706\n88\n16963\nshort\nXBC\n")
+    check_error(ctx, `def f(b : &Bytes) : Unit ! State {
+    if let some(n) = getByte(b, 0) { let w = putByte(b, 0, n) }
+}`, "read-only buffer")
+    check_error(ctx, `def f(b : &Bytes) : Unit ! State {
+    if let some(n) = getByte(b, 0) {} else { let w = putByte(b, 0, 1) }
+}`, "read-only buffer")
+    check_error(ctx, `def f(buffer : &mut Bytes) : Unit ! State { if let some(buffer) = getByte(buffer, 0) {} }`,
+        "duplicate local")
+    check_error(ctx, `def f(buffer : &Bytes) : Unit ! State { if let some(n) = some(buffer) {} }`,
+        "a borrowed reference cannot escape")
+    check_error(ctx, `def pair(a: &mut Bytes, b: &Bytes) : Option(u8) ! State { getByte(a, 0) }
+def f(b: &mut Bytes) : Unit ! State {
+    if let some(x) = pair(&mut b, &b) {}
+}`, "overlapping mutable borrows")
+    check_error(ctx, `def f(b : &mut Bytes) : Unit ! State {
+    with p = window(b, 0, 1) { if let some(x) = getByte(b, 0) {} } else {}
+}`, "cannot use a buffer while its window is live")
+    check_error(ctx, `def f(b : &mut Bytes) : Unit ! State {
+    with p = window(b, 0, 1) {
+        if let some(x) = getByte(p, 0) { let w = getByte(b, 0) }
+    } else {}
+}`, "cannot use a buffer while its window is live")
+}
+
+// Both forms replay as existing match terms, with one bind for a request.
+pub fn test_if_let_proof(ctx: *Context) {
+    replay_two(ctx, `def scalar(n : u8) : u8 ! State { n }
+def read(buf : &Bytes) : u8 ! State {
+    if let some(n) = getByte(buf, 0) { return n } else { return 7 }
+}
+def explicit(buf : &Bytes) : u8 ! State {
+    let v = getByte(buf, 0)
+    match v { some(n) => scalar(n), none => scalar(7u8) }
+}
+pub def sameRead : read ≡ explicit by refl
+def size(xs : List Nat) : u8 ! State {
+    if let [x] = xs { 1 } else { 0 }
+}
+def viaMatch(xs : List Nat) : u8 ! State {
+    match xs { [x] => scalar(1u8), _ => scalar(0u8) }
+}
+pub def sameSize : size ≡ viaMatch by refl`)
+}
+
+// Finish each borrow before the next guard. A failed read must skip
+// the following write, and a skipped guard still checks all loans.
+pub fn test_if_chains(ctx: *Context) {
+    run_both(ctx, `def main() : Unit ! {Alloc, State, IO} {
+    with buf = bytes("AB") {
+        if let some(tag) = getByte(buf, 0), tag == 65,
+            let true = putByte(buf, 1, tag + 2), let some(word) = getU16BE(buf, 0) {
+            println(word)
+        } else { println("bad") }
+        if let some(n) = getByte(buf, 2), let true = putByte(buf, 0, n) {}
+        else if let some(x) = getByte(buf, 1), x == 67 { println("kept") }
+        let text = copyBytes(buf)
+        println(text)
+    } else { exit(1u8) }
+}`, "16707\nkept\nAC\n")
+    check_error(ctx, `def f(buf : &mut Bytes) : Unit ! State { with w = window(buf, 0, 1) { if false, let some(x) = getByte(buf, 0) {} } else {} }`,
+        "cannot use a buffer while its window is live")
+    check_error(ctx, `def f(buf : &Bytes) : Unit ! State { if true, let some(x) = some(buf) {} }`,
+        "a borrowed reference cannot escape")
+    check_error(ctx, `def f(buf : &mut Bytes) : Unit ! State { if true, let some(x) = getByte(buf,0), let some(buf) = getByte(buf,1) {} }`,
+        "duplicate local")
+    check_error(ctx, `def foo(a : &mut Bytes, b : &Bytes) : Option u8 ! State { getByte(b, 0) }
+def f(buf : &mut Bytes) : Unit ! State { if false, let some(x) = foo(&mut buf, &buf) {} }`,
+        "overlapping mutable borrows")
+    check_error(ctx, `def f(buf : &Bytes) : Unit ! State { if false, let none = getByte(buf,0), let true = putByte(buf,1,1) {} }`,
+        "read-only buffer")
+}
+
+// The inspector rejects an absent path, a failed read and a truncated
+// header without treating any of them as zero-valued fields.
+pub fn test_inspect_header(ctx: *Context) {
+    let exe = candidate(ctx)
+    let inspect: str = "examples/checked/inspect.jihoop"
+    let bad = exact("expected a JX64 v1 header\n")
+    let short = format(ctx.mem, f"{ctx.tmp}/short.jx")
+    expect_command(ctx, [exe, inspect], 1, exact(""), bad)
+    expect_command(ctx, [exe, inspect, short], 1, exact(""), bad)
+    write(ctx, short, "JX64\x01")
+    expect_command(ctx, [exe, inspect, short], 1, exact(""), bad)
+}
+
+// Direct IO and borrowed State requests elaborate to the same action
+// descriptions as the corresponding nested tests.
+pub fn test_if_chain_proof(ctx: *Context) {
+    replay_two(ctx, `def joined() : String ! IO {
+    if let some(a) = readLineOption(), a != "", let some(b) = readLineOption() {
+        return a ++ b
+    } else { return "-" }
+}
+def nested() : String ! IO {
+    if let some(a) = readLineOption() {
+        if a != "" {
+            if let some(b) = readLineOption() { return a ++ b }
+            else { return "-" }
+        } else { return "-" }
+    } else { return "-" }
+}
+pub def same : joined ≡ nested by refl
+def pick(buf : &Bytes) : u8 ! State {
+    if let some(a) = getByte(buf, 0), a > 0, let some(b) = getByte(buf, 1) {
+        return a + b
+    } else { return 7 }
+}
+def separate(buf : &Bytes) : u8 ! State {
+    if let some(a) = getByte(buf, 0) {
+        if a > 0 {
+            if let some(b) = getByte(buf, 1) { return a + b }
+            else { return 7 }
+        } else { return 7 }
+    } else { return 7 }
+}
+pub def buffer : pick ≡ separate by refl`)
+}
+
 // The independent reader sees checked constructor arguments and both binders.
 pub fn test_loop_proof(ctx: *Context) {
     let source: str = `def each(b: &mut Bytes): Unit ! State { for x in b { let ok = putByte(b, 0, x) } }
