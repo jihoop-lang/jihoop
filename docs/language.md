@@ -2100,6 +2100,35 @@ For example, after `0..10` a later `5..15` handles 10 through 14.
 Omit the final `_` when the unguarded patterns cover the entire type,
 even for `i64` and `u64`.
 
+### Match an existing value
+
+Use `^name` to compare with a value already in scope. In the first pattern
+below, `^tag` checks the first byte and `text` names the remaining string.
+
+```jihoop run
+fn after(tag: u8, line: str) = match line {
+    [^tag, ..text] => text
+    _ => "-"
+}
+println(after('#', "#42"), after('#', "!42"))
+let chosen = 7
+for let [^chosen, score] in [[7, 20], [8, 99], [7, 22]] {
+    println(score)
+}
+```
+
+This prints `42 -`, then `20` and `22` on separate lines. A pin reads the
+current value of a local, parameter or visible constant such as `^codes.OK`
+when the test runs. Use an earlier binding for a call, field or subscript.
+In `[x, ^x]` the pin uses the outer `x`. To compare the two elements with
+each other, write `if let [x, y] = pair, x == y { ... }`.
+
+Both values must have the same type. Pins use ordinary `==` on integers,
+booleans, strings and comparable sums, structs and sequences. The compiler
+treats each pin like a guard when checking coverage, even for a constant.
+For example, `Some(^n | 0)` always handles `Some(0)`. Keep a fallback for
+the other numbers.
+
 ### Add a guard to a match arm
 
 A ticket costs seven credits. A group can buy one to six tickets.
@@ -2173,8 +2202,8 @@ After a pattern matches, the guard runs once. If it fails, the next arm
 gets a turn.
 
 You can also group cases like `Red | Blue`, `1 | 3 | 5` or `"yes" | "y"`.
-An unguarded arm covers every listed case. List each pattern only once
-per arm and keep a top-level `_` in its own arm.
+The compiler rejects duplicate literals within an arm. Keep a top-level
+`_` in its own arm.
 
 ### Match nested values
 
