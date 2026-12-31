@@ -1771,6 +1771,27 @@ combinations remain. For example, `[A(), A()]` and `[B(), B()]` leave out
 both mixed pairs. Field order, binding names and equivalent placements of
 `..` do not affect this check.
 
+Inside a pattern, test flags with `true` or `false` and integers with
+literals or ranges. Here a reading carries a validity flag, a quality
+score and a value. Only valid readings with a score of at least 80 count.
+
+```jihoop run
+type Reading = Sample(bool, u8, i64) | Missing
+
+fn accept(r: Reading) = match r {
+    Sample(true, 80..=255, value) => value
+    Sample(true, 0..80, _) | Sample(false, _, _) | Missing => 0
+}
+
+println(accept(Sample(true, 80, 42)), accept(Sample(false, 90, 7)))
+```
+
+This prints `42 0`. If you change `0..80` to `0..79`, the compiler reports
+the missing case `Sample(true, 79, _)`. You can use the same tests in
+`if let`, `while let`, comprehension filters and `let` with `else`. For
+example, `let ['J', 'H', '0'..='9', ..body] = text else { return }`
+checks three bytes before making the rest of the string available as `body`.
+
 ### Open a single case
 
 Which score is the first to reach the minimum? Use `if let` to name

@@ -1756,6 +1756,27 @@ println(first([Some(20), Some(22)]), first([None, Some(42)]), first([None, None]
 두 경우가 남습니다. 필드 순서나 변수 이름을 바꾸거나 `..`를 써서 같은
 위치를 다른 방식으로 골라도 검사 결과는 같습니다.
 
+패턴 안에서 `true`나 `false`로 참과 거짓을, 리터럴이나 범위로 정수를
+검사할 수 있습니다. 아래 측정값에는 유효 여부와 품질 점수가 함께 들어
+있습니다. 유효하고 점수가 80점 이상인 측정값만 사용합니다.
+
+```jihoop run
+type Reading = Sample(bool, u8, i64) | Missing
+
+fn accept(r: Reading) = match r {
+    Sample(true, 80..=255, value) => value
+    Sample(true, 0..80, _) | Sample(false, _, _) | Missing => 0
+}
+
+println(accept(Sample(true, 80, 42)), accept(Sample(false, 90, 7)))
+```
+
+출력은 `42 0`입니다. `0..80`을 `0..79`로 바꾸면 컴파일러가
+`Sample(true, 79, _)`가 빠졌다고 알려 줍니다. `if let`, `while let`,
+컴프리헨션 필터와 `else`가 있는 `let`에도 같은 검사를 쓸 수 있습니다.
+예를 들어 `let ['J', 'H', '0'..='9', ..body] = text else { return }`은
+앞의 세 바이트를 검사한 뒤 남은 문자열을 `body`에 담습니다.
+
 ### 한 가지 경우만 꺼내 쓰기
 
 기준을 처음으로 넘거나 그 기준과 같은 점수를 찾아봅시다. `if let`을 쓰면
