@@ -145,7 +145,8 @@ is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
 - `let` binds a copy of the value. `var` gives the copy writable storage.
   Passing a value copies it. A copied pointer still points at the same
   storage. Use `=` or a [compound assignment](#compound-assignments) to
-  update a writable place.
+  update a writable place. You can also
+  [assign several locals at once](#assign-several-locals-at-once).
 - `if` takes a boolean condition. Its two branches can produce a value of
   the same type. A missing `else` gives the expression no value.
 - Use `0 <= i < items.len` to check both ends of an array. A chain of
@@ -1278,6 +1279,32 @@ scope. Each name binds a copy, so changing `x` in
 pointers still refer to the same storage. Write `y: _` to ignore one
 field or `let { x, y }: Point = label.at` to specify the record type.
 Use `..` for fields you cannot access. Unions have no record pattern.
+
+### Assign several locals at once
+
+Use a bracket or brace pattern with `=` to update existing `var` locals.
+You can swap two values without naming a temporary.
+
+```jihoop run
+struct Point { x: i64, y: i64 }
+var x = 0
+var y = 0
+{ x, y } = Point { x: 20, y: 22 }
+[x, y] = [y, x]
+println(x, y)
+```
+
+This prints `22 20`. Jihoop evaluates the right side once and reads all
+the selected values before writing any of them. If `?` or `return` exits
+early, the assignment makes no writes. Effects of evaluating the right
+side still happen.
+
+Each target must be a distinct mutable local. You can nest patterns
+as in `[a, [b, c]] = rows`, rename fields with `{ x: width, .. } = point`
+or skip values with `_`. The pattern must always match. For slices,
+establish the length first or use `if let` to handle a mismatch. Use
+individual assignments for fields, indexed elements and pointer stores.
+Like other assignments, this form is a statement or a `match` arm.
 
 ### Layout and pointers
 
