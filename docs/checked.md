@@ -60,6 +60,12 @@ effects, even across modules. Use `! IO` for a single effect or a set like
 describes an action, so you can use it as the result of a parameterless
 `main`. Remove `Div` from the counter and `check` reports the `while` loop.
 
+`JH1047` shows the effects a call needs and points to the definition's `!`.
+For example, `sleepMillis(2)` in a definition with `! IO` needs `Clock`.
+Use `! {IO, Clock}` if the wait is intentional, or remove the call.
+The compiler offers no automatic edit because widening a Jihoox entry's
+effects can request additional services. See `jihoop doc JH1047`.
+
 | Effect | Operations it permits |
 | --- | --- |
 | `IO` | Console input and output, `getArgs()` and `exit(1u8)` |
