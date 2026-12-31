@@ -1,0 +1,399 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Fill consecutive parameters, including after a pipeline input.
+pub fn test_basic(ctx: *Context) {
+    check(ctx, `fn sum(a: i64, b: i64) = a + b
+fn digits(a: i64, b: i64, c: i64, d: i64) = 1000 * a + 100 * b + 10 * c + d
+let pair = (2, 3)
+println(sum(..pair), digits(1, ..pair, 4), digits(..pair, ..pair))
+println(1 |> digits(..pair, 4), digits(..(1, ..pair, 4),))
+println(sum((..pair).0, pair.1))`, "5 1234 2323\n1234 1234\n5\n")
+}
+
+// Read each source once and freeze values before later side effects.
+pub fn test_order(ctx: *Context) {
+    check(ctx, `fn collect(a: i64, b: i64, c: i64, d: i64, e: i64) = (a, b, c, d, e)
+fn next(n: *i64) -> (i64, i64) {
+    *n += 1
+    (*n, *n + 10)
+}
+var n = 0
+println(collect(..next(&n), n, ..next(&n)), n)
+var pair = (2, 3)
+println(collect(..pair, { pair.0 = 9; 4 }, ..pair))
+println(collect(pair.0, ..(pair.1, { pair.1 = 8; 5 }), ..pair))`, "(1, 11, 1, 2, 12) 2\n(2, 3, 4, 9, 3)\n(9, 3, 5, 9, 8)\n")
+}
+
+// Extract signed and narrow fields at their packed offsets, one level deep.
+pub fn test_packed(ctx: *Context) {
+    check(ctx, `fn row(a: u8, b: i16, c: u32, d: f32, e: (bool, u8)) = (a, b, c, d, e)
+let p: (u8, i16, u32) = (255, -9, 17)
+let q: (f32, (bool, u8)) = (0.5, (true, 99))
+println(row(..p, ..q))
+println(row(..(9, -300), ..(42, 0.25, (false, 65))))`, "(255, -9, 17, 0.5, (true, 99))\n(9, -300, 42, 0.25, (false, 65))\n")
+}
+
+// Infer from the spread and guide adjacent producers with the remaining parameters.
+pub fn test_generic(ctx: *Context) {
+    check(ctx, `fn pick(comptime T: type, a: T, b: T, first: bool) -> T = if first { a } else { b }
+fn make(comptime T: type) -> (T, bool) = (zeroed(T), true)
+fn read(a: i16, b: bool, c: u8, d: bool) = (a, b, c, d)
+let pair = (42, 43)
+println(pick(..pair, true), pick(..(255u8, 3), false))
+println(pick(i16, ..(-2, -4), true))
+println(read(..make(), ..make()))`, "42 3\n-2\n(0, true, 0, true)\n")
+}
+
+// A later argument can complete a constructor inside a literal spread.
+pub fn test_choice(ctx: *Context) {
+    check(ctx, `type Option(T) = None | Some(T)
+fn use(comptime T: type, x: Option(T), y: T) -> T = if let Some(z) = x { z } else { y }
+fn other(comptime T: type, x: Option(T), b: bool, y: T) -> T = if let Some(z) = x { z } else { y }
+println(use(..(None, 9)), other(..((None, false)), 42u8), use(..(Some(true), false)))`, "9 42 true\n")
+}
+
+// Supply runtime function values and keep comptime callbacks separate.
+pub fn test_callback(ctx: *Context) {
+    check(ctx, `fn add(a: i64, b: i64) = a + b
+fn via(comptime T: type, a: T, b: T, comptime f: fn(T, T) -> T) -> T = f(a, b)
+fn apply(a: u8, f: fn(u8) -> u8) -> u8 = f(a)
+fn inc(x: u8) -> u8 = x + 1
+let p = (20, 22)
+let with_fn = (41u8, inc)
+println(via(..p, add), via(..p, fn(a, b) => a - b))
+println(apply(..with_fn), apply(..(4, fn x => x + 1)))`, "42 -2\n42 5\n")
+}
+
+// Check function pointers, closures and immediate function expressions.
+pub fn test_indirect(ctx: *Context) {
+    check(ctx, `fn add(a: i64, b: i64) = a + b
+let f = add
+let n = 17
+let g: fn[1](i64, i64) -> i64 = fn(a, b) => a + b + n
+let p = (20, 22)
+println(f(..p), g(..p), (fn(a: i64, b: i64) => a - b)(..p))
+println(f(..(41, 1)), g(..(9, 3)))`, "42 59 -2\n42 29\n")
+}
+
+// Borrow an array snapshot but keep an explicit view attached to its original storage.
+pub fn test_views(ctx: *Context) {
+    check(ctx, `fn read(xs: []i64, i: i64, extra: i64) = xs[i] + extra
+var p = ([4, 9], 1)
+println(read(..p, { p.0[1] = 8; 3 }), p)
+var xs = [10, 11]
+println(read(..(xs, 0), { xs[0] = 70; 5 }), xs)
+println(read(..(xs[..], 0), { xs[0] = 40; 5 }), xs)
+let f = read
+println(f(..([4, 9], 1), 0))`, "12 ([4, 8], 1)\n15 [70, 11]\n45 [40, 11]\n9\n")
+}
+
+// Only explicit writable views grant write access.
+pub fn test_write(ctx: *Context) {
+    check(ctx, `fn set(xs: [var]u8, i: i64, n: u8) { xs[i] = n }
+fn read(comptime T: type, xs: []T, fallback: T) -> T = if xs.len == 0 { fallback } else { xs[0] }
+var xs = [4u8, 9u8]
+let pair = (xs[..], 1)
+set(..pair, 42)
+set(..(xs[..], 0, 255))
+println(xs, read(..([4u8, 9u8], 255)))`, "[255, 42] 4\n")
+}
+
+// Track returned borrows through both a local tuple and a parameter.
+pub fn test_returned(ctx: *Context) {
+    check(ctx, `fn view(xs: []i64, i: i64) -> []i64 = xs
+fn first(pair: ([]i64, i64)) -> []i64 = view(..pair)
+var pair = ([1, 2], 0)
+let a = view(..pair)
+let b = first((pair.0[..], 0))
+pair.0[0] = 9
+println(a, b, pair)`, "[1, 2] [9, 2] ([9, 2], 0)\n")
+}
+
+// Save deferred arguments when the defer executes.
+pub fn test_deferred(ctx: *Context) {
+    check(ctx, `fn emit(a: i64, b: i64) { println(a, b) }
+fn test() {
+    var p = (2, 3)
+    defer emit(..p)
+    p.0 = 9
+    defer emit(..(p.0, p.1))
+    p.1 = 8
+    println(p)
+}
+test()`, "(9, 8)\n9 3\n2 3\n")
+}
+
+// A failed spread exits before evaluating the next argument.
+pub fn test_exit(ctx: *Context) {
+    check(ctx, `type Option(T) = None | Some(T)
+fn add(a: i64, b: i64, c: i64) = a + b + c
+fn pair(ok: bool) -> Option((i64, i64)) = if ok { Some((20, 22)) } else { None }
+fn test(ok: bool, n: *i64) -> Option(i64) = Some(add(..pair(ok)?, { *n += 1; 0 }))
+var n = 0
+println(test(false, &n), test(true, &n), n)`, "None Some(42) 1\n")
+}
+
+// Apply constructor payload hints and preserve nominal result types.
+pub fn test_constructor(ctx: *Context) {
+    check(ctx, `type Msg(T) = Done | Item(T, bool, i64)
+let p = (2, true)
+let q: Msg(u8) = Item(..(255, false), 7)
+println(q, Item(..p, 3), Msg(str).Item("ok", ..(true, 9)))`, "Item(255, false, 7) Item(2, true, 3) Item(ok, true, 9)\n")
+}
+
+// Keep output groups and the format arena in their normal positions.
+pub fn test_output(ctx: *Context) {
+    check(ctx, `import std.arena { arena, release }
+let mem = arena()
+defer release(mem)
+let p = (42, true)
+println("ok", ..p, ..("end", (7, 9)))
+println(format(mem, "hi", ..p), format(..(mem, "ok", ..p)))`, "ok 42 true end (7, 9)\nhi 42 true ok 42 true\n")
+}
+
+// Infer counted text inside a literal tuple and retain explicit pointer contexts.
+pub fn test_text(ctx: *Context) {
+    check(ctx, `fn pass(comptime T: type, a: T, n: i64) -> T = a
+fn raw(a: *u8, n: i64) = a[0]
+let p = ("A\0B", 0)
+println(pass(..p).len, pass(..("A\0B", 0)).len, raw(..("A", 0)))`, "3 3 65\n")
+}
+
+// Leave postfix projections, pipelines and condition commas inside the operand.
+pub fn test_conditional(ctx: *Context) {
+    check(ctx, `fn read(a: u8, b: bool) = (a, b)
+fn flip(p: (bool, u8)) = (p.1, p.0)
+let ok = true
+println(read(..if ok, true { (42, true) } else { (0, false) }))
+let p: (bool, u8) = (false, 7)
+println(read(..p |> flip), read(..((9u8, true), false).0))
+println(read(..(if ok, true { 255 } else { 1 }, false)))`, "(42, true)\n(7, false) (9, true)\n(255, false)\n")
+}
+
+// Infer a shared element type in tuple branches before borrowing each array.
+pub fn test_branches(ctx: *Context) {
+    check(ctx, `fn pick(comptime T: type, xs: []T, n: T) -> T = n
+let ok = true
+println(pick(..if ok { ([1u8, 2u8], 255) } else { ([3u8, 4u8], 0) }))`, "255\n")
+}
+
+// Preserve inner tuples, nested spreads, trailing commas and indexed sources.
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `fn collect(a: (i64, bool), b: i64, c: i64) = (a, b, c)
+let p = ((1, true), 2)
+println(collect(..p, 3))
+println(collect(
+    ..(
+        (4, false),
+        ..((5, 6)),
+    ),
+))
+let pairs = [(1, 2), (3, 4)]
+fn add(a: i64, b: i64) = a + b
+println([for i in 0..2 => add(..pairs[i])])`, "((1, true), 2, 3)\n((4, false), 5, 6)\n[3, 7]\n")
+}
+
+// Recover an array length from a stored tuple or a guided literal.
+pub fn test_rows(ctx: *Context) {
+    check(ctx, `fn row(comptime N: i64, xs: [N]u8, tail: u8) -> [N + 1]u8 = [..xs, tail]
+let p = ([4u8, 5u8], 6u8)
+println(row(..p), row(..([1, 2, 3], 4)))`, "[4, 5, 6] [1, 2, 3, 4]\n")
+}
+
+// Lower both forms in ordinary constant and comptime evaluation.
+pub fn test_constants(ctx: *Context) {
+    check(ctx, `fn add(a: i64, b: i64) = a + b
+const p = (20, 22)
+const n = add(..p)
+println(n, comptime add(..(2, 3)))`, "42 5\n")
+}
+
+// Keep ordinary separators and require a tuple expression.
+pub fn test_syntax(ctx: *Context) {
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad() = f(..)`,
+        "expected a tuple expression after ..")
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad() = f(.., 3)`,
+        "expected a tuple expression after ..")
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad() = f(..(1,))`,
+        "a tuple needs at least two elements")
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad() = f(..(1, 2) 3)`,
+        "expected comma or newline")
+}
+
+// Point to the dots for scalar, array, record and pointer sources.
+pub fn test_source(ctx: *Context) {
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad() = f(..7)`,
+        "2:14: error: a tuple spread needs a tuple, found i64")
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad() = f(..[1, 2])`,
+        "a tuple spread needs a tuple, found [2]i64")
+    reject(ctx, `struct Pair { x: i64, y: i64 }
+fn f(a: i64, b: i64) = a + b
+fn bad(p: Pair) = f(..p)`,
+        "a tuple spread needs a tuple, found Pair")
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad(p: *(i64, i64)) = f(..p)`,
+        "a tuple spread needs a tuple, found *(i64, i64)")
+}
+
+// Count expanded positions for functions, pointers and constructors.
+pub fn test_arity(ctx: *Context) {
+    reject(ctx, `fn f(a: i64, b: i64, c: i64) = a + b + c
+fn bad(p: (i64, i64)) = f(..p)`,
+        "too few arguments to f")
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad(p: (i64, i64)) = f(1, ..p)`,
+        "2:30: error: too many arguments to f")
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad() = f(..(1, 2, 3))`,
+        "too many arguments to f")
+    reject(ctx, `fn bad(f: fn(i64), p: (i64, i64)) { f(..p) }`,
+        "too many arguments to function pointer")
+    reject(ctx, `fn bad(f: fn(i64, i64, i64), p: (i64, i64)) { f(..p) }`,
+        "too few arguments to function pointer")
+    reject(ctx, `type Test = A | B(i64)
+fn bad(p: (i64, i64)) = B(..p)`,
+        "too many arguments to B")
+    reject(ctx, `type Test = A | B(i64, i64, i64)
+fn bad(p: (i64, i64)) = B(..p)`,
+        "too few arguments to B")
+}
+
+// Check every type and every literal width after expansion.
+pub fn test_shape(ctx: *Context) {
+    reject(ctx, `fn f(comptime T: type, a: T, b: T) -> T = a
+fn bad(p: (bool, i64)) = f(..p)`,
+        "expected bool, found i64")
+    reject(ctx, `fn f(a: i64, b: i64) = a + b
+fn bad(p: (i64, bool)) = f(..p)`,
+        "2:28: error: expected i64, found bool")
+    reject(ctx, `fn f(a: u8, b: i64) = a
+fn bad() = f(..(256, 2))`,
+        "expected u8, found i64")
+}
+
+// Require explicit arguments at callback and untyped host boundaries.
+pub fn test_special(ctx: *Context) {
+    reject(ctx, `fn f(x: i64, comptime cb: fn(i64) -> i64) = cb(x)
+fn bad(p: (i64, fn(i64) -> i64)) = f(..p)`,
+        "a tuple spread cannot supply a comptime function")
+    reject(ctx, `fn f(x: i64, comptime cb: fn(i64) -> i64) = cb(x)
+fn inc(a: i64) = a + 1
+fn bad() = f(..(1, inc))`,
+        "a tuple spread cannot supply a comptime function")
+    reject(ctx, `fn f(x: i64, cb: fn[&1](i64) -> i64) = cb(x)
+fn bad(n: i64) = f(..(1, fn x => x + n))`,
+        "write a borrowed closure directly outside the tuple spread")
+    reject(ctx, `fn f(x: i64, cb: fn[&1](i64) -> i64) = cb(x)
+fn bad(p: (i64, fn(i64) -> i64)) = f(..p)`,
+        "write a borrowed closure directly outside the tuple spread")
+    reject(ctx, `fn bad() = syscall(..(0, 0))`,
+        "a raw host call needs explicit arguments")
+    reject(ctx, `fn bad(p: *u8) = c_call(p, ..(0, 0))`,
+        "a raw C call needs explicit arguments")
+}
+
+// A tuple spread cannot grant write permission or hide a local address.
+pub fn test_lifetime(ctx: *Context) {
+    reject(ctx, `fn set(v: [var]i64, i: i64) { v[i] = 2 }
+fn bad(p: ([2]i64, i64)) { set(..p) }`,
+        "pass a writable view")
+    reject(ctx, `fn set(v: [var]i64, i: i64) { v[i] = 2 }
+fn bad() { var a = [1, 2]; set(..(a, 1)) }`,
+        "pass a writable view")
+    reject(ctx, `fn keep(p: *i64, n: i64) -> *i64 = p
+fn bad() -> *i64 { var x = 42; let args = (&x, 1); keep(..args) }`,
+        "cannot return a pointer to local storage")
+    reject(ctx, `fn keep(xs: []i64, n: i64) -> []i64 = xs
+fn bad() -> []i64 { let xs = [2, 3]; let p = (xs[..], 0); keep(..p) }`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn keep(xs: []i64, n: i64) -> []i64 = xs
+fn bad(p: ([2]i64, i64)) -> []i64 = keep(..p)`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn keep(xs: []i64, n: i64) -> []i64 = xs
+fn bad() -> []i64 { var xs = [2, 3]; keep(..(xs, 0)) }`,
+        "cannot return a view of local storage")
+}
+
+// Export Core independently and check both call obligations and result positions.
+pub fn test_replay(ctx: *Context) {
+    let source = `verified fn middle(a: i64, b: i64, c: i64, d: i64) -> i64 ensures result == c = c
+verified fn read(x: i64, y: i64) -> i64 ensures result == y {
+    let pair = (x, y)
+    middle(7, ..pair, 3)
+}
+verified fn add(a: i64, b: i64) -> i64
+    requires a >= 0 && a <= 100
+    requires b >= 0 && b <= 100
+    ensures result == a + b = a + b
+verified fn main() -> i64 ensures result == 42 {
+    let pair = (20, 22)
+    read(..(0, add(..pair)))
+}`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--verified", ctx.opt, "-e", source],
+        42, exact(""), exact(""))
+    reject(ctx, replace(ctx.mem, source, "..pair, 3", "..(y, x), 3"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "(20, 22)", "(-1, 43)"), "could not prove precondition of add")
+}
+
+// Retain the source reference and the instantiated result type.
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "sample.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "fn pick(x, ok: bool) = x\nlet p = (7, true)\nlet q = pick(..p)")
+    l.rename(c, 1, file, 2, 15, "pair")
+    l.query(c, 2, "hover", file, 2, 4)
+    l.run(c)
+    l.counts(c, file, [0])
+    l.renamed(c, 1, file, "pair", [l.span(1, 4, 5), l.span(2, 15, 16)])
+    expect_equal(l.hover(c, 2), "let q: i64")
+}
+
+// The same dots stay tight in argument lists and loop ranges.
+pub fn test_format(ctx: *Context) {
+    expect_input(ctx, [candidate(ctx), "fmt", "-"], `fn sum(a:i64,b:i64)=a+b
+let p=(20,22)
+println(sum( .. p ),sum( .. (1,2) ), ..p)
+for i in 0..3 {println(i,..p)}
+`, 0, exact(`fn sum(a: i64, b: i64) = a + b
+let p = (20, 22)
+println(sum(..p), sum(..(1, 2)), ..p)
+for i in 0..3 { println(i, ..p) }
+`), exact(""))
+}
+
+// Finish one tuple-producing fold before evaluating the last argument.
+pub fn test_fold(ctx: *Context) {
+    let source: str = `fn mark(t: *i64, x: i64) -> i64 {
+    *t = *t * 10 + x
+    x
+}
+fn score(n: i64, sum: i64, bonus: i64) -> i64 = n + sum + bonus
+fn main() {
+    var calls = 0
+    let answer = score(..fold p = (0, 0) for x in [1, 2, 3], w in [5, 12] if x is 1..=2 => {
+        (p.0 + 1, p.1 + mark(&calls, x)*w)
+    }, mark(&calls, 11))
+    println(answer, calls)
+}`
+    check(ctx, source, "42 131\n")
+}

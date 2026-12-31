@@ -1485,6 +1485,25 @@ In an integer contract, `ensures result == (..a, ..b)` checks the
 components of both tuples in order. You can also compare against
 their original values with `old((..a, ..b))`.
 
+### Pass a tuple as arguments
+
+Write `..pair` in a call to fill consecutive positional parameters.
+
+```jihoop run
+fn add(a: i64, b: i64) = a + b
+fn score(start: i64, a: i64, b: i64, bonus: i64) = start + a + b + bonus
+let pair = (20, 22)
+println(add(..pair), score(1, ..pair, 2))
+```
+
+This prints `42 45`. Arguments run from left to right. Each spread reads
+one tuple once, and nested tuples stay intact. You can mix several spreads
+with other arguments in a function call, a constructor or `println`.
+Parameter types guide literals in `f(..(255, true))`. An array in a tuple
+is copied, so a `[]T` parameter borrows that copy. Put `xs[..]` in the
+tuple to share the original storage. Write compile-time callbacks and
+borrowed closures as separate arguments outside the spread.
+
 ### Take a tuple apart
 
 Use `_` to ignore one element. A single unnamed `..` skips zero or more

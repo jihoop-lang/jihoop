@@ -344,7 +344,8 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
         formal = formal.next
     }
     if parens {
-        while !eat(c, ")") {
+        var spread = zeroed(ArgumentSpread)
+        while spread.field != null || !eat(c, ")") {
             // An earlier argument may be the first use of ? in an
             // inferred function. Its error type can guide a callback.
             if destination != null && destination.propagation != null {
@@ -357,6 +358,12 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             if pending && widening_result(c, f, destination) && (formal == null || formal.ty.kind != TY_SUM) {
                 hints = copy_evidence(c, types)
                 infer(c, hints, f.result, destination)
+            }
+            let start = if formal == null { argument_site(c, &spread) } else { positional_site(c, &spread) }
+            if formal == null && (spread.group != null || spelled(start, "..")) {
+                if f == null { error(start, "a raw host call needs explicit arguments") }
+                if callback != null { error(start, "a tuple spread cannot supply a comptime function") }
+                report(start, "too many arguments to ", name.text)
             }
             if f != null && f.callbacks != null && formal == null {
                 if callback == null { report(c.tok, "too many arguments to ", name.text) }
@@ -385,15 +392,19 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                 separator(c, ")")
                 continue
             }
-            var start = c.tok
             var input: *Value = null
             if formal != null && formal.ty.kind == TY_BORROWED {
                 if deferred != null { error(start, "a deferred call cannot borrow a closure") }
+                if spread.group != null || spelled(start, "..") {
+                    error(start, "write a borrowed closure directly outside the tuple spread")
+                }
                 if !starts_lambda(start) {
                     error(start, "write a borrowed closure as a function expression in the argument list")
                 }
             }
-            if formal != null && lambda_type(formal.ty) && spelled(start, "fn") {
+            if spelled(start, "..") {
+                input = spread_argument(c, &spread, formal, hints)
+            } else if formal != null && lambda_type(formal.ty) && spelled(start, "fn") {
                 // A generic callback result can still be unknown while
                 // its parameter types are already available.
                 input = runtime_lambda(c, formal.ty, types, f, destination)
@@ -404,8 +415,12 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                 if types != null && formal != null && accepts_choice(formal.ty) {
                     input = choice_expr(c, expected, null)
                 } else { input = contextual_expr(c, expected, false, null, rows) }
+                // An unconstrained quote in a tuple keeps its byte count.
+                if spread.group != null && expected == null && input.quoted != null && formal.ty.kind == TY_PARAM {
+                    input = quoted_view(c, input)
+                }
             }
-            let a = call_argument(c, start, input, formal, types)
+            let a = positional_argument(c, &spread, start, input, formal, types)
             if formal != null {
                 if a.v.ty.kind == TY_HINT {
                     pending = true
@@ -416,7 +431,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             if tail == null { first = a } else { tail.next = a }
             tail = a
             count = count + words(a.v.ty)
-            separator(c, ")")
+            finish_position(c, &spread)
         }
     }
     var param: *Field = null
@@ -564,9 +579,14 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
     if p != null {
         let error_ty = error_literal_hint(c, family, variant, context)
         expect(c, "(")
+        var spread = zeroed(ArgumentSpread)
         while p != null {
-            let start = c.tok
-            let v = if error_ty == null { initializer_expr(c, p.ty, types) } else { typed_expr(c, error_ty) }
+            if spread.site != null && spread.field == null && spelled(c.tok, ")") {
+                report(name, "too few arguments to ", name.text)
+            }
+            let start = argument_site(c, &spread)
+            let v = if spelled(start, "..") { spread_argument(c, &spread, p, types) }
+            else if error_ty == null { initializer_expr(c, p.ty, types) } else { typed_expr(c, error_ty) }
             var evidence = v.ty
             if error_ty != null && v.literals != null && (numeric(error_ty) || error_ty.kind == TY_FLOAT) {
                 require_type(start, error_ty, v)
@@ -577,8 +597,10 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
             if last == null { first = arg } else { last.next = arg }
             last = arg
             p = p.next
-            separator(c, ")")
+            if spread.field == null { separator(c, ")") }
         }
+        if spread.field != null { report(spread.site, "too many arguments to ", name.text) }
+        if spread.site != null && !spelled(c.tok, ")") { report(c.tok, "too many arguments to ", name.text) }
         expect(c, ")")
     } else if spelled(c.tok, "(") && !new_line(c) {
         report(name, "constructor takes no payload: ", name.text)
