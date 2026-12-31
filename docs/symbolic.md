@@ -115,6 +115,12 @@ executable call `get([14, 28, 42, 56], 2)`. The index still needs type
 `Fin(4)`. The same length equations apply to proofs and executable calls.
 Five elements in `[2 * N + 1]i64` give `N = 2`.
 
+For a nested array the proof can supply the words in row order. Six
+words determine `H = 2` in `[H][3]i64`. In `[H][W]i64` a second argument
+of type `[W]i64` can supply the missing row width. A repeated parameter
+must give the exact total, so nine words fit `[N][N]i64` with `N = 3`
+and eight words do not fit.
+
 Write the lengths as positive integers when the arguments leave a choice.
 For example, six words alone could describe either two rows of three or
 three rows of two. Also select the instance explicitly when referring to

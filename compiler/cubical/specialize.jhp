@@ -180,23 +180,93 @@ fn implicit_lengths(proto: *Function) -> bool {
     true
 }
 
-// In a direct proof call, a word tuple supplies the width of a
-// one-dimensional array. Use the ordinary length equations and instance
-// table. The model still checks every operand against its exact domain,
-// including pairs which need a later argument to determine their type.
+// The model flattens a grid to a tuple of words. Look for lengths
+// only on arrays whose entire element layout is known to be i64.
+fn word_dimensions(c: *Compiler, ty: *Ty) -> bool {
+    var t = ty
+    var open = false
+    while t.kind == TY_ARRAY || t.kind == TY_ARRAY_PATTERN {
+        if t.kind == TY_ARRAY_PATTERN { open = true }
+        t = t.base
+    }
+    open && t == c.int_ty
+}
+
+struct PendingWidth { shape: *Ty, width: i64, next: *PendingWidth }
+
+// A repeated parameter in [N][N] has at most one positive solution.
+// Each factor and the previous product fit the model's 32-word limit.
+fn exact_factor(width: i64, power: i64) -> i64 {
+    if power == 1 { return width }
+    var n = 1
+    while n <= width {
+        var product = n
+        var i = 1
+        while i < power && product <= width { product *= n; i += 1 }
+        if product == width { return n }
+        if product > width { break }
+        n += 1
+    }
+    0
+}
+
+// Divide out fixed axes exactly. An observation with distinct unknown
+// factors waits for another argument instead of guessing a factorization.
+fn infer_word_width(c: *Compiler, args: *TypeBinding, ty: *Ty, width: i64) -> bool {
+    var t = ty
+    var rest = width
+    var unknown: *Dimension = null
+    var power = 0
+    while t != c.int_ty {
+        let n = if t.kind == TY_ARRAY { t.count } else { resolved_dimension(c, t.dimension, args) }
+        if n > 0 {
+            if rest % n != 0 { return true }
+            rest /= n
+        } else {
+            if unknown != null && (unknown.param == null || unknown.param != t.dimension.param) { return false }
+            unknown = t.dimension
+            power += 1
+        }
+        t = t.base
+    }
+    if unknown != null { infer_dimension(c, args, unknown, exact_factor(rest, power)) }
+    true
+}
+
+// Use the ordinary length equations and instance table. The model still
+// checks every operand against its exact domain, including pairs which
+// need a later argument to determine their type.
 fn inferred_program(q: *Logic, proto: *Function, inputs: *InferenceInput, site: *Token) -> *Global {
     let c = q.compiler
     let args = fresh_args(c, proto.params)
+    var pending: *PendingWidth = null
     var p = proto.args
     var arg = inputs
     while p != null && arg != null {
         let t = p.ty
-        if t.kind == TY_ARRAY_PATTERN && t.base == c.int_ty && default_input(input_body(arg.syntax)) {
+        if word_dimensions(c, t) && default_input(input_body(arg.syntax)) {
             let width = word_array_width(synthesize_input(q, arg).ty, false)
-            infer_dimension(c, args, t.dimension, width)
+            if width > 0 && !infer_word_width(c, args, t, width) {
+                let item = alloc_one(PendingWidth, c.mem)
+                *item = PendingWidth { shape: t, width: width, next: pending }
+                pending = item
+            }
         }
         arg = next_input(q, arg)
         p = p.next
+    }
+    // Every successful pass removes at least one pending observation.
+    var progress = true
+    while pending != null && progress {
+        progress = false
+        var link = &pending
+        while *link != null {
+            let item = *link
+            if infer_word_width(c, args, item.shape, item.width) {
+                *link = item.next
+                progress = true
+            } else { link = &item.next }
+        }
     }
     var a = args
     while a != null {
