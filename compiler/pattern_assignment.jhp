@@ -8,8 +8,7 @@ fn assignment_after(end: *Token) -> bool {
 fn assignment_pattern(c: *Compiler, open: *Token) -> bool {
     if !assignment_after(open.close) { return false }
     // Keep a grouped lvalue such as (row[i]) on the normal store path.
-    spelled(open, "[") || spelled(open, "{") ||
-        (spelled(open, "(") && (spelled(open.next, "..") || tuple_start(c, open)))
+    spelled(open, "[") || spelled(open, "{") || (spelled(open, "(") && tuple_start(c, open))
 }
 
 fn invalid_assignment_place(t: *Token) -> never {
@@ -68,12 +67,18 @@ fn assignment_tuple_hint(c: *Compiler, open: *Token, depth: i64) -> *Ty {
     if depth > 128 { return null }
     let hint = new_ty(c, "tuple", TY_HINT, 0)
     var link = &hint.fields
+    var gap: **Field = null
+    var count = 0
     var t = open.next
     while t != open.close {
         let last = if spelled(t, "..") { t } else { pattern_list_end(t, true) }
         if last == null { return null }
         let f = alloc_one(Field, c.mem)
-        if spelled(t, "..") { f.name = t }
+        if spelled(t, "..") {
+            if gap != null { error(t, "a tuple pattern can contain only one ..") }
+            f.name = t
+            gap = link
+        }
         else if t == last && t.kind == TK_NAME && !spelled(t, "_") {
             let local = lookup_local(c, t.text)
             if local != null && local.writable { f.ty = local.ty }
@@ -82,34 +87,49 @@ fn assignment_tuple_hint(c: *Compiler, open: *Token, depth: i64) -> *Ty {
         }
         *link = f
         link = &f.next
+        count += 1
         t = last.next
         if spelled(t, ",") { t = t.next }
+    }
+    // When the final targets span several literal spreads, align them
+    // before the first operand consumes any of the hints.
+    if gap != null && depth == 0 {
+        let width = tuple_tail(c, c.tok.next, c.tok.close, 1)
+        if width.fixed && width.count < MAX_SLOTS && width.count >= count - 1 {
+            *gap = skip_assignment_fields(c, (*gap).next, width.count - count + 1)
+        }
     }
     hint
 }
 
-// Right-align any hints after .. with the last literal positions.
-// Count complete expressions so a condition chain still occupies one slot.
-fn assignment_tail(c: *Compiler, close: *Token, last: *Field) -> *Field {
-    if last == null { return null }
-    var t = c.tok
-    var count = 0
-    while t != close {
-        if t == null || t.kind == TK_EOF || spelled(t, ",") || spelled(t, "..") { return null }
-        t = list_item_end(c, t, close).next
-        if t != null && spelled(t, ",") { t = t.next }
-        count += 1
-    }
-    var f = last
-    while f != null { count -= 1; f = f.next }
-    if count < 0 { return null }
-    var aligned = last
+fn skip_assignment_fields(c: *Compiler, next: *Field, count: i64) -> *Field {
+    var aligned = next
     for _ in 0..count {
         let skip = alloc_one(Field, c.mem)
         skip.next = aligned
         aligned = skip
     }
     aligned
+}
+
+// Right-align the names after a rest with the last literal positions.
+// A negative reserve means another spread follows in an outer tuple.
+fn assignment_tail(c: *Compiler, close: *Token, gap: *Field, reserved: i64) -> *Field {
+    if gap.next == null || reserved < 0 { return null }
+    let tail = tuple_tail(c, c.tok, close, 0)
+    var count = tail.count
+    // A following spread has unknown width. Revisit the gap once its
+    // operand has been evaluated, without scanning any operand twice.
+    var aligned = gap
+    if tail.fixed {
+        count += reserved
+        aligned = gap.next
+        var f = aligned
+        while f != null { count -= 1; f = f.next }
+        if count >= tail.count { return null }
+        while count < 0 { aligned = aligned.next; count += 1 }
+    }
+    skip_assignment_fields(c, aligned, count)
 }
 
 fn assign_pattern(c: *Compiler) -> *Value {

@@ -1,0 +1,321 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Spread one level of each tuple and preserve nested components.
+pub fn test_basic(ctx: *Context) {
+    check(ctx, `let p = (2, true)
+println((1, ..p, "tail"))
+println((..p), (..p,), (..p, ..p))
+let inner = ((3, false), 7)
+println((0, ..inner, 9))`, "(1, 2, true, tail)\n(2, true) (2, true) (2, true, 2, true)\n(0, (3, false), 7, 9)\n")
+}
+
+// Evaluate each spread once and snapshot mutable sources before later effects.
+pub fn test_order(ctx: *Context) {
+    check(ctx, `fn next(n: *i64) -> (i64, i64) {
+    *n += 1
+    (*n, *n + 10)
+}
+var count = 0
+let parts = (..next(&count), count, ..next(&count))
+println(parts, count)
+var p = (1, 2)
+let result = (..p, { p.0 = 9; 3 }, ..p)
+println(result)`, "(1, 11, 1, 2, 12) 2\n(1, 2, 3, 9, 2)\n")
+}
+
+// Repack each signed and unsigned field at its new offset.
+pub fn test_packed(ctx: *Context) {
+    check(ctx, `let head: (u8, bool) = (1, true)
+let body: (i16, u8, i64) = (-9, 5, 17)
+let result = ('a', ..head, ..body, 'b')
+println(result, result.3, result.4, result.5)
+println(result == ('a', 1, true, -9, 5, 17, 'b'))`, "(97, 1, true, -9, 5, 17, 98) -9 5 17\ntrue\n")
+}
+
+// Guide nested literals and adjacent spreads with the destination fields.
+pub fn test_typed(ctx: *Context) {
+    check(ctx, `let p: (u8, bool, i16) = (..(7, true), -9)
+let q: (u8, i16, u32, f32) = (..(255, -3), ..(17, 0.75))
+let t: (u32, (u8, bool), i16, bool) = (9, ..((4, false), -400), true)
+println(p, q, t)`, "(7, true, -9) (255, -3, 17, 0.75) (9, (4, false), -400, true)\n")
+}
+
+// Flow result and repeated-parameter evidence into a tuple producer.
+pub fn test_generic(ctx: *Context) {
+    check(ctx, `fn make(comptime T: type) -> (T, bool) = (zeroed(T), true)
+fn flip(comptime T: type, x: (T, bool)) -> (bool, T) = (x.1, x.0)
+let p: (str, i16, bool, u8) = ("ok", ..make(), 9)
+let q: (i64, bool, u8) = (7, ..flip((3, true)))
+println(p, q)
+fn first(comptime T: type, p: (T, u8, T)) -> T = p.0
+println(first((..(4, 7), 9)))
+println(first(('a', ..(7, 9))))`, "(ok, 0, true, 9) (7, true, 3)\n4\n97\n")
+}
+
+// Use each declared result arity to infer adjacent tuple-producing calls.
+pub fn test_adjacent(ctx: *Context) {
+    check(ctx, `fn make(comptime T: type) -> (T, bool) = (zeroed(T), true)
+let p: (u8, bool, i16, bool) = (..make(), ..make())
+println(p)
+fn flip(comptime T: type, x: (T, bool)) -> (bool, T) = (x.1, x.0)
+let q: (bool, u8, bool, i16) = (..flip((1, true)), ..flip((-9, false)))
+println(q)`, "(0, true, 0, true)\n(true, 1, false, -9)\n")
+}
+
+// Keep commas in a condition chain and infer a nullary constructor.
+pub fn test_branches(ctx: *Context) {
+    check(ctx, `fn pair(ok: bool) -> (u8, bool, str) = (..if ok, true { (42, true) } else { (0, false) }, "ok")
+println(pair(true), pair(false))
+type Opt(T) = None | Some(T)
+let p: (i64, Opt(i64), u8, bool) = (7, ..(None, 255), true)
+println(p)`, "(42, true, ok) (0, false, ok)\n(7, None, 255, true)\n")
+}
+
+// Preserve callback signatures in the spread destination.
+pub fn test_callbacks(ctx: *Context) {
+    check(ctx, `let pair: (fn(i64) -> i64, fn(i64) -> bool, bool) = (..(fn(n) => n + 1, fn(n) => n > 0), false)
+println(pair.0(41), pair.1(2), pair.2)`, "42 true false\n")
+}
+
+// A gap in an assignment can surround or overlap a spread.
+pub fn test_assignment(ctx: *Context) {
+    check(ctx, `var x: u8 = 0
+var y: i16 = 0
+let p = (4, true)
+(x, .., y) = (255, ..p, -3)
+println(x, y)
+(x, .., y) = (..(2, true), -300)
+println(x, y)
+(x, .., y) = (1, ..(true, -400))
+println(x, y)
+(x, .., y) = (..(7, true), ..(false, -500))
+println(x, y)`, "255 -3\n2 -300\n1 -400\n7 -500\n")
+}
+
+// The final destinations can span more than one known spread.
+pub fn test_suffix(ctx: *Context) {
+    check(ctx, `var a: u8 = 0
+var b: i16 = 0
+var c: i8 = 0
+var d: i32 = 0
+(a, .., b, c, d) = (..(10, true, -1), ..(9, -11))
+println(a, b, c, d)`, "10 -1 9 -11\n")
+}
+
+// Evaluate tuple spreads in ordinary constants and comptime expressions.
+pub fn test_constants(ctx: *Context) {
+    check(ctx, `const p = (3, true)
+const q = (2, ..p, false)
+println(q, comptime (..p, 4))`, "(2, 3, true, false) (3, true, 4)\n")
+}
+
+// Retain view lifetimes and require an explicit pointer load.
+pub fn test_pointers(ctx: *Context) {
+    check(ctx, `fn get(p: ([]i64, bool)) -> (i64, []i64, bool) = (0, ..p)
+var xs = [1, 2]
+let v = get((xs[..], true))
+xs[0] = 3
+println(v)
+fn p(x: i64) -> (i64, bool) = (x, x > 0)
+var t = p(2)
+let ptr = &t
+println((..*ptr, true))`, "(0, [3, 2], true)\n(2, true, true)\n")
+}
+
+// Preserve copy semantics across groups, ranges and comprehensions.
+pub fn test_group(ctx: *Context) {
+    check(ctx, `var pair = (1, 2)
+let x = (..pair)
+var y = (..x,)
+pair.0 = 8
+y.1 = 9
+println(pair, x, y, ((..x)).1)
+for i in 0..3 { println((i, ..x)) }
+println([for i in 1..4 => (..x, i)])`, "(8, 2) (1, 2) (1, 9) 2\n(0, 1, 2)\n(1, 1, 2)\n(2, 1, 2)\n[(1, 2, 1), (1, 2, 2), (1, 2, 3)]\n")
+}
+
+// An early exit inside a spread skips later effects.
+pub fn test_chain(ctx: *Context) {
+    check(ctx, `type Option(T) = None | Some(T)
+fn next(n: *i64) -> (i64, bool) {
+    *n += 1
+    (*n, true)
+}
+fn maybe(ok: bool) -> Option((i64, bool)) = if ok { Some((7, true)) } else { None }
+fn build(ok: bool, n: *i64) -> Option((i64, bool, i64, bool)) = Some((..maybe(ok)?, ..next(n)))
+var calls = 0
+let a = build(false, &calls)
+let b = build(true, &calls)
+println(a, b, calls)`, "None Some((7, true, 1, true)) 1\n")
+}
+
+// Keep trailing commas across multiline nested spreads.
+pub fn test_multi(ctx: *Context) {
+    check(ctx, `let p: (u8, bool, i16, u32, f32, bool) = (
+    ..(1, true),
+    ..(
+        -42,
+        ..(9, 0.25),
+    ),
+    false,
+)
+println(p)`, "(1, true, -42, 9, 0.25, false)\n")
+}
+
+// Spread array elements beside ordinary projections and pattern rests.
+pub fn test_index(ctx: *Context) {
+    check(ctx, `let xs = [(2, true), (5, false)]
+let i = 1
+let row = (..xs[i], ..xs[0], xs[1].0)
+println(row, row is (5, .., true, 5))`, "(5, false, 2, true, 5) true\n")
+}
+
+// Apply ordinary widening at each typed destination.
+pub fn test_widen(ctx: *Context) {
+    check(ctx, `fn sum(p: (i64, i64, i64)) = p.0 + p.1 + p.2
+let values: (u8, u8) = (19, 21)
+println(sum((..values, 2)))`, "42\n")
+}
+
+// Interpolate the result of a spread or one of its components.
+pub fn test_interpolation(ctx: *Context) {
+    check(ctx, `let p = (1, true)
+println(f"{(..p, 42)} {(false, ..p).1}")`, "(1, true, 42) 1\n")
+}
+
+// Require an operand and preserve ordinary separators.
+pub fn test_syntax(ctx: *Context) {
+    reject(ctx, `fn f() = (..)`,
+        "expected a tuple expression after ..")
+    reject(ctx, `fn f() = (1, .., 2)`,
+        "expected a tuple expression after ..")
+    reject(ctx, `fn f() = (1, ..)`,
+        "expected a tuple expression after ..")
+    reject(ctx, `fn f() = (1, .. ..(2, 3))`,
+        "expected a tuple expression after ..")
+    reject(ctx, `fn f(p: (i64, i64)) = (..p ..p)`,
+        "expected comma or newline")
+    reject(ctx, `fn f() = (..(1,), 2)`,
+        "a tuple needs at least two elements")
+}
+
+// Reject scalar, pointer, record and sequence spreads at the dots.
+pub fn test_source(ctx: *Context) {
+    reject(ctx, `fn f() = (1, ..42)`,
+        "1:14: error: a tuple spread needs a tuple, found i64")
+    reject(ctx, `fn f() = (1, ..[2, 3])`,
+        "a tuple spread needs a tuple, found [2]i64")
+    reject(ctx, `struct Pair { x: i64, y: i64 }
+fn f(p: Pair) = (1, ..p)`,
+        "a tuple spread needs a tuple, found Pair")
+    reject(ctx, `fn f(p: *(i64, bool)) = (1, ..p)`,
+        "a tuple spread needs a tuple, found *(i64, bool)")
+    reject(ctx, `fn f(s: str) = (..s, 1)`,
+        "a tuple spread needs a tuple, found str")
+    reject(ctx, `fn noop() {}
+fn f() = (..noop(), true)`,
+        "a tuple spread needs a tuple, found ()")
+    reject(ctx, `fn f(p:(i64, bool)) = [..p]`,
+        "array spread needs a fixed array or SIMD vector")
+}
+
+// Check the final arity and all component widths.
+pub fn test_shape(ctx: *Context) {
+    reject(ctx, `fn f() -> (u8, bool) = (..(256, true))`,
+        "expected u8, found i64")
+    reject(ctx, `fn f(x: (bool, bool)) -> (i64, i64, bool) = (1, ..x)`,
+        "expected i64, found bool")
+    reject(ctx, `fn f(x: (bool, bool)) -> (bool, bool, i64) = (..x)`,
+        "expected (bool, bool, i64), found (bool, bool)")
+    reject(ctx, `fn f(x: (bool, bool)) -> (bool, bool) = (..x, 1)`,
+        "expected (bool, bool), found (bool, bool, i64)")
+    reject(ctx, `fn f(flag: bool) -> (i64,u8,bool) = (1, ..if flag { (1,true) } else { (true,false) })`,
+        "expected u8, found bool")
+}
+
+// A spread cannot hide a dangling reference or turn a value into a place.
+pub fn test_lifetime(ctx: *Context) {
+    reject(ctx, `fn f() -> (i64, []i64, bool) {
+    let xs = [1, 2]
+    let pair = (xs[..], true)
+    (0, ..pair)
+}`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn f() -> (i64, *i64, bool) {
+    var x = 11
+    let pair = (&x, true)
+    (0, ..pair)
+}`,
+        "cannot return a pointer to local storage")
+    reject(ctx, `fn f() -> []i64 {
+    let pair = ([7, 8], true)
+    let expanded = (..pair, 9)
+    expanded.0[..]
+}`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn f(p: (i64, i64)) { (..p).0 = 3 }`,
+        "assignment needs a writable place")
+}
+
+// The independently checked program uses ordinary signed transfers.
+pub fn test_replay(ctx: *Context) {
+    let source = `verified fn read(x: i64, y: i64) -> i64 ensures result == y {
+    let pair = (x, y)
+    let row = (7, ..pair, 3)
+    row.2
+}
+verified fn choose(x: i64, y: i64) -> i64 ensures result == x {
+    let pair = (x, y)
+    let (head, .., tail) = (..pair, ..pair)
+    head
+}
+verified fn main() -> i64 ensures result == 42 = choose(read(1, 42), 9)`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--verified", ctx.opt, "-e", source],
+        42, exact(""), exact(""))
+    reject(ctx, replace(ctx.mem, source, "row.2", "row.1"), "counterexample: read(")
+    reject(ctx, replace(ctx.mem, source, "    head\n", "    tail\n"), "counterexample: choose(")
+}
+
+// A spread retains its source reference and the result has the expanded type.
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "sample.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "let p = (7, true)\nlet q = (..p, \"ok\")\nprintln(q.1)")
+    l.rename(c, 1, file, 1, 11, "pair")
+    l.query(c, 2, "hover", file, 1, 4)
+    l.query(c, 3, "hover", file, 2, 10)
+    l.run(c)
+    l.counts(c, file, [0])
+    l.renamed(c, 1, file, "pair", [l.span(0, 4, 5), l.span(1, 11, 12)])
+    expect_equal(l.hover(c, 2), "let q: (i64, bool, str)")
+    expect_equal(l.hover(c, 3), "1: bool")
+}
+
+// Keep the dots adjacent to each operand and preserve loop ranges.
+pub fn test_format(ctx: *Context) {
+    expect_input(ctx, [candidate(ctx), "fmt", "-"], `let p=(1,true)
+let x=(..p,3,..(4,5))
+let q=(..p)
+let(a,..,b)=(..(1,true),2)
+for i in 0..3 {println((i,..p))}
+`, 0, exact(`let p = (1, true)
+let x = (..p, 3, ..(4, 5))
+let q = (..p)
+let (a, .., b) = (..(1, true), 2)
+for i in 0..3 { println((i, ..p)) }
+`), exact(""))
+}

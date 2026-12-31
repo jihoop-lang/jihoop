@@ -1428,6 +1428,22 @@ match when the element types agree in order. A named record has its own
 type even with the same layout. Tuples follow the alignment rules for
 record fields. For example, `offset_of((u8, i64), 1)` is `8`.
 
+### Spread a tuple
+
+Write `..pair` inside a tuple to insert the elements of `pair` in order.
+
+```jihoop run
+let pair = (42, true)
+let row = ("score", ..pair, 7)
+println(row)
+```
+
+This prints `(score, 42, true, 7)`. Each spread evaluates its operand once
+and copies its elements before the next expression runs. A spread opens
+only the outer tuple, so a nested tuple stays one element. You can combine
+several spreads or copy a single tuple with `(..pair)`. A destination
+such as `(u8, bool, i16)` guides literals in `(..(255, true), -9)`.
+
 ### Take a tuple apart
 
 Use `_` to ignore one element. A single unnamed `..` skips zero or more
