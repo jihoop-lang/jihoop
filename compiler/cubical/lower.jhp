@@ -4,6 +4,8 @@ struct FiniteInput {
     variable: *Term
     pos: i64
     ty: *Ty
+    offset: i64
+    packed: bool
     next: *FiniteInput
 }
 
@@ -11,6 +13,7 @@ struct RuntimeDef {
     symbol: *Global
     inputs: *FiniteInput
     body: *Term
+    result: *Ty
     checked_word: bool
 }
 
@@ -42,7 +45,7 @@ fn expand_runtime_def(c: *Compiler, site: *Token, d: *RuntimeDef, base: i64, wid
         link = &arg.next
         it = it.next
     }
-    let pos = runtime_code(c, args, d.body, width, null)
+    let pos = runtime_code(c, args, d.body, width, null, d.result)
     end_work(k, saved)
     pos
 }
@@ -52,6 +55,7 @@ fn expand_runtime_def(c: *Compiler, site: *Token, d: *RuntimeDef, base: i64, wid
 // annotation at the runtime boundary after checking the normalized type.
 fn runtime_data(c: *Compiler, ty: *Term, annotation: *Syntax, site: *Token, name: *u8) -> *Ty {
     if ty.kind == K_DATA || ty.kind == K_BITS_TYPE { return finite_runtime(ty.data) }
+    if proof_tuple_arity(ty) > 0 { return runtime_tuple_type(c, ty, site, name) }
     let width = word_array_width(ty, true)
     if width > 0 && nested_word_shape(ty) { return ty.word_shape }
     if width == 1 && (annotation == null || annotation.kind != S_WORD_ARRAY || annotation.name == null) {
@@ -62,27 +66,11 @@ fn runtime_data(c: *Compiler, ty: *Term, annotation: *Syntax, site: *Token, name
         layout(c, array, site, 0)
         return array
     }
-    report(site, "runtime def requires Bool, a finite record or sum, a machine word or a fixed i64 array: ", name)
+    report(site, "runtime def requires Bool, a finite record or sum, a machine word, a fixed i64 array or a tuple of these: ", name)
     null
 }
 
-// A source array occupies one parameter but supplies a separate logical
-// variable for each word, so projections reduce under substitution.
-fn runtime_argument(c: *Compiler, inputs: **FiniteInput, p: *Field) -> *Term {
-    var value: *Term = null
-    var i = if p.ty.finite == null { words(p.ty) } else { 1 }
-    while i > 0 {
-        i -= 1
-        let arg = alloc_one(FiniteInput, c.kernel.mem)
-        arg.pos = p.index + i
-        arg.ty = if p.ty.kind == TY_ARRAY { c.int_ty } else { finite_view(p.ty) }
-        arg.variable = k_var(c.kernel, p.name, false)
-        arg.next = *inputs
-        *inputs = arg
-        value = if value == null { arg.variable } else { k_pair(c.kernel, arg.variable, value) }
-    }
-    value
-}
+include "runtime_tuples.jhp"
 
 // A projection of a conditional pair is neutral until its branch is
 // known. Carry the projections into each arm without evaluating a
@@ -93,7 +81,7 @@ struct RuntimeProjection {
 }
 
 fn runtime_scalar(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
-    runtime_code(c, inputs, t, 1, null)
+    runtime_code(c, inputs, t, 1, null, null)
 }
 
 // An open application can call the pure program that supplied its
@@ -135,7 +123,7 @@ fn runtime_model_call(c: *Compiler, inputs: *FiniteInput, f: *Function, fields: 
     var p = f.args
     while p != null {
         if arg == null || arg.kind != K_FIELD { error(c.prev, "missing runtime model argument") }
-        let pos = runtime_code(c, inputs, arg.a, words(p.ty), null)
+        let pos = runtime_code(c, inputs, arg.a, words(p.ty), null, null)
         let a = argument(c, c.prev, value(c, p.ty, pos))
         *link = a
         link = &a.next
@@ -178,18 +166,20 @@ fn runtime_finite_test(c: *Compiler, subject: i64, data: *Ty, index: i64, other:
     }
 }
 
-fn runtime_code(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64, project: *RuntimeProjection) -> i64 {
+fn runtime_code(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64,
+    project: *RuntimeProjection, output: *Ty) -> i64 {
     let k = c.kernel
     spend(k)
     if t.kind == K_FST || t.kind == K_SND {
         var part = RuntimeProjection { tag: t.kind, next: project }
-        return runtime_code(c, inputs, t.a, width, &part)
+        return runtime_code(c, inputs, t.a, width, &part, output)
     }
     if t.kind == K_PAIR {
         if project != null {
             let value = if project.tag == K_FST { t.a } else { t.b }
-            return runtime_code(c, inputs, value, width, project.next)
+            return runtime_code(c, inputs, value, width, project.next, output)
         }
+        if output != null && output.tuple { return runtime_tuple_value(c, inputs, t, output) }
         let result = slots(c, width)
         var rest = t
         var i = 0
@@ -199,7 +189,7 @@ fn runtime_code(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64, projec
             i += 1
         }
         if i == 0 { error(c.prev, "unexpected runtime pair") }
-        copy_slots(c, result + i, runtime_code(c, inputs, rest, width - i, null), width - i)
+        copy_slots(c, result + i, runtime_code(c, inputs, rest, width - i, null, null), width - i)
         return result
     }
     if t.kind == K_TAG && t.data.finite != null {
@@ -215,7 +205,7 @@ fn runtime_code(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64, projec
     if t.kind == K_VAR {
         var it = inputs
         while it != null {
-            if t == it.variable { return it.pos }
+            if t == it.variable { return runtime_input(c, it) }
             it = it.next
         }
     }
@@ -251,7 +241,7 @@ fn runtime_code(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64, projec
     var subject = 0
     var split: *FiniteInput = null
     if t.kind == K_CASE {
-        subject = runtime_code(c, inputs, t.a, words(finite_runtime(t.data)), null)
+        subject = runtime_code(c, inputs, t.a, words(finite_runtime(t.data)), null, null)
         arms = t.b
         var arm = arms
         while arm != null {
@@ -271,7 +261,7 @@ fn runtime_code(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64, projec
             }
             error(c.prev, "cubical result does not reduce to finite data")
         }
-        subject = split.pos
+        subject = runtime_input(c, split)
         count = finite_size(split.ty)
     }
     let result = slots(c, width)
@@ -290,7 +280,7 @@ fn runtime_code(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64, projec
         } else {
             body = k_sub(k, t, split.variable, k_tag(k, split.ty, n))
         }
-        copy_slots(c, result, runtime_code(c, inputs, body, width, project), width)
+        copy_slots(c, result, runtime_code(c, inputs, body, width, project, output), width)
         if n + 1 < count {
             branch(c, OP_JUMP, 0, done)
             add_ins(c, other)
@@ -306,6 +296,12 @@ fn runtime_proof(ty: *Term) -> bool {
     var t = ty
     while t.kind == K_PI { t = t.a }
     t.kind == K_PATH
+}
+
+// Erasure applies at an explicit refinement boundary. An ordinary
+// product promises callers the complete set of numbered fields.
+fn runtime_refinement(ty: *Term) -> bool {
+    ty.kind == K_SIGMA && proof_tuple_arity(ty) == 0 && runtime_proof(ty.a)
 }
 
 // Materialize a function only if the program actually calls it. Pure
@@ -376,7 +372,7 @@ fn runtime_def(c: *Compiler, g: *Global, site: *Token) -> *Function {
         param.index = slots(c, words(param.ty))
         if last == null { f.args = param } else { last.next = param }
         last = param
-        var arg = runtime_argument(c, &inputs, param)
+        var arg = runtime_argument(c, &inputs, param.name, param.ty, 8 * param.index, false)
         if index != null {
             // A fresh neutral witness has no runtime slot. Lowering
             // fails if computing the result requires inspecting it.
@@ -388,9 +384,9 @@ fn runtime_def(c: *Compiler, g: *Global, site: *Token) -> *Function {
     // The kernel has already checked both components. Project only the
     // runtime result. Logical users can still observe the complete pair.
     let index = runtime_index(&q, f, inputs, ty, result)
-    let checked_word = ty.kind == K_SIGMA && ty.b.kind == K_WORD_TYPE && runtime_proof(ty.a)
+    let checked_word = runtime_refinement(ty) && ty.b.kind == K_WORD_TYPE
     if index != null && f.refinements != null { refine(c, f, null, result.site, index) }
-    while ty.kind == K_SIGMA && runtime_proof(ty.a) {
+    while runtime_refinement(ty) {
         body = k_proj(k, K_FST, body)
         ty = ty.b
         if result != null && result.kind == S_SIGMA { result = result.b }
@@ -403,10 +399,11 @@ fn runtime_def(c: *Compiler, g: *Global, site: *Token) -> *Function {
         f.extracted.symbol = g
         f.extracted.inputs = inputs
         f.extracted.body = body
+        f.extracted.result = f.result
         f.extracted.checked_word = checked_word
     }
     let width = words(f.result)
-    let pos = runtime_code(c, inputs, body, width, null)
+    let pos = runtime_code(c, inputs, body, width, null, f.result)
     emit(c, OP_RETURN, 0, pos, width)
     end_work(k, work)
     c.body = saved

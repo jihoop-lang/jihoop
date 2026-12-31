@@ -91,6 +91,12 @@ expands into right-associated `Sigma` pairs. An explicit `Sigma` still
 has two fields, `.0` and `.1`, even when its second field is another
 pair. For `p: Sigma(A: Type, A)`, the type of `p.1` is `p.0`.
 
+A concrete `def` can take and return ordinary tuples, including nested
+tuples and fixed word arrays. All numbered fields must have a runtime
+representation. Put a proof in the second field of an explicit `Sigma`
+to erase it at runtime. The [sample rotation](../examples/proof_tuples.jhp)
+uses the same definition in a theorem and a verified function.
+
 ## Use finite records and variants
 
 Write the same record literals, field projections and constructor patterns
@@ -200,7 +206,7 @@ of `ensures`. The verifier checks the function even if nobody calls it.
   `int_model(f)` and `bv_model(f)` still project the value alone, and
   `certificate(f)` gives the original certificate. For slices, use the
   [snapshot model](#array-and-slice-certificates).
-- A `def` supplies both parts of a pair itself. A runtime call keeps the
+- A `def` supplies both parts of a `Sigma` itself. A runtime call keeps the
   first component when the second is a path or a function returning a
   path. The [two-element sort](../examples/cubical_runtime.jhp)
   proves ordering and preservation of the inputs, then returns an ordinary
