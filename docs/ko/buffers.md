@@ -14,6 +14,47 @@ jihoop build --offline --target jihoox examples/checked/buffers.jihoop -o out/bu
 
 [브라우저에서 버퍼 예제 실행하기](https://jihoop-lang.github.io/jihoop/?example=checked/buffers.jihoop&lang=ko#playground)
 
+## 시스템 코드에서 검사된 함수 호출하기
+
+[시스템 코드](../../examples/checked_header.jhp)가 소유한 바이트 배열을
+[검사된 모듈](../../examples/checked/header.jihoop)에 한 번의 호출 동안 빌려줍니다.
+모듈은 `name=jihoop`에서 이름 부분만 창으로 열어 ASCII 대문자로 바꿉니다.
+호출한 쪽에서 같은 배열을 읽으면 `NAME=jihoop`이 들어 있습니다.
+
+```jihoop
+import "checked/header.jihoop" { normalize }
+
+fn main() -> i64 {
+    var frame = zeroed([11]u8)
+    for i, byte in "name=jihoop" { frame[i] = byte }
+    if !normalize(frame[..], 0, 4) { return 1 }
+    println(str(frame[..]))
+    0
+}
+```
+
+```sh
+jihoop run --offline --static-safety examples/checked_header.jhp
+jihoop test --offline checked_bridge
+```
+
+컴파일러는 가져온 모듈을 검사하고 호출한 작업을 바로 Core로 변환합니다.
+중간 프로그램과 별도 런타임이 필요 없고 버퍼도 복사하지 않습니다.
+작업을 호출할 때는 다음 제한을 지켜야 합니다.
+
+* 인자가 없어도 `()`를 붙여 직접 호출합니다. 선언한 효과는 `! State`나
+  `! {}`여야 합니다. 작업은 시스템 코드의 콜백으로 전달할 수 없습니다.
+* `Bool`, 기계 정수와 함께 `&mut Bytes` 인자로 쓰기 가능한 `[var]u8`
+  슬라이스를 최대 하나 전달합니다. 읽기만 하는 순회에도 쓰기 가능한
+  저장 공간을 빌려줘야 합니다. 반환 타입은 기계 정수, `Bool`, `Unit` 중 하나입니다.
+* 지역 스칼라 변수, 불리언 분기, 유한한 범위와 바이트 반복문, `byteCount`,
+  `putByte`, `window`, `splitAt`을 사용할 수 있습니다. 같은 모듈에 검사 모드
+  전용 연산을 쓰는 함수도 둘 수 있습니다. 시스템 코드에서 그런 함수를
+  호출하면 컴파일러가 지원하지 않는 연산을 보고합니다.
+* 검증 대상 시스템 함수와 `--certified` 빌드에서는 작업을 호출할 수 없습니다.
+  예제의 증명은 어떤 바이트에든 `upper`를 두 번 적용한 결과가 한 번 적용한
+  결과와 같음을 보입니다. 생성된 기계어의 동작까지 증명하지는 않습니다.
+
 ## 반복 범위 정하기
 
 ```jihoop check --checked

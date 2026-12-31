@@ -54,6 +54,9 @@ out/jihoop test --offline checked_sources checked_buffers checked_utf8 checked_j
 확인해 보세요. `out/jihoop repl --checked`에서 `:type readLine`을 입력하면
 실제로 입력을 읽지 않고 타입을 살펴볼 수 있습니다.
 
+시스템 프로그램에서 검사된 모듈을 가져와 원본 바이트 슬라이스를 수정할 수도
+있습니다. [헤더 예제와 지원 연산](buffers.md#시스템-코드에서-검사된-함수-호출하기)을 참고하세요.
+
 ## 효과 표기 읽기
 
 효과 목록은 허용 범위를 나타냅니다. 다른 모듈에서 가져온 함수도 호출하는

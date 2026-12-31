@@ -54,6 +54,9 @@ in `hello/src/main.jihoop` and run `out/jihoop -C hello test --offline` to
 see which claim no longer holds. With `out/jihoop repl --checked` you can
 inspect a request using `:type readLine` without reading any input.
 
+A systems program can import a checked module to transform a byte
+slice in place. See [the header example and supported operations](buffers.md#call-a-checked-function-from-systems-code).
+
 ## Read an effect annotation
 
 An effect list is an upper bound. A caller can use a helper with fewer

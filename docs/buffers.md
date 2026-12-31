@@ -14,6 +14,49 @@ jihoop build --offline --target jihoox examples/checked/buffers.jihoop -o out/bu
 
 [Run the buffer example in your browser](https://jihoop-lang.github.io/jihoop/?example=checked/buffers.jihoop#playground)
 
+## Call a checked function from systems code
+
+The [systems caller](../examples/checked_header.jhp) owns a byte array.
+It lends the array to [a checked module](../examples/checked/header.jihoop)
+for one call. The module uppercases the ASCII name in `name=jihoop` using
+a window. The caller sees `NAME=jihoop` in the same storage.
+
+```jihoop
+import "checked/header.jihoop" { normalize }
+
+fn main() -> i64 {
+    var frame = zeroed([11]u8)
+    for i, byte in "name=jihoop" { frame[i] = byte }
+    if !normalize(frame[..], 0, 4) { return 1 }
+    println(str(frame[..]))
+    0
+}
+```
+
+```sh
+jihoop run --offline --static-safety examples/checked_header.jhp
+jihoop test --offline checked_bridge
+```
+
+The compiler checks the imported module, then lowers the selected
+operation directly to Core. No adapter, copy or separate runtime is
+needed. The following limits apply to calls of actions.
+
+* Use a direct call, including `()` when there are no arguments.
+  The declared effects must be `! State` or `! {}`. A checked action
+  cannot be used as a systems callback.
+* Pass `Bool`, machine words and at most one writable `[var]u8` slice
+  for an `&mut Bytes` parameter. Even a read-only traversal requires
+  writable storage. Return a word, `Bool` or `Unit`.
+* Use local scalar variables, Boolean branches, finite range and byte
+  loops, `byteCount`, `putByte`, `window` and `splitAt`. A module can
+  also export other operations for use by checked callers. The compiler
+  diagnoses unsupported operations when a systems caller selects them.
+* Keep action calls outside verified systems functions and
+  `--certified` builds. The proof in the example establishes that
+  applying `upper` twice to a byte gives the same result as applying
+  it once. It makes no claim about the generated machine code.
+
 ## Bound an iteration
 
 ```jihoop check --checked
