@@ -201,7 +201,7 @@ println(total)
   슬라이스 변수에 다른 값을 대입해도 처음 정한 위치에서 계속 읽습니다.
 - `for i, x in values`는 0부터 시작하는 인덱스와 원소의 복사본을 함께 꺼냅니다.
   `var` 배열의 점수에 1씩 더하려면 `for i, x in scores { scores[i] = x + 1 }`을
-  쓰세요. 두 이름은 본문 안에서만 읽을 수 있고 값을 대입할 수 없습니다.
+  쓰세요. 두 이름은 조건과 본문에서 읽을 수 있고 값을 대입할 수 없습니다.
   인덱스만 필요하면 `for i in 0..values.len`을 쓰세요.
 - 조건에 따라 반복하려면 `while condition { ... }`을 쓰세요. 두 반복문 모두
   `break`는 가장 안쪽 반복문을 끝내고 `continue`는 다음 차례로 건너뜁니다.
@@ -246,6 +246,34 @@ println(kept)
 패턴이 바인딩한 이름을 쓸 수 있습니다. `for None in values`는 각 원소를
 `None`이라는 이름에 바인딩합니다. 생성자를 검사하려면
 `for let None in values`를 쓰세요.
+
+### 조건을 만족할 때만 본문 실행하기
+
+`for` 문의 입력 뒤에 `if`를 붙이고 조건과 `let` 패턴을 쉼표로 구분합니다.
+앞에서 일치한 패턴의 이름은 뒤의 조건과 본문에서 쓸 수 있습니다.
+
+```jihoop run
+import std.input { parse_int, Ok }
+import std.option { Option, Some, None }
+let rows: [6]Option(str) = [None, Some(""), Some("20"), Some("?"), Some("-1"), Some("22")]
+for i, let Some(text) in rows if text.len > 0,
+    let Ok(n) = parse_int(text), n > 0 {
+    println(i, n)
+}
+```
+
+결과는 첫 줄에 `2 20`, 다음 줄에 `5 22`입니다. 원소가 `None`이면 조건을
+검사하기 전에 건너뜁니다. 빈 문자열이면 숫자로 변환하지 않고, 변환에
+실패하면 `n > 0`을 검사하지 않습니다. 조건은 왼쪽부터 한 번씩 검사하며
+하나라도 실패하면 바로 다음 원소로 넘어갑니다. 인덱스는 원래 위치를
+가리킵니다.
+
+입력의 종류와 관계없이 조건을 붙일 수 있습니다. 숫자 범위에도
+`for n in 1..10 if n % 2 == 0 { println(n) }`처럼 씁니다. 검증하는 반복문에서는
+`unroll`, `invariant`, `decreases`를 조건 뒤에 적습니다. 건너뛴 원소도
+반복 횟수에 포함합니다. 불변식에서는 인덱스와 바깥 지역 변수를 쓸 수
+있습니다. 원소나 조건 패턴이 바인딩한 이름은 그 차례에만 유효합니다.
+[배열 내포식](#원하는-값만-고르기)에서는 조건마다 `if`를 반복해서 씁니다.
 
 ### 반복문에서 값 얻기
 

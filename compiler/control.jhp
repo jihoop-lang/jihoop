@@ -134,8 +134,22 @@ fn next_condition(c: *Compiler, part: *LocalPattern) -> *Token {
     site
 }
 
+// Contracts describe the loop head. Keep the index, but hide names
+// introduced by an element pattern or by subsequent conditions.
+fn scoped_loop_contract(c: *Compiler, loop: *Loop, t: *Token, frontier: i64, test: *Ins, outer: *Local) {
+    let locals = c.body.locals
+    let names = c.body.local_names
+    if locals != outer {
+        c.body.locals = outer
+        c.body.local_names = null
+    }
+    loop_contract(c, loop, t, frontier, test)
+    c.body.locals = locals
+    c.body.local_names = names
+}
+
 // Every clause can see the earlier matches. Failed tests jump to the
-// same else, loop exit or next arm. Comprehensions repeat the if.
+// same else, loop exit, increment or next arm. Comprehensions repeat the if.
 fn branch_condition(c: *Compiler, t: *Token, other: *Ins, loop: *Loop, frontier: i64, end: *Token) {
     let outer = c.body.locals
     var site = t
@@ -153,15 +167,7 @@ fn branch_condition(c: *Compiler, t: *Token, other: *Ins, loop: *Loop, frontier:
         // irrefutable match. Loop contracts describe the pre-test state.
         if loop != null {
             if part.test == null || part.test.kind != OP_FALSE { binding_test(c, &part, immediate(c, 1)) }
-            let locals = c.body.locals
-            let names = c.body.local_names
-            if locals != outer {
-                c.body.locals = outer
-                c.body.local_names = null
-            }
-            loop_contract(c, loop, t, frontier, part.test)
-            c.body.locals = locals
-            c.body.local_names = names
+            scoped_loop_contract(c, loop, t, frontier, part.test, outer)
         }
         // A match arm can be a single expression. Its end is known
         // only after the expression following => has been read.
@@ -357,8 +363,8 @@ fn loop_body(c: *Compiler, l: *Loop, skip: *Ins) {
     c.depth = c.depth + 1
     block(c, null)
     c.depth = c.depth - 1
-    // Failed element patterns skip the body and its deferred calls,
-    // but still advance the original index exactly once.
+    // Failed element patterns and guards skip the body and its deferred
+    // calls, but still advance the original index exactly once.
     if skip != null { add_ins(c, skip) }
     next_iteration(c, l)
     add_ins(c, l.after)
@@ -488,6 +494,31 @@ fn iteration_value(c: *Compiler, items: *Value, site: *Token, i: *Value) -> *Val
         else { index_array(c, items, site, i) })
 }
 
+// The iteration has already started. A failed guard and a failed element
+// pattern share the increment, and control transfers inside the guard
+// target this same loop. Iterator records have no verified header.
+fn for_guard(c: *Compiler, l: *Loop, t: *Token, test: *Ins, outer: *Local, skip: *Ins) -> *Ins {
+    take(c)
+    let next = if skip == null { label(c) } else { skip }
+    let elements = c.body.locals
+    c.body.loops = l
+    branch_condition(c, c.tok, next, null, 0, null)
+    if spelled(c.tok, "if") {
+        error(c.tok, "separate conditions in a for loop with a comma, as in if x > 0, x < 10")
+    }
+    // Count every source item, including those that miss the guard.
+    // The exit test and the frontier both precede the element load.
+    let annotations = c.tok
+    if test != null { scoped_loop_contract(c, l, t, l.counter.slot + 1, test, outer) }
+    if t.src.index != null {
+        // branch_condition already closed the guard bindings if the body
+        // followed immediately. Otherwise leave a gap for the contract.
+        let first = if c.tok == annotations { elements } else { c.body.locals }
+        index_condition_end(first, outer, annotations, c.tok, 0)
+    }
+    next
+}
+
 fn for_loop(c: *Compiler, t: *Token) {
     take(c)
     let counter = alloc_one(ForCounter, c.mem)
@@ -502,19 +533,30 @@ fn for_loop(c: *Compiler, t: *Token) {
     // Slots through the counter exist before the loop's comparison.
     let frontier = counter.slot + 1
     let saved = c.body.locals
-    // The index is in scope for loop invariants. An element exists only
-    // in the body, after the test and the ordinary checked subscript.
+    // Only the index is visible in invariants. The element comes into
+    // scope for the guard and body after the ordinary checked subscript.
     let i = value(c, c.int_ty, counter.slot)
     let scope_start = c.tok
     let index = if items == null { element.name } else { counter.index_name }
     if index != null { push_local(c, index, i.ty, i.pos, false) }
-    loop_contract(c, l, t, frontier, c.body.last)
+    let outer = c.body.locals
+    let test = c.body.last
+    let guarded = spelled(c.tok, "if")
+    if !guarded { loop_contract(c, l, t, frontier, test) }
+    // Register the index before a guard can shadow it.
     if index != null && index.src.index != null { index_local(index, i.ty, false, scope_start, c.tok.close) }
     var skip: *Ins = null
     if items != null {
         let item = iteration_entry(c, element, items, site, i)
         skip = bind_iteration(c, counter, element, item, c.tok.close, null)
     }
+    if guarded {
+        skip = for_guard(c, l, t, test, outer, skip)
+        if index != null && index.src.index != null {
+            index_local_range(outer, local_end(index, c.tok.close), null, null)
+        }
+    }
+    if spelled(c.tok, "if") { error(c.tok, "put the if guard before unroll, invariant or decreases") }
     loop_body(c, l, skip)
     restore_locals(c.body, saved)
 }

@@ -203,7 +203,7 @@ The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
 - `for i, x in values` gives you a zero-based index and a copy of the
   element. For example, `for i, x in scores { scores[i] = x + 1 }`
   adds one to each score in a `var` array. Both names are read-only
-  and local to the body. Use `for i in 0..values.len` for indices alone.
+  in the guard and body. Use `for i in 0..values.len` for indices alone.
 - Use `while condition { ... }` when the number of steps depends on a
   condition. In either loop, `break` exits the innermost loop and
   `continue` skips to its next iteration. A `for` loop advances for you.
@@ -245,6 +245,34 @@ one iteration. A `for let` comprehension takes a fixed-size source and
 returns a read-only slice, even when every element matches. Later guards
 see the matched names. A bare name in `for None in values` binds each
 element. Use `for let None in values` to test the constructor.
+
+### Run the body only when a guard passes
+
+Put `if` after the source in a `for` statement. Separate tests and
+`let` patterns with commas. Each clause can use names from earlier
+matches.
+
+```jihoop run
+import std.input { parse_int, Ok }
+import std.option { Option, Some, None }
+let rows: [6]Option(str) = [None, Some(""), Some("20"), Some("?"), Some("-1"), Some("22")]
+for i, let Some(text) in rows if text.len > 0,
+    let Ok(n) = parse_int(text), n > 0 {
+    println(i, n)
+}
+```
+
+This prints `2 20` and `5 22`. The element pattern skips `None` before
+the guard runs. An empty string skips parsing, and a parse error skips
+`n > 0`. Each test runs once when reached. The first failure advances
+the loop by one item, keeping the original indices.
+
+Guards work with any loop source, including numeric ranges such as
+`for n in 1..10 if n % 2 == 0 { println(n) }`. In a verified loop,
+write `unroll`, `invariant` or `decreases` after the guard. Skipped items
+still count toward the bound. The invariant can use the index and
+outer locals. Element and guard bindings belong to the current iteration.
+In [comprehensions](#pick-the-values-you-want), repeat `if` for each test.
 
 ### Get a value from a loop
 
