@@ -228,6 +228,24 @@ for i, [first, .., last] in rows {
 반복문 불변식에서도 쓸 수 있습니다. 숫자 범위에는 `for i in 0..n`처럼
 이름 하나만 쓰세요.
 
+패턴에 맞지 않는 원소를 건너뛰려면 패턴 앞에 `let`을 붙이세요.
+원래 인덱스가 필요하면 `let` 앞에 적습니다.
+
+```jihoop run
+import std.option { Some, None }
+let values = [Some(20), None, Some(22)]
+for i, let Some(x) in values { println(i, x) }
+let kept = [for let Some(x) in values if x > 20 => x]
+println(kept)
+```
+
+`0 20`, `2 22`, `[22]`가 차례로 나옵니다. 건너뛴 원소도 반복 횟수에
+포함합니다. `for let` 내포식은 길이가 고정된 입력을 받아 모든 원소가
+패턴에 맞아도 읽기 전용 슬라이스를 만듭니다. 뒤에 오는 조건에서도
+패턴이 바인딩한 이름을 쓸 수 있습니다. `for None in values`는 각 원소를
+`None`이라는 이름에 바인딩합니다. 생성자를 검사하려면
+`for let None in values`를 쓰세요.
+
 ### 반복문에서 값 얻기
 
 반복을 끝낼 시점과 그때 얻을 값을 본문에서 함께 정하려면

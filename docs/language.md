@@ -228,6 +228,23 @@ unpack a sum with a single constructor. Each name holds a read-only copy
 for the current iteration. The index is also visible in loop invariants.
 For a numeric range, keep a single name such as `for i in 0..n`.
 
+To skip elements that do not match, put `let` before the pattern. If you
+need the original index, write it before `let`.
+
+```jihoop run
+import std.option { Some, None }
+let values = [Some(20), None, Some(22)]
+for i, let Some(x) in values { println(i, x) }
+let kept = [for let Some(x) in values if x > 20 => x]
+println(kept)
+```
+
+This prints `0 20`, `2 22` and `[22]`. Each skipped element still counts as
+one iteration. A `for let` comprehension takes a fixed-size source and
+returns a read-only slice, even when every element matches. Later guards
+see the matched names. A bare name in `for None in values` binds each
+element. Use `for let None in values` to test the constructor.
+
 ### Get a value from a loop
 
 Use `loop { ... }` when the body decides both when to stop and which
