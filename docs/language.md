@@ -934,12 +934,27 @@ When a local or parameter has the field's name, write it once.
 `Point { x, y }` means `Point { x: x, y: y }`. You can mix the two forms,
 as in `Point { x, y: 0 }`.
 
-A record literal names each field exactly once. You can write the fields in
-any order. Each expression runs once, from left to right, and its value is
-copied before the next expression runs. Separate fields with commas or
-newlines. Give type arguments explicitly, as in
+List the fields in any order, separated by commas or newlines. Each
+field can appear only once. Jihoop evaluates the expressions from left
+to right, copying each value before evaluating the next. Give type
+arguments explicitly, as in
 `Pair(i64, u8) { first: 40, second: 2 }`. A literal is a value. Bind it with
 `var` to update a field or take its address.
+
+To change a few fields in a copy, put `..base` last. It supplies every
+field you left out. Here the new point keeps its height.
+
+```jihoop run
+struct Point { x: i64, y: i64 }
+let start = Point { x: 20, y: 7 }
+let next = Point { x: start.x + 1, ..start }
+println(start.x, next.x, next.y)
+```
+
+This prints `20 21 7`. Jihoop evaluates the base once, after the explicit
+fields. It must have the same record type, including type arguments.
+The usual field visibility rules apply to the whole literal. Unions
+still take exactly one explicit field.
 
 Use [`private` fields](modules.md#publish-an-interface) to keep a
 record or union member inside its defining module. For a complete
