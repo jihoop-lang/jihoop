@@ -401,8 +401,20 @@ try {
     assert.equal(await activate(actions.nth(1)), 'Ax')
     await visit('docs/' + lang + 'buffers/')
     const buffers = find('[data-checked][data-mode=check]')
-    assert.equal(await buffers.count(), 4)
-    for (const block of await buffers.all()) await activate(block)
+    const bufferExamples = ['version', 'weighted', 'firstInvalid', 'extract', 'repeatPrefix']
+    assert.equal(await buffers.count(), bufferExamples.length)
+    for (const [i, block] of (await buffers.all()).entries()) {
+      const input = block.locator('textarea').first()
+      const original = await input.inputValue()
+      assert(original.includes('def ' + bufferExamples[i] + '('))
+      await activate(block)
+      if (bufferExamples[i] === 'repeatPrefix') {
+        await input.fill(original.replace('&mut Bytes', '&Bytes'))
+        assert.match(await activate(block, 'error'), /read-only buffer/)
+        await block.locator('.folio-reset').click()
+        assert.equal(await input.inputValue(), original)
+      }
+    }
     await visit('docs/' + lang + 'checked-jobs/')
     assert.equal(await activate(find('[data-checked][data-mode=run]')), 'true\nfalse\ntrue')
     for (const block of await find('[data-checked][data-mode=check]').all()) await activate(block)
