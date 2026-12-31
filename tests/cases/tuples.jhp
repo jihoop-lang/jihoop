@@ -1,0 +1,279 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Inferred and declared tuples agree on ordered types and compare by component.
+pub fn test_values(ctx: *Context) {
+    check(ctx, `fn classify(n: i64) -> (i64, bool) = (n, n > 0)
+let first = (42, true)
+let second = classify(42)
+println(first, second.0, second.1)
+println(first == second, first != (0, false))`, "(42, true) 42 true\ntrue true\n")
+}
+
+// Freeze each expression before evaluating the next, then mutate the copy.
+pub fn test_copy(ctx: *Context) {
+    check(ctx, `fn advance(p: *(i64, bool)) { p.0 += 1; p.1 = false }
+var x = 40
+var pair = (x, { x += 1; x }, x)
+let old = pair
+pair.0 = pair.1
+var flags = (pair.0, true)
+advance(&flags)
+println(old, pair, flags, x)`, "(40, 41, 41) (41, 41, 41) (42, false) 41\n")
+}
+
+// Packed fields retain their signs, independent updates and record layout.
+pub fn test_layout(ctx: *Context) {
+    check(ctx, `struct Header { tag: u8, sign: i8, length: i16, ok: bool }
+let v: (u8, i8, i16, bool) = (255, -2, -300, true)
+var rows = [v, v]
+rows[1].1 += 1
+rows[1].2 = 0
+rows[1].3 = false
+println(rows, rows[0] == v, rows[0] != rows[1])
+println(size_of((u8, i8, i16, bool)), align_of((u8, i8, i16, bool)))
+println(offset_of((u8, i8, i16, bool), 2), offset_of((u8, i8, i16, bool), 3))
+println(size_of((u8, i8, i16, bool)) == size_of(Header))`, "[(255, -2, -300, true), (255, -1, 0, false)] true true\n6 2\n2 4\ntrue\n")
+}
+
+// Chains of numeric projections keep their offsets through an indexed place.
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `let v: (u8, (u8, i8), [2]u8) = (1, (2, -3), [4, 5])
+var rows = [v, v]
+rows[1].1.0 = 9
+rows[1].1.1 += 2
+rows[1].2[1] = 17
+println(rows)
+println(f"{rows[0].1.0} {rows[1].1.0} {v}")`, "[(1, (2, -3), [4, 5]), (1, (9, -1), [4, 17])]\n2 9 (1, (2, -3), [4, 5])\n")
+}
+
+// Infer type and length arguments through tuples and use explicit tuple types.
+pub fn test_generic(ctx: *Context) {
+    check(ctx, `fn flip(comptime A: type, comptime B: type, p: (A, B)) -> (B, A) = (p.1, p.0)
+fn id(comptime T: type, v: T) -> T = v
+fn last(comptime N: i64, row: ([N]u8, bool)) -> u8 = row.0[N - 1]
+fn same(comptime T: type, p: (T, T)) -> T = p.1
+println(flip((true, 2)), id((u8, str), (7, "hi")))
+println(id([2](i64, bool), [(1, true), (2, false)]))
+println(last(([8, 9], true)), same(('q', 5)))`, "(2, true) (7, hi)\n[(1, true), (2, false)]\n9 5\n")
+}
+
+// Wait for record layout and preserve context through generic payloads.
+pub fn test_forward(ctx: *Context) {
+    check(ctx, `fn read(p: (Node, bool)) -> i64 = p.0.i
+struct Node { i: i64 }
+struct Pair(T) { values: (T, T) }
+type Option(T) = None | Some(T)
+let p: (Option(i64), i64) = (None, 2)
+let q = Pair { values: (5, 7) }
+println(read((Node { i: 9 }, true)), p, q)
+println(Some(q.values))`, "9 (None, 2) Pair { values: (5, 7) }\nSome((5, 7))\n")
+}
+
+// Each array and comprehension element can be a tuple.
+pub fn test_rows(ctx: *Context) {
+    check(ctx, `let rows = [(1, true), (2, false)]
+println(rows)
+for row in rows { println(row.0) }
+println([for x in 0..3 => (x, x > 0)])`, "[(1, true), (2, false)]\n1\n2\n[(0, false), (1, true), (2, true)]\n")
+}
+
+// A tuple parameter takes one argument, even for a callback.
+pub fn test_callbacks(ctx: *Context) {
+    check(ctx, `fn visit(f: fn((i64, bool)) -> (i64, bool)) -> (i64, bool) = f((1, true))
+fn noop() -> () {}
+let result = visit(fn(x) => (x.0 + 1, !x.1))
+let ops: (fn(i64) -> bool, fn(i64) -> i64) = (fn(v) => v > 0, fn(v) => v * v)
+println(result, ops.0(2), ops.1(3))
+noop()`, "(2, false) true 9\n")
+}
+
+// String literals infer str and copied views keep sharing their source.
+pub fn test_views(ctx: *Context) {
+    check(ctx, `fn keep(p: ([]i64, str)) -> []i64 = p.0
+var xs = [4, 5]
+let part = keep((xs[..], "ok"))
+xs[0] += 1
+let data = ("안녕", "a\0b")
+println(part, data.0, data.0.len, data.1.len, data == ("안녕", "a\0b"))`, "[5, 5] 안녕 6 3 true\n")
+}
+
+// A conditional chain inside parentheses owns its own commas.
+pub fn test_group(ctx: *Context) {
+    check(ctx, `type Option = None | Some(i64)
+let input = Some(42)
+let result = (if let Some(n) = input, n > 0 { n } else { -1 })
+let pair = (if let Some(n) = input, n > 0 { n } else { -1 }, true)
+let i64 = 8
+fn id(comptime T: type, x: T) -> T = x
+println((result), (pair), ((1, 2), (3, 4)).1.0, id((i64, false)))`, "42 (42, true) 3 (8, false)\n")
+}
+
+// Use the destination for unsigned magnitude, f32, null and byte literals.
+pub fn test_precision(ctx: *Context) {
+    check(ctx, `let exact: (u64, f32) = (18446744073709551615, 3.5)
+let p: (*i64, i8) = (null, -7)
+let b: (u8, bool) = (9, true)
+println(exact, p.0 == null, p.1)
+println(b == (9, true), (9, true) == b)`, "(18446744073709551615, 3.5) true -7\ntrue true\n")
+}
+
+// Keep tuples available to the ordinary constant evaluator.
+pub fn test_constants(ctx: *Context) {
+    check(ctx, `fn extend(n: i64) -> (i64, bool) = (n + 1, n > 0)
+const answer = extend(41)
+let result = comptime extend(41)
+println(answer, result, comptime extend(41).0)`, "(42, true) (42, true) 42\n")
+}
+
+// Both pointers survive even when they share a wasm32 word.
+pub fn test_pointers(ctx: *Context) {
+    check(ctx, `fn get(p: (*i64, *i64)) -> i64 = *p.0 + *p.1
+var a = 19
+var b = 22
+let refs = (&a, &b)
+*refs.1 += 1
+println(get(refs), b)`, "42 23\n")
+}
+
+// Tuples require two or more concrete elements.
+pub fn test_arity(ctx: *Context) {
+    reject(ctx, `fn bad() = (1,)`,
+        "a tuple needs at least two elements")
+    reject(ctx, `fn bad() -> (i64,) = 1`,
+        "a tuple needs at least two elements")
+    reject(ctx, `fn bad(x: ()) = x`,
+        "a tuple needs at least two elements")
+    reject(ctx, `fn bad() = (null, 3)`,
+        "a tuple element needs a concrete value type")
+    reject(ctx, `fn none() {}
+fn bad() = (1, none())`,
+        "a tuple element needs a concrete value type")
+    reject(ctx, `fn stop() -> never { loop {} }
+fn bad() = (stop(), 2)`,
+        "a tuple element needs a concrete value type")
+    reject(ctx, `fn bad() = (1,,2)`,
+        "expected an expression")
+}
+
+// Only a zero-based decimal index identifies a tuple component.
+pub fn test_projection(ctx: *Context) {
+    reject(ctx, `fn bad(t: (bool, i64)) = t.2`,
+        "1:28: error: tuple index out of bounds for (bool, i64)")
+    reject(ctx, `fn bad() = offset_of((u8, bool), 2)`,
+        "tuple index out of bounds for (u8, bool)")
+    reject(ctx, `fn bad(t: (bool, i64)) = t.left`,
+        "expected a decimal tuple index")
+    reject(ctx, `fn bad(t: (bool, i64)) = t.01`,
+        "expected a decimal tuple index")
+    reject(ctx, `fn bad(t: (bool, i64)) = t.0x1`,
+        "expected a decimal tuple index")
+    reject(ctx, `fn bad(t: (bool, i64)) = t.0u8`,
+        "expected a decimal tuple index")
+    reject(ctx, `fn bad(t: (bool, i64)) = t.-1`,
+        "expected a decimal tuple index")
+    reject(ctx, `struct Point { x: i64, y: i64 }
+fn bad(p: Point) = p.0`,
+        "expected a name")
+}
+
+// Reject nominal records, reordered components and width mismatches.
+pub fn test_identity(ctx: *Context) {
+    reject(ctx, `struct P { x: i64, y: i64 }
+fn bad(t: (i64, i64)) -> P = t`,
+        "expected P, found (i64, i64)")
+    reject(ctx, `fn bad(t: (i64, bool)) -> (bool, i64) = t`,
+        "expected (bool, i64), found (i64, bool)")
+    reject(ctx, `fn bad() -> (u8, bool) = (256, true)`,
+        "expected u8, found i64")
+    reject(ctx, `fn bad() -> (i64, i64) = (1, 2, 3)`,
+        "expected (i64, i64), found (i64, i64, i64)")
+    reject(ctx, `fn bad(p: (i64, bool), q: (i64, i64)) = p == q`,
+        "expected (i64, bool), found (i64, i64)")
+    reject(ctx, `struct Loop { field: (Loop, bool) }
+fn bad(x: Loop) = x`,
+        "recursive value needs a pointer to Loop")
+    reject(ctx, `fn bad() { let p = (1, 2); let { .. } = p }`,
+        "a record pattern needs a struct, found (i64, i64)")
+    reject(ctx, `fn bad(f: cfn((i64, bool))) {}`,
+        "pass C records by pointer")
+}
+
+// Track addresses and views in both directions through tuples.
+pub fn test_lifetimes(ctx: *Context) {
+    reject(ctx, `fn bad() { let p = (1, 2); p.0 = 4 }`,
+        "assignment needs a writable place")
+    reject(ctx, `fn bad() -> (*i64, bool) { var x = 5; (&x, true) }`,
+        "cannot return a pointer to local storage")
+    reject(ctx, `fn bad() -> *i64 { var p = (4, true); &p.0 }`,
+        "cannot return a pointer to local storage")
+    reject(ctx, `fn bad() -> ([]i64, bool) { let xs = [9, 3]; (xs[..], true) }`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn bad() -> []i64 { let p = ([4, 5], true); p.0[..] }`,
+        "cannot return a view of local storage")
+    reject(ctx, `fn bad() -> fn[2]() -> i64 { var x = 7; let p = (&x, 8); fn() => *p.0 }`,
+        "a runtime closure cannot copy a borrowed address")
+}
+
+// The local tuple lowers to ordinary checked copies of the two signed words.
+pub fn test_replay(ctx: *Context) {
+    let source = `verified fn choose(x: i64, y: i64) -> i64 ensures result == y {
+    let p = (x, y)
+    p.1
+}
+verified fn mirror(x: i64) -> i64 ensures result == x {
+    var p = (0, x)
+    p.0 = p.1
+    p.0
+}
+verified fn main() -> i64 ensures result == 42 = mirror(choose(1, 42))`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--verified", ctx.opt, "-e", source],
+        42, exact(""), exact(""))
+    reject(ctx, replace(ctx.mem, source, "    p.1\n", "    p.0\n"), "counterexample: choose(")
+    reject(ctx, `verified fn bad(x: i64) -> i64 ensures result >= x {
+    let p = (x, 1)
+    p.0 + p.1
+}`, "possible i64 overflow")
+}
+
+// The projection has a type but no synthetic declaration to rename.
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "sample.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "let row = ((1, true), 42)\nprintln(row.0.1)")
+    l.query(c, 1, "hover", file, 0, 5)
+    l.query(c, 2, "hover", file, 1, 12)
+    l.query(c, 3, "hover", file, 1, 14)
+    l.rename(c, 4, file, 1, 9, "p")
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.hover(c, 1), "let row: ((i64, bool), i64)")
+    expect_equal(l.hover(c, 2), "0: (i64, bool)")
+    expect_equal(l.hover(c, 3), "1: bool")
+    l.renamed(c, 4, file, "p", [l.span(0, 4, 7), l.span(1, 8, 11)])
+}
+
+// Keep projections tight without changing decimal literals or range ends.
+pub fn test_format(ctx: *Context) {
+    expect_input(ctx, [candidate(ctx), "fmt", "-"],
+        `fn pair(a:i64)->(i64,bool)=(a,a>0)
+let x=((3,4),pair(2))
+println(x . 1 . 0 , x.0.1 , 3.14, 0..1.5, 4 .len)
+`, 0, exact(`fn pair(a: i64) -> (i64, bool) = (a, a > 0)
+let x = ((3, 4), pair(2))
+println(x.1.0, x.0.1, 3.14, 0..1.5, 4 .len)
+`), exact(""))
+}

@@ -1361,6 +1361,31 @@ a pointer or view, copying it still shares the underlying data.
 Finish using both slices before `release(mem)`. To return one, have
 the caller pass in the arena.
 
+## Tuples
+
+Use a tuple to return several values together. Each position has its own
+type. Read the first element with `.0`, the second with `.1`, and so on.
+
+```jihoop run
+fn classify(n: i64) -> (i64, bool) = (n, n > 0)
+
+var pair = classify(42)
+let original = pair
+pair.0 += 1
+println(original, pair.0, pair.1)
+```
+
+This prints `(42, true) 43 true`. Jihoop evaluates the elements from left
+to right, copying each value before the next expression runs. Copies of
+pointers and slices still share the underlying storage. Use `var` to update
+an element. Nested projections work too, as in `rows[i].1.0`.
+
+A tuple needs at least two elements. `(x)` groups an expression and `()`
+as a function result means the function returns no value. Tuple types
+match when the element types agree in order. A named record has its own
+type even with the same layout. Tuples follow the alignment rules for
+record fields. For example, `offset_of((u8, i64), 1)` is `8`.
+
 ## Records and memory
 
 ```jihoop run

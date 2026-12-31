@@ -1,0 +1,123 @@
+// Anonymous products share the layout and value operations of ordinary
+// records. Their identity comes solely from their ordered component types,
+// including the declaration identity of any named components.
+fn tuple_hash(first: *Field) -> i64 {
+    var hash = 0
+    var f = first
+    while f != null {
+        hash = integer_hash(hash ^ (f.ty as i64))
+        f = f.next
+    }
+    hash
+}
+
+fn tuple_type(c: *Compiler, first: *Field, site: *Token) -> *Ty {
+    if first == null || first.next == null { error(site, "a tuple needs at least two elements") }
+    if c.tuples == null { c.tuples = name_map.new(*Field, *Ty, c.mem, tuple_hash, same_parameters) }
+    let known = name_or(name_map.get(c.tuples, first), null)
+    if known != null { return known }
+    let name = buffer(c.mem)
+    push(name, '(')
+    var f = first
+    var count = 0
+    while f != null {
+        if f != first { append_string(name, ", ") }
+        append_string(name, f.ty.name)
+        if name.len > 0x100000 { error(site, "tuple type exceeds 1 MiB") }
+        f.index = count
+        f.name = entry_token(c.mem, f.name, TK_NUM, int_string(c.mem, count), null)
+        f.name.number = count
+        count += 1
+        f = f.next
+    }
+    push(name, ')')
+    let ty = new_ty(c, as_c_string(name), TY_RECORD, 0)
+    ty.tuple = true
+    ty.count = count
+    ty.fields = first
+    ty.by_offset = alloc_array(*Field, c.mem, count)
+    f = first
+    while f != null {
+        ty.by_offset[f.index] = f
+        f = f.next
+    }
+    name_map.put(c.tuples, first, ty)
+    ty
+}
+
+fn tuple_signature(c: *Compiler, site: *Token) -> *Ty {
+    c.type_depth += 1
+    if c.type_depth > 64 { error(site, "tuple type nesting too deep") }
+    let parts = fields(c, ")", false, null)
+    c.type_depth -= 1
+    tuple_type(c, parts, site)
+}
+
+// Reuse the syntax-aware boundary used by array spreads. The commas in
+// (if let Some(x) = value, x > 0 { x } else { 0 }) belong to the test.
+fn tuple_start(c: *Compiler, open: *Token) -> bool {
+    if open.close == null || open.next == open.close { return false }
+    let after = list_item_end(c, open.next, open.close).next
+    after != null && spelled(after, ",")
+}
+
+fn tuple_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
+    var field: *Field = null
+    var evidence: *TypeBinding = null
+    if expected != null && !spelled(site.close.next, ".") {
+        if expected.tuple { field = expected.fields }
+        else if expected.kind == TY_HINT && expected.fields != null {
+            field = expected.fields
+            evidence = copy_evidence(c, expected.type_args)
+        }
+    }
+    var first: *Field = null
+    var part = &first
+    var args: *Arg = null
+    var link = &args
+    while !eat(c, ")") {
+        let t = c.tok
+        let wanted = if field == null { null } else { substitute(c, field.ty, evidence) }
+        let arg = argument(c, t, if field != null && wanted == null {
+                initializer_expr(c, field.ty, evidence)
+            } else { typed_expr(c, wanted) })
+        if wanted == null { arg.v = quoted_view(c, arg.v) }
+        let ty = if wanted == null { arg.v.ty } else { wanted }
+        if ty.kind == TY_NULL || ty.kind == TY_UNIT || ty.kind == TY_NEVER || ty.kind == TY_HINT {
+            error(t, "a tuple element needs a concrete value type")
+        }
+        let f = alloc_one(Field, c.mem)
+        f.name = t
+        f.ty = ty
+        *part = f
+        part = &f.next
+        *link = arg
+        link = &arg.next
+        if field != null {
+            if evidence != null { infer(c, evidence, field.ty, ty) }
+            field = field.next
+        }
+        separator(c, ")")
+    }
+    let ty = tuple_type(c, first, site)
+    layout(c, ty, site, 0)
+    let result = zero_value(c, ty)
+    // All operands were frozen in source order, before later arguments
+    // could mutate a place. Field stores also handle packed, unaligned data.
+    field = ty.fields
+    var arg = args
+    while arg != null {
+        store_value(c, arg.t, field_place(c, result, field), arg.v)
+        arg = arg.next
+        field = field.next
+    }
+    result
+}
+
+fn tuple_field(ty: *Ty, t: *Token) -> *Field {
+    if t.kind != TK_NUM { error(t, "expected a decimal tuple index such as .0") }
+    if t.number < 0 || t.number >= ty.count { report(t, "tuple index out of bounds for ", ty.name) }
+    let field = ty.by_offset[t.number]
+    if !equal(t.text, field.name.text) { error(t, "expected a decimal tuple index such as .0") }
+    field
+}
