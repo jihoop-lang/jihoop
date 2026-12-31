@@ -1,6 +1,6 @@
 // First-order State actions can run inside a systems caller without a
-// second runtime. Only one writable view crosses the boundary. Further
-// views can be introduced only by the checked window and split rules.
+// second runtime. A call can take one writable view or read-only views.
+// Further views come from the checked window and split rules.
 // All operands below come from the normalized, kernel-checked action.
 
 fn state_scalar_type(c: *Compiler, ty: *Term) -> *Ty {
@@ -21,19 +21,32 @@ fn state_binding(c: *Compiler, older: *FiniteInput, x: *Term, pos: i64, ty: *Ty)
 
 // A null type denotes a private local cell. Neither a pointer nor a
 // scalar of the same layout can be substituted for a borrowed view.
-fn state_place(c: *Compiler, inputs: *FiniteInput, x: *Term, ty: *Ty) -> i64 {
+fn state_cell(c: *Compiler, inputs: *FiniteInput, x: *Term) -> i64 {
     var item = inputs
     while item != null {
-        if x == item.variable && ty == item.ty { return item.pos }
+        if x == item.variable && item.ty == null { return item.pos }
         item = item.next
     }
-    error(c.prev, "expected a checked local or byte view")
+    error(c.prev, "expected a checked local cell")
     0
 }
 
 fn state_view(c: *Compiler, inputs: *FiniteInput, x: *Term) -> *Value {
-    let ty = slice_type(c, c.byte_ty, true)
-    value(c, ty, state_place(c, inputs, x, ty))
+    var item = inputs
+    while item != null {
+        if item.variable == x && item.ty != null && slice_kind(item.ty) && item.ty.base == c.byte_ty {
+            return value(c, item.ty, item.pos)
+        }
+        item = item.next
+    }
+    error(c.prev, "expected a checked byte view")
+    null
+}
+
+fn state_writable_view(c: *Compiler, inputs: *FiniteInput, x: *Term) -> *Value {
+    let view = state_view(c, inputs, x)
+    if view.ty.kind != TY_WRITABLE_SLICE { error(c.prev, "cannot write a read-only byte view") }
+    view
 }
 
 fn state_row(site: *Token, row: *Term) {
@@ -121,7 +134,7 @@ fn state_subview(c: *Compiler, parent: *Value, start: i64, end: i64) -> *Value {
     check_endpoint(c, c.prev, lo, hi)
     let data = value(c, pointer(c, c.byte_ty), parent.pos)
     let base = pointer_step(c, data, lo, OP_END, true, c.prev)
-    pack_slice(c, base, binary(c, OP_SUB, end, start), true)
+    pack_slice(c, base, binary(c, OP_SUB, end, start), parent.ty.kind == TY_WRITABLE_SLICE)
 }
 
 fn state_region(c: *Compiler, inputs: *FiniteInput, args: *Term, split: bool) -> i64 {
@@ -190,14 +203,14 @@ fn state_emit(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
         return cell
     }
     if op == aleph_global(c, "alephLoad") {
-        let cell = state_place(c, inputs, state_args(c, t, 4).b.b.b.a, null)
+        let cell = state_cell(c, inputs, state_args(c, t, 4).b.b.b.a)
         let snapshot = slots(c, 1)
         copy_slots(c, snapshot, cell, 1)
         return snapshot
     }
     if op == aleph_global(c, "alephStore") {
         let args = state_args(c, t, 5).b.b.b
-        let cell = state_place(c, inputs, args.a, null)
+        let cell = state_cell(c, inputs, args.a)
         copy_slots(c, cell, runtime_scalar(c, inputs, args.b.a), 1)
         return immediate(c, 0)
     }
@@ -218,23 +231,42 @@ fn state_emit(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
     0
 }
 
-fn runtime_state_function(c: *Compiler, site: *Token, f: *Function, instance: *Judgment) {
+// Both access modes use the same private Bytes object. Require the
+// matching source binder and retain its access mode in every Core view.
+fn state_shared_param(site: *Token, params: *Syntax, name: *Token) -> bool {
+    var param = params
+    while param != null {
+        if param.name == name && param.a != null && param.a.kind == S_BORROW {
+            return aleph_shared(param.a)
+        }
+        param = param.next
+    }
+    error(site, "expected an explicit borrowed Bytes parameter")
+    false
+}
+
+fn runtime_state_function(c: *Compiler, site: *Token, f: *Function, instance: *Judgment, params: *Syntax) {
     let k = c.kernel
     var ty = instance.ty
     var body = instance.val
     var inputs: *FiniteInput = null
     var link = &f.args
     var borrowed = false
+    var writable = false
     while ty.kind == K_PI {
         let p = alloc_one(Field, c.mem)
         p.name = if ty.x.name != null { ty.x.name } else { f.name }
         if aleph_type(c, ty.b, "AlephBytes") {
-            if borrowed { error(site, "systems calls allow at most one &mut Bytes parameter") }
+            let shared = state_shared_param(site, params, ty.x.name)
+            if borrowed && (!shared || writable) {
+                error(site, "systems calls allow at most one &mut Bytes parameter and no other views with it")
+            }
             borrowed = true
-            p.ty = slice_type(c, c.byte_ty, true)
+            writable = !shared
+            p.ty = slice_type(c, c.byte_ty, writable)
         } else {
             p.ty = state_scalar_type(c, ty.b)
-            if p.ty == null { error(site, "checked action arguments must be Bool, a machine word or &mut Bytes") }
+            if p.ty == null { error(site, "checked action arguments must be Bool, a machine word or borrowed Bytes") }
         }
         p.index = slots(c, words(p.ty))
         *link = p

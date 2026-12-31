@@ -35,7 +35,7 @@ fn main() -> i64 {
 
 ```sh
 jihoop run --offline --static-safety examples/checked_header.jhp
-jihoop test --offline checked_bridge checked_words
+jihoop test --offline checked_bridge checked_words checked_views
 ```
 
 The compiler checks the imported module, then lowers the selected
@@ -45,9 +45,10 @@ needed. The following limits apply to calls of actions.
 * Use a direct call, including `()` when there are no arguments.
   The declared effects must be `! State` or `! {}`. A checked action
   cannot be used as a systems callback.
-* Pass `Bool`, machine words and at most one writable `[var]u8` slice
-  for an `&mut Bytes` parameter. Even a read-only traversal requires
-  writable storage. Return a word, `Bool` or `Unit`.
+* Pass `Bool`, machine words and byte slices. An `&Bytes` parameter takes
+  a read-only `[]u8` view. Multiple such views may refer to the same
+  storage. For `&mut Bytes`, pass a writable `[var]u8` slice as the only
+  buffer argument. Return a word, `Bool` or `Unit`.
 * Use local scalar variables, Boolean branches, finite range and byte
   loops, `byteCount`, `window`, `splitAt`, `moveWithin`, `copyInto` and
   [byte and word operations](#decode-words). Bind a read directly to a
@@ -62,10 +63,32 @@ needed. The following limits apply to calls of actions.
   applying `upper` twice to a byte gives the same result as applying
   it once. It makes no claim about the generated machine code.
 
+## Choose the borrow mode
+
+```jihoop check --checked
+pub def version(image : &Bytes) : u32 ! State {
+    let word = getU32LE(image, 4)
+    valueOr(word, 0u32)
+}
+```
+
+In checked code, call `version(&image)` to lend a buffer for reading.
+The callee can read, count and traverse bytes. Windows and split
+halves inherit the read-only mode. A call can take two shared
+borrows of the same buffer. The borrow ends on return.
+
+For a writer, declare `data : &mut Bytes` and call it with `&mut data`.
+That call has exclusive access. To read one part while writing another,
+split the buffer first and pass `&src` and `&mut dst` to the checked
+helper. Neither kind of borrow may escape the call.
+
+In systems code the spelling is `version(image)` with a `[]u8` parameter.
+The caller can be a `readonly fn`. Reading memory rules out a `pure fn`.
+
 ## Bound an iteration
 
 ```jihoop check --checked
-def weighted(data : &mut Bytes) : u64 ! State {
+def weighted(data : &Bytes) : u64 ! State {
     var total : u64 = 0
     for i, byte in data { total += (i + 1) * (byte as u64) }
     total
@@ -86,7 +109,7 @@ def weighted(data : &mut Bytes) : u64 ! State {
 ## Decode and encode UTF-8
 
 ```jihoop check --checked
-def firstInvalid(text : &mut Bytes) : u64 ! State {
+def firstInvalid(text : &Bytes) : u64 ! State {
     let end = byteCount(text)
     var first : u64 = end
     for offset, scalar, valid in utf8(text) {
@@ -125,7 +148,7 @@ Use `with buf = alloc(n) { ... } else { ... }` for zeroed storage or
 operations require `Alloc`. Handle allocation failure in the second arm.
 
 ```jihoop check --checked
-def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
+def extract(data : &Bytes, lo hi : u64) : Option(String) ! State {
     with part = window(data, lo, hi) {
         let saved = copyBytes(part)
         some(saved)
@@ -135,10 +158,10 @@ def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
 
 The window covers `[lo, hi)` and succeeds if
 `lo <= hi <= byteCount(data)`. Empty windows are valid. Checking the
-range uses `State` and the window itself copies no data. Writes reach
-the original storage. While the window is live, the checker rejects
+range uses `State` and the window itself copies no data. Writes through
+a writable window reach the original storage. While the window is live, the checker rejects
 even a read through the parent name. You can lend a window again,
-pass it as `&mut part`, and return an independent copy. The window cannot
+pass it as `&part` and return an independent copy. The window cannot
 escape the success arm. The parent is available in the failure arm
 and after the block.
 
