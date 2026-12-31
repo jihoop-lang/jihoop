@@ -149,8 +149,9 @@ Import each slice operation from its own module when using a subset.
 For example, `import std.verified.functional.filter { filter }` loads just
 the filter loop. The [collection example](../examples/verified_collections.jhp)
 uses all seven operations through `import std.verified.functional as seq`.
-Every loaded generic needs a verified specialization, including names
-outside a selective import list. An unused generic reports `JH1046`.
+With `--certified`, every loaded generic needs a verified specialization,
+including names outside a selective import list. An unused generic in
+that scope reports `JH1046`.
 
 ### Node lifetimes in ordinary functions
 
@@ -201,12 +202,14 @@ The [lower bound example](../examples/verified_lower_bound.jhp) includes
 the imported search routine and two callers. Each caller uses a different
 half of the partition to justify a read. The `first_hit` theorem proves a
 boundary for 4097 elements. Replay also covers the views of the local
-array passed from `main`. Run this example with `out/jihoop run examples/verified_lower_bound.jhp`.
+array passed from `main`. Use `--certified` to include that caller and
+the imported functions in the same proof scope. Run the example with
+`out/jihoop run --certified examples/verified_lower_bound.jhp`.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
-out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
+out/jihoop check --certified --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
+out/jihoop check --certified --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir
 ```
 

@@ -143,8 +143,9 @@ fn main() -> i64 {
 슬라이스 연산 중 일부만 쓸 때는 연산별 모듈에서 가져옵니다.
 예를 들어 `import std.verified.functional.filter { filter }`는 필터 루프만 불러옵니다.
 [컬렉션 예제](../../examples/verified_collections.jhp)는 `import std.verified.functional as seq`로
-일곱 연산을 모두 사용합니다. 선택한 이름 목록에 없어도 불러온 모듈의 모든 제네릭에는
-검증된 구체화가 필요합니다. 쓰지 않은 제네릭이 있으면 `JH1046` 오류가 납니다.
+일곱 연산을 모두 사용합니다. `--certified`를 지정하면 선택한 이름 목록에
+없어도 불러온 모듈의 모든 제네릭에 검증된 구체화가 필요합니다. 이 범위에
+쓰지 않은 제네릭이 있으면 `JH1046` 오류가 납니다.
 
 ### 일반 함수에서 노드의 수명
 
@@ -194,13 +195,14 @@ BST 갱신 중에는 노드가 교체될 수 있으므로 반환된 루트를 �
 함수와 호출 함수 두 개가 들어 있습니다. 각 호출 함수는 탐색 결과로 나뉜
 두 구간 중 한쪽의 성질을 이용해 배열에서 읽은 값의 범위를 증명합니다.
 `first_hit` 정리는 원소 4097개의 경계를 증명합니다. `main`에서 지역 배열을
-슬라이스로 넘기는 호출까지 다시 검사합니다.
-`out/jihoop run examples/verified_lower_bound.jhp`로 실행하세요.
+슬라이스로 넘기는 호출까지 다시 검사합니다. `--certified`를 사용하면 호출자와
+가져온 함수가 같은 증명 범위에 들어갑니다.
+`out/jihoop run --certified examples/verified_lower_bound.jhp`로 실행하세요.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
-out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
+out/jihoop check --certified --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
+out/jihoop check --certified --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir
 ```
 

@@ -2,32 +2,34 @@
 
 ## What is checked by default
 
-Every loaded implementation has to pass the verifier. This includes the
-entry point, top-level statements compiled as `main`, private and unused
-functions, `include` fragments, nested modules, imports, packages and
-standard library code. A generic body is checked at each concrete
-specialization. A generic function with no instance selected by a call
-or proof is rejected (`JH1046`). Files outside the loaded graph receive
-no certificate. A declaration such as `verified module` or a project's
-[`verified()`](project.md) can still document intent. Neither narrows
-the scope. `--verified` is redundant.
+Jihoop checks array and slice bounds and integer division by default
+in systems source. A failed check stops compilation. A function with a
+contract also has to satisfy it. Use `requires` to record the caller's
+obligations and `ensures` to describe the result. The checker may need
+a loop invariant and a decreasing measure.
 
-* `check` proves the safety obligations and declared contracts. A function
-  without a functional specification must still prove its operations safe.
-  Add `ensures` to state which result is correct. Add `requires` for
-  assumptions that every caller has to establish. A loop may need an
-  invariant and a decreasing measure.
-* `emit-core` runs the same checks. Optimized Core must also pass translation
-  validation. `build`, `run` and evaluation of executable code require a
-  checked executable. An unsupported proof stops the command before the
-  executable is published or run. `--pcc` on a build is redundant.
-* `--runtime-checks` and `--runtime-errors` are errors. There is no exemption
-  for startup, test code, build tasks or library internals. C compilation,
-  mixed builds, raw host calls, pointer casts and object emission have no
-  supported proof here.
-* `const` and `comptime` calls must satisfy their preconditions too.
-  Constant evaluation cannot supply live cells for `reads` or `owns`,
-  even when a function returns without touching its pointer.
+Choose the scope that fits the program.
+
+| Scope | How to select it | What the compiler checks |
+| --- | --- | --- |
+| Checked actions | [A `.jihoop` file or `--checked`](checked.md) | Types, proofs, declared effects and the lifetime of scoped borrows. Native code generation remains trusted. |
+| Selected systems code | `verified fn`, `verified module` or [`verified()`](project.md) | Contracts and body safety in the marked functions or modules. |
+| One systems module | `--verified` | All its functions, nested modules and included fragments. Imports retain their own policies. |
+| Complete systems program | `--certified` | Every concrete implementation in the loaded graph, including private and unused helpers, imports, packages and standard library code. |
+
+`--verified` and `--certified` work with `check`, `emit-core`, `build`
+and `run`. In a proof-required scope, every generic must have at least
+one concrete use (`JH1046`). Each specialization is checked separately.
+A `const` or `comptime` call must meet its preconditions. Evaluation
+cannot supply live cells for `reads` or `owns`, even when the function
+ignores its pointer.
+
+With `--certified`, optimized Core must pass translation validation.
+Building or running additionally requires a [replayable image](pcc.md).
+`eval --certified` checks the expression before running it. An unsupported
+proof stops the operation before writing or executing an image. Raw host
+calls, pointer casts, C interoperation, open object files and runtime
+fallbacks are outside certification.
 
 For a packet with an eight-byte header and a 1500-byte size limit, the
 caller must establish the size range.
@@ -163,13 +165,12 @@ The verifier cannot guarantee available stack space or successful writes.
 
 ## Choose when to release storage
 
-> The heap, arena and transfer examples below describe the 0.29.0 APIs.
-> Their allocators depend on unproved raw memory operations. The current
-> compiler rejects those imports even when a caller has a valid contract.
-> Use the stack cells in [the checked example](pcc.md) or a local array
-> with a bounded view for a replayable program.
+Systems code can use heap cells and arenas. Their implementations depend
+on raw memory operations outside the scope of `--certified`. For checked
+binary processing, use [scoped buffers](buffers.md). For a replayable
+image, use [stack cells](pcc.md) or a local array with a bounded view.
 
-```text
+```jihoop run
 import std.heap { new_cell, free_cell }
 
 fn read(done: bool) -> i64 {
@@ -205,7 +206,7 @@ unwind blocks. See the [language guide](language.md) for the call syntax.
 An initializer can put a new arena in a caller's record and return a
 Boolean. Here only a successful call transfers a handle to `visit`.
 
-```text
+```jihoop run
 import std.arena { Arena, arena, release }
 
 struct Session { mem: *Arena }
@@ -246,7 +247,7 @@ table's backing storage alone does not release its independent arenas.
 
 `alloc_slice` gives you a zero-filled writable slice.
 
-```text
+```jihoop check
 import std.arena { arena, alloc_slice, release }
 
 fn put(n: i64, k: i64, value: i64) -> [2]i64
@@ -278,9 +279,9 @@ the original argument count. Passing the same cell twice is rejected.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop check -O0 --core-proof out/cells.jpc examples/pcc.jhp
+out/jihoop check --certified -O0 --core-proof out/cells.jpc examples/pcc.jhp
 out/jproof out/cells.jpc --show
-out/jihoop build -O3 examples/pcc.jhp -o out/cells
+out/jihoop build --certified -O3 examples/pcc.jhp -o out/cells
 out/jproof out/cells out/cells.jpc
 ```
 
@@ -304,7 +305,8 @@ the original source.
   bootstrap seed and the machine and host models remain trusted. A proof
   covers the stated properties. It cannot infer an unstated specification.
 
-The compiler and checker cannot rebuild themselves under this policy.
-The native test harness and the full Jihoox kernel also still depend on
-unproved pointer code. See [bootstrap and focused tests](bootstrap.md)
-for how to test the compiler without granting these programs an exemption.
+The [self-hosting build](bootstrap.md) uses the systems compiler and the
+bundled seed. Compiling the compiler, the test harness and the Jihoox
+kernel requires raw memory operations outside the certified fragment.
+Successful bootstrap and a replayable executable proof give different
+assurances.
