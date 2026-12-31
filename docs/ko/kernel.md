@@ -142,13 +142,20 @@ println(clamp(2, -5), clamp(2, 100))
 fn get(comptime N: i64, xs: [N]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
 theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
 theorem third(xs: [4]i64) -> get(xs, 2) == xs[2] by contract
+theorem prefix(xs: [4]i64, i: Fin(2)) -> get(xs, i) == xs[i] by contract
 ```
 
 여기서 `2`는 `Fin(4)`에 맞는지 확인한 뒤 `(2, refl)`과 같은 쌍과 증명으로
 바뀝니다. 반환값에도 `def second: Fin(3) { 1 }`처럼 쓸 수 있습니다.
 상한을 상수로 계산할 수 있고 숫자가 그 범위에 들어야 합니다. 인덱스가
-변수이거나 상한이 아직 정해지지 않았다면 `h: 0 <= i < n`을 증명해서
+일반 정수이거나 상한이 아직 정해지지 않았다면 `h: 0 <= i < n`을 증명해서
 `(i, h)`를 넘기세요.
+
+`prefix`에서 `get`이 받는 타입은 `Fin(4)`입니다. 컴파일러는 값 `fst(i)`를
+그대로 쓰고 `snd(i)`를 가정으로 삼아 `omega`로 더 넓은 범위를 증명합니다.
+두 상한이 모두 양의 상수라면 인자와 반환값에 이 규칙을 쓸 수 있습니다.
+새 증명도 검사를 거치며 신뢰 요약에 표시됩니다. 범위를 좁히려면 직접
+증명을 제공해야 합니다.
 
 `fn`의 반환 타입 `Sigma(y: T, P)`에서 이름 `y`는 `P` 안에서만 쓸 수 있습니다.
 본문은 `T` 값을 반환하며 컴파일러는 그 값이 `P`를 만족하는지 증명합니다.
