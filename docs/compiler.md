@@ -432,6 +432,11 @@ For `import std.`, `list("std", dst)` fills the writable `str` slots
 with filenames such as `time.jhp`. Return the total count, even if some
 entries did not fit, or `-1` when directory lookup is unavailable.
 
+For a `.jihoop` editor use `prompt.complete_checked` with the same arguments.
+It recognizes effect rows, loop binders, borrowed windows and the prelude.
+`prompt.checked_signature("readFile")` returns the primitive's signature
+including its effect. Unknown names return an empty string.
+
 Insert `result.insert` at the cursor, then advance over `result.skip`
 bytes already in the line. `result.names` holds the matches and
 `result.hint` can show a call signature. To wrap a list of choices,
@@ -491,7 +496,7 @@ step number. Your edits and progress stay in your tab.
 ## Language server
 
 Build the native compiler and configure an [LSP](https://microsoft.github.io/language-server-protocol/) client
-to launch `jihoop lsp --stdio` for `.jhp` files. Use the absolute path to
+to launch `jihoop lsp --stdio` for `.jhp` and `.jihoop` files. Use the absolute path to
 `out/jihoop` when running from a checkout. The `--stdio` flag is optional.
 The server accepts local `file:` URIs and full or incremental changes. By
 default, positions count UTF-16 code units. During initialization the server
@@ -691,6 +696,13 @@ statements below. The server tries closing unfinished calls and subscripts
 in a temporary copy for suggestions. At the same cursor position, completion
 and signature help can share the result until the source or its imports
 change. Diagnostics and navigation still use your original text.
+
+In a `.jihoop` file, try `def read() : Unit ! {IO, Fi`. Completion offers
+`Files` and skips effects already listed elsewhere in the row. Inside a
+block, `readFile(` shows the path parameter, the result and the required
+`Files` effect. The server also finds prelude names and unsaved imports.
+A successful `with view = window(packet, 0, 4)` makes `view` available in
+place of `packet`. In the `else` branch you can use `packet` again.
 
 Hover over `MOVES` in `const MOVES = ["turn", "slide"]` to see its
 inferred type `[2]str` beside the original expression. Type `.` after
