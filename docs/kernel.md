@@ -588,6 +588,18 @@ Cast with `x as u32`. An unsuffixed literal by itself still defaults to
 `Int64` within its signed range. A quotient with zero divisor stays
 neutral. A verified program must rule out evaluation of such a division.
 
+In `wrapped`, the expected `UInt8` reaches the inner addition, so
+`255 + 1` wraps to zero before division. In `widened` the suffix keeps
+the calculation at 16 bits until the final cast.
+
+```jihoop check
+theorem wrapped : Path(UInt8, (255 + 1) / 2, 0) by refl
+theorem widened : Path(UInt8, ((255u16 + 1) / 2) as u8, 128) by refl
+```
+
+Shift counts have their own width. In `x << (1 + 2)` the count defaults
+to `UInt64` even when `x` has type `UInt8`.
+
 For a [verified unsigned function](symbolic.md) with a plain result,
 `f(x)` in a proof means `bv_model(f)(x)`. A `Sigma` result also exposes
 its proof through `snd`. `bv_requires(f)` is its Boolean guard, and

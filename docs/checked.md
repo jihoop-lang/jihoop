@@ -93,9 +93,12 @@ stay in scope through the rest of the block. Deeply nested expressions
 and long chains of dependent bindings still have separate limits. Split
 them into named helpers if the checker reports excessive depth.
 
-Unsigned arithmetic wraps at the declared width. Signed `i64` addition,
-subtraction and multiplication produce `MathInt`, so an `i64` location
-cannot accept the result of `+=` or `-=`.
+Unsigned arithmetic wraps at the declared width. If `x` has type `u8`,
+the literals in `x + (1 + 2)` and `x + (if b then 1 else 2)` also have
+type `u8`. An explicit suffix fixes the width, so `x + (1u16 + 2)`
+requires a cast. Signed `i64` addition, subtraction and multiplication
+produce `MathInt`, so an `i64` location cannot accept the result of
+`+=` or `-=`.
 Use `return` only for a final result, where no statement follows it.
 
 Pass `&mut count` directly to a named action with all its arguments.

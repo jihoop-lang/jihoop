@@ -571,6 +571,18 @@ theorem ordered(n: Int64, a: Int64 -> Int64, key: Int64,
 식의 값은 축약하지 않습니다. 검증 프로그램에서는 그런 나눗셈을 실행하지
 않음을 증명해야 합니다.
 
+`wrapped`에서는 안쪽 덧셈에도 기대 타입 `UInt8`이 적용되어 나눗셈 전에
+`255 + 1`이 0이 됩니다. `widened`에서는 접미사 덕분에 마지막 형 변환
+직전까지 16비트로 계산합니다.
+
+```jihoop check
+theorem wrapped : Path(UInt8, (255 + 1) / 2, 0) by refl
+theorem widened : Path(UInt8, ((255u16 + 1) / 2) as u8, 128) by refl
+```
+
+시프트 횟수의 비트 수는 별도로 정합니다. `x << (1 + 2)`에서 `x`의 타입이
+`UInt8`이어도 시프트 횟수의 기본 타입은 `UInt64`입니다.
+
 [검증한 부호 없는 정수 함수](symbolic.md)가 일반 값을 반환하면 증명에서
 `f(x)`는 `bv_model(f)(x)`를 뜻합니다. `Sigma`를 반환하면 `snd`로 증명도
 꺼낼 수 있습니다. 불리언 사전조건은 `bv_requires(f)`입니다. `bv_spec(f)`는 입력 뒤에 결과
