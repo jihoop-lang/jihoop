@@ -145,13 +145,56 @@ fn call_argument(c: *Compiler, site: *Token, input: *Value, formal: *Field, type
 
 // Shared by immutable copies of one descriptor. Null means unbounded,
 // which is distinct from a view known to have no elements.
-struct SliceExtent { capacity: i64, exact: bool }
+struct SliceExtent { capacity: i64, exact: bool, storage: *SliceStorage }
 
-fn slice_extent(c: *Compiler, capacity: i64, exact: bool) -> *SliceExtent {
+// A local view of address-bearing values can load a borrowed element.
+// Keep the possible source range separately from the length. In particular
+// an exact subslice of a moving window still has an unknown first element.
+struct SliceStorage { first_byte: i64, count: i64, known_start: bool, outer: *IndexOffset }
+
+fn slice_extent(c: *Compiler, obj: *Value, low: i64, capacity: i64, exact: bool) -> *SliceExtent {
     let extent = alloc_one(SliceExtent, c.mem)
     extent.capacity = capacity
     extent.exact = exact
+    if capacity == 0 || !obj.ty.base.has_address { return extent }
+    let source = alloc_one(SliceStorage, c.mem)
+    if obj.ty.kind == TY_ARRAY {
+        if obj.mode == INDIRECT {
+            if obj.view_origin == null { return extent }
+            source.first_byte = obj.view_origin.start * 8
+            source.outer = obj.view_origin
+        } else {
+            source.first_byte = obj.pos * 8 + obj.offset
+            source.outer = obj.dynamic
+        }
+    } else {
+        let parent = obj.view_extent.storage
+        if parent == null || !parent.known_start { extent.storage = parent; return extent }
+        *source = *parent
+    }
+    source.known_start = low >= 0
+    if low > 0 { source.first_byte += low * obj.ty.base.size }
+    source.count = capacity
+    extent.storage = source
     extent
+}
+
+// Reuse the ordinary array index representation for the lifetime scan
+// only. Reads still use the descriptor and the original checked address.
+fn slice_origin(c: *Compiler, obj: *Value, index: *Value) -> *IndexOffset {
+    if obj.view_extent == null || !obj.ty.base.has_view { return null }
+    let source = obj.view_extent.storage
+    if source == null || source.first_byte % 8 != 0 || obj.ty.base.size % 8 != 0 { return null }
+    let part = alloc_one(IndexOffset, c.mem)
+    part.start = source.first_byte / 8
+    part.count = source.count
+    part.stride = obj.ty.base.size
+    part.outer = source.outer
+    if source.known_start && index.is_literal && index.number >= 0 && index.number < part.count {
+        part.start += index.number * (part.stride / 8)
+        part.count = 1
+    }
+    part
 }
 
 fn subslice(c: *Compiler, obj: *Value, site: *Token, lo: *Value, before: *Ins, first: i64) -> *Value {
@@ -196,7 +239,7 @@ fn subslice(c: *Compiler, obj: *Value, site: *Token, lo: *Value, before: *Ins, f
         let start = if low >= 0 { low } else { 0 }
         let limit = if high >= 0 && high <= capacity { high } else { capacity }
         let width = if limit > start { limit - start } else { 0 }
-        result.view_extent = slice_extent(c, width, width == 0 || (low >= 0 && high >= 0 && high <= capacity))
+        result.view_extent = slice_extent(c, obj, low, width, width == 0 || (low >= 0 && high >= 0 && high <= capacity))
     }
     return result
 }
@@ -274,5 +317,6 @@ fn slice_element_place(c: *Compiler, obj: *Value, site: *Token, index: *Value, l
     let data = value(c, pointer(c, obj.ty.base), obj.pos)
     let place = deref(c, indexed_pointer(c, data, index, OP_INDEX, true, read, site), site)
     place.view_access = read
+    place.view_origin = slice_origin(c, obj, index)
     place
 }
