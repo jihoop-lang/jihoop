@@ -146,6 +146,23 @@ const examplePath = name => 'examples/' + (name.endsWith('.jihoop') ? name : nam
 const menu = new Set(Array.from(homepage.matchAll(/<(?:option value|button data-file)="([^"]+)"/g),
   ([, name]) => examplePath(name)))
 for (const name of menu) assert(name in examples, name)
+const projects = new Map(Array.from(homepage
+  .matchAll(/<(?:option value|button data-file)="([^"]+)" data-project="([^"]+)"/g),
+  ([, name, project]) => [examplePath(name), project]))
+{
+  const module = 'examples/checked/header.jihoop'
+  const name = 'examples/checked_header.jhp'
+  const project = projects.get(name)
+  assert.equal(project, 'checked-header')
+  assert.equal(examples[module], readFileSync(module, 'utf8'))
+  assert.deepEqual(JSON.parse(read('projects.json'))[project], {[module]: examples[module]})
+  const hidden = await compile({name, source: examples[name]})
+  assert.equal(hidden.error, 1)
+  assert.match(hidden.output, /header\.jihoop: cannot open source/)
+  const invalid = await compile({name: module, source: examples[module].replace('byte - 32', 'byte - 1'), mode: 'check'})
+  assert.equal(invalid.error, 1)
+  assert.match(invalid.output, /bit-vector counterexample/)
+}
 const checkOnly = new Set(Array.from(homepage
   .matchAll(/<(?:option value|button data-file)="([^"]+)" data-mode="check"/g),
   ([, name]) => examplePath(name)))
@@ -223,8 +240,9 @@ for (const [name, source] of Object.entries(examples)) {
     assert.deepEqual(proof, {output: '', error: 0, status: null}, name + '\n' + proof.output)
     if (name !== 'examples/verified_increment.jhp') continue
   }
-  const result = await compile({name, source})
+  const result = await compile({name, source, project: projects.get(name)})
   assert.equal(result.error, 0, name + '\n' + result.output)
+  if (name === 'examples/checked_header.jhp') assert.equal(result.output, 'NAME=jihoop\n')
   assert.equal(result.status, exampleStatuses.get(name) ?? 0, name)
   if (name === 'examples/manual_memory.jhp') assert.equal(result.output, '')
   if (name === 'examples/dependent_indices.jhp') assert.equal(result.output, '7 42 9\n')

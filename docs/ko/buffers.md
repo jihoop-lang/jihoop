@@ -21,6 +21,10 @@ jihoop build --offline --target jihoox examples/checked/buffers.jihoop -o out/bu
 모듈은 `name=jihoop`에서 이름 부분만 창으로 열어 ASCII 대문자로 바꿉니다.
 호출한 쪽에서 같은 배열을 읽으면 `NAME=jihoop`이 들어 있습니다.
 
+[호출하는 쪽을 실행](https://jihoop-lang.github.io/jihoop/?example=checked_header&lang=ko#playground)하거나
+[변환식을 바꿔서 반례를 확인](https://jihoop-lang.github.io/jihoop/?example=checked/header.jihoop&lang=ko#playground)해 보세요.
+호출 예제는 항상 원래 모듈을 사용합니다.
+
 ```jihoop
 import "checked/header.jihoop" { normalize }
 

@@ -66,6 +66,11 @@ const contracts = {
 }
 const experiments = {
   ...contracts,
+  'examples/checked/header.jihoop': {
+    change: text => text.replace('byte - 32', 'byte - 1'),
+    action: ['Subtract one instead', '1만 빼기'],
+    repair: ['Use the ASCII offset', 'ASCII 간격 사용하기']
+  },
   'examples/checked/counter.jihoop': {
     change: text => text.replace('IO, State, Div', 'IO, State'),
     action: ['Remove Div', 'Div 빼기'],
@@ -192,6 +197,8 @@ const experiments = {
 const exampleFile = name => name.endsWith('.jihoop') ? name : name + '.jhp'
 const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
   .map(el => 'examples/' + exampleFile(el.dataset.file || el.value)))
+const projects = new Map([...$('#examples').querySelectorAll('[data-project]')]
+  .map(el => ['examples/' + exampleFile(el.dataset.file || el.value), el.dataset.project]))
 const course = createCourse({editor, t, showSource})
 const corrections = createCorrections({editor, t, goToLine})
 const checking = () => course.checking || proofs.has(current)
@@ -502,6 +509,7 @@ function execute(view = false) {
   controls()
   const source = course.active && !view ? course.start() : editor.value
   const request = {source, name: current, mode: check ? 'check' : 'run', goals: view}
+  if (projects.has(current)) request.project = projects.get(current)
   if (!check && !inputPanel.hidden && stdin.value) request.stdin = stdin.value
   runner.start(request, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))

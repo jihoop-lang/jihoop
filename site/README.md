@@ -132,7 +132,10 @@ restore a proof download.
   `jihoop check` for proofs. Choose examples that suit each edition.
   Use `jihoop run stdin` to give readers a separate **Program input** field.
   Use `jihoop run project=local` or `project=release` for the two package
-  lessons. Their additional files come from `projects.json`.
+  lessons. Their additional files come from `projects.json`. On the
+  playground menu, `data-project="checked-header"` supplies the original
+  `header.jihoop` module to `checked_header.jhp`. The two editors keep
+  separate drafts.
 - Change [folio.toml](folio.toml), the [layouts](layouts/) or the
   [public assets](public/) for site-wide changes. Folio generates the API
   directory from [lib](../lib/) and appends it to each `api.md`. Search

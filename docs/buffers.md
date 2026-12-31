@@ -21,6 +21,10 @@ It lends the array to [a checked module](../examples/checked/header.jihoop)
 for one call. The module uppercases the ASCII name in `name=jihoop` using
 a window. The caller sees `NAME=jihoop` in the same storage.
 
+[Run the caller](https://jihoop-lang.github.io/jihoop/?example=checked_header#playground)
+or [try changing the conversion](https://jihoop-lang.github.io/jihoop/?example=checked/header.jihoop#playground)
+to see a counterexample. The caller always uses the original module.
+
 ```jihoop
 import "checked/header.jihoop" { normalize }
 
