@@ -367,6 +367,15 @@ right. With `offset : u8`, the expression
 initial value and every update. A shift count has its own width.
 You can specify it with `fold n : u16 = 0` even when shifting a byte.
 
+The update can also determine the width of an unsized initial value.
+With `bytes : List u8`, `fold n = 0 for b in bytes => n + b` uses
+`u8` and gives `1u8` for `[255u8, 2]`. In
+`fold n = 0 for b in bytes if b > 0 => n + 1`, only the test reads
+`b`, so the count stays a `Nat`. To sum the same bytes at a wider
+width, write `fold n = 0 for b in bytes => n + (b as u16)`.
+If the update leaves the width unclear, give the accumulator a type.
+Every branch must agree with that type.
+
 This pure expression uses the checked `foldList` definition. It passes
 each updated value to the rest of the fold. For a request such as
 `getArgs()`, bind the result in an action block before folding it.
