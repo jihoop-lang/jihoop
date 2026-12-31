@@ -357,6 +357,43 @@ of a two-element list and to the second element of a longer list.
 If a later guard fails, matching does not restart. A recursive call
 must use a direct recursive field in every alternative.
 
+## Add a condition to a match arm
+
+Put `if` between a pattern and `=>` to test the values it binds. This
+function accepts copy counts from 1 to 100. An invalid argument yields
+zero copies. Omitting the argument gives one copy. The program prints
+`42`, `0`, `0` and `1`.
+
+```jihoop run --checked
+def copies(argument : Option String) : Nat =
+    match argument {
+        some(text) if let some(n) = parseNat(text), n > 0, n <= 100 => n,
+        some(_) => 0,
+        none => 1
+    }
+
+def main() : Unit ! IO {
+    println(copies(some("42")))
+    println(copies(some("200")))
+    println(copies(some("bad")))
+    println(copies(none))
+}
+```
+
+Conditions run left to right. Each `let` pattern binds names for the
+remaining tests and the arm's result. A failed test continues at the
+next arm with the original subject and scope. If an arm uses `|`, only
+the first matching alternative supplies values to its guard. Include
+unguarded arms that cover every input, even if a guard is always true.
+
+Keep the tests pure. In an action, read the subject before the match
+and put any further requests in the selected arm. Function equations
+also accept guards, as in `| [x, ..xs], limit if x > limit => x`.
+Recursive calls in a guard or result still require a direct recursive
+field. For a match with an explicit `with (ih)`, `return` or
+`generalizing` clause, put `if test { value } else { fallback }`
+in the arm's result.
+
 ## Bind a pattern in an expression
 
 Use `if let` when you need one pattern and a fallback. This function

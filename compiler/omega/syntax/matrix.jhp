@@ -336,6 +336,18 @@ fn om_specialize(p: *OmReader, rows: *OmRow, name: *Token, tag: *OmPattern,
 
 fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, budget: *i64) {
     row.source.used = true
+    var fallback: *Token = null
+    if row.guard != null {
+        // A pattern already matched. A false guard resumes at the next
+        // source arm, outside this row's bindings. Other alternatives
+        // of this same arm must not get a second try.
+        var rest = row.next
+        while rest != null && row.group != null && rest.group == row.group { rest = rest.next }
+        if rest == null { error(row.guard, "a guarded pattern needs an unguarded fallback") }
+        fallback = om_fallback_binding(p, out, row.guard)
+        om_compile_rows(p, out, eq, rest, false, budget)
+        om_write(p, out, row.guard, ";")
+    }
     var branch = *eq
     var body = om_reader(p, row.body, row.end)
     if eq.name != null { body.equation = &branch }
@@ -366,9 +378,20 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
     if row.expression == null {
         // Recursive calls must resolve against each alternative's
         // actual direct fields. Bound the total size of copied bodies.
-        if row.group != null { body.matrix_steps = budget }
-        let expression = om_expr(&body, body.tok, body.end)
-        if row.group != null {
+        if row.group != null || row.guard != null { body.matrix_steps = budget }
+        var guard: *OmGuard = null
+        if row.guard != null {
+            // Include the arrow so a bare constructor after if let is
+            // distinguished from an ordinary Boolean let-in expression.
+            var header = om_reader(&body, row.guard.next, row.body)
+            header.before_guard = true
+            guard = om_if_header(&header, row.guard)
+            if !om_at(&header, "=>") { error(header.tok, "expected => after the pattern guard") }
+            om_guard_shadows(&body, guard);
+        }
+        var expression = om_expr(&body, body.tok, body.end)
+        if guard != null { expression = om_guarded_body(&body, guard, fallback, expression, null) }
+        if row.group != null || row.guard != null {
             var t = expression.head
             while t != null { om_matrix_step(budget, t); t = t.next }
         }
@@ -384,6 +407,7 @@ fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow, bu
         }
     }
     om_write(p, out, row.body, "}")
+    if fallback != null { om_write(p, out, row.guard, "}") }
 }
 
 fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
@@ -458,7 +482,16 @@ fn om_compile_rows(p: *OmReader, result: *OmTokens, eq: *OmEquation,
         tag = tag.next
     }
     if tags == null || !om_complete(p, tags) {
-        let rest = om_specialize(&q, rows, name, null, null, false, budget)
+        var rest = om_specialize(&q, rows, name, null, null, false, budget)
+        // Imported constructor families are unknown until checking. If
+        // only guards remain for a possible extra constructor, leave
+        // that branch absent. The checker can require it precisely when
+        // the explicit tags do not already cover the imported family.
+        if tags != null && om_family(p, tags.tag) == null {
+            var later = rest
+            while later != null && later.guard != null && later.source.used { later = later.next }
+            if later == null { rest = null }
+        }
         if rest != null {
             om_write(p, out, rest.body, "_")
             om_write(p, out, rest.body, "=>")
@@ -478,12 +511,14 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
     site: *Token, target: *OmTokens) -> bool {
     var multi = false
     var alternatives = false
+    var guarded = false
     var first: *OmParam = null
     var captured: *OmParam = null
     var structured = -1
     var explicit: *Token = null
     var row = rows
     while row != null {
+        if row.guard != null { guarded = true }
         var pat = row.patterns
         var arg = if target == null { eq.domains } else { eq.subject }
         var index = 0
@@ -515,7 +550,16 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
         row = row.next
     }
     if eq.subject == null { eq.subject = if first != null { first } else { captured } }
-    if !multi && captured == null && !alternatives { return false }
+    if !multi && captured == null && !alternatives {
+        if !guarded { return false }
+        // A guard alone moves a flat match into the matrix. Follow
+        // the flat matcher's rule for generalizing other parameters.
+        if target != null && eq.name != null { eq.generalize_if_recursive = true }
+    }
+    if eq.subject == null { eq.subject = om_subject(rows, eq.domains) }
+    if explicit != null && guarded {
+        error(explicit, "use function equations instead of with for pattern guards")
+    }
     if explicit != null && alternatives {
         error(explicit, "use function equations instead of with for pattern alternatives")
     }
@@ -524,9 +568,9 @@ fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
     }
     if explicit != null { error(explicit, "use separate matches for nested patterns with explicit induction hypotheses") }
     // Keep the flat matcher's bare constructor names in the subject
-    // column, even when another alternative has nested fields. An
-    // imported nullary tag must not become a catch-all.
-    if !multi || alternatives {
+    // column, even when another alternative or guarded arm has nested
+    // fields. An imported nullary tag must not become a catch-all.
+    if !multi || alternatives || (guarded && (target != null || eq.domains.next == null)) {
         row = rows
         while row != null {
             var pat = row.patterns
@@ -552,7 +596,7 @@ fn om_expand_alternatives(p: *OmReader, rows: *OmRow, eq: *OmEquation, budget: *
             row.group = row.patterns.first
             // Outside a recursive definition all alternatives have
             // the same lexical scope. Parse their shared body once.
-            if row.expression == null && eq.name == null {
+            if row.expression == null && eq.name == null && row.guard == null {
                 var q = *p
                 q.matrix_steps = budget
                 om_if_shadow(&q, row.patterns)

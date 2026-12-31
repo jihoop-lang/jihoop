@@ -363,6 +363,44 @@ def main() : Unit ! IO {
 다음 패턴을 다시 시도하지 않습니다. 재귀 호출의 인자는 모든 패턴에서
 생성자의 직접 재귀 필드여야 합니다.
 
+## 패턴이 맞을 때 조건 확인하기
+
+패턴과 `=>` 사이에 `if`를 넣으면 패턴에서 꺼낸 값에 조건을 걸 수
+있습니다. 아래 함수는 복사 매수로 1부터 100까지 받습니다. 잘못된
+값을 지정하면 0장, 인자를 생략하면 1장으로 처리합니다. 실행하면
+`42`, `0`, `0`, `1`이 차례로 출력됩니다.
+
+```jihoop run --checked
+def copies(argument : Option String) : Nat =
+    match argument {
+        some(text) if let some(n) = parseNat(text), n > 0, n <= 100 => n,
+        some(_) => 0,
+        none => 1
+    }
+
+def main() : Unit ! IO {
+    println(copies(some("42")))
+    println(copies(some("200")))
+    println(copies(some("bad")))
+    println(copies(none))
+}
+```
+
+조건은 왼쪽부터 순서대로 확인합니다. 각 `let` 패턴으로 꺼낸 이름은
+이후 조건과 해당 분기의 결과에서 쓸 수 있습니다. 조건이 실패하면
+원래 값과 이름 범위로 다음 분기를 시도합니다. 한 분기에 패턴을
+`|`로 여러 개 적으면 처음 일치한 패턴에서 꺼낸 값으로만 조건을
+확인합니다. 조건이 항상 참이어도 조건 없는 분기들로 모든 입력을
+처리해야 합니다.
+
+조건에는 순수한 식을 씁니다. 액션에서는 비교할 값을 `match` 전에
+읽고, 추가 요청은 선택된 분기 안에서 실행하세요. 함수 등식에도
+`| [x, ..xs], limit if x > limit => x`처럼 조건을 붙일 수 있습니다.
+조건과 결과에서 재귀 호출을 할 때도 생성자의 직접 재귀 필드를
+넘겨야 합니다. `with (ih)`, `return`, `generalizing`을 명시한
+`match`에서는 각 분기의 결과에 `if test { value } else { fallback }`을
+넣으세요.
+
 ## 식에서 패턴으로 값 꺼내기
 
 한 패턴이 맞을 때와 그 외의 경우를 나누려면 `if let`을 씁니다.
