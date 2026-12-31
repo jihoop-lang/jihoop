@@ -86,6 +86,13 @@ In an action block, `let line = readLine()` binds the result of a request.
 A pure `def` can describe a request but cannot run it to obtain a string.
 Use a pure initializer for `var`. Reading a mutable word takes its current
 value, so `let before = count` keeps that value across later writes.
+
+A block accepts up to 512 statements. Long runs of actions keep their
+order while the compiler groups them into a shallow tree. Declarations
+stay in scope through the rest of the block. Deeply nested expressions
+and long chains of dependent bindings still have separate limits. Split
+them into named helpers if the checker reports excessive depth.
+
 Unsigned arithmetic wraps at the declared width. Signed `i64` addition,
 subtraction and multiplication produce `MathInt`, so an `i64` location
 cannot accept the result of `+=` or `-=`.
