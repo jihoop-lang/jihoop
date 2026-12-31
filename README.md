@@ -35,12 +35,19 @@ request. Remove `IO` and the compiler points to `println`.
 def main() : Unit ! IO { println(6 * 7) }
 ```
 
+From a checkout on x86-64 Linux, run the included compiler directly.
+On AArch64 Linux, use `./bootstrap/jihoop-aarch64-linux` on the first line.
+
 ```sh
-./bootstrap/stage1
+./bootstrap/jihoop-x86_64-linux build selfhost --offline -O3
 out/jihoop init --checked hello
 out/jihoop -C hello ci --offline
 out/jihoop examples/checked/counter.jihoop Jihoop
 ```
+
+The [self-hosting build](docs/bootstrap.md) needs no other tools, packages
+or network. It builds three generations, compares the last two and replays
+a proof with the new checker. You can skip this step with an installed Jihoop.
 
 The new project includes a proof of its greeting. The counter prints
 `42` and `Jihoop`. Use `.jhp` for systems programming, or put `checked`
@@ -516,6 +523,7 @@ to compare a local build. Both suites check every timed result.
 
 | Command | What it does |
 | --- | --- |
+| `./bootstrap/jihoop-x86_64-linux build selfhost --offline -O3` | Build the compiler and checker from a checkout on x86-64 Linux, even with an empty `PATH`. |
 | `./bootstrap/stage1` | Verify the bundled seed and build `out/jihoop` from source. |
 | `out/jihoop -C testing/terminal fetch` | Fetch the locked terminal test helpers once with Git. |
 | `out/jihoop ci --offline` | Check the compiler and checker, run native tests at both optimization levels and exercise the package example. |

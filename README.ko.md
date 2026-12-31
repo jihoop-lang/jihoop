@@ -29,12 +29,19 @@ WASI용 WebAssembly를 만듭니다.
 def main() : Unit ! IO { println(6 * 7) }
 ```
 
+x86-64 Linux에서는 저장소에 포함된 컴파일러를 직접 실행하세요.
+AArch64 Linux에서는 첫 줄의 실행 파일을 `./bootstrap/jihoop-aarch64-linux`로 바꾸세요.
+
 ```sh
-./bootstrap/stage1
+./bootstrap/jihoop-x86_64-linux build selfhost --offline -O3
 out/jihoop init --checked hello
 out/jihoop -C hello ci --offline
 out/jihoop examples/checked/counter.jihoop Jihoop
 ```
+
+[셀프호스팅 빌드](docs/ko/bootstrap.md)에는 추가 도구나 패키지, 네트워크가 필요 없습니다.
+컴파일러 세 세대를 빌드해 마지막 두 세대를 비교한 뒤 새 검사기로 증명을 다시 확인합니다.
+이미 Jihoop을 설치했다면 첫 명령은 건너뛰어도 됩니다.
 
 새 프로젝트에는 인사말의 내용과 출력 동작에 대한 증명이 들어 있습니다.
 카운터는 `42`와 `Jihoop`을 출력합니다. 시스템 프로그래밍에는 `.jhp`를
