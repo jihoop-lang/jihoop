@@ -125,6 +125,11 @@ Windows에서는 PowerShell에서 `jihoop build light.jhp -o light.exe`와
 `jihoop doc --ko start`로
 이 글을 오프라인에서도 읽을 수 있습니다.
 
+다음 프로젝트로 `jihoop init --checked hello`를 실행한 뒤
+`jihoop -C hello ci --offline`으로 확인해 보세요. `hello/src/main.jihoop`을
+열면 `main`의 타입에 콘솔 입출력 효과가 보입니다. 각 동작에 필요한 효과만
+허용하는 방법은 [효과와 증명](checked.md)에서 다룹니다.
+
 ## 다음에 읽을 글
 
 [한국어 실습 화면](https://jihoop-lang.github.io/jihoop/?lang=ko#playground)을

@@ -6,7 +6,7 @@ fn package_command(cmd: *u8) -> bool {
 fn package_syntax(fd: i64, cmd: *u8) {
     put(fd, "jihoop ")
     put(fd, cmd)
-    if equal(cmd, "init") { put(fd, " [DIRECTORY]\n") }
+    if equal(cmd, "init") { put(fd, " [--checked] [DIRECTORY]\n") }
     else if equal(cmd, "deps") { put(fd, " [list | --cache | --tree | --json]\n") }
     else if equal(cmd, "add") {
         put(fd, " NAME [path DIRECTORY]\n       jihoop add NAME git URL [tag TAG | branch BRANCH | rev COMMIT]\n")
@@ -23,7 +23,10 @@ fn package_usage(fd: i64) {
 fn package_help(fd: i64, cmd: *u8, ko: bool) {
     put(fd, "usage: ")
     package_syntax(fd, cmd)
-    if equal(cmd, "fetch") {
+    if equal(cmd, "init") {
+        put(fd, if ko { "--checked는 효과를 검사하는 .jihoop 예제와 동작을 증명하는 테스트를 만듭니다.\n" }
+            else { "Use --checked for a .jihoop project with an effect-checked entry and a proof of its greeting.\n" })
+    } else if equal(cmd, "fetch") {
         put(fd, if ko { "--locked는 jihoop.lock을 변경하지 않고 모든 Git 의존성의 고정된 커밋을 확인합니다.\n" }
             else { "Use --locked to require matching Git pins without writing jihoop.lock.\n" })
         put(fd, if ko { "간접 의존성은 --locked --local gui/image ../image처럼 잠금 파일의 전체 키를 지정하세요.\n" }
@@ -76,17 +79,26 @@ fn project_git_selector(d: *Dependency) -> *u8 {
     return "head"
 }
 
-fn write_project_dependency(b: *Buffer, name: *u8, d: *Dependency) {
-    append_string(b, if d.git { "git(" } else { "path(" })
+fn project_dependency_kind(decl: *ProjectDeclaration, d: *Dependency) -> *u8 {
+    if d.git { return "git" }
+    if decl.typed { return "pathDep" }
+    "path"
+}
+
+fn write_project_dependency(b: *Buffer, decl: *ProjectDeclaration, name: *u8, d: *Dependency) {
+    append_string(b, project_dependency_kind(decl, d))
+    push(b, 40)
     quote_string(b, name)
     append_string(b, ", ")
     quote_string(b, d.location)
     if d.git {
         append_string(b, ", ")
         append_string(b, project_git_selector(d))
-        push(b, 40)
-        if d.selector[0] != 0 { quote_string(b, d.reference) }
-        push(b, 41)
+        if !decl.typed || d.selector[0] != 0 {
+            push(b, 40)
+            if d.selector[0] != 0 { quote_string(b, d.reference) }
+            push(b, 41)
+        }
     }
     push(b, 41)
 }
@@ -96,10 +108,11 @@ fn write_project_dependency(b: *Buffer, name: *u8, d: *Dependency) {
 fn append_project_dep(b: *Buffer, p: *Package, name: *u8, d: *Dependency, eol: *u8) {
     let decl = p.declaration
     let s = p.source
-    let kind = if d.git { "git" } else { "path" }
+    let kind = project_dependency_kind(decl, d)
     let selector = project_git_selector(d)
     let start = decl.import_start
     append(b, s.data, start)
+    if decl.typed && !package_imported(decl, "Dependency") { append_string(b, "Dependency, ") }
     if !package_imported(decl, kind) {
         append_string(b, kind)
         append_string(b, ", ")
@@ -110,11 +123,17 @@ fn append_project_dep(b: *Buffer, p: *Package, name: *u8, d: *Dependency, eol: *
     }
     var pos = decl.close
     var comma = true
-    if p.deps == null {
+    if decl.deps_start == 0 {
         append(b, s.data + start, s.len - start)
         if s.data[s.len - 1] != 10 { append_string(b, eol) }
-        append_string(b, "pub fn dependencies() = [")
+        append_string(b, if decl.typed { "pub def dependencies : List Dependency = [" }
+            else { "pub fn dependencies() = [" })
         append_string(b, eol)
+    } else if p.deps == null {
+        append(b, s.data + start, pos - start)
+        write_project_dependency(b, decl, name, d)
+        append(b, s.data + pos, s.len - pos)
+        return
     } else {
         var last = p.deps
         while last.next != null { last = last.next }
@@ -124,15 +143,19 @@ fn append_project_dep(b: *Buffer, p: *Package, name: *u8, d: *Dependency, eol: *
             append(b, s.data + start, last.end - start)
             if !comma { push(b, 44) }
             push(b, 32)
-            write_project_dependency(b, name, d)
+            write_project_dependency(b, decl, name, d)
             if comma { push(b, 44) }
             append(b, s.data + last.end, s.len - last.end)
             return
         }
-        append(b, s.data + start, pos - start)
+        if decl.typed && !comma {
+            append(b, s.data + start, last.end - start)
+            push(b, 44)
+            append(b, s.data + last.end, pos - last.end)
+        } else { append(b, s.data + start, pos - start) }
     }
     append_string(b, "    ")
-    write_project_dependency(b, name, d)
+    write_project_dependency(b, decl, name, d)
     if comma { push(b, 44) }
     append_string(b, eol)
     if p.deps == null {
@@ -164,7 +187,7 @@ fn add_dependency(a: *Arena, env: **u8, name: *u8, d: *Dependency) -> i64 {
     return 0
 }
 
-// Removing a dependency can also remove the surrounding function. Retain
+// Removing a dependency can also remove its declaration. Retain
 // any comments in that span, using the scanner to skip URLs and strings.
 fn keep_project_comments(a: *Arena, b: *Buffer, s: *Source, first: i64, last: i64) {
     var scan = *s
@@ -188,8 +211,7 @@ fn keep_project_comments(a: *Arena, b: *Buffer, s: *Source, first: i64, last: i6
 fn remove_line(a: *Arena, p: *Package, d: *Dependency) -> *Buffer {
     let s = p.source
     let b = buffer(a)
-    // An empty Jihoop array has no element type. Remove the entire
-    // optional dependencies() declaration when deleting its last element.
+    // Drop the optional declaration when deleting its last element.
     let sole = p.deps == d && d.next == null
     let first = if sole { p.declaration.deps_start } else { d.start }
     let last = if sole { p.declaration.deps_end } else { d.end }
@@ -447,6 +469,8 @@ fn valid_dependency_key(a: *Arena, key: *u8) -> bool {
 }
 
 struct PackageOptions {
+    checked: bool
+    directory: *u8
     added: Dependency
     offline: bool
     locked: bool
@@ -454,7 +478,17 @@ struct PackageOptions {
 }
 
 fn valid_package_args(a: *Arena, cmd: *u8, n: i64, args: **u8, opts: *PackageOptions) -> bool {
-    if equal(cmd, "init") { return n == 0 || (n == 1 && args[0][0] != '-' && args[0][0] != 0) }
+    if equal(cmd, "init") {
+        var i = 0
+        while i < n {
+            let arg = args[i]
+            if equal(arg, "--checked") && !opts.checked { opts.checked = true }
+            else if arg[0] != '-' && arg[0] != 0 && opts.directory == null { opts.directory = arg }
+            else { return false }
+            i += 1
+        }
+        return true
+    }
     if equal(cmd, "deps") {
         return n == 0 || (n == 1 && (equal(args[0], "list") || equal(args[0], "--cache") ||
                 equal(args[0], "--tree") || equal(args[0], "--json")))
@@ -530,7 +564,7 @@ fn manage_packages(a: *Arena, env: **u8, argc: i64, argv: **u8) -> i64 {
     }
     if HOST_TARGET == WASM32 && (!fetch || opts.local) { fatal("changing packages requires a native host") }
     if equal(cmd, "init") {
-        init_project(a, if n == 0 { "." } else { args[0] })
+        init_project(a, if opts.directory == null { "." } else { opts.directory }, opts.checked)
         return 0
     }
     if equal(cmd, "add") { return add_dependency(a, env, args[0], &opts.added) }

@@ -7,6 +7,17 @@ on the current native host. Use `build` for another target or a WASI module.
 On a native host, [`jihoop stage`](tools.md) also accepts `--target` and
 packages the binary together with its runtime files.
 
+Choose the checks you need for the source and target.
+
+- Use `.jhp` for systems code. Add `--verified` to require proofs for
+  every function in the input file.
+- For [checked effects and proofs](checked.md), use `.jihoop`, pass
+  `--checked` or put `checked` on the first line of a `.jhp` file.
+- Add `--certified` to verify systems code across imports.
+  [Executable proofs](pcc.md) support Linux x86-64 and AArch64, WASI,
+  a subset of JX64 commands and status-only UEFI programs.
+  Inspect the resulting image with `jproof` without executing it.
+
 | Target (short name) | File | Pointer size and alignment | Platform interface |
 | --- | --- | --- | --- |
 | `x86_64-linux` (`x86_64`) | ELF64 | 8 | Linux x86-64 syscalls |
@@ -26,12 +37,13 @@ accepts either spelling and returns zero for an unknown target.
 
 ```sh
 ./bootstrap/stage1
-out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
-out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
-out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox
-out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
-out/jihoop build --target windows examples/hello.jhp -o out/hello.exe
-out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
+out/jihoop build --offline --target x86_64 examples/hello.jhp -o out/hello.x86
+out/jihoop build --offline --target aarch64 examples/hello.jhp -o out/hello.arm
+out/jihoop build --offline --target jihoox examples/hello.jhp -o out/hello.jx
+out/jihoop build --offline --target macos examples/hello.jhp -o out/hello-mac
+out/jihoop build --offline --target windows examples/hello.jhp -o out/hello.exe
+out/jihoop build --offline --target uefi examples/checked/firmware.jihoop -o out/firmware.efi
+out/jihoop build --offline --target wasm32 examples/hello.jhp -o out/hello.wasm
 ```
 
 On x86-64 Linux with QEMU user-mode emulation and Node.js installed, run
@@ -48,14 +60,27 @@ On AArch64 Linux, execute `out/hello.arm` directly.
 
 ## x86-64 Jihoox
 
-Use `--target jihoox` for user programs and `--target uefi` for the
-kernel's firmware entry. JX64 requires a matching compiler and library.
-The `v0.28.0` tag predates JX64 and emits ELF. Run `./bootstrap/stage1`
-from this checkout to build the compiler. Then
+Build JX64 guest programs with `--target jihoox` and the kernel's firmware
+entry with `--target uefi`. In this repository,
 `out/jihoop build --offline -O3 --target jihoox` writes the guest tools
-`jihoop` and `jproof` to `out/native/jihoox/bin/`. The guest compiler
-defaults to `x86_64-jihoox`. Enter these lines at the Jihoox prompt to
-check the target and see how many CPUs the program can use.
+`jihoop` and `jproof` to `out/native/jihoox/bin/`.
+
+On x86-64 Linux, place [Jihoox](https://github.com/jihoop-lang/jihoox)
+beside this checkout to build the whole system. The first command writes
+the kernel `BOOTX64.EFI` and guest filesystem `JIHOOX.FS` under
+`out/esp/EFI/BOOT/` in Jihoox. The second checks the example service
+requests and inheritance proofs on the host.
+
+```sh
+out/jihoop -C ../jihoox build --offline -O3
+out/jihoop -C ../jihoox test --offline -O3 jx/checked jx/policy
+```
+
+With QEMU and OVMF, run
+`out/jihoop -C ../jihoox test --offline -O3 guest/compiler interactive/checked`
+to rebuild and compare the kernel in the guest and try a `:checked`
+session. The guest compiler defaults to `x86_64-jihoox`. At the Jihoox
+prompt, enter one line at a time to inspect the target and CPU count.
 
 ```text
 import libjihoop.platform { HOST_TARGET }
@@ -69,7 +94,7 @@ thread.current_cpu()
 Build a JX64 program that prints one line per argument on the console.
 
 ```sh
-out/jihoop build --target jihoox --services console -e 'fn main(args: []str) { for arg in args { println(arg) } }' -o out/show-args
+out/jihoop build --offline --target jihoox --services console -e 'fn main(args: []str) { for arg in args { println(arg) } }' -o out/show-args
 ```
 
 `args` excludes the program name and preserves empty arguments. The
@@ -84,13 +109,31 @@ entry must exit the process itself.
 
 ### Request services
 
-`build`, `cc` and native `run` accept `--services` for Jihoox executables.
-Choose `all` (the default), `none` or a comma-separated list of `console`,
-`files`, `clock`, `threads` and `tasks`. For example, use
-`--services console,files` for a program that may write to a redirected
-file. The kernel checks the actual destination of a stream. Starting a
-child or replacing a program needs both `files` and `tasks`. The loader
-rejects a child or replacement requesting any service the caller lacks.
+For Jihoox executables, `check`, `build`, `cc` and native `run` accept
+`--services`. Choose `all`, `none` or a comma-separated list of names.
+Ordinary systems and C programs default to `all`.
+
+| Service | Bit value | Effect requesting it on `.jihoop` entry `main` |
+| --- | --- | --- |
+| `console` | 1 | `IO` |
+| `files` | 2 | `Files` |
+| `clock` | 4 | `Clock` |
+| `threads` | 8 | None |
+| `tasks` | 16 | `Tasks` |
+
+The [launcher](checked-jobs.md) uses `captureTask`, which requires
+`Files`, `Clock` and `Tasks`. Its `main` adds `IO`, giving a mask of 23.
+
+```sh
+out/jihoop build --offline --target jihoox examples/checked/timed.jihoop -o out/timed.jx
+```
+
+When you set the list explicitly, the compiler checks that it covers the
+declared effects. Either `console` or `files` can satisfy `IO`. Use
+`--services console,files` to allow both console and redirected file
+output. The kernel checks the actual destination of each stream.
+Starting a child or replacing a program requires both `files` and
+`tasks`. The loader rejects requests outside the caller's grant.
 
 Use `std.file` and `std.directory` for the RAM filesystem, `std.time` for clocks and sleep,
 and `std.thread.spawn` and `join` for parallel work. `std.time.unix_ns()`
@@ -106,7 +149,10 @@ redirected stdin may be reading from a file.
 [Jihoox syscall](../lib/libjihoop/jihoox.jhp). Each child receives the
 three specified standard streams. The program name and arguments together
 allow 64 strings, plus up to 64 environment entries. Their descriptors,
-strings and the launch record must fit in one 4 KiB page. `capture` uses memory-backed files.
+strings and the launch record must fit in one 4 KiB page.
+`libjihoop.jihoox.launch_room(argc, envc)` gives the bytes available
+for strings, including the trailing zero of each word. Count the program
+name in `argc`. A negative value signals invalid counts. `capture` uses memory-backed files.
 Wait for children before returning from `main` because the kernel stops
 remaining descendants when the parent exits. Use static libraries with
 `cc`. Jihoox lacks a dynamic loader, `fork`, pipes, Unix sockets and `--watch`.
@@ -161,6 +207,29 @@ Use `kernel.run(path)` or `kernel.launch(path, args)` for a program.
 tests offline. These workspace operations are available to foreground
 prompt evaluations. Use `std.process` for a standalone program's children.
 
+### Replay a JX64 executable proof
+
+For a status-only program with `--certified`, use `main()` or
+`main(argc: i64)` with no services. For fixed output, use `main()`
+and explicitly request `console`. Replay checks the machine code,
+rights, entry point and certificate.
+
+```sh
+out/jihoop build --offline --certified --target jihoox --services console -e 'fn main() -> i64 { println("Hello, world"); 0 }' -o out/greeting.jx
+out/jproof out/greeting.jx
+```
+
+[The loader's layout calculation](../lib/libjihoop/jx_bounds.jhp) proves
+that file offsets are contiguous, memory segments start on page boundaries
+and the entry point lies inside the executable text. The arithmetic proof
+below leaves the raw header reader and page mapping code to review.
+
+```sh
+out/jihoop check --certified --lib --target uefi --vc-core out/jx.core lib/libjihoop/jx_bounds.jhp
+out/jihoop check --certified --lib --target uefi -O3 --vc-proof out/jx.jvc lib/libjihoop/jx_bounds.jhp
+out/jproof out/jx.jvc out/jx.core
+```
+
 ### JX64 executable layout
 
 `target_info` reports `format` as `"jx"` and an empty file extension.
@@ -190,7 +259,37 @@ header and locate the debug area. An entry address of zero indicates an
 invalid image. See the [image checks](testing.md) and
 [Jihoox tests](../tests/cases/jihoox.jhp).
 
+### Find source code from a JX64 address
+
+Build a systems program with `-g`. Pass the image bytes to
+[`libjihoop.jx_debug`](../lib/libjihoop/jx_debug.jhp) on the host or in
+the guest. No debugger is needed.
+
+```sh
+out/jihoop build --offline --target jihoox -g -O0 examples/tree.jhp -o out/tree.jx
+```
+
+`function(bytes, "main")` finds a unique function by name. Here it
+returns `examples/tree.jhp:14:4`. For an exception, pass the absolute
+instruction pointer from the console to `lookup(bytes, rip)`. An inlined
+expression may show its caller's function name with the callee's source
+position. A zero `start` means no match. Adapters can lack a source
+position and 0.29.0 images have a zero column. Lines and UTF-8 byte
+columns start at one. Returned names and paths borrow the image bytes.
+Treat them as untrusted diagnostic text.
+
 ## x86-64 UEFI
+
+### Checked firmware
+
+The [firmware example](../examples/checked/firmware.jihoop) uses
+`def efi_main() : u64 ! Hardware`. The entry adapter keeps the raw
+pointers and checks the system table signature. The program reads the
+version with `firmwareRevision()` and prints with `firmwareWrite()`.
+The entry returns a 64-bit EFI status and can use only the `Hardware`,
+`State` and `Div` effects.
+
+### Firmware bindings for systems code
 
 Build the [firmware greeting](../examples/native/uefi.jhp) in a checkout.
 The [removable media path](https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html)
@@ -198,7 +297,7 @@ lets the firmware find the application on a FAT volume.
 
 ```sh
 mkdir -p out/uefi/esp/EFI/BOOT
-out/jihoop build --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
+out/jihoop build --offline --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
 ```
 
 Jihoop emits an unsigned, relocatable EFI application with no DLL imports.
@@ -215,6 +314,9 @@ definition. Return the full `u64` EFI status to resume the caller.
 import libjihoop.uefi as efi
 
 fn efi_main(image: *u8, system: *efi.SystemTable) -> u64 {
+    if image == null || system == null || system.header.signature != efi.SYSTEM_TABLE_SIGNATURE {
+        return efi.INVALID_PARAMETER
+    }
     efi.write(system.con_out, "Hello from Jihoop on x86-64 UEFI!\r\n")
 }
 ```
@@ -317,7 +419,7 @@ and keeps changes to the variable store in a temporary snapshot.
 
 ```sh
 qemu-system-x86_64 -machine q35,accel=tcg -m 128M -nic none \
-  -display none -serial stdio -monitor none \
+  -display none -vga none -serial stdio -monitor none \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,snapshot=on,file=/usr/share/OVMF/OVMF_VARS_4M.fd \
   -drive if=virtio,format=raw,readonly=on,file=fat:out/uefi/esp
@@ -330,6 +432,28 @@ Run `out/jihoop test uefi images/uefi` without an emulator. The optional
 reads the memory map, exits boot services and powers off the VM.
 Set `QEMU_SYSTEM_X86_64`, `OVMF_CODE` and `OVMF_VARS` to override its paths.
 
+### Replay a status-only EFI image
+
+The [status example](../examples/native/verified_uefi.jhp) receives an image
+handle in RCX and a system table pointer in RDX. With `--certified`
+the status may depend on null or equal inputs. This fragment excludes
+pointer dereferences, inline assembly, callbacks and firmware calls.
+Compare the image with a separately reviewed [bit-vector graph](symbolic.md).
+
+```sh
+out/jihoop check --certified --target uefi --bv-proof out/status.jbv examples/native/verified_uefi.jhp
+out/jihoop build --offline --certified --target uefi -O3 examples/native/verified_uefi.jhp -o out/status.efi
+out/jproof out/status.efi out/status.jbv
+out/jproof out/status.efi --show
+```
+
+`jproof` checks that the returned status matches Core for every input.
+It checks the PE32+ headers, section permissions, relocation block,
+branches and return instructions. At `-O3` it also checks the optimized
+graph against the original. Use `--show` to print the embedded graph.
+Source translation to Core and the firmware's x64 calling convention
+remain assumptions. Replay the exact bytes before external signing.
+
 ## macOS and Windows
 
 Choose your platform under [Manual downloads](https://jihoop-lang.github.io/jihoop/#install).
@@ -340,6 +464,9 @@ when moving the installation. For development builds, the
 workflow provides `jihoop-macos-arm64.tar.gz` and `jihoop-windows-x64.zip`.
 Linux cross-compiles the Apple Silicon tools and checks their embedded
 signatures before packaging. CI runs the Windows tools on Windows.
+To reproduce both Mach-O tools on a Mac, start the optional
+[Apple Silicon check](https://github.com/jihoop-lang/jihoop/actions/workflows/macos.yml)
+for the same branch or tag. Its result is independent of release publication.
 
 On Apple Silicon, the website download ends in `aarch64-macos.tar.gz`.
 
@@ -361,8 +488,8 @@ Set-Location hello
 
 Both commands print `Hello, jihoop!`. Add the extracted `bin/` to `PATH`
 to invoke `jihoop` and `jproof` from other projects. In a Linux checkout,
-run `./bootstrap/stage1`, then `out/jihoop build --target macos -O3` or
-`out/jihoop build --target windows -O3`. The binaries
+run `./bootstrap/stage1`, then `out/jihoop build --offline --target macos -O3` or
+`out/jihoop build --offline --target windows -O3`. The binaries
 go in `out/native/<target>/bin/`. Copy `lib/` and `docs/` beside `bin/`
 or set [the resource paths](packages.md) to the matching checkout.
 
@@ -822,7 +949,7 @@ programs a working directory on descriptor 3. Use relative input and
 output paths in that directory. The runner is intended for trusted code.
 
 ```sh
-out/jihoop build --target wasm32 compiler/main.jhp -o out/jihoop.wasm
+out/jihoop build --offline --target wasm32 compiler/main.jhp -o out/jihoop.wasm
 node scripts/wasi.cjs --dir . out/jihoop.wasm build compiler/main.jhp -o out/again.wasm
 cmp out/jihoop.wasm out/again.wasm
 node scripts/wasi.cjs --dir . out/jihoop.wasm build --target aarch64 examples/hello.jhp -o out/from-wasm
@@ -847,9 +974,9 @@ rule does not change the root path supplied on the command line. See
 [the WASI implementation](../lib/libjihoop/platform.wasm32.jhp). On hosted targets use the portable
 [io](../lib/std/io.jhp) and [arena](../lib/std/arena.jhp) helpers in application code.
 
-For a dependency that still uses `.jp`, the same rule selects
-`platform.ARCH.jp` for `include "platform.jp"`. The loader preserves the
-extension in the source path even when both versions exist.
+A checked import such as `import "stats.jihoop" as stats` follows the
+same rule. With `--target jihoox` the loader tries `stats.jihoox.jihoop`
+first, falling back to `stats.jihoop`.
 
 Use `.jihoox.jhp`, `.macos.jhp`, `.windows.jhp` and `.uefi.jhp` even with
 an architecture-qualified alias. For example, if `platform.jihoox.jhp`

@@ -1,0 +1,332 @@
+import "../../testing/fixtures.jhp" *
+import libjihoop.jx as image
+import libjihoop.jihoox as os
+import std.slice { clone }
+import std.text { repeat }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target, JIHOOX }
+
+fn reject(ctx: *Context, source: str, why: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--checked", "-e", source],
+        1, exact(""), includes(why))
+}
+
+// A callee's row and each primitive's witness cover all the services used.
+pub fn test_effects(ctx: *Context) {
+    reject(ctx, "def f() : Unit ! IO { let t = monotonicNanos() }", "missing Clock")
+    reject(ctx, "def f() : Unit ! IO { let t = unixNanos() }", "missing Clock")
+    reject(ctx, "def f() : Unit ! IO { let t = sleepMillis(1) }", "missing Clock")
+    reject(ctx, "def f() : Unit ! {Clock, Clock} {}", "duplicate effect Clock")
+    reject(ctx, "def f() : Unit ! Files { let s = jxCurrentServices() }", "missing IO")
+    reject(ctx, "def f() : Unit ! IO { let s = jxRequiredServices(\"a\") }", "missing Files")
+    reject(ctx, `def f(): Unit ! {Clock, Files} { let t = captureTask("x", [], "", 1) }`, "missing Tasks")
+    reject(ctx, `def f(): Unit ! {Tasks, Files} { let t = captureTask("x", [], "", 1) }`, "missing Clock")
+    reject(ctx, `def f(): Unit ! {Tasks, Clock} { let t = captureTask("x", [], "", 1) }`, "missing Files")
+    cd(ctx, ctx.tmp)
+    write(ctx, "jobs.jihoop", `pub def run(): TaskResult ! {Files, Tasks, Clock} = captureTask("x", [], "", 1)`)
+    write(ctx, "app.jihoop", `import "jobs.jihoop" as jobs
+def main() : Unit ! {Files, Clock} { let result = jobs.run() }`)
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "app.jihoop"], 1, exact(""), includes("missing Tasks"))
+}
+
+// An unavailable reading is none. Reject delays which cannot be represented by the host.
+pub fn test_clock(ctx: *Context) {
+    let source: str = `def main() : Unit ! {Clock, IO} {
+    let start = monotonicNanos()
+    let valid = sleepMillis(2)
+    let finish = monotonicNanos()
+    let wall = unixNanos()
+    let invalid = sleepMillis(18446744073709551615u64)
+    println(valid && !invalid)
+    println(valueOr(start, 18446744073709551615u64) < valueOr(finish, 0u64))
+    println(valueOr(wall, 0u64) > 0u64)
+}`
+    expect_command(ctx, [candidate(ctx), "run", "--checked", "--offline", ctx.opt, "-e", source],
+        0, exact("true\ntrue\ntrue\n"), exact(""))
+    expect_command(ctx, [candidate(ctx), "check", "--checked", "--target", "wasm32", "-e", source],
+        1, exact(""), includes("need a native target"))
+}
+
+const CAPTURE: str = `def summary(result : TaskResult) : String =
+    match result {
+        taskExited(code, taskStreams(out, err)) => showUInt(code as u64) ++ "\n" ++ out ++ err
+        taskTimedOut => "timeout"
+        taskSignaled(_) => "signal"
+        taskError(_) => "failed"
+    }
+def main() : Unit ! {IO, Files, Clock, Tasks} {
+    let result = captureTask("./child with spaces", ["two words", "", "*", "지후"], "a\0z\n", 3000)
+    print(summary(result))
+}`
+
+// Checking and compilation cannot launch the child. Runtime capture preserves argv and binary streams.
+pub fn test_capture(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "child.jihoop", `def main() : Unit ! {IO, Files} {
+    let ok = createFile("child-ran", "ok")
+    let words = getArgs()
+    forEach(words, println)
+    let line = readLine()
+    println(line)
+    eprintln("diagnostic")
+    exit(42u8)
+}`)
+    write(ctx, "parent.jihoop", CAPTURE)
+    expect_command(ctx, [exe, "build", "--offline", ctx.opt, "child.jihoop", "-o", "child with spaces"],
+        0, exact(""), exact(""))
+    expect_command(ctx, [exe, "check", "--offline", "parent.jihoop"], 0, exact(""), exact(""))
+    expect_command(ctx, [exe, "build", "--offline", ctx.opt, "parent.jihoop", "-o", "parent"], 0, exact(""), exact(""))
+    expect(!exists(ctx, "child-ran"))
+    expect_command(ctx, ["./parent"], 0, exact("42\ntwo words\n\n*\n지후\na\0z\ndiagnostic\n"), exact(""))
+    expect_equal(read(ctx, "child-ran"), "ok")
+    let sample = format(ctx.mem, f"{ctx.root}/examples/checked/timed.jihoop")
+    expect_command(ctx, [exe, "run", "--offline", ctx.opt, sample, "--", "./child with spaces", "a b", ""],
+        42, exact("a b\n\n\n"), includes("elapsed ns = "))
+}
+
+// A timeout is distinct from an invalid request. Never split or truncate malformed words.
+pub fn test_failures(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "slow.jihoop", `def main() : Unit ! Clock { let slept = sleepMillis(5000) }`)
+    expect_command(ctx, [exe, "build", "--offline", ctx.opt, "slow.jihoop", "-o", "slow"],
+        0, exact(""), exact(""))
+    let source: str = `def failed(r : TaskResult) : Bool = match r { taskError(_) => true, _ => false }
+def main() : Unit ! {IO, Files, Clock, Tasks} {
+    let timeout = captureTask("./slow", [], "", 10)
+    let absent = captureTask("./missing", [], "", 1000)
+    let invalid = captureTask("./slow\0other", [], "", 10)
+    let badArg = captureTask("./slow", ["bad\0arg"], "", 10)
+    let noLimit = captureTask("./slow", [], "", 0)
+    let huge = captureTask("./slow", [], "", 18446744073709551615u64)
+    println(match timeout { taskTimedOut => true, _ => false })
+    println(failed(absent) && failed(invalid) && failed(badArg) && failed(noLimit) && failed(huge))
+}`
+    expect_command(ctx, [exe, "run", "--checked", "--offline", ctx.opt, "-e", source],
+        0, exact("true\ntrue\n"), exact(""))
+}
+
+// Limit each stream separately, including input. Accept the exact bound
+// and fail with a typed error when a child would return a partial stream.
+pub fn test_streams(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "large", repeat(ctx.mem, "z", 1048577))
+    write(ctx, "child.jhp", `import std.io { write_all }
+fn main(argc: i64) -> i64 {
+    var data = zeroed([4096]u8)
+    for i in 0..256 {
+        if !write_all(1, &data[0], data.len) || !write_all(2, &data[0], data.len) { return 1 }
+    }
+    if argc > 1 {
+        let fd = if argc == 2 { 1 } else { 2 }
+        if !write_all(fd, &data[0], 1) { return 1 }
+    }
+    0
+}`)
+    expect_command(ctx, [exe, "build", "--offline", ctx.opt, "child.jhp", "-o", "child"],
+        0, exact(""), exact(""))
+    let source: str = `def large(r : TaskResult) : Bool = match r { taskError(n) => n == -27, _ => false }
+def main() : Unit ! {IO, Files, Clock, Tasks} {
+    let input = readFile("large")
+    let bad = captureTask("./missing", [], valueOr(input, ""), 3000)
+    let ok = captureTask("./child", [], "", 3000)
+    let out = captureTask("./child", ["out"], "", 3000)
+    let err = captureTask("./child", ["out", "err"], "", 3000)
+    println(large(bad) && large(out) && large(err))
+    println(match ok { taskExited(code, _) => code == 0u32, _ => false })
+}`
+    expect_command(ctx, [exe, "run", "--checked", "--offline", ctx.opt, "-e", source],
+        0, exact("true\ntrue\n"), exact(""))
+}
+
+// A child terminated by a signal is distinct from an exit code or timeout.
+pub fn test_signal(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "child.jhp", `import libjihoop.platform { os_id }
+import libjihoop.numbers { LINUX_NR_KILL }
+fn main() -> i64 = syscall(LINUX_NR_KILL, os_id(), 9)`)
+    expect_command(ctx, [exe, "build", "--offline", ctx.opt, "child.jhp", "-o", "child"],
+        0, exact(""), exact(""))
+    let source: str = `def main() : Unit ! {IO, Files, Clock, Tasks} {
+    let result = captureTask("./child", [], "", 3000)
+    println(match result { taskSignaled(n) => n == 9u32, _ => false })
+}`
+    expect_command(ctx, [exe, "run", "--checked", "--offline", ctx.opt, "-e", source],
+        0, exact("true\n"), exact(""))
+}
+
+// The same launch-page budget applies on the host and inside Jihoox.
+pub fn test_limits(ctx: *Context) {
+    expect_equal(os.launch_room(1, 0), 4096 - 64)
+    expect_equal(os.launch_room(64, 64), 4096 - 64 - 127 * 16)
+    expect_equal(os.launch_room(0, 0), -1)
+    expect_equal(os.launch_room(65, 0), -1)
+    expect_equal(os.launch_room(1, 65), -1)
+    expect_equal(os.launch_room(1, -1), -1)
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    let source: str = `def main() : Unit ! {IO, Files, Clock, Tasks} {
+    let words = getArgs()
+    let result = captureTask("./child", words, "", 1000)
+    println(match result { taskExited(_, _) => true, _ => false })
+}`
+    expect_command(ctx, [exe, "build", "--offline", "--checked", ctx.opt, "-e", "def main(): Unit ! {} {}", "-o", "child"],
+        0, exact(""), exact(""))
+    expect_command(ctx, [exe, "build", "--offline", "--checked", ctx.opt, "-e", source, "-o", "parent"],
+        0, exact(""), exact(""))
+    var args = zeroed([65]str)
+    args[0] = "./parent"
+    expect_command(ctx, args[..64], 0, exact("true\n"), exact(""))
+    expect_command(ctx, args[..], 0, exact("false\n"), exact(""))
+    var word = zeroed([4009]u8)
+    for i in 0..word.len { word[i] = 'x' }
+    // One argument has 4016 payload bytes including "./child" and both terminators.
+    expect_command(ctx, ["./parent", str(word[..4007])], 0, exact("true\n"), exact(""))
+    expect_command(ctx, ["./parent", str(word[..4008])], 0, exact("false\n"), exact(""))
+}
+
+// The checked row supplies a JX64 request. An explicit smaller grant fails before output is replaced.
+pub fn test_grants(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "parent.jihoop", CAPTURE)
+    expect_command(ctx, [exe, "build", "--offline", ctx.opt, "--target", "jihoox", "parent.jihoop", "-o", "parent"],
+        0, exact(""), exact(""))
+    let bytes = read(ctx, "parent")
+    expect_equal(image.inspect(bytes).services, os.CONSOLE | os.FILES | os.CLOCK | os.TASKS)
+    expect_command(ctx, [exe, "build", "--offline", "--target", "jihoox", "--services", "console,files,clock",
+            "parent.jihoop", "-o", "parent"], 1, exact(""), includes("needs Jihoox tasks"))
+    expect_equal(read(ctx, "parent"), bytes)
+    expect_command(ctx, [exe, "check", "--offline", "--target", "jihoox", "--services", "console,files,tasks",
+            "parent.jihoop"], 1, exact(""), includes("needs Jihoox clock"))
+    let task: str = `def main() : Unit ! {Files, Clock, Tasks} { let r = captureTask("/child", [], "", 100) }`
+    expect_command(ctx, [exe, "build", "--checked", "--target", "jihoox", "-e", task, "-o", "silent"],
+        0, exact(""), exact(""))
+    expect_equal(image.inspect(read(ctx, "silent")).services, os.FILES | os.CLOCK | os.TASKS)
+}
+
+// A correct-looking header alone cannot authorize a JX64 image.
+pub fn test_inspect(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    expect_command(ctx, [exe, "build", "--checked", "--target", "jihoox", "-e",
+            "def main() : Unit ! Clock { let t = monotonicNanos() }", "-o", "image"],
+        0, exact(""), exact(""))
+    let bytes = read(ctx, "image")
+    expect(bytes.len > 40)
+    let bad = clone(u8, ctx.mem, bytes)
+    if bad.len > 32 { bad[32] = 128 }
+    write(ctx, "unknown", str(bad))
+    if bytes.len > 40 { write(ctx, "truncated", bytes[..40]) }
+    let source: str = `def main() : Unit ! {Files, IO} {
+    let ok = jxRequiredServices("image")
+    let unknown = jxRequiredServices("unknown")
+    let truncated = jxRequiredServices("truncated")
+    let embedded = jxRequiredServices("image\0bad")
+    println(valueOr(ok, 99u32))
+    println(valueOr(unknown, 99u32))
+    println(valueOr(truncated, 99u32))
+    println(valueOr(embedded, 99u32))
+}`
+    expect_command(ctx, [exe, "run", "--checked", "--offline", ctx.opt, "-e", source],
+        0, exact("4\n99\n99\n99\n"), exact(""))
+    expect_command(ctx, [exe, "build", "--checked", "--offline", ctx.opt, "--target", "wasm32",
+            "-e", source, "-o", "inspect.wasm"], 0, exact(""), exact(""))
+    expect_image("inspect.wasm", "wasm32")
+}
+
+// The generated host adapter links on each native target without an external runtime.
+pub fn test_targets(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/job")
+    for target in ["x86_64", "aarch64", "macos", "windows", "jihoox"] {
+        expect_command(ctx, [candidate(ctx), "build", "--offline", "--target", str(target), ctx.opt,
+                "examples/checked/timed.jihoop", "-o", file], 0, exact(""), exact(""))
+        expect_image(file, str(target))
+    }
+}
+
+// The computation is checked as syntax. Replaying the proof never runs it.
+pub fn test_replay(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "jobs.jihoop", `def launch(args : List(String)) : TaskResult ! {Files, Clock, Tasks} {
+    captureTask("child", args, "", 100)
+}
+def run(args : List(String)) : TaskResult ! {Clock, Tasks, Files} = captureTask("child", args, "", 100)
+pub def equivalent : launch ≡ run by refl`)
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--cubical-proof", "proof", "jobs.jihoop"],
+        0, exact(""), exact(""))
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--cubical-goals", "goals", "jobs.jihoop"],
+        0, exact(""), exact(""))
+    expect_command(ctx, [checker, "proof", "goals"], 0, includes("matched expected cubical goals"), exact(""))
+}
+
+// Compare all 1,024 launch decisions to the ABI and check empty, duplicate
+// and reserved bits. Querying the current process does not request files.
+pub fn test_descriptors(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "policy.jihoop", `import std.checked.jihoox as jx
+
+def roundTrip(n : u32) : Bool =
+    match jx.decode(n) {
+        some(set) => n < 32u32 && jx.mask(set) == n
+        none => n > 31u32
+    }
+
+def correct(parent child : u32) : Bool =
+    match jx.decode(parent) {
+        some(p) => match jx.decode(child) {
+            some(c) => (jx.includes(p, c) == ((parent & child) == child)) &&
+                (jx.canLaunch(p, c) == ((parent & 18u32) == 18u32 && (parent & child) == child))
+            none => false
+        }
+        none => false
+    }
+
+def desktop(g : Option(jx.Services)) : Bool =
+    match g { none => true, some(_) => false }
+
+def main() : Unit ! IO {
+    let live = jx.current()
+    println(desktop(live))
+    for i in 0..33 {
+        if !roundTrip(i as u32) { exit(1u8) }
+    }
+    if !roundTrip(0xffffffffu32) { exit(2u8) }
+    for i in 0..32 {
+        for j in 0..32 {
+            if !correct(i as u32, j as u32) { exit(3u8) }
+        }
+    }
+    let app = jx.named([jx.tasks, jx.files, jx.clock, jx.console, jx.files])
+    println(jx.mask(app))
+}`)
+    let expected = if HOST_TARGET == JIHOOX { "false\n23\n" } else { "true\n23\n" }
+    expect_command(ctx, [exe, "run", "--offline", ctx.opt, "policy.jihoop"], 0, exact(str(expected)), exact(""))
+    for target in ["jihoox", "wasm32", "macos", "windows", "aarch64"] {
+        expect_command(ctx, [exe, "build", "--offline", ctx.opt, "--target", str(target),
+                "policy.jihoop", "-o", "program"], 0, exact(""), exact(""))
+        expect_image("program", str(target))
+        if target == "jihoox" { expect_equal(image.inspect(read(ctx, "program")).services, os.CONSOLE) }
+    }
+}
+
+// The proof module stays out of the ordinary inspector. Verify its
+// transferred subset and launch theorems using a separate reader.
+pub fn test_inheritance(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let proof = format(ctx.mem, f"{ctx.tmp}/inheritance.jcube")
+    let goals = format(ctx.mem, f"{ctx.tmp}/inheritance.jgoals")
+    let source: str = "lib/std/checked/jihoox_laws.jhp"
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--checked", "--lib",
+            "--cubical-proof", proof, source], 0, exact(""), exact(""))
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--checked", "--lib",
+            "--cubical-goals", goals, source], 0, exact(""), exact(""))
+    expect_command(ctx, [checker, proof, goals], 0,
+        exact("checked cubical theorems: 7\nmatched expected cubical goals\n"), exact(""))
+}

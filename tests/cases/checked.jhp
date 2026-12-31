@@ -1,0 +1,233 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/checked.jhp" { check_candidate }
+import libjihoop.jx as jx
+import libjihoop.jihoox as os
+import std.build { mkdir }
+import std.text { contains }
+import "../../testing/lsp.jhp" as lsp
+
+// A def returning a Path is exported, including paths between two actions.
+pub fn test_proofs(ctx: *Context) {
+    let exe = candidate(ctx)
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    let src: str = "tests/checked/state.jihoop"
+    expect_command(ctx, [exe, "check", "--offline", "--cubical-proof", proof, src], 0, exact(""), exact(""))
+    expect_command(ctx, [exe, "check", "--offline", "--cubical-goals", goals, src], 0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), proof, goals], 0,
+        exact("checked cubical theorems: 6\nmatched expected cubical goals\n"), exact(""))
+    expect_command(ctx, [exe, "check", "--offline", "--theorem", "same", "--deny-trust", "bv_decide",
+        "examples/checked/services.jihoop"], 1, exact(""), includes("same depends on denied rule bv_decide"))
+    check_candidate(ctx, "def wrong(b: Bool): Path(Bool, !b, b) = by decide", 1, includes("goal: Path(Bool, false, true)"))
+    check_candidate(ctx, "def leak(): String = readLine()", 1, includes("IO(String) != String"))
+    check_candidate(ctx, "def f(p: Path(Bool, true, true)): Bool = true\ndef ok = f(by { refl })", 0, exact(""))
+    check_candidate(ctx, "def f(p: Path(Bool, true, false)): Bool = true\ndef bad = f(by { refl })",
+        1, includes("refl endpoints differ"))
+}
+
+// A change to an unsaved import updates the importing action's required row.
+pub fn test_editor(ctx: *Context) {
+    var host = *ctx
+    host.compiler = candidate(ctx)
+    let app = lsp.uri(&host, "main.jihoop")
+    let util = lsp.uri(&host, "util.omega")
+    let c = lsp.session(&host)
+    lsp.open(c, util, "pub def log() : Unit ! IO { println(42) }")
+    lsp.open(c, app, "import \"util.omega\" as u\ndef main():Unit ! IO { u.log() }")
+    lsp.query(c, 1, "definition", app, 1, 27)
+    lsp.query(c, 2, "formatting", app, 0, 0)
+    lsp.replace(c, util, 2, "pub def log() : Unit ! {Files, IO} { println(42) }")
+    lsp.replace(c, util, 3, "pub def log() : Unit ! IO { println(21) }")
+    lsp.run(c)
+    lsp.counts(c, app, [0, 1, 0])
+    lsp.counts(c, util, [0, 0, 0])
+    expect(contains(lsp.text(lsp.diagnostic(c, app, 1), "message"), "missing Files"))
+    expect(lsp.count(lsp.result(c, 2)) > 0)
+    expect_equal(lsp.text(lsp.result(c, 1), "uri"), util)
+}
+
+// The row follows the checked result, across aliases and module boundaries.
+pub fn test_effects(ctx: *Context) {
+    check_candidate(ctx, "def empty(): Unit ! IO {}", 0, exact(""))
+    check_candidate(ctx, "def f(): Unit ! {IO, IO} {}", 1, includes("duplicate effect IO"))
+    check_candidate(ctx, "def f(): Unit ! Disk {}", 1, includes("unknown effect Disk"))
+    check_candidate(ctx, "def f(): Unit ! State { println(0) }", 1, includes("missing IO"))
+    check_candidate(ctx, "def f(): Unit ! IO { var n: u64 = 0 }", 1, includes("missing State"))
+    check_candidate(ctx, "def f(): Unit ! State { var n: i64 = 0; n += 1 }", 1, includes("produces MathInt"))
+    check_candidate(ctx, "def f(): Unit ! State { while false {} }", 1, includes("missing Div"))
+    check_candidate(ctx, "def f(): Unit ! IO { let s = readFile(\"x\") }", 1, includes("missing Files"))
+    check_candidate(ctx, "def f(): Unit ! State { with b = alloc(8) {} else {} }", 1, includes("missing Alloc"))
+    check_candidate(ctx, "def f(): Unit ! State { let v = firmwareRevision() }", 1, includes("missing Hardware"))
+    check_candidate(ctx, "def f(): Unit ! IO { let x = 1 + }", 1, includes("expected an expression"))
+    cd(ctx, ctx.tmp)
+    write(ctx, "util.jihoop", "pub def log() : Unit ! IO { println(42) }")
+    let source: str = "import \"util.jihoop\" as u\ndef wrapped = u.log\ndef main(): Unit ! State { wrapped }"
+    write(ctx, "main.jihoop", source)
+    expect_command(ctx, [candidate(ctx), "check", "main.jihoop"], 1, exact(""), includes("missing IO"))
+}
+
+// Only complete, non-overlapping mutable calls can receive a location.
+pub fn test_loans(ctx: *Context) {
+    let add: str = "def add(a: &mut u64, b: &mut u64): Unit ! State { a.* += b }\n"
+    check_candidate(ctx, format(ctx.mem, f"{add}def f(): Unit ! State {{ var n: u64 = 1; add(&mut n, &mut n) }}"),
+        1, includes("overlapping mutable borrows"))
+    check_candidate(ctx, format(ctx.mem, f"{add}def f(): Unit ! State {{ var n: u64 = 1; let k = add(&mut n) }}"),
+        1, includes("supply all parameters"))
+    check_candidate(ctx, "def take(x: &mut u64): Unit ! State {}\ndef f(): Unit ! State { let n = 0u64; take(&mut n) }",
+        1, includes("immutable value"))
+    check_candidate(ctx, "def f(): Unit ! Alloc { with b = alloc(1) {} }", 1, includes("failure with else"))
+    check_candidate(ctx, "def f(): String ! Alloc { with b = alloc(1) { b } else { \"\" } }",
+        1, includes("cannot escape"))
+    check_candidate(ctx, "def f(): Unit ! {Alloc, State} { with b = alloc(1) {} else {}; let x = getByte(b, 0) }",
+        1, includes("expected a live buffer"))
+    check_candidate(ctx, "def f(b: &mut Bytes): Unit ! State { let alias = b }", 1, includes("cannot escape"))
+    check_candidate(ctx, "def f(): Unit ! Div { while true { return unit } }", 1, includes("tail position"))
+}
+
+// Two invocations of the same continuation see their own input and snapshots.
+pub fn test_control(ctx: *Context) {
+    let source: str = `def echo(): Unit ! IO {
+    let name = readLine()
+    println("hello " ++ name)
+}
+def bump(x: &mut u64): Unit ! State { x.* += 1 }
+def main(): Unit ! {Div, IO, State} {
+    var a: u64 = 2
+    let initial = a
+    while a < 4 { bump(&mut a) }
+    println(initial)
+    println(a)
+    echo()
+    echo()
+    if a == 4 { exit(7u8) }
+    println("unreachable")
+}`
+    for opt in ["-O0", "-O3"] {
+        expect_input(ctx, [candidate(ctx), "run", str(opt), "-e", source],
+            "지후\nJihoop\n", 7, exact("2\n4\nhello 지후\nhello Jihoop\n"), exact(""))
+    }
+}
+
+// Guard zero and huge sizes, unsigned index wrap, byte bounds and lifetime of copies.
+pub fn test_bytes(ctx: *Context) {
+    let source: str = `def make(n: u64): String ! {Alloc, State} {
+    with b = alloc(n) {
+        let bad = putByte(b, 18446744073709551615u64, 1)
+        let end = putByte(b, n, 2)
+        let initial = getByte(b, 0)
+        let ok = putByte(b, 0, 65)
+        if bad || end { "bounds" } else {
+            if ok && valueOr(initial, 1u8) == 0u8 { copyBytes(b) } else { "empty" }
+        }
+    } else { "failed" }
+}
+def main(): Unit ! {Alloc, State, IO, Div} {
+    let x = make(0)
+    let y = make(1)
+    let z = make(18446744073709551615u64)
+    println(x ++ y ++ z)
+    var n: u64 = 0
+    while n < 2 {
+        let t = make(1)
+        println(t)
+        n += 1
+    }
+}`
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", str(opt), "-e", source], 0, exact("emptyAfailed\nA\nA\n"), exact(""))
+    }
+}
+
+// Checked file actions preserve embedded NULs and refuse existing paths.
+pub fn test_files(ctx: *Context) {
+    let source: str = `def main(): Unit ! {Files, IO, Alloc, State} {
+    let ok = createFile("name with spaces", "x\0z")
+    let again = createFile("name with spaces", "different")
+    let truncated = createFile("must not\0create", "bad")
+    let result = readFile("name with spaces")
+    println(ok)
+    println(again)
+    println(truncated)
+    with b = bytes(valueOr(result, "")) {
+        let wrote = putByte(b, 1, 121)
+        let copy = copyBytes(b)
+        println(copy)
+    } else { exit(1u8) }
+}`
+    cd(ctx, ctx.tmp)
+    let exe = candidate(ctx)
+    expect_command(ctx, [exe, "check", "-e", source], 0, exact(""), exact(""))
+    expect(!exists(ctx, "name with spaces"))
+    expect_command(ctx, [exe, "run", "-O3", "-e", source], 0, exact("true\nfalse\nfalse\nxyz\n"), exact(""))
+    expect_equal(read(ctx, "name with spaces"), "x\0z")
+    expect(!exists(ctx, "must not"))
+}
+
+// A direct .jihoop command preserves argument boundaries and target-specific imports.
+pub fn test_modules(ctx: *Context) {
+    let exe = candidate(ctx)
+    let file: str = "examples/checked/counter.jihoop"
+    expect_command(ctx, [exe, "fmt", "--check", file], 0, exact(""), exact(""))
+    expect_command(ctx, [exe, file, "a b", "", "안녕"], 0, exact("42\na b\n\n안녕\n"), exact(""))
+    cd(ctx, ctx.tmp)
+    write(ctx, "bump.jihoop", "pub def step(n: &mut u64) : Unit ! State { n += 1 }")
+    write(ctx, "bump.jihoox.jihoop", "pub def step(n: &mut u64) : Unit ! IO { n += 1 }")
+    write(ctx, "main.jihoop", `import "bump.jihoop" as bump
+def main() : Unit ! {State, IO} {
+    var x : u64 = 6
+    bump.step(&mut x)
+    println(x)
+}`)
+    expect_command(ctx, [exe, "main.jihoop"], 0, exact("7\n"), exact(""))
+    expect_command(ctx, [exe, "check", "--target", "jihoox", "main.jihoop"], 1, exact(""), includes("missing State"))
+    mkdir(ctx, "tests")
+    write(ctx, "project.jhp", "import std.checked.package *\npub def project : Package = package(\"app\", \"1\", \"main.jihoop\")")
+    write(ctx, "tests/main.jihoop", "pub def test_one : 1 + 1 ≡ 2 by refl\n")
+    expect_command(ctx, [exe, "test", "--offline"], 0, includes("PASS  main/one"), exact(""))
+    replace_file(ctx, "tests/main.jihoop", "pub def test_one : Bool = true\n")
+    expect_command(ctx, [exe, "test", "--offline"], 1, includes("0 passed, 1 failed"), includes("a test must prove a Path"))
+}
+
+// The native adapter obeys JX64 v1. Service selection is driven by the checked row.
+pub fn test_jihoox(ctx: *Context) {
+    let exe = candidate(ctx)
+    let counter: str = "examples/checked/counter.jihoop"
+    let inspect: str = "examples/checked/inspect.jihoop"
+    let file = format(ctx.mem, f"{ctx.tmp}/app")
+    for src in [counter, inspect] {
+        expect_command(ctx, [exe, "build", "-O3", "--target", "jihoox", str(src), "-o", file], 0, exact(""), exact(""))
+        let image = jx.inspect(read(ctx, file))
+        expect(image.entry != 0 && image.kind == jx.ARGS)
+        let mask = if str(src) == counter { os.CONSOLE } else { os.CONSOLE | os.FILES }
+        expect_equal(image.services, mask)
+        let yes = if mask == os.CONSOLE { "true" } else { "false" }
+        expect_command(ctx, [exe, inspect, file], 0,
+            exact(format(ctx.mem, f"JX64 v1\nservices = {mask}\nconsole alone suffices = {yes}\n")), exact(""))
+    }
+    expect_command(ctx, [exe, "check", "--target", "jihoox", "--services", "console", inspect],
+        1, exact(""), includes("needs Jihoox files"))
+    expect_command(ctx, [exe, "build", "--target", "jihoox", "--services", "none", counter, "-o", file],
+        1, exact(""), includes("needs Jihoox console"))
+    expect_command(ctx, [exe, "build", "--target", "jihoox", "-e", "def main(): Unit ! {} {}", "-o", file],
+        0, exact(""), exact(""))
+    expect_equal(jx.inspect(read(ctx, file)).services, 0)
+}
+
+// Heap-free firmware takes a machine status. Hosted actions cannot cross the boundary.
+pub fn test_uefi(ctx: *Context) {
+    let exe = candidate(ctx)
+    let file = format(ctx.mem, f"{ctx.tmp}/BOOTX64.EFI")
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [exe, "build", str(opt), "--target", "uefi", "examples/checked/firmware.jihoop", "-o", file],
+            0, exact(""), exact(""))
+        expect_image(file, "uefi")
+    }
+    expect_command(ctx, [exe, "check", "--target", "uefi", "-e", "def efi_main() : Bool = true"],
+        1, exact(""), includes("returning u64"))
+    let signed: str = "def efi_main() : u64 ! State { var x:i64 = -1; x = 42; if x > 0 { 0u64 } else { 1u64 } }"
+    expect_command(ctx, [exe, "build", "--target", "uefi", "-e", signed, "-o", file], 0, exact(""), exact(""))
+    expect_image(file, "uefi")
+    expect_command(ctx, [exe, "check", "--target", "uefi", "-e", "def efi_main() : u64 ! IO { 0u64 }"],
+        1, exact(""), includes("supports only Hardware, State and Div"))
+    check_candidate(ctx, "def main(): Unit ! Hardware {}", 1, includes("requires def efi_main"))
+}

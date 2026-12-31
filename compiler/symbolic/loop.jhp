@@ -1,5 +1,7 @@
 // Bind annotations to Core labels and lexical slots during lowering.
 // They have no instruction encoding and do not change executable code.
+const MAX_PROOF_UNROLL = 64
+
 struct IntLoop {
     inferred: *IntExpr
     prefix_goal: bool
@@ -43,13 +45,31 @@ fn record_int_loop(c: *Compiler, l: *Loop, site: *Token, frontier: i64) -> *IntL
 
 fn loop_contract(c: *Compiler, l: *Loop, site: *Token, frontier: i64) {
     let f = c.body.func
-    if !symbolic_function(f) { return }
+    if !symbolic_lowering(f) { return }
+    if !symbolic_function(f) {
+        // A loop is parsed before inference sees the function's final
+        // value. Its annotations refer only to inputs and current locals.
+        let token = c.tok
+        let prev = c.prev
+        c.tok = f.start
+        f.contract_item.contract.integer = integer_signature(c, f)
+        c.tok = token
+        c.prev = prev
+    }
     let spec = record_int_loop(c, l, site, frontier)
     if !f.contract_item.contract.integer.sorting && eat(c, "unroll") {
-        if c.tok.kind != TK_NUM || c.tok.number < 1 || c.tok.number > 64 {
+        if c.tok.kind != TK_NUM || c.tok.number < 1 || c.tok.number > MAX_PROOF_UNROLL {
             error(c.tok, "unroll bound must be between 1 and 64")
         }
         spec.limit = take(c).number
+        return
+    }
+    // Preserve the concrete values of small ranges and fixed arrays
+    // across iterations. This uses the same checked bound as 'unroll'.
+    // Explicit loop annotations and declared contracts keep induction.
+    if f.contract_item.contract.by_scope && l.counter != null && spelled(c.tok, "{") &&
+        l.counter.trips > 0 && l.counter.trips <= MAX_PROOF_UNROLL {
+        spec.limit = l.counter.trips
         return
     }
     var scope = zeroed(FormulaScope)
@@ -88,8 +108,8 @@ fn forget_writes(e: *Execution, path: *IntPath, loop: *IntLoop) {
     var i = loop.header.next
     while i != loop.exit {
         linear_step(v)
-        if e.contract.shape != 0 || (i.kind == OP_CALL && i.heap_op == 0 && i.func.contract_item.contract.integer.shape != 0) { error(i.token, "use a checked unroll bound for recursive predicates") }
-        if i.heap_op != 0 { error(i.token, "use a checked unroll bound for allocation") }
+        if e.contract.shape != 0 || (i.kind == OP_CALL && instruction_heap_op(i) == 0 && i.func.contract_item.contract.integer.shape != 0) { error(i.token, "use a checked unroll bound for recursive predicates") }
+        if instruction_heap_op(i) != 0 { error(i.token, "use a checked unroll bound for allocation") }
         if i.kind == OP_STORE && (e.contract.buffer != null || path.arenas != null) && !e.cell_addresses {
             forget_buffers = true
             i = i.next
@@ -103,17 +123,19 @@ fn forget_writes(e: *Execution, path: *IntPath, loop: *IntLoop) {
             }
             var r = callee.buffer
             while r != null {
+                if r.writable && e.cell_addresses { error(i.token, "use a checked unroll bound for loops with cell effects") }
                 if r.writable { forget_buffers = true }
                 r = r.next
             }
         }
         var start = i.dst
         var count = 1
-        if i.kind == OP_JUMP || i.kind == OP_FALSE || i.kind == OP_RETURN ||
+        if i.kind == OP_JUMP || i.kind == OP_FALSE || i.kind == OP_RETURN || i.kind == OP_DISPLAY ||
             i.kind == OP_LABEL || i.kind == OP_BOUNDS || i.kind == OP_INDEX || i.kind == OP_END { count = 0 }
         if i.kind == OP_COPY { count = i.y }
+        if i.kind == OP_LOAD { count = (i.y + 7) / 8 }
         if i.kind == OP_CALL { count = i.func.contract_item.contract.integer.outputs }
-        if i.kind == OP_INSERT { start = i.dynamic.start; count = i.dynamic.span }
+        if i.kind == OP_INSERT { start = i.extra.dynamic.start; count = i.extra.dynamic.span }
         var slot = start
         while slot < start + count && slot < loop.frontier {
             if slot < e.body.inputs { error(i.token, "loop writes a function argument") }

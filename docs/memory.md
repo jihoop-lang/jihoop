@@ -1,9 +1,38 @@
-# Array and cell verification
+# Array, record and cell verification
 
 [Symbolic verification](symbolic.md) accepts fixed `[N]i64` arrays as
 by-value parameters and results of a `verified fn`. Each input element
 gets its own symbol. Proofs cover all `i64` inputs satisfying the
 preconditions and require no external SMT solver.
+
+## Records of signed words
+
+A record can contain `i64` fields, fixed `i64` arrays and other records of
+the same kind. Use field names in the contract, including after `result`
+and inside `old`. For example, changing one endpoint preserves the other.
+
+```jihoop check
+struct Span { lo: i64, hi: i64 }
+
+fn fits(s: Span, x: i64) -> bool
+    ensures result == (s.lo <= x < s.hi)
+    = s.lo <= x < s.hi
+
+fn extend(s: *Span, end: i64)
+    requires owns(s)
+    requires s.hi <= end
+    ensures s.lo == old(s.lo) && s.hi == end
+{
+    s.hi = end
+}
+```
+
+The signed model requires a nonempty layout of at most 32 contiguous
+words. It excludes unions, padding, C records and pointer fields.
+By-value records use declaration order in the logical model. For
+example, `Span` corresponds to `[2]Int64`. The separate VC and cubical
+exports for this model cover by-value records. Borrowed records use
+the compiler's spatial checks.
 
 ## Indices and entry values
 
@@ -332,6 +361,19 @@ Verified callers can pass incoming cells or take `&x` of a mutable
 same cell to `swap_cells` fails. Permissions return after the call.
 Only writable cells passed to the callee receive fresh values constrained
 by its postconditions. The frame rule preserves `r` across `swap_cells`.
+
+For a record pointer, `owns` and `reads` cover all fields. A caller can
+lend individual fields to separate parameters. Lending both `&s` and
+`&s.hi` in the same separating conjunction fails because their storage
+overlaps. An unrestricted write to the record invalidates the previous
+value of every field. Include any preserved fields in the postcondition.
+
+You can pass slices of a fixed array in the outermost function block,
+including disjoint ranges of one array. The checker proves both endpoints
+and considers every possible index within the fixed extent. A writable
+slice needs a mutable array or an owned array field. A call refreshes
+only the words inside its writable ranges. Use `unroll` for loops that
+change local storage through a borrowed view.
 
 ## Scope of the guarantee
 

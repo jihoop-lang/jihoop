@@ -1,4 +1,4 @@
-# jihoop 0.29.0
+# Jihoop 0.30.0
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -25,6 +25,36 @@ Jihoop runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
 compiler. [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install)
 or build it from this checkout. Try `jihoop init hello` followed by
 `jihoop -C hello ci --offline`.
+
+## Start a checked project
+
+In a `.jihoop` file, the result type tells you which effects a call can
+request. Remove `IO` and the compiler points to `println`.
+
+```jihoop
+def main() : Unit ! IO { println(6 * 7) }
+```
+
+From a checkout on x86-64 Linux, run the included compiler directly.
+On AArch64 Linux, use `./bootstrap/jihoop-aarch64-linux` on the first line.
+
+```sh
+./bootstrap/jihoop-x86_64-linux build selfhost --offline -O3
+out/jihoop init --checked hello
+out/jihoop -C hello ci --offline
+out/jihoop examples/checked/counter.jihoop Jihoop
+```
+
+The [self-hosting build](docs/bootstrap.md) needs no other tools, packages
+or network. It builds three generations, compares the last two and replays
+a proof with the new checker. You can skip this step with an installed Jihoop.
+
+The new project includes a proof of its greeting. The counter prints
+`42` and `Jihoop`. Use `.jhp` for systems programming, or put `checked`
+on its own line at the start of a `.jhp` file to check effects there too.
+
+[Effects and proofs](docs/checked.md) · [Buffers and finite loops](docs/buffers.md) ·
+[Checked jobs on Jihoox](docs/checked-jobs.md) · [Project builds](docs/ecosystem.md)
 
 ## Start here
 
@@ -212,7 +242,7 @@ x86-64 Linux to AArch64 Linux. Run
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
 Build a user program for Jihoox with
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`.
-Jihoop 0.29.0 produces JX64 executables. The `v0.28.0` source tag produces
+Jihoop 0.30.0 produces JX64 executables. The `v0.28.0` source tag produces
 ELF for Jihoox. Build the matching compiler with `./bootstrap/stage1`
 and use the library from the same checkout.
 At the Jihoox prompt, try `kernel.inspect("/bin/jihoop").format` to
@@ -493,6 +523,7 @@ to compare a local build. Both suites check every timed result.
 
 | Command | What it does |
 | --- | --- |
+| `./bootstrap/jihoop-x86_64-linux build selfhost --offline -O3` | Build the compiler and checker from a checkout on x86-64 Linux, even with an empty `PATH`. |
 | `./bootstrap/stage1` | Verify the bundled seed and build `out/jihoop` from source. |
 | `out/jihoop -C testing/terminal fetch` | Fetch the locked terminal test helpers once with Git. |
 | `out/jihoop ci --offline` | Check the compiler and checker, run native tests at both optimization levels and exercise the package example. |

@@ -110,7 +110,7 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
             continue
         }
         if !top_level(c.tok, null) || spelled(c.tok, "pub") {
-            if m.proof_required {
+            if m.proof_required && (!c.src.certified || depth != 0 || m != c.src.root) {
                 error(c.tok, "a verified module accepts declarations only. Put statements in a named function")
             }
             if depth != 0 || public || (!evaluating && entry.first == null && !starts_statement(c.tok)) {
@@ -356,6 +356,8 @@ fn variants(c: *Compiler, ty: *Ty, public: bool) {
 
 fn signatures(c: *Compiler) {
     prepare_signatures(c)
+    var pending: *RecordContract = null
+    var link = &pending
     var item = c.items
     while item != null {
         let g = item.symbol
@@ -410,13 +412,12 @@ fn signatures(c: *Compiler) {
                 if f.result == null { f.result = declared_result(c, item, f) }
             } else if f.refinements != null {
                 error(c.tok, "write the result type after a dependent parameter, for example -> i64")
-            } else if item.contract != null && item.contract.by_scope {
-                if spelled(c.tok, "=") {
-                    error(c.tok, "write the result type before = in a verified module, for example -> i64")
-                }
+            } else if item.contract != null && item.contract.by_scope && !spelled(c.tok, "=") &&
+                spelled(f.name, "main") && scope_of(f.name) == c.src.root {
                 item.contract.implicit_unit = true
                 f.result = c.unit
-            } else if spelled(c.tok, "=") || (item.contract == null && !spelled(f.name, "main") && !spelled(f.name, "_start")) {
+            } else if spelled(c.tok, "=") || (item.contract != null && item.contract.by_scope) ||
+                (item.contract == null && !spelled(f.name, "main") && !spelled(f.name, "_start")) {
                 f.infer_result = true
             } else { f.result = c.unit }
             if f.refinements != null && item.contract == null {
@@ -432,13 +433,27 @@ fn signatures(c: *Compiler) {
                     !(f.refinements != null && (item.contract.direct || returns_fin(f))) {
                     error(c.tok, "verified fn needs a contract before =. Add ensures or implements")
                 }
-                if f.result == c.unit && !item.contract.by_scope && !slice_procedure(c, f) {
-                    if explicit_result { error(c.tok, "a contract with result () needs a slice parameter") }
+                if f.result == c.unit && !item.contract.by_scope && !storage_procedure(c, f) {
+                    if explicit_result { error(c.tok, "a contract with result () needs a slice parameter or cell permission") }
                     error(c.tok, "write the result type before the contract, for example -> i64")
                 }
                 f.contract_item = item
-                if is_template(f) {
+                if f.result == null && item.contract.by_scope {
+                    // Keep the obligation active while inferring the result.
+                    // Select the verifier once the actual type is known.
+                    item.contract.site = c.tok
+                    if is_template(f) { defer_contract(f, c.tok) }
+                } else if is_template(f) {
                     defer_contract(f, c.tok)
+                } else if record_signature(f) {
+                    // A field in an integer contract needs its byte offset.
+                    // The record can be declared later in this module.
+                    let deferred = alloc_one(RecordContract, c.mem)
+                    deferred.f = f
+                    deferred.start = c.tok
+                    *link = deferred
+                    link = &deferred.next
+                    c.tok = item.end
                 } else { read_concrete_contract(c, f) }
             } else if !spelled(c.tok, "{") && !spelled(c.tok, "=") { error(c.tok, "expected function body") }
             if spelled(c.tok, "=") && c.tok.next == item.end { error_guided(c.tok, advice.EXPRESSION, "expected an expression after =") }
@@ -452,6 +467,15 @@ fn signatures(c: *Compiler) {
         item = item.next
     }
     c.bindings = null
+    while pending != null {
+        let f = pending.f
+        c.tok = pending.start
+        c.prev = f.name
+        read_concrete_contract(c, f)
+        f.start = c.tok
+        if spelled(f.start, "=") && f.start.next == f.finish { error(f.start, "expected an expression after =") }
+        pending = pending.next
+    }
     resolve_selections(c)
 }
 
@@ -576,7 +600,7 @@ fn declare(c: *Compiler, imports: *Item, check_only: bool, library: bool) {
         tail.next = c.items
         c.items = imports
     }
-    declare_helpers(c)
+    if !c.src.omega && !c.src.certified { declare_helpers(c) }
     var has_contract = false
     var item = c.items
     while item != null {

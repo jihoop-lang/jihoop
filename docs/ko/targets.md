@@ -7,6 +7,17 @@
 `build`를 쓰세요. 네이티브 호스트에서는 [`jihoop stage`](tools.md)에도
 `--target`을 지정해 실행 파일과 필요한 리소스를 함께 묶을 수 있습니다.
 
+소스와 타깃에 따라 필요한 검사 범위를 선택하세요.
+
+- 시스템 코드에는 `.jhp`를 씁니다. `--verified`를 추가하면 입력 파일의
+  모든 함수에 증명을 요구합니다.
+- [효과와 증명](checked.md)을 검사할 때는 `.jihoop`이나 `--checked`를
+  쓰세요. `.jhp` 파일의 첫 줄에 `checked`를 적어도 됩니다.
+- 시스템 코드에 `--certified`를 지정하면 가져온 모듈까지 검증합니다.
+  [실행 파일 증명](pcc.md)은 리눅스 x86-64와 AArch64, WASI, 일부 JX64
+  명령과 상태 코드만 반환하는 UEFI 프로그램을 지원합니다. 생성한 파일은
+  `jproof`로 실행 없이 검사할 수 있습니다.
+
 | 타깃 (짧은 이름) | 파일 | 포인터 크기와 정렬 | 플랫폼 인터페이스 |
 | --- | --- | --- | --- |
 | `x86_64-linux` (`x86_64`) | ELF64 | 8 | 리눅스 x86-64 시스템 호출 |
@@ -27,12 +38,13 @@
 
 ```sh
 ./bootstrap/stage1
-out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
-out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
-out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox
-out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
-out/jihoop build --target windows examples/hello.jhp -o out/hello.exe
-out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
+out/jihoop build --offline --target x86_64 examples/hello.jhp -o out/hello.x86
+out/jihoop build --offline --target aarch64 examples/hello.jhp -o out/hello.arm
+out/jihoop build --offline --target jihoox examples/hello.jhp -o out/hello.jx
+out/jihoop build --offline --target macos examples/hello.jhp -o out/hello-mac
+out/jihoop build --offline --target windows examples/hello.jhp -o out/hello.exe
+out/jihoop build --offline --target uefi examples/checked/firmware.jihoop -o out/firmware.efi
+out/jihoop build --offline --target wasm32 examples/hello.jhp -o out/hello.wasm
 ```
 
 QEMU 사용자 모드 에뮬레이터와 Node.js가 설치된 x86-64 리눅스에서 다음과 같이 실행합니다.
@@ -49,14 +61,26 @@ node scripts/wasi.cjs out/hello.wasm world
 
 ## x86-64 Jihoox
 
-사용자 프로그램은 `--target jihoox`로, 커널의 펌웨어 진입점은 `--target uefi`로
-빌드합니다. JX64를 사용하려면 같은 소스 버전의 컴파일러와 라이브러리가
-필요합니다. `v0.28.0` 태그는 JX64 도입 전 버전이라 ELF를 만듭니다.
-현재 소스에서 `./bootstrap/stage1`으로 컴파일러를 빌드하세요.
-이어서 `out/jihoop build --offline -O3 --target jihoox`를
-실행하면 게스트에서 쓸 `jihoop`과 `jproof`가 `out/native/jihoox/bin/`에 생깁니다.
-게스트 컴파일러의 기본 타깃은 `x86_64-jihoox`입니다. Jihoox 프롬프트에서
-다음 코드를 한 줄씩 입력해 타깃과 사용할 수 있는 CPU 수를 확인해 보세요.
+게스트에서 실행할 JX64 프로그램은 `--target jihoox`로, 커널의 펌웨어
+진입점은 `--target uefi`로 빌드합니다. 이 저장소에서
+`out/jihoop build --offline -O3 --target jihoox`를 실행하면 게스트용
+`jihoop`과 `jproof`가 `out/native/jihoox/bin/`에 생깁니다.
+
+x86-64 리눅스에서 [Jihoox](https://github.com/jihoop-lang/jihoox)와
+Jihoop을 이웃한 디렉터리에 두고 전체 시스템을 빌드해 보세요.
+첫 명령은 Jihoox의 `out/esp/EFI/BOOT/`에 커널 `BOOTX64.EFI`와
+게스트 파일 시스템 `JIHOOX.FS`를 만듭니다. 두 번째 명령은 호스트에서
+게스트 예제의 서비스 요청과 권한 상속 증명을 검사합니다.
+
+```sh
+out/jihoop -C ../jihoox build --offline -O3
+out/jihoop -C ../jihoox test --offline -O3 jx/checked jx/policy
+```
+
+QEMU와 OVMF가 있다면 `out/jihoop -C ../jihoox test --offline -O3 guest/compiler interactive/checked`로
+게스트에서 커널을 다시 빌드해 원본과 비교하고 `:checked` 세션도 시험하세요.
+게스트 컴파일러의 기본 타깃은 `x86_64-jihoox`입니다.
+Jihoox 프롬프트에서 한 줄씩 입력해 타깃과 CPU 수를 확인해 보세요.
 
 ```text
 import libjihoop.platform { HOST_TARGET }
@@ -70,7 +94,7 @@ thread.current_cpu()
 명령행 인수를 콘솔에 한 줄씩 출력하는 JX64 프로그램을 빌드해 보세요.
 
 ```sh
-out/jihoop build --target jihoox --services console -e 'fn main(args: []str) { for arg in args { println(arg) } }' -o out/show-args
+out/jihoop build --offline --target jihoox --services console -e 'fn main(args: []str) { for arg in args { println(arg) } }' -o out/show-args
 ```
 
 `args`에는 프로그램 이름이 빠지고 빈 인수는 그대로 남습니다. 커널은 초기
@@ -85,14 +109,31 @@ out/jihoop build --target jihoox --services console -e 'fn main(args: []str) { f
 
 ### 서비스 요청하기
 
-Jihoox 실행 파일을 만들 때 `build`, `cc`, Jihoox에서의 `run`에
-`--services`를 지정할 수 있습니다. 기본값인 `all`이나 `none`을 쓰거나
-`console`, `files`, `clock`, `threads`, `tasks` 중 필요한 이름을 쉼표로
-구분해 나열하세요. 예를 들어 표준 출력이 파일로 연결될 수 있는 프로그램에는
-`--services console,files`를 지정하세요. 커널은 스트림이 실제로 연결된
-대상을 확인합니다. 자식 프로세스를 시작하거나 현재 프로그램을 교체하려면
-`files`와 `tasks`가 모두 필요합니다. 새 프로그램이 호출자에게 없는 서비스를
-요청하면 로더가 실행을 거부합니다.
+Jihoox 실행 파일에는 `check`, `build`, `cc`와 Jihoox의 `run`에서
+`--services`를 쓸 수 있습니다. `all`, `none` 또는 쉼표로 구분한 이름을
+지정하세요. 일반 시스템 코드와 C 프로그램은 기본으로 `all`을 요청합니다.
+
+| 서비스 | 비트 값 | `.jihoop`의 `main`에서 이 서비스를 요청하는 효과 |
+| --- | --- | --- |
+| `console` | 1 | `IO` |
+| `files` | 2 | `Files` |
+| `clock` | 4 | `Clock` |
+| `threads` | 8 | 없음 |
+| `tasks` | 16 | `Tasks` |
+
+[자식 실행 예제](checked-jobs.md)의 `captureTask`에는 `Files`, `Clock`,
+`Tasks`가 필요합니다. 여기에 `IO`를 더한 `main`의 서비스 값은 23입니다.
+
+```sh
+out/jihoop build --offline --target jihoox examples/checked/timed.jihoop -o out/timed.jx
+```
+
+서비스를 직접 지정하면 컴파일러가 선언한 효과에 필요한 서비스가 모두
+있는지 확인합니다. `IO`는 `console`이나 `files` 중 하나가 있으면 됩니다.
+출력이 콘솔과 파일 양쪽으로 갈 수 있다면 `--services console,files`를
+쓰세요. 커널은 스트림의 실제 목적지를 확인합니다. 자식 실행이나 프로그램
+교체에는 `files`와 `tasks`가 모두 필요합니다. 로더는 호출자에게 없는
+서비스를 새 프로그램이 요청하면 실행을 거부합니다.
 
 RAM 파일 시스템은 `std.file`과 `std.directory`로 다룹니다. `std.time`으로 시간을 읽거나
 대기하고 `std.thread.spawn`과 `join`으로 병렬 작업을 실행하세요.
@@ -107,7 +148,9 @@ RAM 파일 시스템은 `std.file`과 `std.directory`로 다룹니다. `std.time
 자식 프로세스를 시작합니다. 자식은 지정한 세 표준 스트림을 전달받습니다.
 프로그램 이름과 인수는 합쳐서 최대 64개, 환경 변수는 별도로 최대 64개까지
 전달할 수 있습니다. 서술자, 문자열, 시작 레코드가 모두 4 KiB 페이지 하나에
-들어가야 합니다.
+들어가야 합니다. `libjihoop.jihoox.launch_room(argc, envc)`로 문자열에
+쓸 수 있는 바이트 수를 계산하세요. 각 문자열의 끝에 붙는 0도 포함합니다.
+`argc`에 프로그램 이름도 세세요. 개수가 잘못되면 음수를 반환합니다.
 `capture`는 메모리에 만든 파일을 사용합니다. 부모가 종료되면 커널이 남은
 하위 프로세스도 종료하므로 `main`에서 반환하기 전에 자식의 종료를 기다리세요.
 `cc`에서는 정적 라이브러리를 사용하세요. Jihoox는 동적 로더, `fork`, 파이프, 유닉스
@@ -165,6 +208,29 @@ work.wait()
 실행하는 식에 제공됩니다. 독립 프로그램의 자식 프로세스는 `std.process`로
 관리하세요.
 
+### JX64 실행 파일 증명 검사하기
+
+`--certified`로 상태 코드만 반환하는 프로그램을 만들 때는 서비스를
+요청하지 않는 `main()`이나 `main(argc: i64)`를 쓰세요. 출력이 고정된
+`main()`에는 `--services console`을 지정합니다. `jproof`는 기계어,
+권한, 진입점과 증명을 검사합니다.
+
+```sh
+out/jihoop build --offline --certified --target jihoox --services console -e 'fn main() -> i64 { println("Hello, world"); 0 }' -o out/greeting.jx
+out/jproof out/greeting.jx
+```
+
+[로더의 배치 계산](../../lib/libjihoop/jx_bounds.jhp)은 파일의 각 구간이
+이어지고 메모리 구간은 페이지 경계에서 시작하며 진입점은 실행 코드
+안에 있음을 증명합니다. 아래 증명의 범위는 산술 계산입니다.
+헤더를 읽고 페이지를 매핑하는 코드는 따로 검토해야 합니다.
+
+```sh
+out/jihoop check --certified --lib --target uefi --vc-core out/jx.core lib/libjihoop/jx_bounds.jhp
+out/jihoop check --certified --lib --target uefi -O3 --vc-proof out/jx.jvc lib/libjihoop/jx_bounds.jhp
+out/jproof out/jx.jvc out/jx.core
+```
+
 ### JX64 실행 파일 배치
 
 `target_info`가 알려 주는 `format`은 `"jx"`이고 확장자는 빈 문자열입니다.
@@ -195,7 +261,36 @@ work.wait()
 이미지입니다. [이미지 검사](testing.md)와
 [Jihoox 테스트](../../tests/cases/jihoox.jhp)를 참고하세요.
 
+### JX64의 명령 주소에서 소스 찾기
+
+시스템 프로그램을 `-g`로 빌드한 뒤
+[`libjihoop.jx_debug`](../../lib/libjihoop/jx_debug.jhp)로 실행 파일의
+바이트를 읽으세요. 호스트와 게스트 모두 외부 디버거 없이 사용할 수 있습니다.
+
+```sh
+out/jihoop build --offline --target jihoox -g -O0 examples/tree.jhp -o out/tree.jx
+```
+
+`function(bytes, "main")`은 이름이 하나뿐인 함수의 시작 위치를 찾습니다.
+예제의 결과는 `examples/tree.jhp:14:4`입니다. 예외가 발생하면
+`lookup(bytes, rip)`에 콘솔의 RIP 값을 절대 주소로 넣으세요.
+최적화로 인라인된 코드는 호출자의 함수 이름과 피호출자의 소스 위치를
+함께 표시할 수 있습니다. `start == 0`은 찾지 못했다는 뜻입니다.
+어댑터에는 소스 위치가 없을 수 있고 0.29.0의 이미지는 열 번호가 0입니다.
+행과 UTF-8 바이트 열은 1부터 셉니다. 반환된 경로와 함수 이름은 원본
+바이트를 빌리며, 진단용 정보이므로 신뢰하기 전에 내용을 확인하세요.
+
 ## x86-64 UEFI
+
+### 효과를 검사하는 펌웨어
+
+[펌웨어 예제](../../examples/checked/firmware.jihoop)의
+`def efi_main() : u64 ! Hardware`는 포인터를 직접 받지 않습니다.
+진입 코드가 시스템 테이블의 서명을 확인한 뒤 `firmwareRevision()`으로
+버전을 읽고 `firmwareWrite()`로 인사말을 출력합니다. 이 타깃의 진입점은
+`Hardware`, `State`, `Div` 효과만 허용하며 64비트 EFI 상태를 반환합니다.
+
+### 시스템 코드에서 펌웨어 호출하기
 
 저장소에서 [펌웨어 인사 예제](../../examples/native/uefi.jhp)를 빌드해 보세요.
 FAT 볼륨의 [이동식 미디어 기본 경로](https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html)에
@@ -203,7 +298,7 @@ FAT 볼륨의 [이동식 미디어 기본 경로](https://uefi.org/specs/UEFI/2.
 
 ```sh
 mkdir -p out/uefi/esp/EFI/BOOT
-out/jihoop build --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
+out/jihoop build --offline --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
 ```
 
 Jihoop은 DLL을 가져오지 않고 재배치할 수 있는 서명 없는 EFI 애플리케이션을
@@ -220,6 +315,9 @@ EFI 상태 코드 64비트를 그대로 `u64`로 반환하세요.
 import libjihoop.uefi as efi
 
 fn efi_main(image: *u8, system: *efi.SystemTable) -> u64 {
+    if image == null || system == null || system.header.signature != efi.SYSTEM_TABLE_SIGNATURE {
+        return efi.INVALID_PARAMETER
+    }
     efi.write(system.con_out, "Hello from Jihoop on x86-64 UEFI!\r\n")
 }
 ```
@@ -322,7 +420,7 @@ QEMU에서 부팅하려면 같은 버전의 OVMF 코드 파일과 변수 파일�
 
 ```sh
 qemu-system-x86_64 -machine q35,accel=tcg -m 128M -nic none \
-  -display none -serial stdio -monitor none \
+  -display none -vga none -serial stdio -monitor none \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,snapshot=on,file=/usr/share/OVMF/OVMF_VARS_4M.fd \
   -drive if=virtio,format=raw,readonly=on,file=fat:out/uefi/esp
@@ -335,6 +433,27 @@ qemu-system-x86_64 -machine q35,accel=tcg -m 128M -nic none \
 부트 서비스를 종료한 뒤 가상 머신의 전원을 끕니다. 실행 파일과 펌웨어 경로는
 `QEMU_SYSTEM_X86_64`, `OVMF_CODE`, `OVMF_VARS`로 바꿀 수 있습니다.
 
+### 상태 코드만 반환하는 EFI 이미지 증명 검사하기
+
+[상태 예제](../../examples/native/verified_uefi.jhp)의 입력은 RCX의 이미지 핸들과
+RDX의 시스템 테이블 포인터입니다. `--certified`를 쓰면 두 포인터가
+널이거나 서로 같은지에 따라 상태를 결정할 수 있습니다. 이 범위에서는
+포인터 역참조와 인라인 어셈블리, 콜백, 펌웨어 호출을 허용하지 않습니다.
+별도로 검토한 [비트 벡터 그래프](symbolic.md)와 이미지를 비교하세요.
+
+```sh
+out/jihoop check --certified --target uefi --bv-proof out/status.jbv examples/native/verified_uefi.jhp
+out/jihoop build --offline --certified --target uefi -O3 examples/native/verified_uefi.jhp -o out/status.efi
+out/jproof out/status.efi out/status.jbv
+out/jproof out/status.efi --show
+```
+
+`jproof`는 모든 입력에서 반환한 상태가 Core와 일치하는지 검사합니다.
+PE32+ 헤더, 섹션 권한, 재배치 블록, 분기와 반환 명령도 확인합니다.
+`-O3`에서는 최적화 전후의 그래프도 비교합니다. `--show`는 이미지에
+들어 있는 그래프를 출력합니다. 소스에서 Core로의 번역과 펌웨어의
+x64 호출 규약은 신뢰합니다. 서명하면 파일이 바뀌므로 서명 전에 검사하세요.
+
 ## macOS와 Windows
 
 [직접 설치하기](https://jihoop-lang.github.io/jihoop/#install)에서 운영체제를
@@ -345,6 +464,9 @@ qemu-system-x86_64 -machine q35,accel=tcg -m 128M -nic none \
 [Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)에서
 받을 수 있습니다. CI는 리눅스에서 Apple Silicon용 도구를 교차 컴파일하고
 내장 서명을 확인한 뒤 압축합니다. Windows용 도구는 Windows에서 실행해 검사합니다.
+Mac에서도 두 도구를 재현하려면 같은 브랜치 또는 태그를 선택해
+[Apple Silicon 검사](https://github.com/jihoop-lang/jihoop/actions/workflows/macos.yml)를
+수동으로 실행하세요. 이 검사는 릴리스와 독립적으로 동작합니다.
 
 웹사이트의 Apple Silicon Mac용 파일은 이름이 `aarch64-macos.tar.gz`로 끝납니다.
 
@@ -367,7 +489,7 @@ Set-Location hello
 두 환경 모두 `Hello, jihoop!`을 출력합니다. 다른 프로젝트에서도 `jihoop`과
 `jproof`를 바로 실행하려면 압축을 푼 `bin/`을 `PATH`에 추가하세요. 리눅스에서는
 소스 디렉터리에서 `./bootstrap/stage1`을 실행한 다음
-`out/jihoop build --target macos -O3` 또는 `out/jihoop build --target windows -O3`로
+`out/jihoop build --offline --target macos -O3` 또는 `out/jihoop build --offline --target windows -O3`로
 두 도구를 교차 빌드할 수 있습니다. 결과는 `out/native/<target>/bin/`에 생성됩니다. `bin/` 옆에
 `lib/`와 `docs/`를 복사하거나 버전이 일치하는 소스 트리로
 [리소스 경로](packages.md)를 지정하세요.
@@ -819,7 +941,7 @@ macOS에서는 `-35`입니다. 쓰는 쪽이 모두 닫히고 남은 데이터�
 실행기는 신뢰하는 코드에 사용합니다.
 
 ```sh
-out/jihoop build --target wasm32 compiler/main.jhp -o out/jihoop.wasm
+out/jihoop build --offline --target wasm32 compiler/main.jhp -o out/jihoop.wasm
 node scripts/wasi.cjs --dir . out/jihoop.wasm build compiler/main.jhp -o out/again.wasm
 cmp out/jihoop.wasm out/again.wasm
 node scripts/wasi.cjs --dir . out/jihoop.wasm build --target aarch64 examples/hello.jhp -o out/from-wasm
@@ -843,9 +965,9 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 [WASI 구현](../../lib/libjihoop/platform.wasm32.jhp)을 참고하세요. 호스트용 애플리케이션에는
 이식 가능한 [io](../../lib/std/io.jhp)와 [arena](../../lib/std/arena.jhp) 도우미를 쓰세요.
 
-아직 `.jp`를 쓰는 의존성에서도 같은 규칙으로 `include "platform.jp"`에 대해
-`platform.ARCH.jp`를 선택합니다. 두 버전이 모두 있어도 로더는 가져올 경로의
-확장자를 유지합니다.
+검사 모드에서 `import "stats.jihoop" as stats`도 같은 규칙을 따릅니다.
+`--target jihoox`를 지정하면 `stats.jihoox.jihoop`을 먼저 찾고, 없으면
+`stats.jihoop`을 사용합니다.
 
 아키텍처를 명시한 별칭을 쓰더라도 접미사는 `.jihoox.jhp`, `.macos.jhp`,
 `.windows.jhp`, `.uefi.jhp`입니다. 예를 들어 Jihoox에서 `platform.jihoox.jhp`가

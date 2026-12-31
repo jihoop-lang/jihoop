@@ -1,0 +1,275 @@
+struct OmArg {
+    value: *OmTokens
+    next: *OmArg
+}
+
+fn om_expr(p: *OmReader, begin: *Token, end: *Token) -> *OmTokens {
+    var q = om_reader(p, begin, end)
+    let term = om_infix(&q, 0)
+    if q.tok != end { error(q.tok, "unexpected token after checked expression") }
+    term
+}
+
+fn om_infix(p: *OmReader, minimum: i64) -> *OmTokens {
+    p.depth += 1
+    if p.depth > 192 { error(p.tok, "checked expression is too deeply nested") }
+    var left = om_apply(p, true)
+    while p.tok != p.end {
+        let op = p.tok
+        if spelled(op, "as") {
+            om_emit(p, left, om_take(p))
+            om_emit(p, left, om_name(p))
+            continue
+        }
+        let concat = spelled(op, "++") || om_pair(op, p.end, "+", "+")
+        let power = spelled(op, "**") || om_pair(op, p.end, "*", "*")
+        let cons = om_pair(op, p.end, ":", ":")
+        let pipe = spelled(op, "|>")
+        let bind = spelled(op, ">>=")
+        let arrow = spelled(op, "->")
+        let prec = if power { precedence(OP_MUL) + 3 } else if concat || cons { precedence(OP_OR) + 2 }
+        else if pipe || bind { 0 } else if arrow { 1 }
+        else if operator(op) != 0 { precedence(operator(op)) + 2 } else { -1 }
+        if prec < minimum { break }
+        p.tok = op.next
+        if cons || ((concat || power) && op.size == 1) { p.tok = p.tok.next }
+        if p.tok == p.end { error(op, "expected an expression after this operator") }
+        let right = om_infix(p, if arrow || concat || cons || power { prec } else { prec + 1 })
+        if concat || bind || pipe || cons || power {
+            let call = om_output(p)
+            if pipe {
+                om_write(p, call, op, "(")
+                om_join(call, right)
+                om_write(p, call, op, ")")
+            } else if concat || power {
+                // Keep the operator site until the operand types are known.
+                // Neither spelling is an identifier a local can capture.
+                om_push(call, entry_token(p.mem, op, TK_NAME, if concat { "++" } else { "**" }, null))
+            } else { om_write(p, call, op, if bind { "bind" } else { "cons" }) }
+            om_write(p, call, op, "(")
+            om_join(call, left)
+            if !pipe {
+                om_write(p, call, op, ",")
+                om_join(call, right)
+            }
+            om_write(p, call, op, ")")
+            left = call
+        } else {
+            om_emit(p, left, op)
+            om_join(left, right)
+        }
+    }
+    p.depth -= 1
+    left
+}
+
+fn om_operand(t: *Token) -> bool {
+    if t.kind == TK_NAME {
+        return !spelled(t, "then") && !spelled(t, "else") && !spelled(t, "with") &&
+            !spelled(t, "in") && !spelled(t, "by") && !spelled(t, "as") &&
+            !spelled(t, "return") && !spelled(t, "generalizing") && !spelled(t, "where")
+    }
+    return t.kind == TK_NUM || t.kind == TK_WIDE || t.kind == TK_SIZED || t.kind == TK_STR ||
+        t.kind == TK_BYTE || spelled(t, "(") || spelled(t, "[")
+}
+
+// Adjacent f(x, y) and f x y elaborate to the same spine. A space
+// before (x, y) makes the pair a single argument, as in f (x, y).
+fn om_args(p: *OmReader, open: *Token) -> *OmArg {
+    var head: *OmArg = null
+    var link = &head
+    var t = open.next
+    while t != open.close {
+        let end = om_find(t, open.close, ",")
+        *link = alloc_one(OmArg, p.mem)
+        (*link).value = om_expr(p, t, end)
+        link = &(*link).next
+        t = end
+        if t != open.close { t = t.next }
+    }
+    head
+}
+
+fn om_call(p: *OmReader, f: *OmTokens, args: *OmArg, site: *Token) -> *OmTokens {
+    let eq = p.equation
+    if eq != null && f.head == f.tail && spelled(f.head, eq.name.text) && !om_shadowed(p, f.head) {
+        return om_recur(p, eq, f.head, args)
+    }
+    om_write(p, f, site, "(")
+    var it = args
+    while it != null {
+        if it != args { om_write(p, f, it.value.head, ",") }
+        om_join(f, it.value)
+        it = it.next
+    }
+    om_write(p, f, site, ")")
+    f
+}
+
+fn om_apply(p: *OmReader, spaces: bool) -> *OmTokens {
+    let start = p.tok
+    var f = om_atom(p)
+    // Adjacency is a property of the source. A preceding call may have
+    // become an induction hypothesis with a synthetic closing token.
+    var last = f.tail
+    while p.tok != p.end {
+        let open = p.tok
+        if spelled(open, ".") {
+            om_emit(p, f, om_take(p))
+            if om_at(p, "{") {
+                om_range(p, f, p.tok, p.tok.close.next)
+                p.tok = p.tok.close.next
+            } else { om_emit(p, f, om_name(p)) }
+            last = f.tail
+        } else if spelled(open, "[") && om_touch(last, open) {
+            om_list(p, f, open)
+            p.tok = open.close.next
+            last = open.close
+        } else if spelled(open, "(") && om_touch(last, open) {
+            f = om_call(p, f, om_args(p, open), open)
+            p.tok = open.close.next
+            last = open.close
+        } else { break }
+    }
+    if !spaces || p.tok == p.end || !om_operand(p.tok) { return f }
+    var args: *OmArg = null
+    var link = &args
+    while p.tok != p.end && om_operand(p.tok) {
+        *link = alloc_one(OmArg, p.mem)
+        (*link).value = om_apply(p, false)
+        link = &(*link).next
+    }
+    om_call(p, f, args, start)
+}
+
+fn om_list(p: *OmReader, out: *OmTokens, open: *Token) {
+    om_emit(p, out, open)
+    var it = om_args(p, open)
+    while it != null {
+        om_join(out, it.value)
+        it = it.next
+        if it != null { om_write(p, out, it.value.head, ",") }
+    }
+    om_emit(p, out, open.close)
+}
+
+fn om_lambda(p: *OmReader, out: *OmTokens, site: *Token) {
+    let scope = p.shadows
+    var count = 0
+    let path = spelled(site, "path")
+    while true {
+        if om_at(p, "(") && !path {
+            let group = p.tok
+            p.tok = group.close.next
+            var q = om_reader(p, group, p.tok)
+            var param = om_binders(&q, false, false)
+            if param == null { error(group, "expected a lambda parameter") }
+            while param != null {
+                om_write(p, out, site, "fn")
+                if param.ty == null { om_emit(p, out, param.name) }
+                else {
+                    om_emit(p, out, group)
+                    om_emit(p, out, param.name)
+                    om_write(p, out, param.name, ":")
+                    om_join(out, param.ty)
+                    om_emit(p, out, group.close)
+                }
+                om_write(p, out, site, "=>")
+                om_shadow(p, param.name)
+                count += 1
+                param = param.next
+            }
+        } else {
+            let name = om_name(p)
+            om_write(p, out, site, if path { "path" } else { "fn" })
+            om_emit(p, out, name)
+            om_write(p, out, site, "=>")
+            om_shadow(p, name)
+            count += 1
+        }
+        if count > 128 { error(site, "too many lambda parameters") }
+        if om_eat(p, "=>") || om_eat(p, "->") { break }
+        if path || p.tok == p.end || (p.tok.kind != TK_NAME && !om_at(p, "(")) {
+            error(p.tok, "expected => after the lambda parameter")
+        }
+    }
+    om_join(out, om_infix(p, 0))
+    p.shadows = scope
+}
+
+fn om_if(p: *OmReader, out: *OmTokens, site: *Token) {
+    om_emit(p, out, site)
+    om_join(out, om_infix(p, 0))
+    if om_eat(p, "then") {
+        om_write(p, out, site, "{")
+        om_join(out, om_infix(p, 0))
+        om_write(p, out, site, "}")
+    } else if om_at(p, "{") { om_join(out, om_atom(p)) }
+    else { error(p.tok, "expected then or a block after the condition") }
+    let other = om_expect(p, "else")
+    om_emit(p, out, other)
+    om_write(p, out, other, "{")
+    om_join(out, om_infix(p, 0))
+    om_write(p, out, other, "}")
+}
+
+fn om_atom(p: *OmReader) -> *OmTokens {
+    if p.tok == p.end { error(p.tok, "expected a checked expression") }
+    let out = om_output(p)
+    let t = om_take(p)
+    if spelled(t, "&") {
+        om_write(p, out, t, if om_eat(p, "mut") { "&mut" } else { "&" })
+        om_join(out, om_apply(p, false))
+    } else if spelled(t, "by") && om_at(p, "{") {
+        // A proof can be an argument to a def. Leave tactic syntax to the
+        // same parser that checks a declaration's proof block.
+        om_range(p, out, t, p.tok.close.next)
+        p.tok = p.tok.close.next
+    } else if spelled(t, "fn") || spelled(t, "fun") || spelled(t, "path") || spelled(t, "\\") {
+        om_lambda(p, out, t)
+    } else if spelled(t, "if") { om_if(p, out, t) }
+    else if spelled(t, "do") { om_join(out, om_do(p, t)) }
+    else if spelled(t, "let") { om_join(out, om_let(p, t)) }
+    else if spelled(t, "match") { om_match(p, out, t, null) }
+    else if spelled(t, "(") && t.next == t.close {
+        om_write(p, out, t, "unit")
+        p.tok = t.close.next
+    } else if spelled(t, "(") && t.next.kind == TK_NAME && spelled(t.next.next, ":") &&
+        !om_pair(t.next.next, t.close, ":", ":") {
+        om_emit(p, out, t)
+        om_emit(p, out, t.next)
+        om_emit(p, out, t.next.next)
+        om_join(out, om_expr(p, t.next.next.next, t.close))
+        om_emit(p, out, t.close)
+        p.tok = t.close.next
+    } else if spelled(t, "(") || spelled(t, "[") {
+        om_list(p, out, t)
+        p.tok = t.close.next
+        if spelled(t, "[") && same_line(t.close, p.tok) && (om_at(p, "Int64") || om_at(p, "i64")) {
+            om_emit(p, out, om_take(p))
+        }
+    } else if spelled(t, "{") {
+        om_emit(p, out, t)
+        om_join(out, om_expr(p, t.next, t.close))
+        om_emit(p, out, t.close)
+        p.tok = t.close.next
+    } else if spelled(t, "!") || spelled(t, "~") || spelled(t, "-") {
+        om_emit(p, out, t)
+        om_join(out, om_infix(p, 12))
+    } else if om_at(p, "(") && (spelled(t, "Sigma") || spelled(t, "comp") || spelled(t, "hcomp") ||
+        spelled(t, "fill") || spelled(t, "hfill") || starts_glue_system(t)) {
+        // Face systems and the binder of Sigma have their own existing grammar.
+        om_range(p, out, t, p.tok.close.next)
+        p.tok = p.tok.close.next
+    } else if t.kind == TK_BYTE {
+        let value = om_token(p, t, join(p.mem, int_string(p.mem, t.number), "u8"))
+        value.kind = TK_SIZED
+        value.number = t.number
+        om_push(out, value)
+    } else if t.kind == TK_NAME || t.kind == TK_NUM || t.kind == TK_WIDE || t.kind == TK_SIZED || t.kind == TK_STR {
+        om_emit(p, out, t)
+    } else {
+        error(t, "expected a checked expression")
+    }
+    out
+}

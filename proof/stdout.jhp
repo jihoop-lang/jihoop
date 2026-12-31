@@ -1,0 +1,96 @@
+// Output is a single write request. Its bytes are supplied by the
+// interpreter, never by an address from the user's program. The OS may
+// still return a short write or an error. Neither result becomes input.
+fn fixed_status(value: Affine) -> i64 {
+    if value.table == null || value.output.len < 1 || value.output.len > 4096 {
+        fatal("invalid output certificate")
+    }
+    let status = value.table[0]
+    for i in 1..512 {
+        if status != value.table[i] { fatal("PCC output needs a fixed exit status") }
+    }
+    status as i64
+}
+
+fn x86_write(image: *Buffer, write: i64, exit: i64, address: i64, count: i64, status: i64) {
+    push(image, 0xb8)
+    emit(image, write, 4)
+    push(image, 0xbf)
+    emit(image, 1, 4)
+    push(image, 0xbe)
+    emit(image, address, 4)
+    push(image, 0xba)
+    emit(image, count, 4)
+    emit(image, 0x050f, 2)
+    push(image, 0xbf)
+    emit(image, status, 4)
+    push(image, 0xb8)
+    emit(image, exit, 4)
+    emit(image, 0x0b0f050f, 4)
+}
+
+fn check_x86_write(code: *u8, write: i64, exit: i64, address: i64, value: Affine) {
+    if code[0] != 0xb8 || word(code, 1) != write || code[5] != 0xbf || word(code, 6) != 1 ||
+        code[10] != 0xbe || word(code, 11) != address || code[15] != 0xba || word(code, 16) != value.output.len ||
+        !equal_bytes(code + 20, "\x0f\x05\xbf", 3) || word(code, 23) != fixed_status(value) ||
+        code[27] != 0xb8 || word(code, 28) != exit || !equal_bytes(code + 32, "\x0f\x05\x0f\x0b", 4) {
+        fatal("invalid x86-64 output instructions")
+    }
+}
+
+// All lengths in the output template fit in at most two LEB bytes.
+fn output_length(data: *u8, pos: *i64) -> i64 {
+    let n = data[*pos] as i64
+    *pos += 1
+    if n < 128 { return n }
+    let high = data[*pos] as i64
+    *pos += 1
+    if high < 1 || high >= 128 { fatal("invalid WASI output length") }
+    n - 128 + (high << 7)
+}
+
+fn wasi_output(image: *Buffer, value: Affine) {
+    let data = image.data
+    let status = fixed_status(value)
+    let wide = if status >= 64 { 1 } else { 0 }
+    // Bounds include both possible status widths and both section lengths.
+    if image.len < 176 || !equal_bytes(data + 52, "\x08fd_write\x00\x00", 11) ||
+        !equal_bytes(data + 86, "\x09proc_exit\x00\x01", 12) ||
+        data[128] != 10 || data[129] as i64 != 19 + wide || data[130] != 1 || data[131] as i64 != 17 + wide ||
+        !equal_bytes(data + 132, "\x00\x41\x01\x41\x00\x41\x01\x41\x08\x10\x00\x1a\x41", 13) ||
+        data[145] as i64 != (if wide == 1 { status | 128 } else { status }) ||
+        (wide == 1 && data[146] as i64 != status >> 7) ||
+        !equal_bytes(data + 146 + wide, "\x10\x01\x0b\x0b", 4) {
+        fatal("invalid WASI output instructions")
+    }
+    var at = 150 + wide
+    let size = output_length(data, &at)
+    let stop = at + size
+    if !equal_bytes(data + at, "\x01\x00\x41\x00\x0b", 5) { fatal("invalid WASI data segment") }
+    at += 5
+    let len = output_length(data, &at)
+    if len != 12 + value.output.len || stop != at + len || stop > image.len ||
+        word(data, at) != 12 || word(data, at + 4) != value.output.len ||
+        !equal_bytes(data + at + 12, value.output.data, value.output.len) {
+        fatal("WASI output disagrees with Core")
+    }
+}
+
+fn validate_output(image: *Buffer, arch: i64, value: Affine) {
+    if arch == 3 { wasi_output(image, value); return }
+    let data = image.data
+    let size = 156 + value.output.len
+    if image.len < 160 || image.len < size || number(data + 24) != 4194424 ||
+        number(data + 72) != 0 || number(data + 80) != 4194304 || number(data + 96) != size ||
+        number(data + 104) != size || !equal_bytes(data + 156, value.output.data, value.output.len) {
+        fatal("ELF output disagrees with Core")
+    }
+    let code = data + 120
+    if arch == 1 { check_x86_write(code, 1, 231, 4194460, value); return }
+    if word(code, 0) != 0x52800020 || word(code, 4) != 0x10000101 ||
+        word(code, 8) != (0x52800002 | value.output.len << 5) || word(code, 12) != 0x52800808 ||
+        word(code, 16) != 0xd4000001 || word(code, 20) != (0x52800000 | fixed_status(value) << 5) ||
+        word(code, 24) != 0x52800bc8 || word(code, 28) != 0xd4000001 || word(code, 32) != 0xd4200000 {
+        fatal("invalid AArch64 output instructions")
+    }
+}

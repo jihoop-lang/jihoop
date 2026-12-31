@@ -1,0 +1,445 @@
+// Extract the normal form checked by the cubical kernel. Generated functions
+// take a closure environment and one argument. Only numbers, encoded bytes
+// and compiler-selected operators ever enter the trusted translation unit.
+include "transport.jhp"
+include "../aleph/debug.jhp"
+
+struct OmegaProgram {
+    source: *Compiler
+    k: *Kernel
+    site: *Token
+    functions: *OmegaFunction
+    last: *OmegaFunction
+    count: i64
+}
+
+struct OmegaFunction {
+    id: i64
+    term: *Term
+    methods: *Term
+    captures: *OmegaLocal
+    fields: i64
+    next: *OmegaFunction
+}
+
+struct OmegaLocal {
+    term: *Term
+    slot: i64
+    child: i64
+    next: *OmegaLocal
+}
+
+struct OmegaBlock {
+    program: *OmegaProgram
+    function: *OmegaFunction
+    code: *Buffer
+    first_mark: *ActionMark
+    last_mark: *ActionMark
+    mem: *Arena
+    locals: *OmegaLocal
+    values: *OmegaLocal
+    serial: i64
+    scratch: bool
+}
+
+// A self-build may be driven by a compiler installed with an older
+// standard library. Keep emission on this checkout's Arena. An implicit
+// format() call would link an allocator from the other installation.
+// A # consumes one integer. An @ splices a compiler-selected operator,
+// literal or completed fragment once, without parsing its contents.
+fn native_fragment(a: *Arena, pattern: str, numbers: []i64, text: str) -> str {
+    let out = buffer(a)
+    var n = 0
+    var inserted = false
+    for ch in pattern {
+        if ch == '#' {
+            if n >= numbers.len { fatal("missing number in native fragment") }
+            append_int(out, numbers[n])
+            n += 1
+        } else if ch == '@' {
+            if inserted || text.len == 0 { fatal("missing text in native fragment") }
+            string_bytes.append(out, text)
+            inserted = true
+        } else { push(out, ch) }
+    }
+    if n != numbers.len || inserted != (text.len != 0) { fatal("unused operand in native fragment") }
+    str(string_bytes.view(out))
+}
+
+fn native_numbers(a: *Arena, pattern: str, numbers: []i64) -> str {
+    native_fragment(a, pattern, numbers, "")
+}
+
+fn omega_line(b: *Buffer, s: str) {
+    string_bytes.append(b, s)
+    push(b, 10)
+}
+
+fn omega_slot(b: *OmegaBlock) -> i64 {
+    b.serial += 1
+    if b.serial > 65536 || b.code.len > SOURCE_LIMIT {
+        error(b.program.site, "Jihoop program exceeds the native extraction limit")
+    }
+    b.serial
+}
+
+fn omega_let(b: *OmegaBlock, rhs: str) -> i64 {
+    let dst = omega_slot(b)
+    append_string(b.code, "let v")
+    append_int(b.code, dst)
+    append_string(b.code, " = ")
+    omega_line(b.code, rhs)
+    dst
+}
+
+fn omega_local(a: *Arena, term: *Term, slot: i64, next: *OmegaLocal) -> *OmegaLocal {
+    let local = alloc_one(OmegaLocal, a)
+    local.term = term
+    local.slot = slot
+    local.next = next
+    local
+}
+
+fn omega_lookup(b: *OmegaBlock, t: *Term) -> i64 {
+    var local = b.locals
+    while local != null {
+        if local.term == t {
+            if local.child != 0 { return omega_demand(b, local) }
+            return local.slot
+        }
+        local = local.next
+    }
+    error(b.program.site, "unbound variable during Jihoop extraction")
+    0
+}
+
+fn omega_node(b: *OmegaBlock, id: i64, size: i64) -> i64 {
+    omega_let(b, native_numbers(b.mem, "node(a, #, #)", [id, size]))
+}
+
+fn omega_set(b: *OmegaBlock, dst: i64, field: i64, value: i64) {
+    omega_line(b.code, native_numbers(b.mem, "setField(v#, #, v#)", [dst, field, value]))
+}
+
+// An eliminator is a recursive function of its scrutinee. Sharing the
+// methods and the current induction slot identifies all recursive calls.
+// Captures are based on nominal kernel variables, never user spellings.
+fn omega_function(b: *OmegaBlock, t: *Term) -> *OmegaFunction {
+    let p = b.program
+    var it = p.functions
+    while it != null {
+        let u = it.term
+        if t == u || (t.kind == K_ELIM && u.kind == K_ELIM &&
+            t.b == u.b && current_slot(t.c) == current_slot(u.c)) { return it }
+        if t.kind == K_HTRANS && u.kind == K_HTRANS && t.c == u.c && omega_same_move(p.k, t.a, u.a) {
+            return it
+        }
+        it = it.next
+    }
+    p.count += 1
+    if p.count > 4096 { error(p.site, "too many distinct closures in Jihoop program") }
+    let f = alloc_one(OmegaFunction, b.mem)
+    f.id = p.count
+    f.term = t
+    if p.last == null { p.functions = f } else { p.last.next = f }
+    p.last = f
+    if t.kind == K_ELIM { f.methods = t.b }
+    if t.kind == K_HTRANS { f.methods = omega_transport_methods(p, t) }
+    let scope = if t.kind == K_LAM { t } else { f.methods }
+    var local = b.locals
+    while local != null {
+        if k_free(p.k, scope, local.term) {
+            f.captures = omega_local(b.mem, local.term, f.fields, f.captures)
+            f.fields += 1
+        }
+        local = local.next
+    }
+    f
+}
+
+fn omega_closure(b: *OmegaBlock, f: *OmegaFunction) -> i64 {
+    // Recursive calls use the same captured values.
+    if f == b.function { return 0 }
+    let closure = omega_node(b, f.id, f.fields)
+    var capture = f.captures
+    while capture != null {
+        omega_set(b, closure, capture.slot, omega_lookup(b, capture.term))
+        capture = capture.next
+    }
+    closure
+}
+
+fn omega_call(b: *OmegaBlock, f: *OmegaFunction, arg: i64) -> i64 {
+    let env = omega_closure(b, f)
+    omega_let(b, native_numbers(b.mem, "resumeOmega(a, omega#(a, v#, v#))", [f.id, env, arg]))
+}
+
+// A closed run of byte constructors has a compact counted representation.
+// Hex escapes keep quotes, line breaks, NUL and arbitrary byte values data.
+fn omega_bytes(b: *OmegaBlock, t: *Term) -> i64 {
+    let p = b.program
+    let end = omega_global(p.source, "emptyString")
+    let cons = omega_global(p.source, "stringByte")
+    var it = t
+    while it.kind == K_CELL && it.symbol == cons && it.b.a.kind == K_BITS {
+        it = it.b.b.a
+    }
+    if (it.kind != K_CELL || it.symbol != end) && it.kind != K_OCTETS { return -1 }
+    var tail = -1
+    if it.kind == K_OCTETS && !sequence_terminated(it) {
+        if p.source.target == UEFI { return -1 }
+        tail = omega_value(b, it.b)
+    }
+    omega_byte_literal(b, t, tail, false)
+}
+
+fn omega_byte_literal(b: *OmegaBlock, t: *Term, tail: i64, pending: bool) -> i64 {
+    let p = b.program
+    let cons = omega_global(p.source, "stringByte")
+    let dst = omega_slot(b)
+    let hex = "0123456789abcdef"
+    append_string(b.code, "let v")
+    append_int(b.code, dst)
+    if p.source.target == UEFI { append_string(b.code, " = str(\"") }
+    else if pending { append_string(b.code, " = pendingBytes(a, \"") }
+    else if tail < 0 { append_string(b.code, " = fromBytes(a, \"") }
+    else { append_string(b.code, " = prefixBytes(a, \"") }
+    var it = t
+    while it.kind == K_CELL && it.symbol == cons {
+        let x = it.b.a.n
+        append_string(b.code, "\\x")
+        push(b.code, hex[(x >> 4) & 15] as i64)
+        push(b.code, hex[x & 15] as i64)
+        it = it.b.b.a
+    }
+    if it.kind == K_OCTETS {
+        if it.n > (SOURCE_LIMIT - b.code.len) / 4 {
+            error(p.site, "Jihoop string exceeds the native extraction limit")
+        }
+        var part = it.octets
+        while part != null {
+            for i in 0..part.size {
+                let x = part.data[i] as i64
+                append_string(b.code, "\\x")
+                push(b.code, hex[x >> 4] as i64)
+                push(b.code, hex[x & 15] as i64)
+            }
+            part = part.rest
+        }
+    }
+    append_string(b.code, "\"")
+    if tail >= 0 {
+        append_string(b.code, ", v")
+        append_int(b.code, tail)
+    }
+    append_string(b.code, ")\n")
+    dst
+}
+
+fn omega_cell(b: *OmegaBlock, t: *Term) -> i64 {
+    let c = b.program.source
+    if t.free == null && t.symbol.higher.symbol == omega_global(c, "String") {
+        let value = omega_bytes(b, t)
+        if value >= 0 { return value }
+    }
+    if t.symbol.higher.symbol == omega_global(c, "Nat") {
+        let succ = omega_global(c, "succ")
+        var n = 0
+        var it = t
+        while it.kind == K_CELL && it.symbol == succ { n += 1; it = it.b.a }
+        if it.kind == K_CELL && it.symbol == omega_global(c, "zero") {
+            return omega_let(b, native_numbers(b.mem, "nat(a, #)", [n]))
+        }
+        if n > 0 {
+            let tail = omega_value(b, it)
+            return omega_let(b, native_numbers(b.mem, "successors(a, #, v#)", [n, tail]))
+        }
+    }
+    var size = 0
+    var arg = t.b
+    while arg != null { size += 1; arg = arg.b }
+    let dst = omega_node(b, t.symbol.cell.index, size)
+    var i = 0
+    arg = t.b
+    while arg != null {
+        let value = omega_value(b, arg.a)
+        omega_set(b, dst, i, value)
+        i += 1
+        arg = arg.b
+    }
+    dst
+}
+
+// A conditional function may ignore an argument. Keep its application
+// under the selected branch so that ordinary beta reduction still drops
+// unused arguments before code generation.
+fn omega_function_head(t: *Term) -> *Term {
+    var head = t
+    while head.kind == K_APP { head = head.a }
+    head
+}
+
+fn omega_in_branch(k: *Kernel, t: *Term, branch: *Term) -> *Term {
+    if t.kind != K_APP { return branch }
+    spend(k)
+    k_app(k, omega_in_branch(k, t.a, branch), t.b)
+}
+
+fn omega_case(b: *OmegaBlock, t: *Term, application: *Term) -> i64 {
+    let test = omega_value(b, t.a)
+    let result = omega_slot(b)
+    omega_line(b.code, native_numbers(b.mem, "var v# = 0", [result]))
+    var i = 0
+    var arm = t.b
+    let outer = b.values
+    while arm != null {
+        omega_line(b.code, native_numbers(b.mem, "if v# == # {", [test, i]))
+        let slot = omega_value(b, omega_in_branch(b.program.k, application, arm.a))
+        omega_line(b.code, native_numbers(b.mem, "v# = v#", [result, slot]))
+        append_string(b.code, "}\n")
+        // Inside another branch the previous branch's locals are out of scope.
+        b.values = outer
+        i += 1
+        arm = arm.b
+    }
+    result
+}
+
+fn omega_integer(b: *OmegaBlock, t: *Term) -> i64 {
+    let k = b.program.k
+    if t.kind == K_INTEGER {
+        let word = embedded_operand(k, t)
+        if word != null { return omega_let(b, native_numbers(b.mem, "mathWord(a.heap, #)", [word.n])) }
+        var digits = zeroed([MATH_DIGITS]u8)
+        let text = integer_decimal(t, &digits[0])
+        return omega_let(b, native_fragment(b.mem, "mathDecimal(a.heap, \"@\")", zeroed([]i64), str(string_bytes.from_c(text))))
+    }
+    if t.kind == K_EMBED {
+        let slot = omega_value(b, t.a)
+        return omega_let(b, native_numbers(b.mem, "mathWord(a.heap, v#)", [slot]))
+    }
+    if t.n >= OP_EQ && t.n <= OP_GE {
+        // Comparisons of two exact embeddings need no heap allocation.
+        let x = embedded_operand(k, t.a)
+        let y = embedded_operand(k, t.b)
+        if x != null && y != null {
+            let left = omega_value(b, x)
+            let right = omega_value(b, y)
+            return omega_let(b, native_fragment(b.mem, "(v# @ v#) as i64", [left, right], str(string_bytes.from_c(integer_sign(t.n)))))
+        }
+    }
+    let left = omega_value(b, t.a)
+    let right = omega_value(b, t.b)
+    if t.n == OP_MUL { return omega_let(b, native_numbers(b.mem, "mathMultiply(a.heap, v#, v#)", [left, right])) }
+    if t.n == OP_ADD || t.n == OP_SUB {
+        let sign = if t.n == OP_ADD { 1 } else { -1 }
+        return omega_let(b, native_numbers(b.mem, "mathAdd(a.heap, v#, v#, #)", [left, right, sign]))
+    }
+    omega_let(b, native_fragment(b.mem, "(mathOrder(v#, v#) @ 0) as i64", [left, right], str(string_bytes.from_c(integer_sign(t.n)))))
+}
+
+fn omega_word(b: *OmegaBlock, t: *Term) -> i64 {
+    let left = omega_value(b, t.a)
+    let mask = bits_mask(t.data)
+    if t.n == OP_EXTRACT { return omega_let(b, native_numbers(b.mem, "v# & #", [left, mask])) }
+    let right = omega_value(b, t.b)
+    if t.n == OP_DIV || t.n == OP_MOD {
+        if t.b.kind == K_BITS && t.b.n == 0 { error(b.program.site, "unsigned division by zero in Jihoop program") }
+        if t.b.kind != K_BITS {
+            if b.program.source.target == UEFI {
+                omega_line(b.code, native_numbers(b.mem, "if v# == 0 { return efi.INVALID_PARAMETER }", [right]))
+            } else { omega_line(b.code, native_numbers(b.mem, "if v# == 0 { zeroDivisor() }", [right])) }
+        }
+    }
+    let op = integer_sign(t.n)
+    let result = omega_let(b, native_fragment(b.mem, "((v# as u64) @ (v# as u64)) as i64", [left, right], str(string_bytes.from_c(op))))
+    if t.n >= OP_EQ || mask == -1 { return result }
+    omega_let(b, native_numbers(b.mem, "v# & #", [result, mask]))
+}
+
+fn omega_term(b: *OmegaBlock, t: *Term) -> i64 {
+    let kind = t.kind
+    if kind == K_BITS || kind == K_WORD || kind == K_TAG {
+        return omega_let(b, native_numbers(b.mem, "#", [t.n]))
+    }
+    if kind == K_BITS_OP { return omega_word(b, t) }
+    if kind == K_CELL && t.symbol == omega_global(b.program.source, "unit") { return omega_let(b, "-1") }
+    // Keep scalar loops free of per-iteration arena management. Cases
+    // visit all their arms; any other residual term may allocate.
+    if kind != K_CASE { b.scratch = true }
+    if b.program.source.target == UEFI {
+        if kind == K_CASE { return omega_case(b, t, t) }
+        if kind == K_INTEGER_OP && t.n >= OP_EQ && t.n <= OP_GE &&
+            embedded_operand(b.program.k, t.a) != null && embedded_operand(b.program.k, t.b) != null {
+            return omega_integer(b, t)
+        }
+        error(b.program.site, "UEFI extraction needs a heap-free word, Bool or Unit")
+    }
+    if kind == K_INTEGER_OP || kind == K_INTEGER || kind == K_EMBED { return omega_integer(b, t) }
+    if kind == K_REPEAT {
+        if sequence_terminated(t) { return omega_let(b, native_numbers(b.mem, "nat(a, #)", [t.n])) }
+        let rest = omega_value(b, t.b)
+        return omega_let(b, native_numbers(b.mem, "successors(a, #, v#)", [t.n, rest]))
+    }
+    if kind == K_OCTETS { return omega_bytes(b, t) }
+    if kind == K_CELL { return omega_cell(b, t) }
+    let head = omega_function_head(t)
+    if head.kind == K_CASE { return omega_case(b, head, t) }
+    if kind == K_LAM { return omega_closure(b, omega_function(b, t)) }
+    if kind == K_ELIM {
+        if omega_local_match(b, t) { return omega_split(b, t, false, false, 0, 0) }
+        let x = omega_value(b, t.a)
+        return omega_call(b, omega_function(b, t), x)
+    }
+    // A homogeneous box without sides has no observation at runtime.
+    // For heterogeneous transport the fields must actually be converted.
+    if kind == K_HBOX && t.c == null { return omega_value(b, t.b) }
+    if kind == K_ICOE {
+        if omega_constant_index(b.program.k, t) { return omega_value(b, t.b) }
+        error(b.program.site, "Jihoop cannot erase a varying index transport")
+    }
+    if kind == K_HTRANS {
+        let x = omega_value(b, t.b)
+        return omega_call(b, omega_function(b, t), x)
+    }
+    if kind == K_APP {
+        let f = omega_value(b, t.a)
+        let x = omega_value(b, t.b)
+        return omega_let(b, native_numbers(b.mem, "apply(a, v#, v#)", [f, x]))
+    }
+    if kind == K_PAIR {
+        let dst = omega_node(b, 0, 2)
+        omega_set(b, dst, 0, omega_value(b, t.a))
+        omega_set(b, dst, 1, omega_value(b, t.b))
+        return dst
+    }
+    if kind == K_FST || kind == K_SND {
+        let x = omega_value(b, t.a)
+        let field = if kind == K_FST { 0 } else { 1 }
+        return omega_let(b, native_numbers(b.mem, "field(v#, #)", [x, field]))
+    }
+    // Types and evidence can occur in pairs or arguments. Any computation
+    // inspecting an unreduced path (at, transport, composition) is rejected
+    // below. Only residual values opaque to executable eliminations are erased.
+    if kind == K_LINE || kind == K_UNIV || kind == K_PI || kind == K_SIGMA || kind == K_HIT ||
+        kind == K_PATH || kind == K_WORD_TYPE || kind == K_MATH_TYPE ||
+        kind == K_BITS_TYPE || kind == K_DATA { return omega_let(b, "0") }
+    if kind == K_OPAQUE { report(b.program.site, "cannot execute opaque declaration ", t.symbol.name) }
+    error(b.program.site, "Jihoop cannot extract this residual cubical computation")
+    0
+}
+
+fn omega_value(b: *OmegaBlock, t: *Term) -> i64 {
+    spend(b.program.k)
+    if t.kind == K_VAR { return omega_lookup(b, t) }
+    var it = b.values
+    while it != null {
+        if it.term == t { return it.slot }
+        it = it.next
+    }
+    let slot = omega_term(b, t)
+    b.values = omega_local(b.mem, t, slot, b.values)
+    slot
+}
+
+include "fold.jhp"

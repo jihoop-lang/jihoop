@@ -15,6 +15,19 @@ fn evaluate_block(c: *Compiler, f: *Function) -> *Value {
     let v = block(c, null)
     let request = c.evaluation
     request.result = v.ty
+    // A certified expression is an implicit unit entry. Preserve its type
+    // for --type and represent output as counted Core writes for replay.
+    if c.src.certified {
+        let site = c.body.result_site
+        if v.ty == c.never { error(site, "evaluation needs a returning expression") }
+        if request.type_only { display_literal(c, v); }
+        else if v.ty != c.unit {
+            require_output(c, site)
+            display_value(c, display_argument(c, site, v))
+            emit(c, OP_DISPLAY, 0, 10, 0).token = site
+        }
+        return value(c, c.unit, 0)
+    }
     if !request.type_only && v.ty != c.unit && v.ty != c.never {
         let site = c.body.result_site
         require_output(c, site)
@@ -30,9 +43,12 @@ fn guidance_flag(arg: *u8) -> i64 {
 }
 
 fn eval_usage(fd: i64) {
-    put(fd, "usage: jihoop eval [--type | --runtime-checks] CODE|-\n")
+    put(fd, "usage: jihoop eval [--checked | --certified] [--type] CODE|-\n")
+    put(fd, "       jihoop eval --runtime-checks CODE|-\n")
     put(fd, "Print the final value, or show its type without running any code.\n")
     put(fd, "Eval proves bounds and integer division before running. Use --runtime-checks for runtime diagnostics.\n")
+    put(fd, "Use --checked to normalize a checked expression. IO actions stay unevaluated.\n")
+    put(fd, "Use --certified to verify the entire expression and replay its output before running.\n")
     put(fd, "Add --ko or --en before the expression for hints on common errors.\n")
     put(fd, "Try  jihoop eval 'let n = 6; n * 7'\n")
 }
@@ -49,13 +65,17 @@ fn check_snippet(a: *Arena, opt: *Options) -> *EvalRequest {
 
 // Only a check-only child can approve a declaration for the session.
 // No program output or exit status can cause an effect to be saved.
-fn check_submission(a: *Arena, env: **u8, guidance: i64) -> i64 {
+fn check_submission(a: *Arena, env: **u8, lang: *u8, checked: bool) -> i64 {
     let opt = alloc_one(Options, a)
-    opt.guidance = guidance
+    if lang != null { opt.guidance = guidance_flag(lang) }
     opt.target = HOST_TARGET
     opt.default_static_safety = true
     opt.path = "<repl>"
     prepare_snippet(a, opt, env, null)
+    if checked {
+        let c = omega_snippet(a, opt)
+        return if root_symbol(c, "$eval") != null { prompt.EXPRESSION } else { 0 }
+    }
     let request = check_snippet(a, opt)
     let c = compile(a, opt, true)
     if request.name != null { return prompt.EXPRESSION }
@@ -65,21 +85,29 @@ fn check_submission(a: *Arena, env: **u8, guidance: i64) -> i64 {
     0
 }
 
+include "omega/eval.jhp"
+
 fn evaluate_command(a: *Arena, argc: i64, argv: **u8) -> i64 {
     if argc == 3 && equal(argv[2], "--help") { eval_usage(1); return 0 }
     var type_only = false
     var runtime_checks = false
+    var certified = false
+    var omega = false
     var guidance = 0
     var i = 2
     while i < argc && has_prefix(argv[i], "--") {
         if equal(argv[i], "--type") && !type_only && !runtime_checks { type_only = true }
+        else if (equal(argv[i], "--checked") || equal(argv[i], "--aleph") || equal(argv[i], "--omega")) && !omega { omega = true }
+        else if equal(argv[i], "--certified") && !certified { certified = true }
         else if equal(argv[i], "--runtime-checks") && !runtime_checks && !type_only { runtime_checks = true }
         else if guidance == 0 && guidance_flag(argv[i]) != 0 { guidance = guidance_flag(argv[i]) }
         else { eval_usage(2); return 2 }
         i += 1
     }
     if i + 1 != argc { eval_usage(2); return 2 }
-    if HOST_TARGET == WASM32 && !type_only { fatal("eval requires a native host. Use eval --type to inspect a type") }
+    if certified && runtime_checks { fatal("runtime checks cannot replace certified proofs") }
+    if omega && (runtime_checks || certified) { eval_usage(2); return 2 }
+    if !omega && HOST_TARGET == WASM32 && !type_only { fatal("eval requires a native host. Use eval --type to inspect a type") }
     let opt = alloc_one(Options, a)
     opt.target = HOST_TARGET
     opt.first_arg = argc
@@ -87,10 +115,12 @@ fn evaluate_command(a: *Arena, argc: i64, argv: **u8) -> i64 {
     let stdin = equal(argv[i], "-")
     opt.path = if stdin { "<stdin>" } else { "<eval>" }
     prepare_snippet(a, opt, argv + argc + 1, if stdin { null } else { argv[i] })
+    if omega { return omega_evaluate(a, opt, type_only) }
     let request = alloc_one(EvalRequest, a)
     request.type_only = type_only
     opt.evaluation = request
-    opt.default_static_safety = !type_only && !runtime_checks
+    opt.certified = certified
+    opt.default_static_safety = certified || (!type_only && !runtime_checks)
     opt.runtime_errors = runtime_checks
     let c = compile(a, opt, type_only)
     if request.result == null { fatal("no expression to evaluate") }

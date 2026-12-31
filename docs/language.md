@@ -1,9 +1,18 @@
 # Language guide
 
-jihoop source files use the `.jhp` extension. Save any complete example
+The systems examples here use the `.jhp` extension. Save any complete example
 on this page as `demo.jhp` and run `jihoop run demo.jhp`. The first
 program prints `42`. The [standard library](packages.md#installed-libraries)
 comes with the installation.
+
+For programs with explicit effects, use [checked declarations](checked.md)
+in a `.jihoop` file. You can also start a `.jhp` file with a line containing
+`checked` or select `--checked` on the command line. Try a [bounded byte
+loop](buffers.md) or a [child task](checked-jobs.md).
+
+This page covers the systems language. Use [contracts](safety.md) to
+verify selected functions and [`--certified`](pcc.md) to require proofs
+across the loaded modules and check a supported executable.
 
 ## A first program
 

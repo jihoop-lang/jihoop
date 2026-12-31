@@ -8,7 +8,12 @@ import "separation.jhp" as separation
 
 // JINDU additionally carries second * C(argc,2). The other fragments
 // always leave second zero.
-pub struct Affine { k: i64, b: i64, second: i64, table: *u8, split: bool, wasm_mask: bool }
+pub struct Affine {
+    k: i64, b: i64, second: i64, table: *u8, split: bool, wasm_mask: bool
+    // The entry may accept argc even when its result is constant.
+    counted: bool
+    output: *Buffer
+}
 
 struct Word {
     defined: bool
@@ -27,6 +32,7 @@ struct Machine {
     values: [9]Affine
     count: i64
     steps: *Buffer
+    counted: bool
 }
 
 pub fn number(data: *u8) -> i64 {
@@ -52,6 +58,11 @@ fn read(m: *Machine) -> i64 {
 }
 
 fn same(a: Affine, b: Affine) -> bool { return a.k == b.k && a.b == b.b && a.second == b.second }
+
+fn compare_entry(a: Affine, b: Affine) {
+    if a.counted != b.counted { fatal("PCC optimization changed the entry signature") }
+    if !same(a, b) { fatal("PCC optimization changed the result") }
+}
 
 fn value_name(m: *Machine, a: Affine) {
     var j = 0
@@ -132,6 +143,7 @@ fn execute(m: *Machine, args: *Word, argc: i64, depth: i64) -> Word {
     let frame = alloc_array(Word, m.mem, slots)
     if depth == 0 {
         if inputs > 1 { fatal("invalid PCC main") }
+        m.counted = inputs == 1
         if inputs == 1 { frame[0].defined = true; frame[0].value.k = 1 }
     } else {
         if inputs != argc { fatal("invalid PCC call arity") }
@@ -223,7 +235,9 @@ fn derive(mem: *Arena, code: *Buffer, source: *Buffer, label: *u8) -> Affine {
     append_string(source, ") requires emp ensures emp { ")
     append(source, m.steps.data, m.steps.len)
     append_string(source, "}\n")
-    return out.value
+    var value = out.value
+    value.counted = m.counted
+    return value
 }
 
 include "flow.jhp"
@@ -239,7 +253,7 @@ fn compare_graphs(mem: *Arena, before: *Buffer, after: *Buffer, inductive: bool,
     if show { println("before optimization") }
     let a = induction(mem, before, show)
     if show { println("after optimization") }
-    if !same(a, induction(mem, after, show)) { fatal("PCC optimization changed the result") }
+    compare_entry(a, induction(mem, after, show))
     a
 }
 
@@ -255,7 +269,7 @@ pub fn certify(mem: *Arena, before: *Buffer, after: *Buffer, inductive: bool) ->
     let source = buffer(mem)
     let a = derive(mem, before, source, "before")
     let b = derive(mem, after, source, "after")
-    if !same(a, b) { fatal("PCC optimization changed the result") }
+    compare_entry(a, b)
     let cert = buffer(mem)
     append_string(cert, "JCORE 1\n")
     segment(cert, before)
@@ -290,7 +304,7 @@ pub fn replay(mem: *Arena, data: *u8, size: i64, show: bool) -> Affine {
     let source = buffer(mem)
     let a = derive(mem, part(mem, data, size, &pos), source, "before")
     let b = derive(mem, part(mem, data, size, &pos), source, "after")
-    if !same(a, b) { fatal("PCC optimization changed the result") }
+    compare_entry(a, b)
     var i = pos
     while i < size {
         if data[i] == 0 { fatal("zero byte in PCC witness") }
@@ -300,4 +314,21 @@ pub fn replay(mem: *Arena, data: *u8, size: i64, show: bool) -> Affine {
     separation.replay(mem, witness, as_c_string(source))
     if show { print(as_c_string(source)) }
     return a
+}
+
+// The caller has just replayed actual. A reference may use another
+// optimization level, but it must prove the very same input program.
+// Matching only the observed result would accept unrelated programs.
+pub fn match_input(mem: *Arena, actual: *Buffer, expected: *Buffer) {
+    if expected == null { return }
+    if actual.len == expected.len && equal_bytes(actual.data, expected.data, actual.len) { return }
+    replay(mem, expected.data, expected.len, false)
+    var pos = 8
+    let left = part(mem, actual.data, actual.len, &pos)
+    pos = 8
+    let right = part(mem, expected.data, expected.len, &pos)
+    if !equal_bytes(actual.data, expected.data, 8) || left.len != right.len ||
+        !equal_bytes(left.data, right.data, left.len) {
+        fatal("certificate does not match expected input Core")
+    }
 }

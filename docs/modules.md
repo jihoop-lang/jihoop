@@ -21,6 +21,13 @@ The output is `42`. No library names are in scope until you import them.
 You can use the same syntax with a file next to yours or a
 [package dependency](packages.md).
 
+For [checked declarations](checked.md), the importer can select a
+public definition or proof by name. For example, [circle.jihoop](../examples/checked/circle.jihoop)
+uses `import "toggle.jihoop" { line }` to bring the path `line` into scope.
+The private `flip` helper stays in its defining file. The checker follows
+the declared effects across imports. A caller must allow every effect
+that an imported action can perform.
+
 ## Import a package or a file
 
 `import std.io` finds `@std/io.jhp` and binds the last component, `io`.

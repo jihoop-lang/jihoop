@@ -70,7 +70,7 @@ fn before_space(data: *u8, pos: i64) -> i64 {
 // scope even if a local in the implicit main extends to the end of file.
 // Use checked declaration spans, including expression bodies.
 fn declaration_start(f: *File, at: i64) -> i64 {
-    if !has_suffix(f.path, ".jhp") { return 0 }
+    if !jihoop_source_file(f.path) { return 0 }
     var start = 0
     var item = f.first
     while item != null {
@@ -132,6 +132,17 @@ fn complete_file(c: *Choices, f: *File, at: i64, qualifier: *u8) {
             return
         }
     } else {
+        // During a window's successful borrow its parent is unavailable.
+        // Keep the parent visible in the failure arm and after the block.
+        var loan = f.suspended
+        while loan != null {
+            let body = loan.target
+            if body.start <= at && at <= body.start + body.size {
+                let name = substring(c.output.arena, f.text.data + loan.site.start, loan.site.size)
+                map.put(c.seen, name, true)
+            }
+            loan = loan.next
+        }
         // Bindings closest to the cursor take precedence over top-level
         // declarations, imports and builtins.
         var locals: *Entry = null
@@ -226,6 +237,17 @@ fn completions(w: *Server, b: *Buffer, d: *Document, at: i64, limit: i64) {
     push(b, 91)
     let left = before_space(data, start)
     let dot = access_dot(data, left)
+    let checked = checked_document(d)
+    let size = d.text.size
+    if checked && !dot && data != null && size >= 0 && size <= wire.MAX_SOURCE {
+        var effects = zeroed([8]str)
+        let n = prompt.checked_effects(str(slice_from(data, size)), at, effects[..])
+        if n >= 0 && n <= effects.len {
+            for name in effects[..n] { offer(&c, strings.to_c(b.arena, name), "effect", 0) }
+            push(b, 93)
+            return
+        }
+    }
     var receiver: *facts.Record = null
     if d.graph.root != null && dot {
         let detail = details_at(b.arena, w, d.graph.root, left - 1)
@@ -238,7 +260,17 @@ fn completions(w: *Server, b: *Buffer, d: *Document, at: i64, limit: i64) {
     } else if d.graph.root != null && (!dot || qualifier[0] != 0) {
         complete_file(&c, d.graph.root, at, qualifier)
     }
-    if !dot && qualifier[0] == 0 {
+    if checked && !dot {
+        words(&c, prompt.CHECKED_KEYWORDS)
+        words(&c, prompt.CHECKED_VALUES)
+        var actions = zeroed([64]str)
+        for name in prompt.checked_actions(actions[..]) {
+            let text = strings.to_c(b.arena, name)
+            if has_prefix(text, c.prefix) {
+                offer(&c, text, strings.to_c(b.arena, prompt.checked_signature(name)), facts.FUNCTION)
+            }
+        }
+    } else if !dot && qualifier[0] == 0 {
         if left >= 2 && data[left - 2] == '-' && data[left - 1] == '>' {
             offer(&c, "never", "The function cannot return to its caller", 0)
         }
@@ -362,7 +394,7 @@ fn incomplete_call(a: *Arena, f: *File, end: i64) -> *facts.Record {
     if start == end { return null }
     let name = substring(a, data + start, end - start)
     let qualifier = qualifier_at(a, data, start)
-    if has_suffix(f.path, ".jhp") {
+    if jihoop_source_file(f.path) {
         let left = before_space(data, start)
         if left > 0 && data[left - 1] == '.' && (qualifier[0] == 0 || local_owner(f, qualifier, start) != null) {
             return null
@@ -439,6 +471,22 @@ fn signature(w: *Server, b: *Buffer, d: *Document, call: Group) {
     if hit.ambiguous { return }
     var choices = inspect_reference(b.arena, w, f, &hit, end - 1)
     if hit.definition == null { hit.definition = incomplete_call(b.arena, f, end) }
+    // Incomplete checked calls can fail before elaboration reaches the
+    // primitive. Only fill an unresolved, unqualified name.
+    var primitive = zeroed(facts.Record)
+    if hit.definition == null && checked_document(d) {
+        let start = word_start(f.text.data, end)
+        if access_dot(f.text.data, before_space(f.text.data, start)) { return }
+        let name = substring(b.arena, f.text.data + start, end - start)
+        if name == null { return }
+        let detail = prompt.checked_signature(str(name))
+        if detail.len == 0 { return }
+        primitive.tag = facts.BUILTIN
+        primitive.kind = facts.FUNCTION
+        primitive.name = name
+        primitive.detail = strings.to_c(b.arena, detail)
+        hit.definition = &primitive
+    }
     if hit.definition == null { return }
     var written = zeroed(Entry)
     if choices == null {

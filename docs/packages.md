@@ -3,6 +3,10 @@
 Use [jihoop](../README.md#get-the-compiler) on Linux, macOS or Windows. A single
 source file can still be compiled without a project or any libraries.
 
+For a `.jihoop` application, a proof and a [pure manifest](project.md),
+run `jihoop init --checked hello` and `jihoop -C hello ci --offline`.
+The walkthrough below creates a systems program in a `.jhp` file.
+
 ## Installed libraries
 
 The [Linux installer](https://jihoop-lang.github.io/jihoop/#install)
@@ -126,7 +130,12 @@ From the `hello` directory, create a library and give it a local alias.
 
 ```sh
 mkdir arithmetic
-echo 'pub fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
+cat > arithmetic/double.jhp <<'EOF'
+pub fn double(n: i64) -> i64
+    requires -4611686018427387904 <= n <= 4611686018427387903
+    ensures result == n * 2
+= n * 2
+EOF
 jihoop check --lib arithmetic/double.jhp
 jihoop add math path arithmetic
 ```
@@ -136,17 +145,15 @@ This adds `path("math", "arithmetic")` to the array returned by
 `src/main.jhp` with the following program and run `jihoop run`.
 
 ```jihoop run project=local
-import "@std/io.jhp" { print_int, println }
 import "@math/double.jhp" as arithmetic
 
-fn main() {
-    print_int(arithmetic.double(21))
-    println("")
-}
+println(arithmetic.double(21))
 ```
 
-The result is `42`. Update the greeting test to expect `"42\n"` before you
-run `jihoop ci`. The [complete example](../examples/packages/project.jhp)
+The result is `42`. Try passing `4611686018427387904` to `double`. The
+compiler rejects the call because the result would overflow `i64`.
+Update the greeting test to expect `"42\n"` before running `jihoop ci`.
+The [complete example](../examples/packages/project.jhp)
 in this checkout also works with
 `out/jihoop run --offline examples/packages/src/main.jhp` from the
 repository root. Path dependencies are read in place. Edits take effect

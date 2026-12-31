@@ -1,0 +1,396 @@
+// A direct inductive field contributes its own binder, then a binder for
+// the result of folding it. Recurse only when the method uses that result.
+// Higher-order fields instead receive a closure computing it pointwise.
+fn omega_direct(k: *Kernel, method: *Term, input: *CellInput) -> bool {
+    method.kind == K_REC_METHOD && input.ty.kind != K_PI && input.ty.kind != K_PATH &&
+        k_free(k, method.a.a, method.a.x)
+}
+
+fn omega_next_method(m: *Term) -> *Term {
+    if m.kind == K_REC_METHOD { return m.a.a }
+    m.a
+}
+
+fn omega_children(p: *OmegaProgram, arm: *Term) -> i64 {
+    var method = arm.a
+    var input = arm.symbol.cell.inputs
+    var children = 0
+    while input != null {
+        if omega_direct(p.k, method, input) { children += 1 }
+        method = omega_next_method(method)
+        input = input.next
+    }
+    // A higher-dimensional constructor contributes coherence data, not
+    // another possible runtime tag. Its method still had to type-check.
+    if method.kind == K_METHOD && method.x.kind == K_DIM { return -1 }
+    children
+}
+
+// Keep a heap frame for each suspended arm. Recursion may depend on a
+// branch condition, so wait until the selected branch actually needs an
+// induction result. A ready flag distinguishes zero from an absent value.
+fn omega_frame(b: *OmegaBlock, children: i64) {
+    let out = b.code
+    append_string(out, "var frame = stack\nif resume == 0 {\n")
+    omega_line(out, native_numbers(b.mem, "frame = node(a, 0, #)", [children * 2 + 3]))
+    append_string(out, "setField(frame, 0, stack)\nsetField(frame, 1, current)\n")
+    for i in 0..children {
+        omega_line(out, native_numbers(b.mem, "setField(frame, #, 0)", [i * 2 + 4]))
+    }
+    append_string(out, "} else { stack = field(frame, 0) }\n")
+}
+
+// Only the current arm can demand this child. On resumption the same
+// pure choice leads back to this slot, now filled by omega_return.
+fn omega_demand(b: *OmegaBlock, local: *OmegaLocal) -> i64 {
+    let out = b.code
+    let child = local.child
+    omega_line(out, native_numbers(b.mem, "if field(frame, #) == 0 {", [child + 1]))
+    omega_line(out, native_numbers(b.mem, "setField(frame, #, 1)", [child + 1]))
+    omega_line(out, native_numbers(b.mem, "setField(frame, 2, #)", [child - 2]))
+    append_string(out, "stack = frame\n")
+    omega_line(out, native_numbers(b.mem, "current = field(current, #)", [local.slot]))
+    append_string(out, "resume = 0\ncontinue\n}\n")
+    omega_let(b, native_numbers(b.mem, "field(frame, #)", [child]))
+}
+
+fn omega_method(b: *OmegaBlock, arm: *Term, subject: str) -> *Term {
+    let k = b.program.k
+    let elim = b.function.term
+    var method = arm.a
+    var input = arm.symbol.cell.inputs
+    var offset = 0
+    var child = 3
+    while input != null {
+        let rec = method.kind == K_REC_METHOD
+        let ih = method.a
+        let used = rec && k_free(k, ih.a, ih.x)
+        if k_free(k, method.a, method.x) || (used && input.ty.kind == K_PI) {
+            let value = omega_let(b, native_fragment(b.mem, "field(@, #)", [offset], subject))
+            b.locals = omega_local(b.mem, method.x, value, b.locals)
+        }
+        if used {
+            if input.ty.kind == K_PATH || method.b != null {
+                error(b.program.site, "cannot extract induction on paths or a nested container")
+            }
+            if input.ty.kind == K_PI {
+                // Reuse the kernel's pointwise induction rule. The resulting
+                // lambda calls this same fold on each actual response.
+                let image = cell_image(k, method.x, input.ty, elim.b, elim.c, null)
+                let result = omega_value(b, image)
+                b.locals = omega_local(b.mem, ih.x, result, b.locals)
+            } else {
+                b.locals = omega_local(b.mem, ih.x, offset, b.locals)
+                b.locals.child = child
+                child += 2
+            }
+        }
+        offset += 1
+        method = omega_next_method(method)
+        input = input.next
+    }
+    method
+}
+
+// An ordinary case split can choose between demanding a suspended child
+// and returning early. Passing that child as an eager closure capture would
+// run the unused branch, e.g. when a search has already found its answer.
+fn omega_local_match(b: *OmegaBlock, t: *Term) -> bool {
+    if t.kind != K_ELIM || current_slot(t.c) != null { return false }
+    let k = b.program.k
+    var local = b.locals
+    while local != null && (local.child == 0 || !k_free(k, t.b, local.term)) { local = local.next }
+    if local == null { return false }
+    var arm = t.b
+    while arm != null {
+        if arm.c != null { return false }
+        var method = arm.a
+        var input = arm.symbol.cell.inputs
+        while input != null {
+            if method.kind == K_REC_METHOD && k_free(k, method.a.a, method.a.x) { return false }
+            method = omega_next_method(method)
+            input = input.next
+        }
+        arm = arm.b
+    }
+    true
+}
+
+fn omega_split(b: *OmegaBlock, t: *Term, returning: bool, recursive: bool, pending: i64, root: i64) -> i64 {
+    let subject = omega_value(b, t.a)
+    let kind = omega_let(b, native_numbers(b.mem, "tag(v#)", [subject]))
+    var result = 0
+    if !returning {
+        result = omega_slot(b)
+        omega_line(b.code, native_numbers(b.mem, "var v# = 0", [result]))
+    }
+    let locals = b.locals
+    let values = b.values
+    var arm = t.b
+    while arm != null {
+        if omega_children(b.program, arm) == 0 {
+            omega_line(b.code, native_numbers(b.mem, "if v# == # {", [kind, arm.symbol.cell.index]))
+            let body = omega_method(b, arm, native_numbers(b.mem, "v#", [subject]))
+            if returning { omega_return(b, body, recursive, pending, root) }
+            else {
+                let value = omega_value(b, body)
+                omega_line(b.code, native_numbers(b.mem, "v# = v#", [result, value]))
+            }
+            append_string(b.code, "}\n")
+            b.locals = locals
+            b.values = values
+        }
+        arm = arm.b
+    }
+    if returning { append_string(b.code, "impossible()\n") }
+    result
+}
+
+// Follow only final fields. Earlier arguments retain their usual order,
+// and no code can observe the constructor before the last call finishes.
+fn omega_wraps(t: *Term) -> bool {
+    var x = t
+    while x.kind == K_CELL || x.kind == K_PAIR || x.kind == K_REPEAT || x.kind == K_OCTETS {
+        if x.kind != K_CELL { x = x.b; continue }
+        var arg = x.b
+        if arg == null { return false }
+        while arg.b != null { arg = arg.b }
+        x = arg.a
+    }
+    x.kind == K_APP || x.kind == K_ELIM || x.kind == K_HTRANS || x.kind == K_CASE
+}
+
+fn omega_complete(b: *OmegaBlock, pending: i64, value: i64) -> i64 {
+    if pending == 0 { return value }
+    omega_let(b, native_numbers(b.mem, "completeResult(v#, v#)", [pending, value]))
+}
+
+// Generalized induction can return a chain of functions. A call in result
+// position hands the next closure and argument back to the dispatch loop.
+// Only a pending parent on the fold spine needs the result immediately.
+fn omega_return(b: *OmegaBlock, t: *Term, recursive: bool, pending: i64, root: i64) {
+    let out = b.code
+    if (t.kind == K_CELL || t.kind == K_PAIR || t.kind == K_REPEAT || t.kind == K_OCTETS) && omega_wraps(t) {
+        spend(b.program.k)
+        var dst = 0
+        var tail = t.b
+        if t.kind == K_REPEAT {
+            dst = omega_let(b, native_numbers(b.mem, "pendingNatural(a, #)", [t.n]))
+        } else if t.kind == K_CELL && t.symbol == omega_global(b.program.source, "succ") {
+            dst = omega_let(b, "pendingNatural(a, 1)")
+            tail = t.b.a
+        } else if t.kind == K_OCTETS {
+            dst = omega_byte_literal(b, t, -1, true)
+        } else if t.kind == K_PAIR {
+            dst = omega_node(b, 0, 2)
+            omega_set(b, dst, 0, omega_value(b, t.a))
+        } else {
+            var size = 1
+            while tail.b != null { size += 1; tail = tail.b }
+            dst = omega_node(b, t.symbol.cell.index, size)
+            var arg = t.b
+            for i in 0..size - 1 {
+                omega_set(b, dst, i, omega_value(b, arg.a))
+                arg = arg.b
+            }
+            tail = tail.a
+        }
+        if pending != 0 { omega_line(out, native_numbers(b.mem, "linkResult(v#, v#)", [dst, pending])) }
+        omega_return(b, tail, recursive, dst, if root == 0 { dst } else { root })
+        return
+    }
+    if t.kind == K_HBOX && t.c == null {
+        spend(b.program.k)
+        omega_return(b, t.b, recursive, pending, root)
+        return
+    }
+    if omega_local_match(b, t) {
+        spend(b.program.k)
+        omega_split(b, t, true, recursive, pending, root)
+        return
+    }
+    let head = omega_function_head(t)
+    if head.kind == K_CASE {
+        spend(b.program.k)
+        let test = omega_value(b, head.a)
+        let outer = b.values
+        var arm = head.b
+        var i = 0
+        while arm != null {
+            omega_line(out, native_numbers(b.mem, "if v# == # {", [test, i]))
+            let branch = omega_in_branch(b.program.k, t, arm.a)
+            omega_return(b, branch, recursive, pending, root)
+            append_string(out, "}\n")
+            b.values = outer
+            arm = arm.b
+            i += 1
+        }
+        append_string(out, "impossible()\n")
+        return
+    }
+    var slot = 0
+    if t.kind == K_APP || t.kind == K_ELIM || t.kind == K_HTRANS {
+        spend(b.program.k)
+        var env = 0
+        var arg = 0
+        if t.kind == K_APP {
+            env = omega_value(b, t.a)
+            arg = omega_value(b, t.b)
+        } else {
+            arg = omega_value(b, if t.kind == K_HTRANS { t.b } else { t.a })
+            env = omega_closure(b, omega_function(b, t))
+        }
+        let jump = if pending == 0 { native_numbers(b.mem, "OmegaJump(v#, v#)", [env, arg]) }
+        else { native_numbers(b.mem, "OmegaWrap(v#, v#, v#, v#)", [env, arg, pending, root]) }
+        if !recursive {
+            omega_line(out, native_fragment(b.mem, "return @", zeroed([]i64), jump))
+            return
+        }
+        omega_line(out, native_fragment(b.mem, "if stack == 0 { return @ }", zeroed([]i64), jump))
+        let value = omega_let(b, native_numbers(b.mem, "apply(a, v#, v#)", [env, arg]))
+        slot = omega_complete(b, pending, value)
+    } else {
+        slot = omega_complete(b, pending, omega_value(b, t))
+        if !recursive {
+            omega_line(out, native_numbers(b.mem, "return OmegaDone(v#)", [slot]))
+            return
+        }
+        omega_line(out, native_numbers(b.mem, "if stack == 0 { return OmegaDone(v#) }", [slot]))
+    }
+    append_string(out, "current = field(stack, 1)\nresume = field(stack, 2)\n")
+    omega_line(out, native_numbers(b.mem, "setField(stack, resume + 2, v#)", [slot]))
+    append_string(out, "continue\n")
+}
+
+fn omega_result(b: *OmegaBlock, t: *Term, recursive: bool) {
+    omega_return(b, t, recursive, 0, 0)
+}
+
+fn omega_fold(b: *OmegaBlock) {
+    let t = b.function.term
+    if omega_nat_fold(b, t) { return }
+    let out = b.code
+    if t.kind == K_ELIM && current_slot(t.c) != null { error(b.program.site, "cannot extract a nested induction slot") }
+    var arm = b.function.methods
+    var recursive = false
+    while arm != null {
+        if arm.c == null && omega_children(b.program, arm) > 0 { recursive = true }
+        arm = arm.b
+    }
+    if recursive {
+        append_string(out, `var stack = 0
+var current = v1
+var resume = 0
+while true {
+`)
+    } else { append_string(out, "let current = v1\n") }
+    append_string(out, "let kind = tag(current)\n")
+    let locals = b.locals
+    let values = b.values
+    arm = b.function.methods
+    while arm != null {
+        if arm.c != null { arm = arm.b; continue }
+        let children = omega_children(b.program, arm)
+        if children >= 0 {
+            omega_line(out, native_numbers(b.mem, "if kind == # {", [arm.symbol.cell.index]))
+            if children > 0 { omega_frame(b, children) }
+            let result = omega_method(b, arm, "current")
+            omega_result(b, result, recursive)
+            append_string(out, "}\n")
+            b.locals = locals
+            b.values = values
+        }
+        arm = arm.b
+    }
+    append_string(out, "impossible()\n")
+    if recursive { append_string(out, "}\n") }
+}
+
+fn omega_emit_function(b: *OmegaBlock, f: *OmegaFunction) {
+    b.function = f
+    b.serial = 1
+    b.values = null
+    b.locals = null
+    omega_line(b.code, native_numbers(b.mem, "fn omega#(a:*Arena, v0:i64, v1:i64) -> OmegaStep {", [f.id]))
+    omega_line(b.code, native_numbers(b.mem, "enterCall(a, omegaSize#)", [f.id]))
+    omega_line(b.code, native_numbers(b.mem, "defer leaveCall(a, omegaSize#)", [f.id]))
+    var it = f.captures
+    while it != null {
+        let slot = omega_let(b, native_numbers(b.mem, "field(v0, #)", [it.slot]))
+        b.locals = omega_local(b.mem, it.term, slot, b.locals)
+        it = it.next
+    }
+    if f.term.kind == K_LAM {
+        b.locals = omega_local(b.mem, f.term.x, 1, b.locals)
+        omega_result(b, f.term.a, false)
+    } else { omega_fold(b) }
+    append_string(b.code, "}\n")
+    omega_line(b.code, native_numbers(b.mem, "const omegaSize# = #", [f.id, b.serial]))
+}
+
+fn omega_extract(c: *Compiler, site: *Token, term: *Term, effectful: bool) -> *Buffer {
+    var p = zeroed(OmegaProgram)
+    p.source = c
+    p.k = c.kernel
+    p.site = site
+    let out = buffer(c.mem)
+    var b = zeroed(OmegaBlock)
+    b.mem = c.mem
+    b.program = &p
+    b.code = out
+    if c.debug != null { action_mark(&b, site) }
+    let runtime = omega_runtime_path(c)
+    omega_line(out, native_fragment(c.mem, "import \"@\" *", zeroed([]i64), str(string_bytes.from_c(runtime))))
+    append_string(out, `type OmegaStep = OmegaDone(i64) | OmegaJump(i64, i64) | OmegaWrap(i64, i64, i64, i64)
+`)
+    if c.target == JIHOOX { append_string(out, "fn main(args: []str) -> i64 {\n") }
+    else { append_string(out, "fn main(argc: i64, argv: **u8) -> i64 {\n") }
+    append_string(out, "let a = start()\ndefer release(a)\n")
+    if c.target != JIHOOX { append_string(out, "let args = userArgs(a, argc, argv)\n") }
+    if effectful {
+        append_string(out, "let io = requests(a, args)\n")
+        aleph_emit(&b, term);
+        append_string(out, "0\n")
+    } else {
+        let action = omega_value(&b, term)
+        omega_line(out, native_numbers(c.mem, "runIO(a, v#, args, apply)", [action]))
+    }
+    append_string(out, "}\n")
+    if c.debug != null {
+        action_mark(&b, null)
+        action_debug(c.debug).first = b.first_mark
+    }
+    var f = p.functions
+    while f != null {
+        omega_emit_function(&b, f)
+        f = f.next
+    }
+    append_string(out, `fn apply(a:*Arena, closure:i64, x:i64) -> i64 {
+resumeOmega(a, dispatchOmega(a, closure, x))
+}
+fn resumeOmega(a:*Arena, initial:OmegaStep) -> i64 {
+var step = initial
+var pending = 0
+while true {
+match step {
+OmegaDone(v) => { return completeResult(pending, v) }
+OmegaJump(env, arg) => { step = dispatchOmega(a, env, arg) }
+OmegaWrap(env, arg, inner, outer) => {
+linkResult(outer, pending)
+pending = inner
+step = dispatchOmega(a, env, arg)
+}
+}
+}
+}
+fn dispatchOmega(a:*Arena, closure:i64, x:i64) -> OmegaStep {
+let id = tag(closure)
+`)
+    f = p.functions
+    while f != null {
+        omega_line(out, native_numbers(c.mem, "if id == # { return omega#(a, closure, x) }", [f.id, f.id]))
+        f = f.next
+    }
+    append_string(out, "impossible()\n}\n")
+    out
+}

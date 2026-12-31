@@ -1,18 +1,33 @@
 # 증명을 내장한 실행 파일
 
+`build --certified`나 `run --certified`를 사용하면 [시스템 소스 전체](safety.md)와
+실행 파일을 모두 검증합니다. 최적화 전후에 진입점의 인자 수, 계산 결과와
+출력이 같아야 합니다. 지원하지 않는 증명은 파일을 쓰거나 실행하기 전에 거부합니다.
+
+`build --pcc`는 Core와 실행 파일의 독립적인 재검사를 요청합니다. 가져온
+모듈까지 소스 계약과 부호 있는 정수 연산을 검증하려면 `--certified`를 추가하거나
+단독으로 사용하세요. 일반 네이티브 빌드는 증명을 내장하지 않습니다.
+[검사된 동작](checked.md)은 소스 항을 검증하고 네이티브 백엔드를 신뢰합니다.
+
 실행 파일을 받은 사람은 `jproof`만으로 파일을 실행하지 않고 검사할 수 있습니다.
 컴파일러, 원본 소스와 외부 SMT가 없어도 됩니다. 저장소에서 두 도구를 함께
 빌드해 [예제](../../examples/pcc.jhp)를 확인해 봅니다.
 
 ```sh
-out/jihoop build jproof --offline
-out/jihoop check -O3 --core-proof out/demo.jpc examples/pcc.jhp
+./bootstrap/stage1
+out/jihoop check --certified -O0 --core-proof out/demo.jpc examples/pcc.jhp
 out/jproof out/demo.jpc --show
-out/jihoop build -O3 --pcc examples/pcc.jhp -o out/demo
-out/jproof out/demo
+out/jihoop build --certified -O3 examples/pcc.jhp -o out/demo
+out/jproof out/demo out/demo.jpc
 out/demo a b
 echo $?
 ```
+
+신뢰하는 소스에서 `check --certified -O0 --core-proof`로 기준 파일을 따로 만들어
+보관하세요. `jproof`에 실행 파일과 이 기준 파일을 주면 두 증명을 재검사하고
+최적화 전 Core가 바이트 단위로 같은지 비교합니다. 출력과 종료 상태만 같은
+다른 프로그램도 거부합니다. 같은 타깃과 증명 형식을 사용해야 합니다.
+실행 파일과 함께 받은 기준 파일만으로는 소스의 출처를 확인할 수 없습니다.
 
 ```jihoop check
 import std.verified.cell { exchange }
@@ -22,12 +37,12 @@ fn main(argc: i64) -> i64 {
     var x = argc
     var y = 5
     exchange(&x, &y)
-    x * 2 + y - 11
+    y
 }
 ```
 
 교환 후 `x`는 5이고 `y`는 프로그램 이름을 포함한 인자 수입니다. 검사기가
-계산한 식은 `argc - 1`이므로 인자 두 개를 주면 종료 상태는 2입니다.
+계산한 식은 `argc`이므로 인자 두 개를 주면 종료 상태는 3입니다.
 `--show`는 자동으로 추출한 [분리 논리](separation.md) 절차 `before`와
 `after`를 보여 줍니다. `xN`은 스택 셀 하나를, `vN`은 일차식으로 나타낸
 값을 가리킵니다. 처음 주소를 취할 때 셀을 도입하고, 읽을 때는 소유권을
@@ -56,7 +71,7 @@ fn main(argc: i64) -> i64 {
 깊이 32, 프레임당 슬롯 1024개, 전체 슬롯 65536개, 셀 64개, 서로 다른
 기호적 셀 값 9개까지 허용하며 코드 크기와 분리 논리 검사기 제한도 적용합니다.
 
-`--pcc`는 전용 백엔드를 사용합니다. 리눅스 `x86_64`와 `aarch64`에서는
+실행 파일은 전용 백엔드로 만듭니다. 리눅스 `x86_64`와 `aarch64`에서는
 로드 세그먼트 뒤에, `wasm32`에서는 WASI 모듈의 `proof` 사용자 정의 섹션에
 증명을 넣습니다. 끝에는 증명 길이, 아키텍처 바이트와 `JPCCv1` 한 줄이
 있습니다. 검사기는 검증한 결과로 실행 파일을 재구성해 모든 바이트를
@@ -64,29 +79,32 @@ fn main(argc: i64) -> i64 {
 종료 상태입니다. 생성기와 검사기는 해석기, 분리 논리 규칙과 실행 파일
 템플릿을 공유합니다. 이 구성 요소들과 런타임, 플랫폼을 신뢰해야 합니다.
 특정 원본 파일과 Core의 대응은 프런트엔드와 추출 단계에 의존합니다.
-작성자 인증과 일반 빌드의 정확성은 보장하지 않습니다. 실행 전에 명시적으로
-검사해야 합니다.
+작성자 인증은 별도로 필요합니다. 파일을 전달받았다면 실행하기 전에
+`jproof`로 직접 검사하세요.
 
 ## 제어 흐름과 배열
 
 [이 예제](../../examples/pcc_flow.jhp)는 반복문과 재귀로 각각 삼각수를
-구해 `argc`에 더합니다. 인자가 두 개이면 3 + 6 + 6 = 15입니다.
-`-O3`에서는 재귀 함수가 반복문으로 바뀝니다.
+구해 `argc`의 하위 8비트에 더합니다. 인자를 두 개 주면 3 + 6 + 6 = 15입니다.
+입력 범위, 불변식과 감소하는 값으로 부호 있는 덧셈과 종료를 검증합니다.
 
 ```sh
-out/jihoop build jproof --offline
-out/jihoop check -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
+./bootstrap/stage1
+out/jihoop check --certified -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
 out/jproof out/flow.jpc --show
-out/jihoop build -O3 --pcc examples/pcc_flow.jhp -o out/flow
+out/jihoop build --certified -O3 examples/pcc_flow.jhp -o out/flow
 out/jproof out/flow
 out/flow a b
 echo $?
 ```
 
 ```jihoop check
-// Compute the same triangular number twice. At -O3 the compiler
-// converts the recursive call into another loop.
-fn triangle(n: i64) -> i64 {
+// Compute the same triangular number twice, by recursion and by iteration.
+fn triangle(n: i64) -> i64
+    requires 0 <= n <= 7
+    ensures 0 <= result <= 7 * n
+    decreases n
+{
     if n == 0 { return 0 }
     n + triangle(n - 1)
 }
@@ -94,11 +112,14 @@ fn triangle(n: i64) -> i64 {
 fn main(argc: i64) -> i64 {
     var k = argc & 7
     var total = 0
-    while k > 0 {
+    while k > 0
+        invariant 0 <= k <= 7 && 0 <= total && total + 7 * k <= 49
+        decreases k
+    {
         total += k
         k -= 1
     }
-    argc + triangle(argc & 7) + total
+    (argc & 255) + triangle(argc & 7) + total
 }
 ```
 
@@ -123,22 +144,28 @@ main부터 시작하는 함수 표로 구성됩니다. 함수마다 인자 수, 
 
 모든 나머지에서 두 그래프가 종료하고 두 계수 모두 일치해야 합니다.
 각 그래프에서 나머지 하나당 32768단계, 중첩 호출 128회, 누적 프레임 슬롯
-65536개까지 허용합니다. 한도에 도달하면 검사를 거부하며 무한 실행이라고
+65536개까지 허용합니다. 진입점에 인수가 없으면 한 번의 실행으로 모든 인수
+개수를 다룹니다. 이때 한도는 그래프당 262144단계와 중첩 호출 128회,
+누적 프레임 슬롯 131072개입니다. 한도를 넘으면 검사를 거부하며 무한 실행이라고
 단정하지 않습니다. 그래프 하나당 함수 128개, 함수당 명령 8192개, 프레임당
-슬롯 1024개, 전체 512 KiB까지 허용합니다. 여러 워드를 복사할 때는 워드당
-한 단계씩 셉니다.
+슬롯 1024개, 전체 512 KiB까지 허용합니다. 복사, 읽기, 쓰기는 워드당 한
+단계씩 셉니다.
 
 [배열 예제](../../examples/pcc_array.jhp)는 동적 인덱스로 값을 변경한 뒤
 배열을 값으로 넘깁니다. [슬라이스 예제](../../examples/pcc_slice.jhp)는
-호출자가 가진 배열의 일부를 빌려 변경합니다. 도우미 함수는 `i64`, 고정 길이
-`i64` 배열, `[]i64`, `[var]i64`를 받고 `i64`를 반환합니다. 참조마다 살아
+호출자가 가진 배열의 일부를 빌려 변경합니다. 도우미 함수는 `i64`와 `bool` 값,
+고정 길이 `i64` 배열, [정수 구조체](memory.md), 권한이 있는 셀과 구조체
+포인터, `[]i64`, `[var]i64`를 받습니다. 스칼라 워드, 배열, 구조체나 `()`를
+반환할 수 있습니다. 참조마다 살아
 있는 스택 프레임에서 접근 가능한 워드 수를 추적합니다. 인덱스는 현재
 구간에서 상수여야 하며, 마지막 원소 다음 위치에서는 읽거나 쓸 수 없습니다.
-참조를 메모리에 저장하거나 반환할 수 없습니다. 힙과 입출력은 지원하지
-않습니다. 셀의 분리 증명은 별도의 `JCORE 1`을 씁니다.
+여러 워드를 옮길 때는 참조 범위와 레지스터 범위 안에 모두 들어가야 하며,
+시작 위치가 다른 두 범위가 일부만 겹치면 거부합니다. 각 워드를 검사하므로
+참조를 메모리에 저장하거나 반환할 수 없습니다. 힙은 지원하지 않습니다.
+셀의 분리 증명은 별도의 `JCORE 1`을 씁니다.
 
 ```sh
-out/jihoop build -O3 --pcc examples/pcc_slice.jhp -o out/view
+out/jihoop build --certified -O3 examples/pcc_slice.jhp -o out/view
 out/jproof out/view --show
 out/view a b
 echo $?
@@ -150,14 +177,30 @@ echo $?
 해석합니다. 모든 항목을 유도한 종료 상태와 대조합니다. 명령 해석기는 표준 ABI와
 정해진 파일 배치를 가정합니다.
 
+### 출력과 타깃 검사
+
+`JFLOW 1`은 출력할 리터럴 바이트와 `i64`, `bool` 값도 기록할 수 있습니다.
+고정 `i64` 배열은 각 원소와 구분 기호로 펼칩니다. 모든 생성자가 인자를 받지 않는
+합 타입은 분기에서 생성자 이름에 해당하는 바이트를 고릅니다. 모든 입력에서 출력 바이트와
+반환값이 각각 고정돼야 출력이 있는 실행 파일을 만들 수 있습니다. Linux,
+WASI와 Jihoox에서 최대 4096바이트를 한 번 쓰도록 요청합니다. 호스트에서
+실제로 몇 바이트가 쓰일지는 보장하지 않습니다. Jihoox에서는 `main()`과
+`--services console`이 필요합니다. 상태만 반환하는 JX64는 권한을 요청하지
+않습니다. [UEFI](targets.md#x86-64-uefi)는 별도 비트 벡터 증명을 사용합니다.
+
 ## 전체 워드 귀납법과 소스 대조
+
+아래 예제는 독립적인 `--pcc --inductive`와 순환하는 워드 연산을 사용합니다.
+재검사는 2⁶⁴를 법으로 한 Core의 동작을 증명합니다. 소스 반복문에는 불변식을
+적지 않았습니다. `--certified`를 선택하면 이 불변식과 종료 증명, 부호 있는
+정수 연산의 안전성 증명이 필요합니다.
 
 반복 횟수가 255를 넘을 수 있다면 `--inductive`를 사용할 수 있습니다.
 [예제](../../examples/pcc_induction.jhp)는 `3*n + 7`을 두 방식으로 계산해
 더합니다. 프로그램 이름을 포함한 인자 수가 3이면 종료 상태는 32입니다.
 
 ```sh
-out/jihoop build jproof --offline
+./bootstrap/stage1
 out/jihoop check -O3 --inductive --core-proof out/count.jpc examples/pcc_induction.jhp
 out/jproof out/count.jpc --show
 out/jihoop build -O3 --pcc --inductive examples/pcc_induction.jhp -o out/count

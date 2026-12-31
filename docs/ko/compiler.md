@@ -1,5 +1,9 @@
 # 컴파일러와 명령줄
 
+Jihoop은 `.jhp` 파일로 시스템 코드를, `.jihoop` 파일로 [검사된 프로그램](checked.md)을
+받습니다. 시스템 코드에서는 필요한 보장에 따라 [검증 범위](safety.md)를
+선택하세요. 짧은 코드를 직접 입력해 검사된 문법을 쓰려면 `--checked`를 붙이세요.
+
 ## 드라이버
 
 [진입점](../../compiler/main.jhp)은 합 타입 `Command`를 매칭합니다. [드라이버](../../compiler/driver.jhp)는
@@ -11,6 +15,7 @@
 | `out/jihoop help --ko` | 첫 수업과 실습 명령을 한눈에 봅니다. `-h`로도 짧은 목록을 볼 수 있습니다. |
 | `out/jihoop help --ko run` | 파일이나 한 줄짜리 코드를 실행하는 법을 봅니다. `jihoop run --ko --help`로도 확인할 수 있습니다. |
 | `out/jihoop help --ko JH1002` | 오류 코드를 찾아봅니다. `jihoop help sum`으로 라이브러리 함수를, `jihoop help --ko start`로 첫 프로그램을 볼 수 있습니다. |
+| `out/jihoop help --ko JH1044` | 지원하지 않는 타입을 확인합니다. 셀 접근 권한은 `JH1045`를 보세요. |
 | `out/jihoop --help` | 증명 옵션과 타깃 이름을 포함한 전체 사용법을 봅니다. |
 | `out/jihoop --version` | 컴파일러 버전을 출력합니다. |
 | `out/jihoop lsp` | 표준 입출력으로 [언어 서버](#언어-서버)를 실행합니다. |
@@ -19,7 +24,10 @@
 | `out/jihoop search sum types` | 영문 문서에서 “sum types”가 든 페이지를 찾습니다. |
 | `out/jihoop check examples/tree.jhp` | 선언, 본문과 컴파일 타임 식을 검사합니다. |
 | `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
-| `out/jihoop check --verified examples/manual_memory.jhp` | 파일과 `include`로 합친 모든 함수의 [증명을 요구](safety.md)합니다. `build`, `run`, `emit-core`에도 적용할 수 있습니다. |
+| `out/jihoop check --verified examples/verified_sort.jhp` | 입력 모듈과 `include`로 합친 파일의 모든 함수에 증명을 요구합니다. |
+| `out/jihoop check --certified examples/verified_sort.jhp` | 가져온 모듈까지 모든 구체적 구현을 검증합니다. |
+| `out/jihoop run --certified examples/pcc.jhp -- a b` | 소스를 검증하고 [실행 파일을 재검사](pcc.md)한 뒤 실행합니다. 종료 상태는 3입니다. |
+| `out/jihoop run examples/checked/buffers.jihoop` | 검사된 동작에서 [수명이 정해진 버퍼](buffers.md)를 사용합니다. |
 | `out/jihoop emit-core --static-safety examples/static_bounds.jhp` | [컴파일할 때 범위를 증명](safety.md#컴파일할-때-범위-증명하기)하고 배열 원소를 읽는 코드를 확인합니다. `check`, `build`, `run`에서도 같은 옵션을 쓸 수 있습니다. |
 | `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일을 검사합니다. |
 | `out/jihoop check --explain examples/verified_search.jhp` | [기호 증명과 실패한 분기](symbolic.md#증명-실패-이해하기)를 표준 오류로 출력합니다. |
@@ -42,19 +50,21 @@
 보여 줍니다. 마지막에 세미콜론을 붙이면 값을 표시하지 않습니다.
 `println(42)`처럼 `()`를 돌려주는 호출도 출력이 한 번만 나옵니다.
 `--type`을 붙이면 프로그램을 실행하지 않고 타입만 확인합니다. WASI에서도
-타입을 볼 수 있습니다. 기본적으로 `eval`은 식을 실행하기 전에 인덱스와
-슬라이스 범위, 정수 나눗셈의 안전성을 검증합니다. 예를 들어 `eval '6 / 0'`은
-컴파일 단계에서 실패하고 `eval --type '6 / 0'`은 `i64`를 출력합니다.
+타입을 볼 수 있습니다. 기본적으로 `eval '6 / 0'`은 실행 전에 실패하고
+`eval --type '6 / 0'`은 `i64`를 출력합니다. `--certified`를 추가하면
+두 모드 모두 부호 있는 정수 오버플로까지 검사합니다. 이 모드에서 식을
+실행할 때는 출력도 재검사합니다. `eval --checked`는 검사된 식을
+정규화하며 동작은 실행하지 않습니다.
 
 ```sh
 out/jihoop eval '6 * 7'
 out/jihoop eval 'let n = 7; [n, n * n]'
-out/jihoop eval --type 'fn square(n) = n * n; square(1.5)'
+out/jihoop eval --type 'fn square(n: i64) -> i64 requires -100 <= n <= 100 = n * n; square(6)'
 ```
 
 코드를 인자 하나로 넘기거나 `eval -`로 표준 입력에서 읽습니다. 선언 뒤에 식을
 쓸 때는 줄을 바꾸거나 세미콜론을 넣으세요. 위 예제의 결과는 차례대로 `42`, `[7, 49]`,
-`f64`입니다. 파일을 만들기 전에 프로그램 전체를 실행하거나 증명을 검사하려면
+`i64`입니다. 파일을 만들기 전에 프로그램 전체를 실행하거나 증명을 검사하려면
 다음 명령을 쓰세요.
 
 ```sh
@@ -109,8 +119,9 @@ WASI 컴파일러에서는 표준 입력에 연결된 파일을 식별할 수 �
 
 `check --lib`는 단일 라이브러리나 프로젝트 진입점을 받습니다. 일반 함수 본문,
 상수와 증명을 검사합니다. 진입점을 선언했다면 시그니처가 유효해야 합니다.
-매개변수화된 모듈의 멤버는 모두 검사합니다. 제네릭 런타임 함수의 본문은
-특수화할 때 검사합니다. `check`만 써도 `main` 없는 증명 라이브러리를
+매개변수화된 증명 모듈의 멤버는 모두 검사합니다. 제네릭 함수의 각 인스턴스는
+따로 검사합니다. 증명이 필요한 제네릭에는 인스턴스가 하나 이상 필요합니다(`JH1046`).
+`check`만 써도 `main` 없는 증명 라이브러리를
 검사할 수 있습니다. `--lib`는 `check`에서만 사용할 수 있습니다.
 
 소스 오류는 파일, 행 번호, 1부터 시작하는 바이트 단위 열 번호로 시작합니다.
@@ -199,41 +210,24 @@ jihoop check --diagnostics-json -e 'let = 0' > diagnostics.jsonl
 
 ## 실행하다가 오류가 났을 때
 
-`out/jihoop eval 'let xs = [7, 9]; let i = 2; xs[i]'`를 실행해 보세요.
-컴파일러가 `[`를 가리키며 인덱스가 범위 안에 있음을 증명할 수 없다고 알려 줍니다.
-사용할 수 있는 인덱스는 `0`과 `1`입니다. `xs[i - 1]`로 바꿔 보세요.
-`--ko`나 `--en`으로 힌트를 덧붙일 수 있습니다. `jihoop doc --ko JH1013`으로
-나중에 찾아볼 수도 있습니다.
+컴파일과 실행은 별도 단계입니다. 먼저 `jihoop check --explain demo.jhp`로
+증명하지 못한 연산과 위치를 확인하세요. `jihoop check --certified -e 'fn inc(n: i64) = n + 1'`은
+최대 정수에서 덧셈이 넘칩니다. 더하기 전에 범위를 좁히거나 명시적인 계약에
+`requires n < 9223372036854775807`을 적고 모든 호출자가 조건을 만족함을
+보이세요.
 
-- Jihoop 소스에서는 `check`, `build`, `run`, `emit-core`가 기본적으로
-  [정적 안전성 증명](safety.md#컴파일할-때-범위-증명하기)을 요구합니다.
-  증명에 실패하면 실행하기 전에 컴파일이 중단됩니다. 짧은 코드, 스크립트
-  직접 실행, 증분 검사에도 적용됩니다. `--ko`와 `--en`은 힌트만 바꿉니다.
-- 이전 프로젝트를 옮길 때는 `jihoop check --runtime-checks`로 확인한 뒤
-  `jihoop run --runtime-checks demo.jhp`로 실행해 보세요. 이 모드에서는
-  최적화기가 제거하지 못한 검사를 기계어 트랩으로 남겨 둡니다. 각 명령에
-  옵션을 붙이세요. 프로젝트 진입점은 `build --project --runtime-checks`로
-  직접 빌드할 수 있습니다. 가져온 의존성에도 같은 옵션이 적용됩니다.
-- 소스 위치를 확인하려면 `jihoop run --runtime-errors --ko demo.jhp` 또는
-  `jihoop build --runtime-errors demo.jhp -o demo`를 쓰세요. 실행 파일에
-  검사 코드와 경로, 소스 줄의 일부가 들어갑니다. 실패하면 표준 오류에
-  메시지를 쓰고 종료 코드 1을 돌려줍니다.
-- 실행 중에 실제 인덱스와 길이를 확인하려면
-  `jihoop eval --runtime-checks 'let xs = [7, 9]; let i = 2; xs[i]'`를
-  사용하세요. 이 모드에서는 코드를 실행하면서 오류를 진단합니다.
-  `--type`과 `--runtime-checks` 중 하나만 선택할 수 있습니다.
-- 프로젝트 안의 Jihoop 코드에서 인덱스와 슬라이스 범위, `str`이나 길이가
-  양수인 `slice_from`에 넘긴 널 포인터, 잘못된 정수 나눗셈과 나머지
-  연산을 설명합니다. 표준 라이브러리의 해당 모듈이 없거나 함수 프레임에
-  16워드보다 적게 남으면 기존 트랩을 씁니다.
-- `--static-safety`, `--runtime-checks`, `--runtime-errors` 중 하나만
-  선택하세요. `--static-safety`를 명시하면 C 헤더 가져오기, C 소스나 오브젝트
-  파일 및 정적 라이브러리 입력, 오브젝트 출력(`-c`), `--pcc`, `--core-proof`를
-  거부합니다. 이 옵션 없이 혼합 빌드해도 Jihoop 함수는 계속 검증합니다.
-  독립된 Core 증명은 별도로 재검사합니다.
-- 테스트와 작업 실행기, 도구 설치, 편집기에도 기본 안전성 검사를 적용합니다.
-  편집기는 저장 전의 변경까지 검사합니다. REPL은 선언을 저장하기 전에,
-  식은 실행하기 전에 검사합니다.
+`--certified`에서는 소스 검사가 성공해도 최적화나 실행 파일을 증명하지
+못하면 빌드가 중단됩니다.
+예를 들어 `fn main(argc: i64) { println(argc) }`은 인자 수에 따라 출력이
+달라지므로 고정 출력 증명을 만들 수 없습니다. 실패하면 기존 출력 파일은 그대로
+남습니다. `--static-safety`는 외부 호출 경계와 Wasm 스택에 추가 증명을 요구합니다.
+
+시스템 코드를 이식할 때 `--runtime-checks`를 쓰면 범위와 정수 나눗셈의
+안전성을 실행 중에 검사할 수 있습니다.
+`jihoop eval --runtime-checks 'let a = [7, 9]; let i = 2; a[i]'`로 인덱스와 길이를
+확인해 보세요. `run`과 `build`에 소스 위치가 필요하면 `--runtime-errors`를
+쓰세요. 두 옵션 모두 `--static-safety`나 `--certified`와 함께 쓸 수 없습니다.
+명시한 계약은 여전히 증명해야 합니다.
 
 ## 리눅스 실행 파일 디버깅
 
@@ -319,16 +313,16 @@ DWARF 4 섹션에는 소스 경로와 컴파일한 디렉터리가 들어갑니�
 `jihoop repl --ko`를 실행한 뒤 `jihoop>` 뒤의 코드만 한 줄씩 입력하세요.
 
 ```text
-jihoop> fn square(n) = n * n
+jihoop> fn square(n: i64) -> i64 requires -100 <= n <= 100 = n * n
 저장했어요.
 jihoop> let end = 4
 저장했어요.
 jihoop> [for n in 1..end => square(n)]
 [1, 4, 9]
-jihoop> :type square(1.5)
-f64
-jihoop> square(1.5)
-2.25
+jihoop> :type square(6)
+i64
+jihoop> square(6)
+36
 ```
 
 빈 프롬프트에서 `p`를 입력한 뒤 **Tab**을 누르면 `print`가 완성됩니다.
@@ -391,7 +385,7 @@ Tab을 눌러 보세요. 현재 블록, 저장한 선언, 가져온 모듈의 �
 오류 도움말의 언어를 고르려면 뒤에 `--ko`나 `--en`을 붙이세요.
 
 ```sh
-printf '%s\n' 'fn twice(x) = x + x' | jihoop repl --check
+printf '%s\n' 'fn twice(x: i64) -> i64 requires 0 <= x <= 100 = x + x' | jihoop repl --check
 ```
 
 | 종료 코드 | 의미 |
@@ -432,6 +426,11 @@ printf '%s\n' 'fn twice(x) = x + x' | jihoop repl --check
 `import std.`에서 호출하는 `list("std", dst)`는 `dst`의 `str` 칸에 `time.jhp`
 같은 파일 이름을 채웁니다. 다 담지 못해도 전체 개수를 반환하세요. 디렉터리를
 조회할 수 없으면 `-1`을 반환합니다.
+
+`.jihoop` 편집기에서는 같은 인수로 `prompt.complete_checked`를 호출하세요.
+효과 목록, 반복 변수, 빌린 바이트 구간과 기본 제공 이름을 인식합니다.
+`prompt.checked_signature("readFile")`은 효과가 포함된 내장 함수의
+시그니처를 반환합니다. 모르는 이름이면 빈 문자열을 반환합니다.
 
 커서에 `result.insert`를 삽입한 뒤 줄에 이미 있는 `result.skip`바이트만큼
 앞으로 이동합니다. `result.names`는 후보 목록이고 `result.hint`에는 호출할
@@ -493,7 +492,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 ## 언어 서버
 
 네이티브 컴파일러를 빌드한 뒤 편집기의 [LSP](https://microsoft.github.io/language-server-protocol/)
-설정에서 `.jhp` 파일을 열 때 `jihoop lsp --stdio`를 실행하도록 지정합니다.
+설정에서 `.jhp` 또는 `.jihoop` 파일을 열 때 `jihoop lsp --stdio`를 실행하도록 지정합니다.
 저장소에서 빌드했다면 `out/jihoop`의 절대 경로를 사용합니다. `--stdio`는
 생략할 수 있습니다. 서버는 로컬 `file:` URI와 문서 전체 교체, 부분 변경을
 지원합니다. 기본 위치 단위는 UTF-16 코드 단위입니다. 초기화할 때 편집기가 보낸
@@ -691,6 +690,17 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 도움말이 검사 결과를 함께 사용할 수 있습니다.
 오류 표시와 정의 이동은 원래 입력한 내용을 기준으로 합니다.
 
+`.jihoop` 파일에서 `def read() : Unit ! {IO, Fi`까지 입력해 보세요.
+자동 완성은 이미 나열한 효과를 제외하고 `Files`를 제안합니다.
+블록 안에서 `readFile(`을 입력하면 경로 매개변수와 결과 타입, 필요한
+효과 `Files`가 표시됩니다. 기본 제공 이름과 저장 전의 다른 모듈에서
+가져온 이름도 찾습니다. `with view = window(packet, 0, 4)`가 성공한
+블록에서는 `packet` 대신 `view`를 제안하고, `else` 블록에서는
+`packet`을 다시 제안합니다.
+`with head, body = splitAt(packet, 2)`의 성공 블록에서는 `head`와
+`body`를 모두 제안합니다. 두 구간의 타입은 원본을 빌린 방식에 따라
+`&Bytes` 또는 `&mut Bytes`입니다.
+
 `const MOVES = ["turn", "slide"]`에서 `MOVES`에 마우스를 올리면 원래 식 옆에
 추론한 타입 `[2]str`도 표시됩니다. 문자열, 배열, 슬라이스, SIMD 벡터 뒤에
 `.`을 입력하면 `len`을 자동 완성할 수 있습니다.
@@ -800,6 +810,11 @@ jihoop fmt --check examples/slices.jhp examples/verified_search.jhp
 jihoop fmt --diff main.jhp
 jihoop fmt --write main.jhp
 ```
+
+`.jihoop`에서는 블록의 들여쓰기와 `f [42]`처럼 리스트를 인자로 넘기는
+공백을 보존합니다. 편집기에서는 저장하지 않은 파일도 확장자를 따릅니다.
+표준 입력이나 표시가 없는 `.jhp`에 같은 규칙을 적용하려면
+`jihoop fmt --checked -` 또는 `jihoop fmt --checked 이름.jhp`를 사용하세요.
 
 `fmt`는 파일 하나를 정리해 표준 출력으로 보냅니다. 표준 입력을 읽으려면
 `-`를 사용하세요. `--check`는 정리가 필요한 파일 경로를 출력하고 차이가 하나라도

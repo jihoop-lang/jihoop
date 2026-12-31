@@ -6,8 +6,8 @@ include "defer.jhp"
 // value on other paths. Only a checked result type or a trap can do so.
 fn never_returns(i: *Ins) -> bool {
     if i.kind == OP_CALL { return i.func.result.kind == TY_NEVER }
-    if i.kind == OP_INVOKE { return i.signature.base.kind == TY_NEVER }
-    if i.kind == OP_ASM { return i.assembly.terminal }
+    if i.kind == OP_INVOKE { return i.extra.signature.base.kind == TY_NEVER }
+    if i.kind == OP_ASM { return i.extra.assembly.terminal }
     i.kind == OP_HOST && host_builtin(i.token.text) == WASI_EXIT
 }
 
@@ -255,13 +255,6 @@ fn pattern_variant(ty: *Ty, g: *Global) -> *Field {
 
 import "../lib/std/hashmap.jhp" as patterns
 
-fn pattern_hash(n: i64) -> i64 {
-    let mixed = (n ^ (n >> 29)) * 0x5bd1e995
-    mixed ^ (mixed >> 27)
-}
-
-fn pattern_equal(a: i64, b: i64) -> bool { a == b }
-
 // Parse only literal patterns. The same range and suffix checks as a
 // normal operand apply, and duplicate detection uses the value, not the
 // original spelling (so 10 and 0xa are the same pattern).
@@ -297,7 +290,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     var seen: *u8 = null
     if ty == c.bool_ty { total = 2 }
     else if numeric(ty) {
-        numbers = patterns.new(i64, bool, c.mem, pattern_hash, pattern_equal)
+        numbers = patterns.new(i64, bool, c.mem, integer_hash, integer_equal)
         // Larger domains always need a default within the source size limit.
         total = if ty.size <= 2 { 1 << (ty.size * 8) } else { 0 }
     } else if ty == c.str_ty {
@@ -401,7 +394,7 @@ fn begin_loop(c: *Compiler, counter: *ForCounter) -> *Loop {
     // The back edge of a closed range already establishes i <= last.
     // Check it just once at entry. Leave the explicit header comparison
     // in verified loops so infer_for and replay see the normal Core shape.
-    if counter != null && counter.inclusive && !symbolic_function(c.body.func) {
+    if counter != null && counter.inclusive && !symbolic_lowering(c.body.func) {
         branch(c, OP_FALSE, binary(c, OP_LE, counter.slot, counter.stop), l.after)
     }
     add_ins(c, l.before)
@@ -489,6 +482,13 @@ fn for_source(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> *Value 
         require_type(end, c.int_ty, stop)
         if range_marker(c.tok) { error(c.tok, "a for range takes just two endpoints, as in 0..n") }
         counter.stop = stop.pos
+        if counter.start.is_literal && stop.is_literal && counter.start.number >= 0 &&
+            stop.number >= counter.start.number {
+            let distance = stop.number - counter.start.number
+            if distance <= MAX_PROOF_UNROLL {
+                counter.trips = distance + (if counter.inclusive { 1 } else { 0 })
+            }
+        }
         if fixed != null {
             let a = fixed_endpoint(site, counter.start, before, middle)
             let b = fixed_endpoint(end, stop, middle, c.body.last)
@@ -505,7 +505,7 @@ fn for_source(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> *Value 
             if a != 0 || counter.inclusive { counter.stop = immediate(c, fixed.count) }
             counter.inclusive = false
         } else if counter.inclusive && stop.is_literal && stop.number < 9223372036854775807 &&
-            !symbolic_function(c.body.func) {
+            !symbolic_lowering(c.body.func) {
             // A representable exclusive endpoint needs just one test.
             counter.stop = immediate(c, stop.number + 1)
             counter.inclusive = false
@@ -533,6 +533,7 @@ fn collection_counter(c: *Compiler, counter: *ForCounter, source: *Value) -> *Va
     counter.start = literal(c, 0)
     if fixed_sequence(source.ty) {
         counter.stop = immediate(c, source.ty.count)
+        counter.trips = source.ty.count
         return source
     }
     let items = freeze(c, source)
@@ -544,7 +545,7 @@ fn start_iteration(c: *Compiler, counter: *ForCounter) -> *Loop {
     counter.slot = slots(c, 1)
     copy_slots(c, counter.slot, counter.start.pos, 1)
     let l = begin_loop(c, counter)
-    if !counter.inclusive || symbolic_function(c.body.func) {
+    if !counter.inclusive || symbolic_lowering(c.body.func) {
         let test = if counter.inclusive { OP_LE } else { OP_LT }
         branch(c, OP_FALSE, binary(c, test, counter.slot, counter.stop), l.after)
     }

@@ -5,14 +5,48 @@
 따라갑니다. 사전조건을 만족하는 부호 있는 64비트 정수 전체가 검증 대상입니다.
 외부 솔버는 필요 없습니다.
 
+함수에 계약을 적으면 그 구현을 검증합니다. 입력 모듈 전체를 검사하려면
+`--verified`, 가져온 모듈까지 검사하려면 `--certified`를 사용하세요.
+명령별 검증 범위와 실행 파일 재검사가 필요한 경우는 [안전성 안내](safety.md)를
+참고하세요.
+
 `requires 0 <= n < 10`은 `requires 0 <= n && n < 10`으로 풀어 쓸 수 있습니다.
 `ensures 1 <= result <= 10`처럼 결과에도 범위를 지정할 수 있습니다.
 부호가 있는 정수와 없는 정수의 계약에서 같은 표기를 씁니다.
 
+## 계약과 구현에서 같은 범위 쓰기
+
+산술 계약에서는 같은 파일이나 모듈에 선언한 `const`를 사용할 수 있습니다.
+일반 코드와 같은 공개 범위 규칙이 적용됩니다. 매개변수와 반복문 불변식의
+지역 변수, 한정사의 인덱스는 같은 이름의 상수보다 우선합니다.
+
+```jihoop check
+const PAGE: i64 = 4096
+const END = 16 * PAGE
+
+fn fits(base: i64, bytes: i64) -> bool
+    ensures result == (0 <= base < END && 0 <= bytes && base + bytes <= END)
+= 0 <= base < END && 0 <= bytes && bytes <= END - base
+
+fn page(n: u64) -> u64
+    ensures result == n / (PAGE as u64)
+= n >> 12
+```
+
+부호 있는 정수식에는 `i64` 상수를 쓸 수 있습니다. 비트 벡터 식에서는
+선언하거나 추론한 부호 없는 정수의 폭과 불리언 타입을 그대로 유지합니다.
+`i64` 상수를 함께 쓰려면 `PAGE as u64`처럼 명시적으로 변환하세요.
+컴파일러는 계약에서만 쓰는 상수도 초기화 식과 그 의존성을 검사한 다음 값을
+사용합니다. 증명서에는 타입이 정해진 리터럴이 들어가므로 경계값을 바꾸면
+검증할 Core도 달라집니다.
+
 ## 부호 있는 정수에 대한 술어 검증하기
 
-입력이 하나 이상이고 모두 `i64`인 검증 함수는 `bool`을 반환할 수 있습니다.
-참일 때와 거짓일 때를 모두 설명하는 사후조건을 적어 보세요.
+부호 있는 정수 검증기는 입력이 하나 이상인 함수의 `bool` 반환값을
+지원합니다. 입력에는 `i64` 값과 [고정 길이 배열, 구조체, 빌린 셀과
+슬라이스](memory.md)를 쓸 수 있습니다. 참일 때와 거짓일 때를 모두 설명하는
+사후조건을 적어 보세요. 슬라이스를 바꾸는 함수는 호출 후 원소의 값도 명시할
+수 있습니다. 호출자는 반환값을 무시해도 두 분기의 쓰기 효과를 모두 고려합니다.
 
 ```jihoop run
 verified fn positive(n: i64) -> bool
@@ -38,6 +72,9 @@ println(positive(0), clamp(-3), clamp(4))
 있습니다. 불리언 등식의 양변은 모두 술어여야 합니다. 비교식을 등식의
 한쪽에 쓸 때는 `(n > 0)`처럼 괄호로 묶습니다. 일반 코드에서 반환값의
 타입은 `bool`이고 증명에서는 [`Bool`](kernel.md#부호-있는-정수-계약을-정리로-사용하기)입니다.
+쓰기 가능한 슬라이스 하나를 받는 함수의 논리 모델은 반환값과 호출 후의
+슬라이스를 쌍으로 묶습니다. 반환값은 `fst(int_model(f)(n,a))`로, 호출 후
+`i`번째 원소는 `snd(int_model(f)(n,a))(i)`로 읽습니다.
 [술어 예제](../../examples/verified_predicates.jhp)에서는 검증 함수의
 `comptime` 콜백과 `std.slice.count`에 `positive`를 넘깁니다.
 
@@ -54,12 +91,14 @@ verified fn keep(comptime T: type, n: T) -> T
 
 theorem kept(n: Int64) -> keep[Int64](n) == n by contract
 theorem keptBool(n: Bool) -> Path(Bool, keep[Bool](n), n) { certificate(keep[Bool])(n) }
+theorem keptByte(n: UInt8) -> Path(Bool, bv_model(keep[UInt8])(n) == n, true) { certificate(keep[UInt8])(n) }
 
-println(keep(42), keep(true), keep(9u8))
+println(keep(42), keep(true))
 ```
 
-쓰지 않은 템플릿에는 증명서가 없습니다. 일반 코드나 증명에서 호출할 때
-구체화한 함수를 검증합니다. 시그니처를 지원하지 않거나 사전조건을
+증명이 필요한 템플릿을 호출이나 증명에서 한 번도 구체화하지 않으면
+거부합니다(`JH1046`).
+각 인스턴스를 따로 검증합니다. 시그니처를 지원하지 않거나 사전조건을
 증명할 수 없으면 빌드가 중단됩니다. 증명에서는 타입과 이름이 있는
 `comptime` 콜백을 선언 순서대로 대괄호 안에 씁니다.
 `bv_model(keep[UInt8])`은 8비트 인스턴스를 가리킵니다.
@@ -137,17 +176,18 @@ println(apply(-3, clamp))
 ## 검증된 컬렉션 연산 사용하기
 
 ```jihoop run
-import std.verified.functional as seq
+import std.verified.functional.filter { filter }
+import std.verified.functional.find { find }
 
 let xs = [1, 3, 3, 4, 5]
 let k = 3
 var out = [0, 0, 0, 0, 0]
-let n = xs |> seq.filter(out[..], fn x => x > k)
+let n = xs |> filter(out[..], fn x => x > k)
 println(n, out)
-println(xs |> seq.find(fn x => x > k))
+println(xs |> find(fn x => x > k))
 ```
 
-실행 결과는 `2 [4, 5, 0, 0, 0]`과 `3`입니다. 이 모듈은 `i64` 슬라이스를
+실행 결과는 `2 [4, 5, 0, 0, 0]`과 `3`입니다. 이 모듈들은 `i64` 슬라이스를
 다룹니다. 출력 저장 공간은 호출자가 준비하며 입력과 겹치지 않음을
 증명해야 합니다. 각 계약은 다음 성질을 보장합니다.
 
@@ -308,6 +348,14 @@ println(insertion_point(a[..], 2), insertion_point(b[..], 2))
 `result == x + 1`을 만족합니다. `result > x`를 주장하면 `inc(255)`의
 결과가 0이라는 반례가 나옵니다. 오버플로가 없음을 보이려면 입력을 제한하거나
 덧셈 전에 피연산자를 더 넓은 타입으로 바꾸세요.
+
+이 함수들은 포인터도 인자로 받을 수 있습니다. 본문에서는 포인터를 복사하거나
+`==`, `!=`로 비교하고, 검증된 다른 함수의 포인터 인자로 전달할 수 있습니다.
+검사기는 JBV 그래프의 각 `ptr` 입력에 0을 포함한 모든 64비트 값을 허용합니다.
+주소가 유효하거나 정렬되어 있다거나 서로 다르다고 가정하지 않습니다. 포인터
+연산, 형 변환, 메모리 접근, 계약식이나 큐비컬 비트벡터 모델에서의 포인터
+사용은 지원하지 않습니다. [UEFI 진입점](targets.md#x86-64-uefi)은 이 범위
+안에서 펌웨어가 넘기는 모든 인자 쌍에 대해 상태 코드를 반환합니다.
 
 ```jihoop check
 verified fn inc(x: u8) -> u8
@@ -816,6 +864,10 @@ verified fn count(n: i64) -> i64
 `invariant`를 쓰면 불변식이 추가되고 `decreases`를 쓰면 제안한 척도를
 대체합니다. 검증기는 `continue`로 카운터가 증가하는 경로를 포함해
 모든 조건을 검사합니다. `unroll`로 반복 횟수의 상한을 검증할 수도 있습니다.
+증명이 필요하지만 별도 계약을 쓰지 않은 함수에서 작은 리터럴 범위나 고정 배열을
+순회하면 컴파일러가 최대 64회까지 반복 횟수를 제안하고 검증합니다.
+직접 쓴 `invariant`나 `unroll`은 그대로 검사합니다.
+
 슬라이스 매개변수 `a`에 대한 `for i in 0..a.len`은 아래에 나오는
 `while i < a.len infer`와 같은 방식으로 범위와 앞 구간의 조건을 추론합니다.
 
@@ -902,7 +954,7 @@ out/jproof out/update.jcube out/update.jgoals
 첫 계약 절 앞에서 `ghost within(x, limit): Prop = 0 <= x && x <= limit`으로
 지역 술어를 정의하면 사후조건에 `within(result, n)`, 반복문에 `within(i, n)`을
 쓸 수 있습니다. 매개변수는 수학적 정수 1~8개입니다. 본문에는 매개변수,
-리터럴, 앞서 정의한 템플릿, 일반 계약 연산자를 쓸 수 있습니다. 검증할 때 인자를 대입하므로
+리터럴, `i64` 상수, 앞서 정의한 템플릿, 일반 계약 연산자를 쓸 수 있습니다. 검증할 때 인자를 대입하므로
 실행 시 호출 비용이 없습니다. 선택 사항인 `int`와 `Prop`은 각각 정수식과
 명제인지 검사합니다. `ghost target: int = n`처럼 매개변수가 없으면 기존과
 같이 사전조건과 사후조건에서 진입 시점의 식을 가리킵니다.

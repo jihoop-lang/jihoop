@@ -1,7 +1,8 @@
 // A spatial precondition is a separating conjunction of initialized
-// one-word cells. Both permissions require a distinct live location.
+// cells or records. Both permissions require a distinct live range.
 // Only owns permits updates. Both permissions return to the caller.
 struct Resource {
+    record: *RecordArgument
     length: i64
     view: bool
     ordered: bool
@@ -11,6 +12,8 @@ struct Resource {
 }
 
 struct Location {
+    fixed: bool
+    span: i64
     allocation: *ArenaAllocation
     node: i64
     edge: i64
@@ -26,8 +29,33 @@ fn symbolic_function(f: *Function) -> bool {
     return f != null && f.contract_item != null && f.contract_item.contract.integer != null
 }
 
+// Lowering precedes result inference. Preserve the restrictions and
+// typed Core needed by the integer verifier while the model is pending.
+// Only symbolic_function can be used to read an established contract.
+fn symbolic_lowering(f: *Function) -> bool {
+    symbolic_function(f) || (f != null && f.infer_result && f.code == null &&
+        f.contract_item != null && f.contract_item.contract.by_scope)
+}
+
+fn lowering_buffer(f: *Function) -> bool {
+    if symbolic_function(f) { return f.contract_item.contract.integer.buffer != null }
+    // An inferred signature has no explicit raw buffer clause, but its
+    // slice parameters will acquire the same permissions as typed ones.
+    var p = f.args
+    while p != null {
+        if slice_kind(p.ty) { return true }
+        p = p.next
+    }
+    false
+}
+
 fn cell_type(c: *Compiler, ty: *Ty) -> bool {
     return ty.kind == TY_PTR && ty.base == c.int_ty
+}
+
+fn resource_count(r: *Resource) -> i64 {
+    if r.record == null { return 1 }
+    r.record.words
 }
 
 fn resource_at(law: *IntContract, slot: i64) -> *Resource {
@@ -60,7 +88,11 @@ fn spatial_contract(scope: *FormulaScope) {
             if !r.writable { expect(c, "reads") }
             expect(c, "(")
             let name = identifier(c)
-            r.slot = parameter_cell(scope, name)
+            r.slot = parameter_slot(c, scope.f, name)
+            r.record = record_argument(law, r.slot)
+            if r.record == null && !cell_type(c, find_field(scope.f.args, name.text).ty) {
+                error(name, "expected a pointer to an i64 cell or signed record")
+            }
             expect(c, ")")
             if resource_at(law, r.slot) != null { error(name, "duplicate cell in separating conjunction") }
             r.next = law.resources
@@ -91,8 +123,8 @@ fn parameter_resources(scope: *FormulaScope) {
             } else { tail.next = r }
             tail = r
         }
-        if cell_type(c, p.ty) && resource_at(law, parameter_slot(c, scope.f, p.name)) == null {
-            error(p.name, "pointer parameter needs owns or reads")
+        if (cell_type(c, p.ty) || record_pointer(c, p.ty)) && resource_at(law, parameter_slot(c, scope.f, p.name)) == null {
+            error_guided(p.name, advice.CELL_PERMISSION, "pointer parameter needs owns or reads")
         }
         p = p.next
     }
@@ -159,6 +191,7 @@ fn location_word(v: *Prover, slot: i64, writable: bool) -> *Linear {
 
 fn require_cell(v: *Prover, frame: **Linear, word: *Linear, write: bool) -> i64 {
     if word == null || word.location == null { error(v.site, "pointer has no live cell permission") }
+    if word.location.fixed && word.location.span == 0 { error(v.site, "empty view has no live cell permission") }
     if word.location.node != 0 { error(v.site, "expected a scalar cell") }
     if word.location.allocation != null {
         let object = word.location.allocation
@@ -186,18 +219,27 @@ fn bind_resources(v: *Prover, law: *IntContract, frame: **Linear, args: **Linear
             // A callee uses each granted location in the separating
             // conjunction, including cells paired with an arena child.
             let loc = args[r.slot].location
+            if r.record != null && loc.span < resource_count(r) { error(v.site, "record exceeds the granted cell range") }
             if loc.dynamic || loc.allocation != null { borrow_allocation(v, v.current, slot) }
         }
         // Buffer ranges are checked at calls, where the path facts and
-        // both lengths are available. Scalar cells still need distinct bases.
+        // both lengths are available. A record must not overlap any
+        // other granted range, including a pointer to one of its fields.
         if law.buffer == null {
             var prior = law.resources
             while prior != r {
-                if slot == args[prior.slot].location.slot { error(v.site, "separation requires disjoint cells") }
+                let other = args[prior.slot].location.slot
+                if slot < other + resource_count(prior) && other < slot + resource_count(r) {
+                    error(v.site, "separation requires disjoint cells")
+                }
                 prior = prior.next
             }
         }
-        view[r.slot] = read_int(v, frame, slot)
+        var j = 0
+        while j < resource_count(r) {
+            view[record_word(r.record, r.slot, j)] = read_int(v, frame, slot + j)
+            j += 1
+        }
         r = r.next
     }
 }
@@ -210,21 +252,30 @@ fn apply_footprint(e: *Execution, path: *IntPath, i: *Ins, view: **Linear) {
             path.initial_points = null
             let arg = path.frame[i.x + r.slot]
             let slot = if law.buffer != null { arg.location.slot } else { require_cell(e.prover, path.frame, arg, true) }
-            fresh_integer(e, path, slot)
-            view[r.slot] = path.frame[slot]
+            var j = 0
+            while j < resource_count(r) {
+                fresh_integer(e, path, slot + j)
+                view[record_word(r.record, r.slot, j)] = path.frame[slot + j]
+                j += 1
+            }
         }
         r = r.next
     }
 }
 
-fn check_local_address(c: *Compiler, place: *Value, site: *Token) {
-    if !symbolic_function(c.body.func) { return }
+fn check_local_address(c: *Compiler, place: *Value, site: *Token) -> *Local {
+    if !symbolic_lowering(c.body.func) { return null }
+    if lowering_buffer(c.body.func) { error(site, "local addresses unavailable with buffers") }
     var l = c.body.locals
     while l != null {
-        if place.mode == LOCAL && l.slot == place.pos && l.ty == c.int_ty && l.writable && l.outer_block {
-            return
+        if l.slot == place.pos && (l.outer_block || (!l.writable && l.slot < c.body.inputs)) &&
+            (l.writable || int_array(c, place.ty)) {
+            if place.mode == LOCAL && int_value(c, l.ty) && words(l.ty) <= LIN_VARS { return l }
+            if place.mode == FIELD && place.dynamic == null && int_record(c, l.ty) && int_value(c, place.ty) {
+                return l
+            }
         }
         l = l.next
     }
-    error(site, "verified address needs a function-scope i64 variable")
+    error(site, "verified address needs a function-scope i64 variable, fixed array or signed record")
 }

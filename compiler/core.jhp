@@ -50,6 +50,9 @@ const OP_INDEX: i64 = 42
 const OP_END: i64 = 43
 // Linker-resolved address. The x operand is the section addend.
 const OP_SYMBOL: i64 = 44
+// A byte literal (mode 0) or an initialized scalar slot (1 for i64,
+// 2 for bool). No address or file descriptor is exposed to the program.
+const OP_DISPLAY: i64 = 45
 
 fn instruction(c: *Compiler, k: i64, dst: i64, x: i64, y: i64) -> *Ins {
     let ins = alloc_one(Ins, c.mem)
@@ -59,6 +62,40 @@ fn instruction(c: *Compiler, k: i64, dst: i64, x: i64, y: i64) -> *Ins {
     ins.y = y
     ins.token = c.prev
     return ins
+}
+
+// Allocate on the first write. A missing record has the same meaning as
+// a zero-initialized one. Read-only passes never materialize a record.
+fn instruction_extra(c: *Compiler, i: *Ins) -> *InsExtra {
+    if i.extra == null { i.extra = alloc_one(InsExtra, c.mem) }
+    i.extra
+}
+
+fn instruction_bounds(i: *Ins) -> *SafetyBound {
+    if i.extra == null { return null }
+    i.extra.bounds
+}
+
+fn instruction_offset(i: *Ins) -> *IndexOffset {
+    if i.extra == null { return null }
+    i.extra.dynamic
+}
+
+fn instruction_subscript(i: *Ins) -> i64 {
+    if i.extra == null { return 0 }
+    i.extra.subscript
+}
+
+fn instruction_subview(i: *Ins) -> bool { i.extra != null && i.extra.subview }
+
+fn instruction_heap_op(i: *Ins) -> i64 {
+    if i.extra == null { return 0 }
+    i.extra.heap_op
+}
+
+fn instruction_edge(i: *Ins) -> i64 {
+    if i.extra == null { return 0 }
+    i.extra.edge
 }
 
 fn add_ins(c: *Compiler, i: *Ins) {
@@ -82,7 +119,7 @@ fn check_pointer(c: *Compiler, site: *Token, data: i64, view: *SliceFrom) {
     var missing = binary(c, OP_EQ, data, zero)
     if view != null {
         c.body.last.token = site
-        c.body.last.slice_from = view
+        instruction_extra(c, c.body.last).slice_from = view
         let nonempty = binary(c, OP_NE, view.count, zero)
         missing = binary(c, OP_AND, missing, nonempty)
     }
@@ -187,7 +224,7 @@ fn static_address(c: *Compiler, offset: i64) -> i64 {
 
 fn symbol_address(c: *Compiler, symbol: *ObjectSymbol, addend: i64) -> i64 {
     let pos = slots(c, 1)
-    emit(c, OP_SYMBOL, pos, addend, 0).symbol = symbol
+    instruction_extra(c, emit(c, OP_SYMBOL, pos, addend, 0)).symbol = symbol
     pos
 }
 
@@ -312,7 +349,8 @@ fn transfer_field(c: *Compiler, v: *Value, slot: i64, write: bool) {
     } else {
         var k = OP_EXTRACT
         if write { k = OP_INSERT }
-        emit(c, k, slot, at_byte, v.ty.size).dynamic = v.dynamic
+        let part = emit(c, k, slot, at_byte, v.ty.size)
+        if v.dynamic != null { instruction_extra(c, part).dynamic = v.dynamic }
         c.body.partial_fields = true
     }
 }
@@ -334,6 +372,7 @@ fn freeze(c: *Compiler, v: *Value) -> *Value {
 
 fn deref(c: *Compiler, v: *Value, t: *Token) -> *Value {
     if v.ty.kind != TY_PTR { error(t, "expected a pointer") }
+    if bit_program(c.active) { error(t, "cannot dereference an opaque pointer in bit-vector verification") }
     layout(c, v.ty.base, t, 0)
     let result = value(c, v.ty.base, freeze(c, v).pos)
     result.mode = INDIRECT
@@ -343,19 +382,26 @@ fn deref(c: *Compiler, v: *Value, t: *Token) -> *Value {
 fn address(c: *Compiler, v: *Value, t: *Token) -> i64 {
     if v.borrow_only { writable_error(t, v, "expected a writable place") }
     if v.mode == INDIRECT { return v.pos }
-    if symbolic_function(c.body.func) && c.body.func.contract_item.contract.integer.buffer != null { error(c.tok, "local addresses unavailable with buffers") }
-    check_local_address(c, v, t)
+    let owner = check_local_address(c, v, t)
     if v.mode == FIELD {
         let base = slots(c, 1)
-        emit(c, OP_ADDR, base, v.pos, v.span)
+        let addr = emit(c, OP_ADDR, base, v.pos, v.span)
+        if owner != null {
+            addr.memory = owner.ty
+            addr.immutable_address = !owner.writable
+        }
         var start = base
         if v.dynamic != null { start = binary(c, OP_ADD, base, v.dynamic.slot) }
         if v.offset == 0 { return start }
-        return binary(c, OP_ADD, start, immediate(c, v.offset))
+        let dst = binary(c, OP_ADD, start, immediate(c, v.offset))
+        if owner != null { c.body.last.memory = v.ty }
+        return dst
     }
     if v.mode != LOCAL { writable_error(t, v, "expected a writable place") }
     let dst = slots(c, 1)
-    emit(c, OP_ADDR, dst, v.pos, words(v.ty)).memory = v.ty
+    let addr = emit(c, OP_ADDR, dst, v.pos, words(v.ty))
+    addr.memory = v.ty
+    addr.immutable_address = owner != null && !owner.writable
     return dst
 }
 
@@ -542,7 +588,7 @@ fn pointer_slot(c: *Compiler, pos: i64) -> i64 {
 
 fn offset_ptr(c: *Compiler, ptr: *Value, index: *Value, subtract: bool, t: *Token) -> *Value {
     c.body.raw_memory = true
-    if c.body.func != null && c.body.func.contract_item != null {
+    if c.body.func != null && (c.src.certified || c.body.func.contract_item != null) {
         error(t, "raw pointer arithmetic is unavailable in symbolic verification. Use an index or a subslice")
     }
     pointer_step(c, ptr, index, if subtract { OP_SUB } else { OP_ADD }, false, t)
@@ -566,10 +612,11 @@ fn pointer_step(c: *Compiler, ptr: *Value, index: *Value, op: i64, checked: bool
     add.token = t
     let pos = pointer_slot(c, addr)
     if cell_type(c, ptr.ty) {
-        add.subscript = index.pos + 1
-        add.subview = op != OP_INDEX
+        let extra = instruction_extra(c, add)
+        extra.subscript = index.pos + 1
+        extra.subview = op != OP_INDEX
         add.checked_index = checked
-        if pos != addr { c.body.last.subscript = -1 }
+        if pos != addr { instruction_extra(c, c.body.last).subscript = -1 }
     }
     return value(c, ptr.ty, pos)
 }
@@ -645,15 +692,16 @@ fn lower_fields(c: *Compiler, body: *Body) {
             c.prev = i.token
             var offset = i.x & 7
             let base = slots(c, 1)
-            if i.dynamic == null {
+            let part = instruction_offset(i)
+            if part == null {
                 emit(c, OP_ADDR, base, i.x / 8, (offset + i.y + 7) / 8)
                 i.x = base
             } else {
                 // Keep the entire array contiguous while lowering its index.
-                emit(c, OP_ADDR, base, i.dynamic.start, i.dynamic.span)
-                offset = i.x - i.dynamic.start * 8
-                i.x = binary(c, OP_ADD, base, i.dynamic.slot)
-                i.dynamic = null
+                emit(c, OP_ADDR, base, part.start, part.span)
+                offset = i.x - part.start * 8
+                i.x = binary(c, OP_ADD, base, part.slot)
+                i.extra.dynamic = null
             }
             if offset != 0 { i.x = binary(c, OP_ADD, i.x, immediate(c, offset)) }
             if i.kind == OP_EXTRACT { i.kind = OP_LOAD } else { i.kind = OP_STORE }
@@ -673,8 +721,8 @@ fn reach(c: *Compiler) {
 
 // The bounds pass needs the original frames, before lowering dynamic
 // transfers to pointers. Include concrete declarations in the input even
-// when checking a library with no entry. Imported modules contribute only
-// functions referenced from these roots or through a stored address.
+// when checking a library with no entry. Certification also checks all
+// concrete imported bodies, including otherwise unused re-exports.
 fn walk_functions(c: *Compiler, checking_bounds: bool) {
     var work = c.entry
     if work != null { work.live = true }
@@ -693,7 +741,8 @@ fn walk_functions(c: *Compiler, checking_bounds: bool) {
             let local = checking_bounds && f.code != null && f.name != null && f.name.src != null &&
                 (f.name.src.scope == cached_origin(c.src.root) ||
                 (c.foreign_peer != null && f.name.src.scope == c.foreign_peer))
-            if (f.export_symbol != null || local) && !f.live {
+            let imported = checking_bounds && c.src.certified && f.code != null
+            if (f.export_symbol != null || local || imported) && !f.live {
                 f.pending = work
                 f.live = true
                 work = f
@@ -718,7 +767,7 @@ fn walk_functions(c: *Compiler, checking_bounds: bool) {
         while i != null {
             var callee: *Function = null
             if i.kind == OP_CALL || i.kind == OP_FUNCTION { callee = i.func }
-            if i.kind == OP_ASM { callee = i.assembly.child }
+            if i.kind == OP_ASM { callee = i.extra.assembly.child }
             if callee != null && !callee.live {
                 callee.live = true
                 callee.pending = work
@@ -730,6 +779,7 @@ fn walk_functions(c: *Compiler, checking_bounds: bool) {
 }
 
 fn opcode(k: i64) -> *u8 {
+    if k == OP_DISPLAY { return "display" }
     if k == SQUARE_ROOT { return "sqrt" }
     if k == OP_VECTOR { return "simd" }
     if k == OP_FUNCTION { return "function" }
@@ -823,24 +873,24 @@ fn dump_func(f: *Function) {
             print(" ")
             dump_name(i.func)
             print(" as ")
-            put_type(1, i.signature)
+            put_type(1, i.extra.signature)
         } else if k == OP_FLOAT || k == OP_VECTOR {
             print(" ")
-            put_type(1, i.math.source)
+            put_type(1, i.extra.math.source)
             print(" ")
-            if i.math.op == CAST_NUMBER {
+            if i.extra.math.op == CAST_NUMBER {
                 print("to ")
-                put_type(1, i.math.result)
-            } else { print(opcode(i.math.op)) }
+                put_type(1, i.extra.math.result)
+            } else { print(opcode(i.extra.math.op)) }
             print(" %")
             print_int(i.x)
-            if i.math.op > CAST_NUMBER { print(" %"); print_int(i.y) }
+            if i.extra.math.op > CAST_NUMBER { print(" %"); print_int(i.y) }
         } else if k == OP_LABEL {
             print(" L")
             print_int(i.dst)
         } else if k == OP_ASM {
             dump_assembly(i)
-        } else if k == OP_IMM || k == OP_STRING {
+        } else if k == OP_IMM || k == OP_STRING || (k == OP_DISPLAY && i.y == 0) {
             print(" ")
             print_int(i.x)
         } else if k == OP_JUMP || k == OP_FALSE {

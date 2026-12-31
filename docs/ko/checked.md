@@ -1,0 +1,235 @@
+# Jihoop에서 효과와 증명 검사하기
+
+Jihoop의 검사 모드에서는 값과 증명, 실행할 작업을 모두 `def`로 정의합니다.
+[카운터 예제](../../examples/checked/counter.jihoop)의 결과 타입을 읽으면
+각 정의가 어떤 역할을 하는지 알 수 있습니다.
+
+```jihoop run --checked
+pub def flip(b : Bool) : Bool = !b
+
+pub def twice(b : Bool) : Path(Bool, flip(flip(b)), b) = by decide
+
+pub def increment(x : &mut u64) : Unit ! State {
+    x.* += 1
+}
+
+def main() : Unit ! {IO, State, Div} {
+    var count : u64 = 40
+    while count < 42 {
+        increment(&mut count)
+    }
+    println(count)
+    let args = getArgs()
+    forEach(args, println)
+}
+```
+
+`flip`은 참과 거짓을 뒤집습니다. `twice`는 두 입력 모두에서 값을 두 번 뒤집으면
+처음 값으로 돌아온다는 사실을 증명합니다. `increment`는 빌린 정수의 값을
+바꿉니다. `Unit` 뒤의 `!`는 호출하는 쪽에서 허용해야 하는 효과를 표시합니다.
+
+[브라우저에서 카운터 실행하기](https://jihoop-lang.github.io/jihoop/?example=checked/counter.jihoop&lang=ko#playground)
+
+## 카운터 실행하기
+
+x86-64 또는 AArch64 Linux에서 저장소 루트로 이동한 뒤 저장소에 포함된
+시드로 두 도구를 빌드하세요.
+
+```sh
+./bootstrap/stage1
+out/jihoop check --offline examples/checked/counter.jihoop
+out/jihoop run --offline examples/checked/counter.jihoop -- "two words" "" Jihoop
+out/jihoop test --offline checked checked_state checked_sources checked_buffers checked_utf8 checked_jobs
+```
+
+카운터는 `42`, `two words`, 빈 줄, `Jihoop`를 차례로 출력합니다. 빈 줄은
+두 번째 인자로 전달한 빈 문자열입니다. `out/jihoop examples/checked/counter.jihoop Jihoop`처럼
+파일을 직접 실행할 수도 있습니다. `.jihoop` 파일은 언제나 검사 모드로 읽습니다.
+시스템 프로젝트의 `.jhp` 파일에는 첫 줄에 `checked`를 적거나 명령에
+`--checked`를 추가하세요. 문법이나 타입에 오류가 있으면 그 자리에서 멈춥니다.
+
+`out/jihoop init --checked hello`를 실행하면 프로그램, 순수한 프로젝트 선언,
+인사말의 내용과 출력 동작을 검사하는 증명이 생깁니다. `hello/src/main.jihoop`에서
+인사말을 바꾸고 `out/jihoop -C hello test --offline`으로 어떤 명제가 깨지는지
+확인해 보세요. `out/jihoop repl --checked`에서 `:type readLine`을 입력하면
+실제로 입력을 읽지 않고 타입을 살펴볼 수 있습니다.
+
+시스템 프로그램에서 검사된 모듈을 가져와 원본 바이트 슬라이스를 수정할 수도
+있습니다. [헤더 예제와 지원 연산](buffers.md#시스템-코드에서-검사된-함수-호출하기)을 참고하세요.
+
+## 효과 표기 읽기
+
+효과 목록은 허용 범위를 나타냅니다. 다른 모듈에서 가져온 함수도 호출하는
+쪽에서 허용한 효과만 사용할 수 있습니다. 한 가지라면 `! IO`, 여러 가지라면
+`! {IO, State}`처럼 적습니다. 같은 효과는 한 번만 쓸 수 있습니다.
+`Unit ! {}`도 작업을 나타내므로 매개변수가 없는 `main`의 결과 타입으로
+사용할 수 있습니다. 카운터의 효과 목록에서 `Div`를 빼고 `check`를 실행하면
+`while`이 있는 줄에 오류가 표시됩니다.
+
+`JH1047`은 작업에 필요한 효과와 선언의 `!` 위치를 함께 알려 줍니다.
+예를 들어 `! IO` 안에서 `sleepMillis(2)`를 호출하면 `Clock`이 필요합니다.
+대기를 의도했다면 `! {IO, Clock}`으로 바꾸고, 필요 없다면 호출을 빼세요.
+Jihoox 진입점의 효과를 늘리면 서비스 요청도 늘어날 수 있어 자동으로
+수정하지 않습니다. `jihoop doc --ko JH1047`로 도움말을 볼 수 있습니다.
+
+| 효과 | 허용하는 작업 |
+| --- | --- |
+| `IO` | 콘솔 입출력, `getArgs()`와 `exit(1u8)` |
+| `State` | 기계 정수와 `Bool` 변수 변경, 공유·배타적 대여와 바이트 접근 |
+| `Div` | 종료 증명을 요구하지 않는 `while` 루프 |
+| `Alloc` | `with`와 `else`로 범위를 한정한 메모리 할당 |
+| `Files` | `readFile`과 `createFile` |
+| `Clock` | 시간 조회, 대기와 제한 시간 설정 |
+| `Tasks` | 자식 프로그램 실행과 출력 수집 |
+| `Hardware` | UEFI 버전 조회와 펌웨어 콘솔 출력 |
+
+효과가 있는 블록에서는 `let line = readLine()`으로 입력 결과에 이름을
+붙입니다. 순수한 `def`에서도 입력 요청을 표현할 수 있지만 그 요청을 실행해
+문자열을 얻을 수는 없습니다. `var`의 초깃값에는 순수한 식을 사용합니다.
+`let before = count`는 그 시점의 정숫값을 저장하므로 나중에 `count`를
+바꿔도 `before`는 그대로입니다. `return`은 함수의 최종 결과를 돌려주는
+위치에서만 쓸 수 있습니다.
+
+블록 하나에는 문장을 512개까지 쓸 수 있습니다. 컴파일러는 연속된 작업을
+순서대로 묶어 얕은 트리로 만듭니다. 이름의 유효 범위는 선언한 곳부터
+블록 끝까지 유지됩니다. 깊게 중첩된 식이나 서로 의존하는 선언이 긴 경우에는
+별도의 깊이 제한이 적용됩니다. 깊이 오류가 나면 일부를 함수로 분리해 보세요.
+
+부호 없는 정수는 선언한 비트 수를 넘으면 값이 순환합니다. 예를 들어
+`255u8 + 1u8`의 결과는 `0u8`입니다. 부호 있는 `i64`의 덧셈, 뺄셈,
+곱셈은 `MathInt`를 반환하므로 `i64` 변수에는 `+=`와 `-=`를 쓸 수 없습니다.
+
+`&mut count`는 이름이 있는 함수의 인자로 직접 넘기고 한 번에 모든 인자를
+제공하세요. 호출이 끝나면 대여도 끝납니다. 배타적으로 빌린 변수는 같은 호출에서
+다시 전달할 수 없습니다. [헤더 검사 예제](../../examples/checked/inspect.jihoop)처럼
+버퍼를 읽기만 할 때는 `&Bytes`로 선언하고 `&buf`를 넘기세요. 쓸 때는
+`&mut Bytes`로 선언하고 `&mut buf`를 넘깁니다. 자세한 내용은
+[대여 방식 고르기](buffers.md#대여-방식-고르기)를 참고하세요.
+
+## 버퍼 밖으로 값 복사하기
+
+다음 프로그램을 `out/prefix.jihoop`로 저장하고 `out/jihoop out/prefix.jihoop`를
+실행하세요. 프로그램은 버퍼를 해제한 뒤 `Ax`를 출력합니다.
+
+```jihoop run --checked
+def prefix() : String ! {Alloc, State} {
+    with buf = bytes("ABC") {
+        let ok = putByte(buf, 1, 120)
+        let piece = sliceBytes(buf, 0, 2)
+        if ok { valueOr(piece, "bad range") } else { "bad offset" }
+    } else {
+        "allocation failed"
+    }
+}
+
+def main() : Unit ! {Alloc, State, IO} {
+    let text = prefix()
+    println(text)
+}
+```
+
+`bytes(text)`는 문자열을 수정 가능한 버퍼로 복사합니다. `alloc(n)`은
+0으로 채운 버퍼를 요청합니다. `n`의 타입은 `u64`이고 요청할 수 있는
+크기는 0~536,870,911바이트입니다. 크기가 범위를 벗어나거나 메모리 매핑에
+실패하면 필수 분기인 `else`로 넘어갑니다. 버퍼는 성공한 분기에서만
+사용할 수 있으며 이 분기를 벗어나면 자동으로 해제됩니다. 컴파일러는 참조가
+이 범위를 벗어나면 오류를 냅니다.
+
+| 연산 | 결과 |
+| --- | --- |
+| `byteCount(buf)` | 바이트 수를 나타내는 `u64` |
+| `getByte(buf, i)` | `Option(u8)`. 범위를 벗어나면 `none` |
+| `putByte(buf, i, x)` | 쓰면 `true`, 범위를 벗어나면 `false` |
+| `validUtf8(buf)` | 전체가 유효한 UTF-8이면 `true` |
+| `putUtf8(buf, i, code)` | UTF-8로 쓴 바이트 수를 나타내는 `u64`. 스칼라 값이나 범위가 잘못되면 0 |
+| `sliceBytes(buf, start, end)` | `start`부터 `end` 직전까지의 복사본을 담은 `Option(String)`. 잘못된 범위에는 `none` |
+| `copyBytes(buf)` | 모든 바이트를 복사한 독립적인 `String` |
+| `copyInto(dst, src)` | `src` 전체를 다른 버퍼에 복사합니다. 공간이 부족하면 `false` |
+| `moveWithin(buf, to, from, count)` | 한 버퍼에서 겹치는 구간도 복사합니다. 어느 한쪽이라도 범위를 벗어나면 `false` |
+
+`with head, body = splitAt(buf, n) { ... } else { ... }`로 복사 없이
+경계 양쪽을 함께 사용할 수 있습니다. 각 부분을 따로 빌려주고 잘못된
+범위를 처리하는 방법은 [버퍼 가이드](buffers.md)를 참고하세요.
+
+`readFile(path)`는 일반 파일을 읽어 `Option(String)`을 돌려줍니다.
+`createFile(path, data)`는 새 파일의 생성 여부를 `Bool`로 돌려주며 기존
+파일을 덮어쓰지 않습니다. 두 연산 모두 데이터 안의 0바이트를 보존합니다.
+경로는 1~4,095바이트이고 NUL을 포함할 수 없습니다. 파일 내용과
+`bytes(text)` 입력의 크기 제한은 각각 16 MiB입니다.
+
+## 원본에서 멈추기
+
+Linux에서 `-g`를 추가하면 중단점을 효과 블록의 문장에 걸 수 있습니다.
+GDB를 설치한 환경이라면 다음 명령으로 `increment`가 빌린 값을 갱신하는
+6행에서 멈춥니다.
+
+```sh
+out/jihoop build --offline -g examples/checked/counter.jihoop -o out/counter
+gdb -ex 'break counter.jihoop:6' -ex run out/counter
+```
+
+다른 파일에서 가져온 함수가 인라인되어도 해당 파일의 위치가 남습니다.
+Jihoox에서는 `-g --target jihoox`로 빌드하면 JX64 주소를 원본 파일의
+행과 바이트 열로 찾을 수 있습니다. 최적화가 없앤 문장에는 중단점을
+걸 수 없습니다. 검사 모드는 생성된 임시 변수를 숨기며, 순수 계산과
+`IO` 값으로 작성한 진입점은 문장마다 위치를 기록하지 않습니다.
+
+## 증명 따로 검사하기
+
+[서비스 권한 예제](../../examples/checked/services.jihoop)는 자식이 부모에게
+받은 권한만 다시 넘길 수 있음을 증명합니다. 권한 검사 함수의 두 구현 사이에
+경로를 만든 뒤 `transport`로 첫 번째 구현의 증명을 두 번째 구현에 재사용합니다.
+
+```sh
+out/jihoop check --trust-summary examples/checked/services.jihoop
+out/jihoop check --cubical-proof out/services.jcube examples/checked/services.jihoop
+out/jihoop check --cubical-goals out/services.jgoals examples/checked/services.jihoop
+out/jproof out/services.jcube out/services.jgoals
+```
+
+신뢰 규칙 요약에는 `bv_decide`가 표시됩니다. 독립 검사기는 증명 네 개를
+검사하고 `matched expected cubical goals`를 출력합니다. 증명을 내보낼 때는
+진입 모듈에서 매개변수를 모두 적용한 뒤 결과 타입을 정규화하면 경로가 되는
+정의를 고릅니다. 증명 하나만 확인하려면 두 내보내기 명령에
+`--theorem same`을 추가하세요.
+
+증명을 테스트로 등록하려면 `pub def test_name`의 결과 타입을 경로로
+지정하세요. 테스트 명령은 선택한 파일의 모든 증명을 검사하며 입출력 같은
+작업은 실행하지 않습니다. [테스트 예제](../../tests/checked/state.jihoop)의
+`test_store`는 `x.* += 1`과 `x = x + 1`이 같은 갱신을 나타낸다고 증명합니다.
+
+## Jihoox와 UEFI용으로 빌드하기
+
+```sh
+out/jihoop build --offline -O3 --target jihoox examples/checked/counter.jihoop -o out/counter.jx
+out/jihoop run --offline examples/checked/inspect.jihoop -- out/counter.jx
+out/jihoop build --offline -O3 --target uefi examples/checked/firmware.jihoop -o out/BOOTX64.EFI
+```
+
+헤더 검사 프로그램은 호스트에서 JX64 v1 헤더를 읽습니다. Jihoox의 `main`은
+기본적으로 `IO`에 콘솔 권한(1), `Files`에 파일 권한(2)을 요청합니다.
+카운터가 요청하는 값은 1이고 헤더 검사 프로그램을 Jihoox용으로 빌드하면
+3입니다. 이 프로그램은 파일을 읽으므로 `--services console`만 지정하면
+빌드에 실패합니다. Jihoox 로더는 전체 실행 파일을 검증하고 부모가 허용한
+권한에 요청한 권한이 포함되는지 확인합니다.
+
+[UEFI 예제](../../examples/checked/firmware.jihoop)의 진입점은
+`def efi_main() : u64 ! Hardware`입니다. 시스템 테이블에서 버전을 읽고
+UEFI 2 이상이면 정해진 문구를 쓴 뒤 EFI 상태 코드를 반환합니다. x86-64용
+진입점은 힙을 쓰지 않는 코드와 `Hardware`, `State`, `Div`를 지원합니다.
+두 펌웨어 포인터는 진입점을 연결하는 코드에서만 다룹니다.
+
+## 검사 범위
+
+유한한 순회에는 `Div`가 필요 없습니다. [버퍼 가이드](buffers.md)에서 부분
+영역을 복사 없이 빌리고 정수를 읽는 방법을 다룹니다. [Jihoox의 자식 프로그램](checked-jobs.md)에서는
+서비스 권한을 제한하고 제한 시간 안에 결과를 받습니다.
+
+큐비컬 커널은 호출하는 쪽에서 요청한 모든 효과를 허용하는지 검사합니다.
+검사 중에 프로그램의 입출력은 일어나지 않습니다. 컴파일러는 대여 범위를,
+런타임은 바이트 접근 범위를 검사합니다. `jproof`는 소스의 명제를 따로 검사합니다.
+실행 파일의 정확성은 코드 생성기와 런타임, 대상 플랫폼에도 달려 있습니다.
+
+Jihoop은 [자기 소스](bootstrap.md)와 [Jihoox 커널](ecosystem.md)을 직접 빌드합니다.
+[번역기 예제](../../examples/checked/translator/README.ko.md)는 일부 문법을
+GNU C11로 옮기는 별도 실험입니다.

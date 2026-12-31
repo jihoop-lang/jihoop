@@ -33,6 +33,25 @@ out/jihoop run examples/verified_count.jhp
 out/jihoop check --explain examples/verified_count.jhp
 ```
 
+## Replay a complete executable
+
+For a [certified command](../examples/verified_capture.jhp), import
+`std.verified.functional.count { count }` directly and bind the input
+array to a local name. This selects the signed count loop with an
+explicit contract and gives the checker a frame in which to track
+the borrowed array. The capture and data both participate in replay.
+
+```sh
+out/jihoop check --certified -O0 --core-proof out/capture.jpc examples/verified_capture.jhp
+out/jihoop build --certified -O3 examples/verified_capture.jhp -o out/capture
+out/jproof out/capture out/capture.jpc
+out/capture
+```
+
+The checker reports `matched expected input Core` and the executable
+prints `3`. Keep the independent reference when distributing a
+[proof-carrying command](pcc.md).
+
 Look for `inferred and proved` for both specializations. The first
 predicate captures one bound. The second captures two. The
 [callback effects example](../examples/callback_effects.jhp) checks the

@@ -1,18 +1,36 @@
 # Proof-carrying commands
 
+Use `build --certified` or `run --certified` to [verify the complete
+systems source](safety.md) and validate the resulting executable.
+The Core snapshots must agree on the entry signature, result and output.
+An unsupported proof stops compilation before publication or execution.
+
+`build --pcc` requests standalone Core and image replay. For source
+contracts and checked signed arithmetic across imports, add `--certified`
+or use it alone. An ordinary native build carries no embedded proof.
+For [checked actions](checked.md), the compiler verifies the source term
+and trusts the native backend.
+
 A recipient can check an executable with `jproof` without running it or
 installing the compiler, source tree or an SMT solver. Build both tools
 from the repository to try [the example](../examples/pcc.jhp).
 
 ```sh
-out/jihoop build jproof --offline
-out/jihoop check -O3 --core-proof out/demo.jpc examples/pcc.jhp
+./bootstrap/stage1
+out/jihoop check --certified -O0 --core-proof out/demo.jpc examples/pcc.jhp
 out/jproof out/demo.jpc --show
-out/jihoop build -O3 --pcc examples/pcc.jhp -o out/demo
-out/jproof out/demo
+out/jihoop build --certified -O3 examples/pcc.jhp -o out/demo
+out/jproof out/demo out/demo.jpc
 out/demo a b
 echo $?
 ```
+
+Keep an independent `check --certified -O0 --core-proof` export from the trusted
+source. Given the image and this reference, `jproof` replays both proofs
+and compares the exact pre-optimization Core. Another program with the
+same output and status fails this comparison. Use the same target and
+proof format. An expected file supplied by the image producer alone
+cannot establish provenance.
 
 ```jihoop check
 import std.verified.cell { exchange }
@@ -22,12 +40,12 @@ fn main(argc: i64) -> i64 {
     var x = argc
     var y = 5
     exchange(&x, &y)
-    x * 2 + y - 11
+    y
 }
 ```
 
 After exchange, `x` holds 5 and `y` holds the argument count including the
-program name. The checker derives `argc - 1`, so two arguments give status 2.
+program name. The checker derives `argc`, so two arguments give status 3.
 `--show` displays the inferred [separation procedures](separation.md)
 `before` and `after`. Each `xN` identifies one stack cell and each `vN` stands
 for an affine value. Allocation begins at first address-taking. A read
@@ -58,7 +76,7 @@ are outside this fragment. Both snapshots must pass. Each allows 32 nested
 calls, 1024 slots per frame, 65536 total slots, 64 cells and nine distinct
 symbolic cell contents, subject to the code and separation checker limits.
 
-`--pcc` uses a small dedicated backend. Linux `x86_64` and `aarch64` keep
+A checked build uses a dedicated backend. Linux `x86_64` and `aarch64` keep
 the certificate beyond the load segment. `wasm32` uses a WASI `proof` custom
 section. The footer holds the certificate size, architecture byte and
 `JPCCv1` line. Replay reconstructs the canonical image from the checked
@@ -67,29 +85,33 @@ under the standard ABI and successful argument setup. The checker and
 producer share the interpreter, separation rules and image template.
 These components, their runtime and the platform must be trusted.
 Relating the embedded Core to a particular source file also relies on
-the frontend and extraction step. Replay provides no author authentication
-or guarantee about ordinary builds. Run it explicitly before execution.
+the frontend and extraction step. Replay provides no author authentication.
+Run it explicitly before executing an image from another party.
 
 ## Control flow and arrays
 
-[This command](../examples/pcc_flow.jhp) adds two triangular numbers to
-`argc`. It computes one with a loop and one by recursion. With two arguments
-the result is 3 + 6 + 6 = 15. At `-O3` the recursive function becomes a loop.
+[This command](../examples/pcc_flow.jhp) adds two triangular numbers to the
+low byte of `argc`. It computes one with a loop and one by recursion. With
+two arguments the result is 3 + 6 + 6 = 15. The input bounds, invariants
+and decreasing measures establish signed safety and termination.
 
 ```sh
-out/jihoop build jproof --offline
-out/jihoop check -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
+./bootstrap/stage1
+out/jihoop check --certified -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
 out/jproof out/flow.jpc --show
-out/jihoop build -O3 --pcc examples/pcc_flow.jhp -o out/flow
+out/jihoop build --certified -O3 examples/pcc_flow.jhp -o out/flow
 out/jproof out/flow
 out/flow a b
 echo $?
 ```
 
 ```jihoop check
-// Compute the same triangular number twice. At -O3 the compiler
-// converts the recursive call into another loop.
-fn triangle(n: i64) -> i64 {
+// Compute the same triangular number twice, by recursion and by iteration.
+fn triangle(n: i64) -> i64
+    requires 0 <= n <= 7
+    ensures 0 <= result <= 7 * n
+    decreases n
+{
     if n == 0 { return 0 }
     n + triangle(n - 1)
 }
@@ -97,11 +119,14 @@ fn triangle(n: i64) -> i64 {
 fn main(argc: i64) -> i64 {
     var k = argc & 7
     var total = 0
-    while k > 0 {
+    while k > 0
+        invariant 0 <= k <= 7 && 0 <= total && total + 7 * k <= 49
+        decreases k
+    {
         total += k
         k -= 1
     }
-    argc + triangle(argc & 7) + total
+    (argc & 255) + triangle(argc & 7) + total
 }
 ```
 
@@ -128,22 +153,28 @@ the executable needs only the statuses below 256 and those at or above
 
 Both graphs must finish and agree on both coefficients for every class.
 Each class has a budget of 32768 steps, 128 nested calls and 65536
-cumulative frame slots per graph. Exhaustion rejects the proof without
+cumulative frame slots per graph. With no entry arguments, one closed
+execution covers all launch counts. Each graph then has 262144 steps,
+128 nested calls and 131072 cumulative frame slots. Exhaustion rejects the proof without
 concluding that the program diverges. Each graph allows up to 128
 functions, 8192 instructions per function, 1024 slots per frame and
-512 KiB total. Bulk copies cost one step per word.
+512 KiB total. Copies, loads and stores cost one step per word.
 
 [An array example](../examples/pcc_array.jhp) updates a dynamic index
 and passes the array by value. [A slice example](../examples/pcc_slice.jhp)
-borrows part of its caller's array and mutates it. Helpers can take `i64`,
-fixed `i64` arrays, `[]i64` and `[var]i64`, and return `i64`. The checker
+borrows part of its caller's array and mutates it. Helpers can take
+`i64` and `bool` values, fixed `i64` arrays, [records of signed
+words](memory.md), permitted cell and record pointers, `[]i64` and
+`[var]i64`. They can return scalar words, arrays, records or `()`. The checker
 tracks each reference's remaining span in a live stack frame. Indices
 must be constant within a class. A one-past reference cannot be read or
-written. References cannot be stored through a pointer or returned.
-Heap effects and I/O are excluded. Separate cell proofs use `JCORE 1`.
+written. A multiword transfer must fit both the reference and its
+register range. Shifted overlaps are rejected. Every transferred word
+is checked, so references cannot be stored through a pointer or returned.
+Heap effects are excluded. Separate cell proofs use `JCORE 1`.
 
 ```sh
-out/jihoop build -O3 --pcc examples/pcc_slice.jhp -o out/view
+out/jihoop build --certified -O3 examples/pcc_slice.jhp -o out/view
 out/jproof out/view --show
 out/view a b
 echo $?
@@ -157,14 +188,30 @@ the fixed lookup instructions and table address on all three targets.
 It checks every entry against the derived status. The instruction decoder
 assumes the documented ABI and container layout.
 
+### Output and target checks
+
+`JFLOW 1` can record literal bytes and typed reads of `i64` and `bool`.
+Fixed `i64` arrays expand into reads of each element and punctuation.
+For a sum with no payloads, branches select the literal constructor name.
+An image with output needs the same bytes and a fixed result across all
+inputs. Linux, WASI and Jihoox request one write of up to 4096 bytes.
+The host may complete only part of the request. Jihoox requires `main()`
+and `--services console` for output. Status-only JX64 commands request no
+services. [UEFI](targets.md#x86-64-uefi) uses a separate bit-vector proof.
+
 ## Full-word induction and source comparison
+
+The examples below use standalone `--pcc --inductive` with wrapping word
+arithmetic. Replay proves the stated Core behavior modulo 2⁶⁴. The source
+loops have no invariants. Selecting `--certified` would require these
+invariants, termination arguments and proofs of signed arithmetic safety.
 
 Use `--inductive` for a counter that may cross many byte boundaries.
 [This example](../examples/pcc_induction.jhp) computes `3*n + 7` twice.
 For three arguments including the program name the exit status is 32.
 
 ```sh
-out/jihoop build jproof --offline
+./bootstrap/stage1
 out/jihoop check -O3 --inductive --core-proof out/count.jpc examples/pcc_induction.jhp
 out/jproof out/count.jpc --show
 out/jihoop build -O3 --pcc --inductive examples/pcc_induction.jhp -o out/count

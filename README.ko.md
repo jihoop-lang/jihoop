@@ -1,4 +1,4 @@
-# Jihoop 0.29.0
+# Jihoop 0.30.0
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
@@ -20,6 +20,36 @@ WASI용 WebAssembly를 만듭니다.
 `xs |> count(fn x => x > limit)`에서 출발해 순차 탐색을 이진 탐색으로
 바꾼 뒤에도 호출자가 쓰던 인덱스의 범위 증명을 유지하는 방법을 다룹니다.
 
+## 효과를 검사하는 첫 프로젝트
+
+`.jihoop` 파일에서는 함수를 호출하기 전에 필요한 효과를 확인할 수 있습니다.
+다음 프로그램에서 `IO`를 빼면 컴파일러가 `println`을 가리킵니다.
+
+```jihoop
+def main() : Unit ! IO { println(6 * 7) }
+```
+
+x86-64 Linux에서는 저장소에 포함된 컴파일러를 직접 실행하세요.
+AArch64 Linux에서는 첫 줄의 실행 파일을 `./bootstrap/jihoop-aarch64-linux`로 바꾸세요.
+
+```sh
+./bootstrap/jihoop-x86_64-linux build selfhost --offline -O3
+out/jihoop init --checked hello
+out/jihoop -C hello ci --offline
+out/jihoop examples/checked/counter.jihoop Jihoop
+```
+
+[셀프호스팅 빌드](docs/ko/bootstrap.md)에는 추가 도구나 패키지, 네트워크가 필요 없습니다.
+컴파일러 세 세대를 빌드해 마지막 두 세대를 비교한 뒤 새 검사기로 증명을 다시 확인합니다.
+이미 Jihoop을 설치했다면 첫 명령은 건너뛰어도 됩니다.
+
+새 프로젝트에는 인사말의 내용과 출력 동작에 대한 증명이 들어 있습니다.
+카운터는 `42`와 `Jihoop`을 출력합니다. 시스템 프로그래밍에는 `.jhp`를
+사용하세요. `.jhp`에서도 첫 줄에 `checked`를 적으면 같은 효과 검사를 받습니다.
+
+[효과와 증명](docs/ko/checked.md) · [버퍼와 유한 순회](docs/ko/buffers.md) ·
+[Jihoox 자식 프로그램](docs/ko/checked-jobs.md) · [프로젝트 빌드](docs/ko/ecosystem.md)
+
 ## 시작하기
 
 [브라우저 실습](https://jihoop-lang.github.io/jihoop/?lang=ko#learn)에서 코드를 한 줄씩 고치며
@@ -39,7 +69,7 @@ out/jihoop learn --ko
 
 Jihoox용 사용자 프로그램은
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`로 빌드하세요.
-Jihoop 0.29.0은 JX64 실행 파일을 만듭니다. 기존 `v0.28.0` 태그의 소스는
+Jihoop 0.30.0은 JX64 실행 파일을 만듭니다. 기존 `v0.28.0` 태그의 소스는
 Jihoox용 ELF를 만듭니다. `./bootstrap/stage1`으로 컴파일러를 빌드하고
 같은 소스 버전의 라이브러리를 쓰세요. `fn main(args: []str)`은 프로그램
 이름 뒤에 오는 인수를 받습니다.

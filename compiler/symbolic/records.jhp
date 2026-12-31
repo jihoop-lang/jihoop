@@ -1,0 +1,139 @@
+// Resolve a record signature after all field declarations in its module.
+// The same layout rule is used for a template at each specialization.
+struct RecordContract {
+    f: *Function
+    start: *Token
+    next: *RecordContract
+}
+
+fn record_parameter(ty: *Ty) -> bool {
+    ty.kind == TY_RECORD || (ty.kind == TY_PTR && ty.base.kind == TY_RECORD)
+}
+
+fn record_signature(f: *Function) -> bool {
+    if f.result.kind == TY_RECORD { return true }
+    var p = f.args
+    while p != null {
+        if record_parameter(p.ty) { return true }
+        p = p.next
+    }
+    false
+}
+
+fn layout_records(c: *Compiler, f: *Function) {
+    if f.result.kind == TY_RECORD { layout(c, f.result, f.name, 0) }
+    var p = f.args
+    while p != null {
+        if record_parameter(p.ty) {
+            let ty = if p.ty.kind == TY_PTR { p.ty.base } else { p.ty }
+            layout(c, ty, p.name, 0)
+        }
+        p = p.next
+    }
+}
+
+// Every byte must belong to exactly one signed word. In particular,
+// unions, padding, private representation pointers and empty records
+// cannot be interpreted as independent integer variables.
+fn int_record(c: *Compiler, ty: *Ty) -> bool {
+    if ty.kind != TY_RECORD || ty.overlap || ty.c_record != null || ty.fields == null ||
+        ty.size == 0 || ty.size > 8 * LIN_VARS { return false }
+    var at = 0
+    var field = ty.fields
+    while field != null {
+        if field.offset != at || !int_value(c, field.ty) { return false }
+        at += field.ty.size
+        field = field.next
+    }
+    at == ty.size
+}
+
+fn int_value(c: *Compiler, ty: *Ty) -> bool {
+    ty == c.int_ty || int_array(c, ty) || int_record(c, ty)
+}
+
+// An argument still occupies one machine slot. The first word of its
+// pointee replaces that slot in the formula, just as for *i64. Append
+// later fields after all machine arguments, including captured values.
+struct RecordArgument {
+    slot: i64
+    tail: i64
+    words: i64
+    next: *RecordArgument
+}
+
+fn record_pointer(c: *Compiler, ty: *Ty) -> bool {
+    ty.kind == TY_PTR && int_record(c, ty.base)
+}
+
+fn record_columns(c: *Compiler, f: *Function, law: *IntContract) {
+    var link = &law.records
+    var p = f.args
+    while p != null {
+        if record_pointer(c, p.ty) {
+            let a = alloc_one(RecordArgument, c.mem)
+            a.slot = parameter_slot(c, f, p.name)
+            a.tail = law.width
+            a.words = words(p.ty.base)
+            law.width += a.words - 1
+            *link = a
+            link = &a.next
+        }
+        p = p.next
+    }
+}
+
+fn contract_inputs(law: *IntContract) -> i64 {
+    if law.records == null { return law.width }
+    law.records.tail
+}
+
+fn record_argument(law: *IntContract, slot: i64) -> *RecordArgument {
+    var a = law.records
+    while a != null && a.slot != slot { a = a.next }
+    a
+}
+
+fn record_word(a: *RecordArgument, slot: i64, field: i64) -> i64 {
+    if a == null || field == 0 { return slot + field }
+    a.tail + field - 1
+}
+
+fn record_step(c: *Compiler, i: *Ins) -> bool {
+    if i.memory == null { return false }
+    let ty = i.memory
+    if i.kind == OP_ADDR { return (int_record(c, ty) || int_array(c, ty)) && i.y == words(ty) && i.y <= LIN_VARS }
+    (i.kind == OP_LOAD || i.kind == OP_STORE) && int_value(c, ty) && i.y == ty.size && words(ty) <= LIN_VARS
+}
+
+// Only a typed projection or an already checked fixed index can derive
+// a smaller range. Retain the original permission on every subobject.
+fn record_address(v: *Prover, frame: **Linear, i: *Ins, count: i64) {
+    let base = read_word(v, frame, i.x).location
+    let offset = read_int(v, frame, i.y)
+    if base == null || !base.fixed || count <= 0 || !linear_constant(v, offset) || offset.hi != 0 ||
+        offset.lo % 8 != 0 || offset.lo / 8 > base.span {
+        error(i.token, "record field outside granted storage")
+    }
+    let remaining = base.span - offset.lo / 8
+    if !instruction_subview(i) && count > remaining { error(i.token, "record field outside granted storage") }
+    let x = location_word(v, base.slot + offset.lo / 8, base.writable)
+    x.location.fixed = true
+    x.location.span = if instruction_subview(i) { remaining } else { count }
+    frame[i.dst] = x
+}
+
+fn record_transfer(v: *Prover, frame: **Linear, i: *Ins) {
+    let address = frame[i.x]
+    let slot = require_cell(v, frame, address, i.kind == OP_STORE)
+    let count = i.y / 8
+    if !record_step(v.q.compiler, i) || count <= 0 || count > address.location.span {
+        error(i.token, "record transfer outside granted storage")
+    }
+    var j = 0
+    while j < count {
+        if i.kind == OP_STORE { frame[slot + j] = read_int(v, frame, i.dst + j) }
+        else { frame[i.dst + j] = read_int(v, frame, slot + j) }
+        j += 1
+    }
+}

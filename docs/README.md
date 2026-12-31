@@ -1,4 +1,8 @@
-# jihoop documentation
+# Jihoop documentation
+
+- [Checked effects and proofs](checked.md) starts with a `.jihoop` program.
+- Use [borrowed buffers](buffers.md) for finite loops and [checked jobs](checked-jobs.md) for Jihoox services.
+- [Project builds](ecosystem.md) covers compatibility tests across maintained repositories.
 
 Start with `jihoop learn` for six short exercises in your terminal.
 In your browser, try [your first program and proof](start.md) with a traffic light.
@@ -25,7 +29,7 @@ with `./bootstrap/stage1` or `out/jihoop` assume a source checkout.
 
 ## Common commands
 
-These commands use the compiler from this checkout. In `jihoop repl`, use `:save`
+These commands use the earlier toolchain. In `jihoop repl`, use `:save`
 to write a new file. Use `:load` in a fresh session in the same directory.
 In the test example, replace `math` with a group from your project.
 
@@ -103,4 +107,4 @@ The [libmath guide](https://jihoop-lang.github.io/libmath/docs/) lives with its 
 | [result.jhp](../examples/result.jhp) | Chaining fallible functions with different result types |
 | [univalence.jhp](../examples/univalence.jhp) | Transport between two different runtime representations |
 | [tactics.jhp](../examples/tactics.jhp) | Proving that a traffic light returns to its starting color after three ticks |
-| [compiler/main.jhp](../compiler/main.jhp) | A complete self-hosted program |
+| [compiler/main.jhp](../compiler/main.jhp) | Compiler entry built by the bundled seed |

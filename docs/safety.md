@@ -1,33 +1,38 @@
 # Memory and proof requirements
 
-Jihoop uses manual memory management. A handle returned by `arena()`
-owns a group of allocations. A cell from `new_cell` has its own lifetime.
-The compiler checks the program before optimization. It keeps its proof
-data out of the executable. No garbage collector or reference counts are
-needed.
+## What is checked by default
 
-## Choose the scope of a proof
+Jihoop checks array and slice bounds and integer division by default
+in systems source. A failed check stops compilation. A function with a
+contract also has to satisfy it. Use `requires` to record the caller's
+obligations and `ensures` to describe the result. The checker may need
+a loop invariant and a decreasing measure.
 
-| Scope | What the compiler checks |
-| --- | --- |
-| An ordinary `fn` | Calls with preconditions, known memory lifetimes and allocation bounds. Some functions also get a symbolic proof automatically. |
-| A `fn` with `requires` or `ensures` | A proof of the body under its preconditions, including any stated result or memory properties. |
-| A `fn` with `Fin`, `Vec` or a `Sigma` result | The corresponding bounds, lengths or result property, even without `verified`. |
-| A `verified module` | Every member function, including private helpers and functions in nested namespaces. |
-| A source compiled with `--verified` | Every function in the input file and its `include` fragments, including `main`. |
-| `pub fn verified() = ["src"]` in [project.jhp](project.md) | Every function in modules loaded from that directory, on every build or check. |
+Choose the scope that fits the program.
 
-Use `--verified` with `check`, `build`, `run` or `emit-core`. Write a named
-entry point. Imports keep their own scope. A verified body may call other
-verified functions and supported primitives such as arena operations.
-An ordinary imported helper with an unchecked implementation cannot
-supply a proof. An unsupported operation or an unfinished proof stops
-compilation in a proof-required scope.
+| Scope | How to select it | What the compiler checks |
+| --- | --- | --- |
+| Checked actions | [A `.jihoop` file or `--checked`](checked.md) | Types, proofs, declared effects and the lifetime of scoped borrows. Native code generation remains trusted. |
+| Selected systems code | `verified fn`, `verified module` or [`verified()`](project.md) | Contracts and body safety in the marked functions or modules. |
+| One systems module | `--verified` | All its functions, nested modules and included fragments. Imports retain their own policies. |
+| Complete systems program | `--certified` | Every concrete implementation in the loaded graph, including private and unused helpers, imports, packages and standard library code. |
 
-For a program with I/O, put the computation in a
-[verified module](modules.md). Keep interaction with the operating system
-in ordinary functions. For a packet with an eight-byte header and a
-1500-byte size limit, the caller must establish the size range.
+`--verified` and `--certified` work with `check`, `emit-core`, `build`
+and `run`. In a proof-required scope, every generic must have at least
+one concrete use (`JH1046`). Each specialization is checked separately.
+A `const` or `comptime` call must meet its preconditions. Evaluation
+cannot supply live cells for `reads` or `owns`, even when the function
+ignores its pointer.
+
+With `--certified`, optimized Core must pass translation validation.
+Building or running additionally requires a [replayable image](pcc.md).
+`eval --certified` checks the expression before running it. An unsupported
+proof stops the operation before writing or executing an image. Raw host
+calls, pointer casts, C interoperation, open object files and runtime
+fallbacks are outside certification.
+
+For a packet with an eight-byte header and a 1500-byte size limit, the
+caller must establish the size range.
 
 ```jihoop run
 verified module Packet {
@@ -86,23 +91,14 @@ These annotations use the integer verifier. They work on concrete
 signatures with `i64`, fixed `i64` arrays and `i64` slices. `Vec` is a
 parameter type. The slice and index keep their usual runtime layouts.
 Pass guarded functions directly so the caller can prove the bounds.
-At both optimization levels the compiler uses verified preconditions at
-closed call sites. In compatibility mode (`--runtime-checks`), `-O3` can
-also remove checks justified by a private function's contract. See [dependent results](kernel.md#use-a-proof-in-a-program)
+Both optimization levels use verified preconditions at closed call sites.
+See [dependent results](kernel.md#use-a-proof-in-a-program)
 for the value and proof visible inside a theorem.
 
 ## Require bounds at compile time
 
-By default `check`, `build`, `run` and `emit-core` require a proof for every
-Jihoop array or slice access. At `-O0` and `-O3`, an unresolved obligation
-stops compilation. The same rule applies to Jihoop code in a mixed build.
-A value returned by C needs an independent bound in Jihoop. C code itself
-follows the [C front end](c.md).
-
-Use `--verified` to require proofs of the functions themselves. For a
-Jihoop-only build, `--static-safety` also rejects foreign inputs and asks
-for a stack bound on Wasm. To migrate an older project, see
-[compatibility and diagnostics](compiler.md#understand-an-error-during-a-run).
+At both `-O0` and `-O3`, an unproved array or slice access stops
+compilation. An explicit `--static-safety` also requests a Wasm stack bound.
 
 In [static_bounds.jhp](../examples/static_bounds.jhp), the argument count
 is unknown until the program runs. Its low bit is always 0 or 1.
@@ -113,22 +109,18 @@ fn at(xs: [2]i64, i: i64) -> i64 requires 0 <= i < 2 = xs[i]
 fn main(argc: i64) -> i64 = at([10, 42], argc & 1)
 ```
 
-Compare the two instruction lists. The second keeps the `load` in `at`
-and removes the `bounds` instruction.
+Compare Core after checking the same bounds at both optimization levels.
 
 ```sh
-out/jihoop emit-core --runtime-checks examples/static_bounds.jhp
-out/jihoop emit-core --static-safety --verified examples/static_bounds.jhp
+out/jihoop emit-core -O0 examples/static_bounds.jhp
+out/jihoop emit-core -O3 examples/static_bounds.jhp
 ```
 
 Passing `argc` directly fails to prove the precondition. To handle arbitrary
 input, branch on `0 <= argc < 2` before calling `at` and choose a result
 for the other case. Your branch still decides what happens at runtime.
 
-The compiler checks concrete functions in the input file and its includes,
-even unused helpers, and follows their references into imports. In a complete
-Jihoop program it can check every caller of a public function. For
-`check --lib` without an entry point, a public function must establish
+For `check --lib` without an entry point, a public function must establish
 bounds in its own body even if it declares a precondition. A check of
 declarations alone, or a proof export without an entry point, can verify
 a theorem under its declared assumptions. This produces no executable.
@@ -161,26 +153,22 @@ fn quotient(x: i64, d: i64) -> i64 {
 fn main(argc: i64) -> i64 = quotient(-9223372036854775808, argc)
 ```
 
-Try changing `d <= 0` to `d == 0`. The remaining path permits `-1` with
-the minimum signed dividend, so the compiler rejects it. If all callers
-pass `42` as the dividend, excluding zero is enough. The backends omit
-the extra AArch64 division guards and the Wasm signed remainder guard.
+Try changing `d <= 0` to `d == 0`. The remaining path admits `-1` with
+the minimum dividend. A successful source check can still be followed by
+a build error when replay cannot model a variable divisor.
 
 ### Wasm stack and host boundaries
 
-Default Wasm builds isolate the 8 MiB linear-memory stack and link each
-frame to its caller without adding a stack-limit branch. An exhausted
-stack can still trap in the Wasm engine. Add `--static-safety` to require
-a finite bound after frame layout. This works with `check`, `emit-core`
-and `build`. Unbounded recursion or an unresolved indirect call can
-prevent that proof. See [Wasm code generation](optimization.md#webassembly-code-generation).
-
-Raw storage validity, native stack capacity and host resources remain
-outside these proofs. Branches written by the program and error handling
-for WASI argument queries and memory growth still run. The platform can
-still trap, for example on an invalid raw memory access.
+`--static-safety` asks for a finite Wasm stack bound after frame layout.
+The host must implement its ABI, including memory and I/O, as specified.
+The verifier cannot guarantee available stack space or successful writes.
 
 ## Choose when to release storage
+
+Systems code can use heap cells and arenas. Their implementations depend
+on raw memory operations outside the scope of `--certified`. For checked
+binary processing, use [scoped buffers](buffers.md). For a replayable
+image, use [stack cells](pcc.md) or a local array with a bounded view.
 
 ```jihoop run
 import std.heap { new_cell, free_cell }
@@ -257,9 +245,7 @@ table's backing storage alone does not release its independent arenas.
 
 ## Keep the length with the allocation
 
-`alloc_slice` gives you a zero-filled writable slice. The compiler requires
-a proof that the subscript will succeed. In ordinary code compiled with
-`--runtime-checks`, an invalid subscript traps before touching memory.
+`alloc_slice` gives you a zero-filled writable slice.
 
 ```jihoop check
 import std.arena { arena, alloc_slice, release }
@@ -287,45 +273,40 @@ pointer. Keep a slice when passing a variable length through a loop.
 
 ## Replay a transfer
 
-In [manual_memory.jhp](../examples/manual_memory.jhp), `stage` allocates
-a cell in a temporary arena. After `absorb(store, scratch)` it releases
-`scratch` and reads the cell. The contract proves the returned value
-equals the input for every `i64`. Removing the transfer makes the read
-invalid. From the checkout, run these commands after the stage 1 build.
+Run [the cell exchange](../examples/pcc.jhp). The caller supplies two
+disjoint cells, the callee exchanges their contents and the entry returns
+the original argument count. Passing the same cell twice is rejected.
 
 ```sh
-out/jihoop build jproof
-out/jihoop check --verified --explain --proof out/manual.jpc examples/manual_memory.jhp
-out/jproof out/manual.jpc
+./bootstrap/stage1
+out/jihoop check --certified -O0 --core-proof out/cells.jpc examples/pcc.jhp
+out/jproof out/cells.jpc --show
+out/jihoop build --certified -O3 examples/pcc.jhp -o out/cells
+out/jproof out/cells out/cells.jpc
 ```
-
-The compiler reports both `stage` and `main`. The checker replays the
-arithmetic witnesses and the heap path. Running the example with
-`out/jihoop run --verified examples/manual_memory.jhp` returns process
-status 42 and writes no output.
 
 ## Know what was proved
 
-An ordinary named function that keeps its cells and arenas local can
-enter the integer prover automatically. This covers straight-line code
-and branches with supported integer and fixed-array signatures, typed
-`i64` storage and supported calls. A failed proof is an error. Adding
-operations outside that fragment, such as I/O, can change the analysis
-used for an unannotated function. Use a contract, a verified module,
-`--verified` or a project declaration wherever the proof must remain mandatory.
+The compiler checks the source. A separate [checker](pcc.md) replays the
+embedded Core and checks the exact image, including its entry point and
+permissions. To establish a particular source claim independently, compare
+the certificate to a separately obtained expected program or goal in a
+supported proof format. A self-contained image alone does not identify
+the original source.
 
-The ordinary memory analysis follows known pointers through copies,
-branches, fields and direct calls. It can reject a leak on an early
-return, a stale alias, a known null dereference or a buffer too small
-for a verified call. Its summaries have limits. Arbitrary pointer
-arithmetic, external storage, recursive helpers, dynamic tables and
-foreign calls can hide aliases or effects. The programmer must maintain
-the validity and alignment of raw memory, including the storage behind
-`slice_from` and the invariants of mutable containers.
+* Linux x86-64, Linux AArch64, WASI and Jihoox support a checked exit
+  status from `main()` or `main(argc: i64)`. A fixed output trace can
+  request one write of up to 4096 bytes with a fixed status. Jihoox
+  requires `main()` and explicit `--services console` for that write.
+* On x86-64 UEFI, [a status-only entry](../examples/native/verified_uefi.jhp)
+  can compare opaque inputs with null or each other. Dereferencing the
+  firmware table and calling services have no proof yet.
+* The verifier, its lowering rules, the replay checker, the pinned
+  bootstrap seed and the machine and host models remain trusted. A proof
+  covers the stated properties. It cannot infer an unstated specification.
 
-These ordinary checks do not produce a certificate for the entire
-program. The [heap proof](heap.md) describes symbolic paths in
-unoptimized Core. Standalone replay trusts the compiler's extraction
-of paths and memory contents, the runtime operations and the backend.
-The proof assumes sufficient resources and says only what the
-specification and the checked operations establish.
+The [self-hosting build](bootstrap.md) uses the systems compiler and the
+bundled seed. Compiling the compiler, the test harness and the Jihoox
+kernel requires raw memory operations outside the certified fragment.
+Successful bootstrap and a replayable executable proof give different
+assurances.

@@ -6,6 +6,8 @@ struct SourceIdentity {
 }
 
 struct Source {
+    omega: bool
+    omega_expression: bool
     local_source: bool
     editor_open: bool
     path: *u8
@@ -34,6 +36,8 @@ struct Source {
 struct TokenForm { raw: *u8, separated: bool }
 
 struct Token {
+    // A recursive field in an Omega pattern can supply an induction result.
+    recursive_result: *Token
     src: *Source
     line: i64
     col: i64
@@ -52,6 +56,9 @@ struct Token {
 }
 
 struct Input {
+    certified: bool
+    omega: bool
+    omega_prelude: *Module
     target: i64
     proof_required: bool
     diagnostics_json: bool
@@ -96,6 +103,7 @@ fn spelled(t: *Token, word: *u8) -> bool {
 // A module has its own token stream and name table. Only include joins
 // streams. Imports are checked in dependency order, at most once per file.
 struct Module {
+    prelude: *Import
     // A verified namespace and each of its lexical children check every fn.
     proof_required: bool
     audit: *Trust
@@ -170,6 +178,8 @@ fn source_path(pr: *Project, owner: **Package, path: *u8, name: *Token) -> *u8 {
     return file_at(pr.mem, dir, name.text)
 }
 
+include "aleph/source.jhp"
+
 // Look for a per-target implementation beside the portable source.
 // The root path is always exact. Only a missing sibling permits fallback.
 fn select_source(src: *Input, path: *u8) -> *u8 {
@@ -177,7 +187,7 @@ fn select_source(src: *Input, path: *u8) -> *u8 {
     while dot > 0 && path[dot] != '.' { dot -= 1 }
     let ext = path + dot
     // Dependencies pinned to 0.3.0 still need their own platform.ARCH.jp.
-    if !equal(ext, ".jhp") && !equal(ext, ".jp") { return path }
+    if !jihoop_source_file(ext) && !equal(ext, ".jp") { return path }
     let prefix = substring(src.mem, path, dot + 1)
     let variant = join(src.mem, prefix, join(src.mem, arch_name(src.target), ext))
     var candidate: *u8 = null
@@ -274,6 +284,7 @@ fn load_import(src: *Input, owner: *Package, s: *Source, depth: i64, public: boo
     m.last_import = imp
     if src.catalog_only { return end }
     if has_suffix(file, ".h") {
+        if src.omega || s.omega { error(name, "C header imports have no verification proof") }
         if !src.allow_headers {
             error(name, "C header imports do not support verification or incremental checking")
         }
@@ -396,7 +407,7 @@ fn verified_source(src: *Input, owner: *Package, id: SourceIdentity) -> bool {
                 item.directory = true
                 item.resolved = project_directory(src.project.mem, path)
             } else if kind == REGULAR_FILE || (src.project.overlay != null && overlay_file(src.project, path) != null) {
-                if !has_suffix(path, ".jhp") { error(item.site, "verified() expects a Jihoop source file or directory") }
+                if !jihoop_source_file(path) { error(item.site, "verified() expects a Jihoop source file or directory") }
                 item.resolved = path
             }
             if item.resolved == null { report(item.site, "cannot resolve verified source path ", item.path) }
@@ -439,6 +450,19 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
         prior = prior.next
     }
     let s = project_source(src.mem, src.project, path, site, id.size_hint)
+    s.guidance = src.project.guidance
+    s.diagnostics_json = src.diagnostics_json
+    let snippet = site == null && src.project.snippet == s
+    s.omega = src.omega || aleph_file(path) || (fragment == null && aleph_header(src.mem, s, snippet))
+    if s.omega && s.index != null { index_checked_source(s) }
+    if site != null && s.omega && fragment != null && !fragment.source.omega {
+        error(site, "import a checked module instead of including it in a systems module")
+    }
+    let parent = src.omega
+    if s.omega && !parent {
+        if !src.catalog_only && src.omega_prelude == null { aleph_prelude(src, path) }
+        src.omega = true
+    }
     s.identity = id
     s.local_source = site == null || (site.text[0] != '@' && site.src != null && site.src.local_source)
     s.next = src.sources
@@ -453,20 +477,23 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
         s.next_part = m.parts
         m.parts = s
     }
-    if required { m.proof_required = true }
+    if required || src.certified { m.proof_required = true }
     s.scope = m
     var old: *Module = null
     if fragment == null { old = previous_module(src, s) }
     if old != null && old.parts == null && old.proof_required == m.proof_required &&
         same_imports(src, owner, old, depth) {
+        m.prelude = old.prelude
         m.reused = old
         m.head = old.head
         m.imports = old.imports
     } else {
         scan_source(src, owner, s, site, fragment != null, depth)
+        if fragment == null && s.omega { omega_module(src, m, depth) }
         if old != null && old.parts != null && same_fragment_module(m, old) { m.reused = old }
     }
     s.active = false
+    if site != null { src.omega = parent }
     if fragment == null {
         if src.last == null { src.modules = m } else { src.last.next = m }
         src.last = m
@@ -475,8 +502,6 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
 }
 
 fn scan_source(src: *Input, owner: *Package, s: *Source, site: *Token, fragment: bool, depth: i64) {
-    s.guidance = src.project.guidance
-    s.diagnostics_json = src.diagnostics_json
     let m = s.scope
     var braces = 0
     // Keep nearby tokens together in the arena. Cap the batch and
@@ -496,6 +521,10 @@ fn scan_source(src: *Input, owner: *Package, s: *Source, site: *Token, fragment:
             break
         }
         if braces == 0 && t.kind == TK_NAME {
+            if !fragment && s.omega && m.head == null && aleph_marker(t) &&
+                !same_line(t, peek_token(src.mem, s)) {
+                continue
+            }
             var modifier: *Token = null
             if spelled(t, "pub") {
                 if fragment { error(site, "cannot include a module with public declarations, use import") }
@@ -522,7 +551,7 @@ fn scan_source(src: *Input, owner: *Package, s: *Source, site: *Token, fragment:
             if t.text[0] == '{' { braces += 1 }
             if t.text[0] == '}' { braces -= 1 }
         }
-        if t.kind == TK_NAME && (t.text[0] == 'p' || (t.text[0] == 'f' && t.size == 6)) && output_name_token(t) {
+        if !s.omega && t.kind == TK_NAME && (t.text[0] == 'p' || (t.text[0] == 'f' && t.size == 6)) && output_name_token(t) {
             note_output(m, s, src.mem, t)
         }
         append_token(m, t)
@@ -553,7 +582,22 @@ fn input(a: *Arena, opt: *Options, allow_headers: bool, standalone: bool) -> *In
     src.allow_headers = allow_headers
     let prior = opt.prior
     if prior != null && prior.target == opt.target { src.previous = prior.src.modules }
-    if !standalone { src.root = load(src, opt.project.root, opt.path, null, null, 0) }
+    if !standalone {
+        src.certified = opt.certified
+        let root = opt.project.root
+        let typed = root != null && root.declaration != null && root.declaration.typed && opt.project.snippet == null
+        if opt.omega || aleph_file(opt.path) || opt.test_proofs || typed {
+            aleph_prelude(src, opt.path)
+            src.omega = true
+        }
+        src.root = load(src, opt.project.root, opt.path, null, null, 0)
+        if src.root != src.last {
+            // Checking a prelude member directly. Its later dependents do
+            // not participate in the check and must not redeclare the root.
+            src.root.next = null
+            src.last = src.root
+        }
+    }
     return src
 }
 
@@ -602,6 +646,12 @@ fn visible_name(t: *Token) -> *Binding {
     while m != null {
         let b = binding(m, t.text)
         if b != null { return b }
+        // A prelude is the outermost lexical scope, never an automatic
+        // re-export. Explicit imports and declarations can shadow it.
+        if m.prelude != null {
+            let fallback = binding(m.prelude.target, t.text)
+            if fallback != null && fallback.public { return fallback }
+        }
         m = enclosing_module(m)
     }
     return null
@@ -722,6 +772,11 @@ fn bind_exports(c: *Compiler, m: *Module, target: *Module, site: *Token, picks: 
 fn bind_imports(c: *Compiler, m: *Module) {
     var imp = m.imports
     while imp != null {
+        if imp == m.prelude {
+            if m.source.editor_open { index_prelude(m, imp.target) }
+            imp = imp.next
+            continue
+        }
         if imp.alias != null {
             bind_name(c, m, imp.alias.text, imp.alias, null, imp.target, imp.public)
             if index_name(imp.alias) { index_alias(imp.alias, imp.alias.text, imp.target) }

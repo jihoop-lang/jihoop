@@ -1,5 +1,63 @@
 # Compiler, verification and runtime benchmarks
 
+## 0.29.0 → 0.30.0
+
+Both versions processed the same [compiler](https://github.com/jihoop-lang/jihoop/tree/v0.29.0/compiler)
+and an unchanged [Jem 0.9.0 checkout](https://github.com/jihoop-lang/jem/tree/8827b68e18681dbf9291247ea46c82534a25cef0).
+Both used the 0.29.0 library for these inputs. The table gives median wall
+times on CPU 3 of a shared AMD EPYC 9V74 Linux host. The harness discards
+a warmup pair and alternates the order. For each compiler command we
+combined the [first nine pairs](../bench/results/0.30.0/selfhost-first.json)
+with a second run of nine pairs linked in the table. Jem used a single
+run of 15 pairs.
+
+| Input and command | Trials | 0.29.0 (ms) | 0.30.0 (ms) | Time saved |
+| --- | ---: | ---: | ---: | ---: |
+| [Jihoop · `check`](../bench/results/0.30.0/selfhost.json) | 18 | 5,887.209 | 3,409.213 | 42.1% |
+| [Jihoop · `build`](../bench/results/0.30.0/selfhost.json) | 18 | 5,800.656 | 3,282.955 | 43.4% |
+| [Jihoop · `build -O3`](../bench/results/0.30.0/selfhost.json) | 18 | 5,814.399 | 3,370.013 | 42.0% |
+| [Jem · `check --offline`](../bench/results/0.30.0/jem.json) | 15 | 1,520.944 | 985.232 | 35.2% |
+
+The [compiler runner](../bench/selfhost.jhp) first builds each tool with
+its own library and `-O3 -march=native` and requires a byte-identical
+self-build. On this CPU both executables matched the corresponding
+optimized Linux seeds. Output hashes were stable across trials. Other jobs ran on
+the same host, and the first set of checks had greater variation. The
+ratios describe these inputs and that workload.
+
+### What changed for a byte loop
+
+In [21 trials](../bench/results/0.30.0/buffers.json), both versions
+emitted identical machine code for a native loop over 64 MiB. The
+median was 55.698 ms with 0.29.0 and 55.950 ms with 0.30.0.
+A [checked finite loop](../bench/buffers/checked.jihoop) took 56.452 ms.
+On 4 MiB the checked loop took 3.536 ms, compared with 339.002 ms for
+a checked `while` that asks for an optional byte at each index. Both checked
+programs used 0.30.0. Each timing includes startup, allocation and output.
+The runner rotates order and checks the exact sum each time.
+
+On x86-64 Linux, use a fresh pair of sibling directories and adjust the
+CPU number to a core available on your host. For the second set, repeat
+the self-host command with a different JSON filename. Once the sources
+and locked packages are available, the benchmarks run offline.
+
+```sh
+./bootstrap/stage1
+git worktree add --detach ../baseline v0.29.0
+(cd ../baseline && ./bootstrap/stage1)
+out/jihoop bench/selfhost.jhp -- ../baseline --cpu 3 --repeats 9 --json out/selfhost.json
+out/jihoop bench/buffers.jhp -- ../baseline --cpu 3 --repeats 21 --json out/buffers.json
+
+git clone https://github.com/jihoop-lang/jem.git ../jem-baseline
+git -C ../jem-baseline checkout --detach 8827b68e18681dbf9291247ea46c82534a25cef0
+../baseline/out/jihoop -C ../jem-baseline fetch --locked
+gzip -dc ../baseline/bootstrap/jihoop-x86_64-linux.gz > ../baseline/out/optimized
+chmod +x ../baseline/out/optimized
+JIHOOP_LIB="$PWD/../baseline/lib" out/jihoop bench/names.jhp -- ../baseline/out/optimized \
+    --current bootstrap/jihoop-x86_64-linux --cpu 3 --source ../jem-baseline/src/main.jhp \
+    --repeats 15 --json out/bench-jem.json
+```
+
 ## Check time in the development compiler
 
 Both compilers checked the same inputs with `check --offline`. The two

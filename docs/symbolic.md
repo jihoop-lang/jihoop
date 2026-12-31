@@ -5,14 +5,49 @@ symbolic check before optimization. The compiler follows each branch
 with constraints on the inputs. The check covers all signed 64-bit
 values that satisfy the preconditions. It needs no external solver.
 
+Mark a function with a contract to check that implementation. Use
+`--verified` to cover the input module or `--certified` to include all
+imports. The [safety guide](safety.md) explains which checks each command
+performs and when a build requires executable replay.
+
 Write `requires 0 <= n < 10` for `requires 0 <= n && n < 10`.
 Use `ensures 1 <= result <= 10` to bound the output. The same notation
 works in contracts over signed integers and unsigned words.
 
+## Share bounds between a contract and its implementation
+
+An arithmetic contract can use a `const` from the same file or a module.
+The name follows the ordinary visibility rules. Parameters, local variables
+in loop invariants and bound indices take precedence over constants.
+
+```jihoop check
+const PAGE: i64 = 4096
+const END = 16 * PAGE
+
+fn fits(base: i64, bytes: i64) -> bool
+    ensures result == (0 <= base < END && 0 <= bytes && base + bytes <= END)
+= 0 <= base < END && 0 <= bytes && bytes <= END - base
+
+fn page(n: u64) -> u64
+    ensures result == n / (PAGE as u64)
+= n >> 12
+```
+
+Signed expressions accept `i64` constants. Bit-vector expressions keep
+the declared or inferred unsigned width or Boolean type. To share an
+`i64` bound, cast it explicitly as in `PAGE as u64`. The compiler checks
+the initializer and its dependencies before using the value, even for a
+name that appears only in a contract. Certificates contain the resulting
+typed literals. Changing a bound also changes the expected Core.
+
 ## Verify a signed predicate
 
-A verified function with at least one input, all of type `i64`, can
-return `bool`. Write a Boolean postcondition describing both outcomes.
+The signed integer verifier accepts a `bool` result with at least one
+input. Inputs can include `i64` values, [fixed arrays, records, borrowed
+cells and slices](memory.md). Write a Boolean postcondition describing
+both outcomes. A function that updates a slice can also specify the
+resulting elements. A caller must account for those writes on both
+branches, even when it ignores the flag.
 
 ```jihoop run
 verified fn positive(n: i64) -> bool
@@ -40,6 +75,9 @@ In the predicate's postcondition, use `result`, `!result`, `&&`, `||`,
 Parenthesize a comparison such as `(n > 0)` on either side. Ordinary
 calls still return `bool`. In proofs the result is a
 [`Bool`](kernel.md#signed-integer-contracts-as-theorems).
+For a writable slice the logical model pairs the flag with the final
+slice. Use `fst(int_model(f)(n,a))` for the flag and
+`snd(int_model(f)(n,a))(i)` for element `i` after the call.
 The [predicate example](../examples/verified_predicates.jhp) passes
 `positive` to a verified `comptime` callback and to `std.slice.count`.
 
@@ -56,12 +94,14 @@ verified fn keep(comptime T: type, n: T) -> T
 
 theorem kept(n: Int64) -> keep[Int64](n) == n by contract
 theorem keptBool(n: Bool) -> Path(Bool, keep[Bool](n), n) { certificate(keep[Bool])(n) }
+theorem keptByte(n: UInt8) -> Path(Bool, bv_model(keep[UInt8])(n) == n, true) { certificate(keep[UInt8])(n) }
 
-println(keep(42), keep(true), keep(9u8))
+println(keep(42), keep(true))
 ```
 
-An unused template has no certificate. A call from ordinary code or a
-proof creates a checked instance. An unsupported signature or a failed
+A proof-required template without a concrete instance is rejected
+(`JH1046`). A call or proof selects an instance. Each instance needs
+its own proof. An unsupported signature or a failed
 precondition stops the build. In the logic, put the types and any named
 `comptime` callbacks in brackets, in declaration order. For example,
 `bv_model(keep[UInt8])` uses the eight-bit instance. A different callback
@@ -143,17 +183,18 @@ for a captured bound and a theorem about its caller.
 ## Use verified collection operations
 
 ```jihoop run
-import std.verified.functional as seq
+import std.verified.functional.filter { filter }
+import std.verified.functional.find { find }
 
 let xs = [1, 3, 3, 4, 5]
 let k = 3
 var out = [0, 0, 0, 0, 0]
-let n = xs |> seq.filter(out[..], fn x => x > k)
+let n = xs |> filter(out[..], fn x => x > k)
 println(n, out)
-println(xs |> seq.find(fn x => x > k))
+println(xs |> find(fn x => x > k))
 ```
 
-This prints `2 [4, 5, 0, 0, 0]` and `3`. The module operates on signed
+This prints `2 [4, 5, 0, 0, 0]` and `3`. These modules operate on signed
 word slices. Callers supply storage for the output and must prove it is
 disjoint from the input. Here is what the contracts establish.
 
@@ -314,6 +355,15 @@ the contract wraps at its operand width. For example, a byte increment
 satisfies `result == x + 1` even for 255. Claiming `result > x` gives the
 counterexample `inc(255)` with result 0. To rule out overflow, bound the
 input or widen the operands before addition.
+
+These functions can also take opaque pointer parameters. A body may
+copy a pointer, compare it for equality or inequality, or forward it to
+another verified pointer parameter. The checker treats every `ptr` input
+in the JBV graph as an arbitrary 64-bit word, including zero. It assumes
+no address is valid, aligned or distinct. Pointer arithmetic, casts,
+memory access and pointer terms in contracts or cubical word models
+are unsupported. The [UEFI entry](targets.md#x86-64-uefi) uses this
+fragment to return a status for every pair of firmware arguments.
 
 ```jihoop check
 verified fn inc(x: u8) -> u8
@@ -833,6 +883,11 @@ using the saved endpoints. The first case covers empty ranges with
 `start > stop`. Each `invariant` adds a claim. An explicit `decreases`
 replaces the measure. The checker verifies all these claims, including
 the increment on `continue`. You can also use a checked `unroll` bound.
+In a proof-required function with an implicit contract, a small literal range
+or fixed array can supply an automatic bound of up to 64 iterations.
+The verifier checks the bound. Explicit `invariant` and `unroll`
+annotations still take precedence.
+
 For a slice parameter `a`, `for i in 0..a.len` uses the same bounds
 and prefix inference as `while i < a.len infer` below.
 
@@ -919,7 +974,7 @@ Before the first contract clause, define a local predicate with
 `ghost within(x, limit): Prop = 0 <= x && x <= limit`. Use
 `within(result, n)` in a postcondition or `within(i, n)` in a loop.
 A template takes one to eight mathematical integer arguments. Its body
-can use its formals, literals, earlier templates and ordinary contract operators.
+can use its formals, literals, `i64` constants, earlier templates and ordinary contract operators.
 The checker substitutes arguments at each use. There is no runtime call.
 Optional annotations `int` and `Prop` check integer and predicate results.
 A ghost without parameters, such as `ghost target: int = n`, still names

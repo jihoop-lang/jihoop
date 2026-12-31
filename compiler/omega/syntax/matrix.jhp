@@ -1,0 +1,341 @@
+// A bare field is a variable unless it names a known constructor. At
+// this stage imports have not been resolved. An explicit tag() also
+// works for a nullary constructor imported from another module.
+fn om_register_tag(p: *OmReader, family: *Token, tag: *Token) {
+    let entry = alloc_one(OmName, p.mem)
+    entry.name = tag
+    entry.binding = family
+    entry.next = p.constructors
+    p.constructors = entry
+}
+
+fn om_pair_tags(p: *OmReader, one: *u8, two: *u8) {
+    let family = om_token(p, p.tok, one)
+    om_register_tag(p, family, family)
+    if two != null { om_register_tag(p, family, om_token(p, p.tok, two)) }
+}
+
+fn om_standard_tags(p: *OmReader) {
+    om_pair_tags(p, "true", "false")
+    om_pair_tags(p, "zero", "succ")
+    om_pair_tags(p, "nil", "cons")
+    om_pair_tags(p, "none", "some")
+    om_pair_tags(p, "emptyString", "stringByte")
+    om_pair_tags(p, "unit", null)
+    om_pair_tags(p, "taskStreams", null)
+    let task = om_token(p, p.tok, "TaskResult")
+    let tags: [4]*u8 = ["taskExited", "taskSignaled", "taskTimedOut", "taskError"]
+    for name in tags {
+        om_register_tag(p, task, om_token(p, p.tok, name))
+    }
+}
+
+fn om_family(p: *OmReader, name: *Token) -> *Token {
+    var it = p.constructors
+    while it != null {
+        if spelled(name, it.name.text) { return it.binding }
+        it = it.next
+    }
+    null
+}
+
+fn om_subpattern(p: *OmReader, start: *Token, end: *Token) -> *OmPattern {
+    let child = alloc_one(OmPattern, p.mem)
+    child.first = start
+    child.end = end
+    om_read_pattern(p, child)
+    child
+}
+
+fn om_pattern_atom(t: *Token, end: *Token) -> *Token {
+    if t.kind != TK_NAME { return om_skip(t) }
+    var name = t
+    while name.next != end && spelled(name.next, ".") && name.next.next != end &&
+        name.next.next.kind == TK_NAME { name = name.next.next }
+    let open = name.next
+    if open != end && spelled(open, "(") && om_touch(name, open) { return open.close.next }
+    open
+}
+
+fn om_read_pattern(p: *OmReader, pat: *OmPattern) {
+    var q = om_reader(p, pat.first, pat.end)
+    while om_at(&q, "(") && q.tok.close.next == q.end {
+        q.end = q.tok.close
+        q.tok = q.tok.next
+    }
+    if q.tok == q.end { error(q.tok, "expected an argument pattern") }
+    var op = q.tok
+    while op != q.end && !om_pair(op, q.end, ":", ":") { op = om_skip(op) }
+    if op != q.end {
+        pat.tag = om_token(&q, op, "cons")
+        pat.fields = om_subpattern(&q, q.tok, op)
+        pat.fields.next = om_subpattern(&q, op.next.next, q.end)
+        return
+    }
+    if om_at(&q, "[") && q.tok.next == q.tok.close && q.tok.close.next == q.end {
+        pat.tag = om_token(&q, q.tok, "nil")
+        return
+    }
+    if q.tok.kind != TK_NAME { error(q.tok, "expected a constructor pattern") }
+    let tag = om_take(&q)
+    if q.tok == q.end && om_family(p, tag) == null { return }
+    if spelled(tag, "_") { error(tag, "a wildcard cannot bind constructor fields") }
+    pat.tag = tag
+    while om_eat(&q, ".") { om_name(&q); }
+    pat.tag_end = q.tok
+    let parens = om_at(&q, "(") && q.tok.close.next == q.end
+    if parens {
+        q.end = q.tok.close
+        q.tok = q.tok.next
+    }
+    var link = &pat.fields
+    while q.tok != q.end {
+        let end = if parens { om_find(q.tok, q.end, ",") } else { om_pattern_atom(q.tok, q.end) }
+        *link = om_subpattern(&q, q.tok, end)
+        link = &(*link).next
+        q.tok = end
+        if parens && q.tok != q.end { q.tok = q.tok.next }
+    }
+}
+
+fn om_same_tag(a: *OmPattern, b: *OmPattern) -> bool {
+    var x = a.tag
+    var y = b.tag
+    while x != a.tag_end && y != b.tag_end {
+        if !spelled(x, y.text) { return false }
+        x = x.next
+        y = y.next
+    }
+    x == a.tag_end && y == b.tag_end
+}
+
+fn om_complete(p: *OmReader, tags: *OmPattern) -> bool {
+    let family = om_family(p, tags.tag)
+    if family == null { return false }
+    var it = p.constructors
+    while it != null {
+        if it.binding == family {
+            var tag = tags
+            while tag != null && !spelled(tag.tag, it.name.text) { tag = tag.next }
+            if tag == null { return false }
+        }
+        it = it.next
+    }
+    true
+}
+
+fn om_column(row: *OmRow, name: *Token) -> *OmPattern {
+    var pat = row.patterns
+    while pat != null && pat.value != name { pat = pat.next }
+    if pat == null || pat.tag == null { return null }
+    pat
+}
+
+// A catch-all can be copied into several subtrees. Bound expansion
+// before materializing an exponentially large decision tree.
+fn om_matrix_step(budget: *i64, site: *Token) {
+    *budget -= 1
+    if *budget < 0 { error(site, "too many pattern combinations, use explicit nested matches") }
+}
+
+// Retain row order, including every variable and wildcard that can
+// match this constructor. Replace the consumed tag by its fields. Each
+// field has a fresh name shared by all clauses for this constructor.
+fn om_specialize(p: *OmReader, rows: *OmRow, name: *Token, tag: *OmPattern,
+    fields: *OmName, root: bool, budget: *i64) -> *OmRow {
+    var first: *OmRow = null
+    var link = &first
+    var row = rows
+    while row != null {
+        om_matrix_step(budget, row.body)
+        let pat = om_column(row, name)
+        if pat == null || (tag != null && om_same_tag(pat, tag)) {
+            let r = alloc_one(OmRow, p.mem)
+            *r = *row
+            r.next = null
+            *link = r
+            link = &r.next
+            if pat != null {
+                var tail = &r.patterns
+                var part = row.patterns
+                while part != pat {
+                    *tail = alloc_one(OmPattern, p.mem)
+                    **tail = *part
+                    tail = &(*tail).next
+                    part = part.next
+                }
+                var field = fields
+                var child = pat.fields
+                while field != null && child != null {
+                    *tail = alloc_one(OmPattern, p.mem)
+                    **tail = *child
+                    (*tail).value = field.name
+                    (*tail).direct = root
+                    tail = &(*tail).next
+                    field = field.next
+                    child = child.next
+                }
+                if field != null || child != null { error(pat.first, "inconsistent number of pattern fields") }
+                *tail = pat.next
+            }
+        }
+        row = row.next
+    }
+    first
+}
+
+fn om_matrix_leaf(p: *OmReader, out: *OmTokens, eq: *OmEquation, row: *OmRow) {
+    row.source.used = true
+    var branch = *eq
+    var body = om_reader(p, row.body, row.end)
+    if eq.name != null { body.equation = &branch }
+    var names: *OmName = null
+    om_write(p, out, row.body, "{")
+    var pat = row.patterns
+    while pat != null {
+        var name = pat.first
+        while spelled(name, "(") { name = name.next }
+        if !spelled(name, "_") {
+            om_pattern_name(p, name, &names)
+            if pat.direct && eq.name != null {
+                om_pattern_name(p, name, &branch.fields)
+                branch.fields.binding = pat.value
+            }
+            if eq.name == null || !pat.direct || spelled(name, eq.name.text) { om_shadow(&body, name) }
+            om_write(p, out, name, "let")
+            om_emit(p, out, name)
+            om_write(p, out, name, "=")
+            om_emit(p, out, pat.value)
+            om_write(p, out, name, ";")
+        }
+        pat = pat.next
+    }
+    om_join(out, om_expr(&body, body.tok, body.end))
+    om_write(p, out, row.body, "}")
+}
+
+fn om_compile_rows(p: *OmReader, out: *OmTokens, eq: *OmEquation,
+    rows: *OmRow, root: bool, budget: *i64) {
+    var q = om_reader(p, rows.body, rows.end)
+    var name = eq.subject.name
+    if !root {
+        var pat = rows.patterns
+        while pat != null && pat.tag == null { pat = pat.next }
+        if pat == null { om_matrix_leaf(&q, out, eq, rows); return }
+        name = pat.value
+    }
+    var tags: *OmPattern = null
+    var link = &tags
+    var row = rows
+    while row != null {
+        let pat = om_column(row, name)
+        if pat != null {
+            var seen = tags
+            while seen != null && !om_same_tag(pat, seen) {
+                om_matrix_step(budget, pat.first)
+                seen = seen.next
+            }
+            if seen == null {
+                *link = alloc_one(OmPattern, p.mem)
+                **link = *pat
+                (*link).next = null
+                link = &(*link).next
+            }
+        }
+        row = row.next
+    }
+    if tags == null { error(rows.body, "missing constructor pattern") }
+    om_write(p, out, tags.first, "match")
+    om_emit(p, out, name)
+    if root { om_generalize(p, out, eq, tags.first) }
+    om_write(p, out, tags.first, "{")
+    var tag = tags
+    while tag != null {
+        om_range(p, out, tag.tag, tag.tag_end)
+        var fields: *OmName = null
+        var tail = &fields
+        var child = tag.fields
+        while child != null {
+            om_write(p, out, child.first, if child == tag.fields { "(" } else { "," })
+            *tail = alloc_one(OmName, p.mem)
+            (*tail).name = om_copy(p, out, om_fresh(p, child.first))
+            tail = &(*tail).next
+            child = child.next
+        }
+        if fields != null { om_write(p, out, tag.first, ")") }
+        om_write(p, out, tag.first, "=>")
+        let branch = om_specialize(&q, rows, name, tag, fields, root, budget)
+        om_compile_rows(&q, out, eq, branch, false, budget)
+        om_write(p, out, tag.first, ",")
+        tag = tag.next
+    }
+    if !om_complete(p, tags) {
+        let rest = om_specialize(&q, rows, name, null, null, false, budget)
+        if rest != null {
+            om_write(p, out, rest.body, "_")
+            om_write(p, out, rest.body, "=>")
+            om_compile_rows(&q, out, eq, rest, false, budget)
+        }
+    }
+    om_write(p, out, tags.first, "}")
+}
+
+// Only the first structured argument justifies recursion. All inner
+// matches are ordinary checked eliminations, never extra hypotheses.
+fn om_matrix(p: *OmReader, out: *OmTokens, eq: *OmEquation, rows: *OmRow,
+    site: *Token, target: *OmTokens) -> bool {
+    var multi = false
+    var first: *OmParam = null
+    var structured = -1
+    var explicit: *Token = null
+    var row = rows
+    while row != null {
+        var pat = row.patterns
+        var arg = if target == null { eq.domains } else { eq.subject }
+        var index = 0
+        while pat != null {
+            pat.value = arg.name
+            if target != null && spelled(pat.end, "with") { explicit = pat.end }
+            om_read_pattern(p, pat)
+            if pat.tag != null {
+                if first == null { first = arg }
+                if first != arg { multi = true }
+                if pat.fields != null && (structured < 0 || index < structured) {
+                    eq.subject = arg
+                    structured = index
+                }
+                var child = pat.fields
+                while child != null {
+                    if child.tag != null { multi = true }
+                    child = child.next
+                }
+            }
+            pat = pat.next
+            arg = arg.next
+            index += 1
+        }
+        row = row.next
+    }
+    if eq.subject == null { eq.subject = first }
+    if !multi { return false }
+    if explicit != null { error(explicit, "use separate matches for nested patterns with explicit induction hypotheses") }
+    var budget = 32768
+    om_write(p, out, site, "{")
+    // An explicit match can eliminate an arbitrary expression. Keep
+    // its scope separate from any surrounding recursive equation.
+    if target != null && eq.name == null {
+        om_write(p, out, site, "let")
+        om_emit(p, out, eq.subject.name)
+        om_write(p, out, site, "=")
+        om_join(out, target)
+        om_write(p, out, site, ";")
+    }
+    om_compile_rows(p, out, eq, rows, true, &budget)
+    om_write(p, out, site, "}")
+    row = rows
+    while row != null {
+        if !row.used { error(row.patterns.first, "unreachable pattern, an earlier equation already covers this row") }
+        row = row.next
+    }
+    true
+}

@@ -137,8 +137,14 @@ fn descent(e: *Engine, rows: *Row, origin: *Rank, target: *Measure, now: *View) 
     }
 }
 
+include "order.jhp"
+
 fn call(e: *Engine, p: *Path, i: *Instruction) {
     let f = e.functions + i.target
+    if e.function.locals && f.buffer >= 0 {
+        local_call(e, p, i, f)
+        return
+    }
     var v = argument_view(e, p, f, i.x)
     let windows = call_windows(e, p, f, &v)
     if f.guard != null {
@@ -149,29 +155,6 @@ fn call(e: *Engine, p: *Path, i: *Instruction) {
         descent(e, p.rows, rank(e, &e.entry, e.function.measure), f.measure, &v)
     }
     if optimized_path(e) && reuse_call(e, p, i, f, &v) { return }
-    if f.boolean {
-        // Every verified Boolean return is 0 or 1. A weak postcondition
-        // can admit both, even when the implementation is deterministic.
-        let calls = p.calls
-        var bit = 0
-        while bit < 2 {
-            let result = number(e, bit)
-            p.frame[i.dst] = result
-            v.slots[2 * f.inputs] = result
-            if e.optimized != null && p.original_result == null {
-                // The two paths have identical inputs but opposite
-                // answers. Each replay must retain just its own answer.
-                var branch = v
-                branch.slots = slots(e, 2 * f.inputs + 1)
-                copy_array(*Form, branch.slots, v.slots, 2 * f.inputs + 1)
-                record_call(e, p, f, &branch)
-            }
-            follow(e, p, refine(e, p.rows, &v, f.post, true, null), "call_result")
-            p.calls = calls
-            bit += 1
-        }
-        return
-    }
     // Reconstruct coverage before trusting order at any later call.
     // A partial writable window invalidates order of its whole origin.
     var arg = f.first_buffer
@@ -187,13 +170,9 @@ fn call(e: *Engine, p: *Path, i: *Instruction) {
         }
         arg = arg.next
     }
-    if windows != null {
-        update_windows(e, p, i, f, &v, windows)
-        return
-    }
     var slot = 0
     let inputs = input_count(f)
-    while slot < inputs {
+    while windows == null && slot < inputs {
         if f.buffers[slot] != null && f.buffers[slot].writable {
             p.initial_points = null
             let origin = buffer_slot(v.slots[slot].origin)
@@ -202,9 +181,47 @@ fn call(e: *Engine, p: *Path, i: *Instruction) {
         }
         slot += 1
     }
+    if f.boolean {
+        // A Boolean result is checked on both possible return values.
+        // Keep separate views for pointwise facts and later observations.
+        let width = e.width
+        let products = e.products
+        var bit = 0
+        while bit < 2 {
+            var branch = *p
+            var view = v
+            view.slots = slots(e, 2 * f.inputs + 1)
+            copy_array(*Form, view.slots, v.slots, 2 * f.inputs)
+            let result = number(e, bit)
+            branch.frame[i.dst] = result
+            view.slots[2 * f.inputs] = result
+            if windows != null {
+                update_windows(e, &branch, i, f, &view, windows)
+            } else {
+                if bit == 1 && decides_order(e, f) {
+                    let origin = buffer_slot(view.slots[0].origin)
+                    if equal_form(e, view.slots[1], branch.frame[e.function.buffers[origin].extent]) {
+                        branch.sorted[origin] = true
+                    }
+                }
+                if e.optimized != null && p.original_result == null { record_call(e, &branch, f, &view) }
+                remember(e, &branch, f, f.post, view, false)
+                follow(e, &branch, refine(e, branch.rows, &view, f.post, true, null), "call_result")
+            }
+            e.width = width
+            e.products = products
+            bit += 1
+        }
+        return
+    }
+    if windows != null {
+        update_windows(e, p, i, f, &v, windows)
+        return
+    }
+    let projected = projected_inputs(e, f, &v)
     var n = 0
     while n < f.outputs {
-        let result = fresh(e, p)
+        let result = if projected == null { fresh(e, p) } else { word(projected[n]) }
         p.frame[i.dst + n] = result
         v.slots[2 * f.inputs + n] = result
         n += 1
@@ -415,12 +432,15 @@ fn execute(e: *Engine, p: *Path) {
         } else if op == INDEX {
             check_index(e, p, word(frame[i.x]), word(frame[i.y]))
         } else if op == BOUNDS {
-            if !array_cases(e, p, i) { return }
+            if !position_cases(e, p, i.x, i.y, p.pc) { return }
         } else if op == EXTRACT || op == INSERT {
             transfer(e, p, i)
+        } else if op == LOCAL {
+            local_base(e, p, i)
         } else if op == ADDRESS || op == VIEW || op == NARROW {
-            address(e, p, i)
+            if !address(e, p, i) { return }
         } else if op == LOAD || op == STORE {
+            if f.locals { local_access(e, p, i); continue }
             if f.sorting { insertion_access(e, p, i); continue }
             access(e, p, i)
             return

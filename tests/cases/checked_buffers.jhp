@@ -1,0 +1,392 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/checked.jhp" { run_both }
+import std.text { contains }
+
+fn check_error(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--checked", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Range endpoints are snapshots. Cross the signed boundary and stop at u64 max.
+pub fn test_ranges(ctx: *Context) {
+    let source: str = `def main() : Unit ! {State, IO} {
+    var bound : u64 = 3
+    for i in 0..bound {
+        if i >= 3 { exit(1u8) }
+        bound += 1
+    }
+    println(bound)
+    for i in 2..2 { exit(2u8) }
+    for i in 2..=1 { exit(3u8) }
+    for i in 18446744073709551615u64..0 { exit(4u8) }
+    for i in 9223372036854775807u64..9223372036854775809u64 { println(i) }
+    for i in 18446744073709551614u64..=18446744073709551615u64 {
+        if i == 0 { exit(5u8) }
+        println(i)
+    }
+    for i in 0..2 { for j in 1..=2 { println(i * 10 + j) } }
+}`
+    run_both(ctx, source,
+        "6\n9223372036854775807\n9223372036854775808\n18446744073709551614\n18446744073709551615\n1\n2\n11\n12\n")
+    let file = format(ctx.mem, f"{ctx.tmp}/range.efi")
+    let firmware: str = "def efi_main(): u64 ! State { var n: u64 = 0; for i in 1..=7 { n += i }; n }"
+    expect_command(ctx, [candidate(ctx), "build", "--offline", "--target", "uefi", "--checked", "-e", firmware,
+            "-o", file], 0, exact(""), exact(""))
+    expect_image(file, "uefi")
+}
+
+// The loop copies the current byte before the body. Later loads see writes.
+pub fn test_byte_loop(ctx: *Context) {
+    let source: str = `def revise(buf : &mut Bytes) : u64 ! State {
+    var sum : u64 = 0
+    for i, byte in buf {
+        let ok = putByte(buf, i, byte + 1)
+        sum += byte as u64
+        if i == 0 { let next = putByte(buf, 1, 121) }
+    }
+    for byte in buf { sum += byte as u64 }
+    sum
+}
+def main() : Unit ! {State, Alloc, IO} {
+    with buf = bytes("abc") {
+        let total = revise(&mut buf)
+        let result = copyBytes(buf)
+        println(total)
+        println(result)
+    } else { exit(1u8) }
+    with empty = alloc(0) {
+        var count : u64 = 0
+        for x in empty { count += 1 }
+        println(count)
+    } else { exit(3u8) }
+}`
+    run_both(ctx, source, "637\nbzd\n0\n")
+    let core = output(ctx, [candidate(ctx), "emit-core", "--checked", "--offline", "-O3", "-e", source])
+    expect_equal(core.code, 0)
+    expect(!contains(core.stdout, "call nextIteration ") && !contains(core.stdout, "call readByte "))
+}
+
+// Iteration bodies check all effects, even on statically empty inputs.
+pub fn test_loop_errors(ctx: *Context) {
+    check_error(ctx, "def f(): Unit ! {} { for i in 0..0 { println(i) } }", "missing IO")
+    check_error(ctx, "def f(): Unit ! {} { for i in 0..2 { while false {} } }", "missing Div")
+    check_error(ctx, "def f(): Unit ! Alloc { with b = alloc(0) { for x in b {} } else {} }", "missing State")
+    check_error(ctx, "def f(): Unit ! State { for i in 0..2 { i = 1 } }", "assignment needs a mutable location")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { for x, x in b {} }", "duplicate local")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { for i in b { let x: u64 = i } }", "wrong type")
+    check_error(ctx, "def f(): Unit ! State { for x in b {} }", "expected a live buffer")
+    check_error(ctx, "def f(): Unit ! {} { for i in true..1 {} }", "Bool != UInt64")
+    check_error(ctx, "def f(): Unit ! {} { for i, x in 0..2 {} }", "use one name for a range")
+    check_error(ctx, "def f(): Unit ! {} { for i in 0..2 { return unit } }", "tail position")
+    check_error(ctx, "def f(): Unit ! IO { for i in 0..2 {}; println(i) }", "unknown cubical name i")
+}
+
+// The independent reader sees checked constructor arguments and both binders.
+pub fn test_loop_proof(ctx: *Context) {
+    let source: str = `def each(b: &mut Bytes): Unit ! State { for x in b { let ok = putByte(b, 0, x) } }
+def explicit(b: &mut Bytes): Unit ! State { for _, y in b { let ok = putByte(b, 0, y) } }
+pub def test_bytes : each ≡ explicit by refl
+def show() : Unit ! IO { for i in 0..4 { println(i) } }
+def again() : Unit ! IO { for x in 0..4 { println(x) } }
+pub def test_range : show ≡ again by refl`
+    replay_two(ctx, source)
+    check_error(ctx, `def a() : Unit ! IO { for i in 0..=4 { println(i) } }
+def b() : Unit ! IO { for i in 0..4 { println(i) } }
+def wrong : a ≡ b by refl`, "refl endpoints differ")
+}
+
+fn replay_two(ctx: *Context, source: str) {
+    let exe = candidate(ctx)
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    expect_command(ctx, [exe, "check", "--checked", "--offline", "--cubical-proof", proof, "-e", source],
+        0, exact(""), exact(""))
+    expect_command(ctx, [exe, "check", "--checked", "--offline", "--cubical-goals", goals, "-e", source],
+        0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), proof, goals], 0,
+        exact("checked cubical theorems: 2\nmatched expected cubical goals\n"), exact(""))
+}
+
+// Nested loans share the original mapping. Returned strings own copies.
+pub fn test_windows(ctx: *Context) {
+    let source: str = `def edit(parent : &mut Bytes, end : u64) : String ! State {
+    with part = window(parent, 1, end) {
+        with inner = window(part, 1, 3) {
+            for i, byte in inner { let ok = putByte(inner, i, byte - 32) }
+        } else { let ok = putByte(part, 0, 33) }
+        copyBytes(part)
+    } else { copyBytes(parent) }
+}
+def main() : Unit ! {Alloc, State, IO} {
+    with whole = bytes("abcdef") {
+        let first = edit(&mut whole, 5)
+        let second = edit(&mut whole, 2)
+        let third = edit(&mut whole, 10)
+        let full = copyBytes(whole)
+        println(first)
+        println(second)
+        println(third)
+        println(full)
+    } else { exit(1u8) }
+}`
+    run_both(ctx, source, "bCDe\n!\na!CDef\na!CDef\n")
+    let image = format(ctx.mem, f"{ctx.tmp}/window.jx")
+    expect_command(ctx, [candidate(ctx), "build", "--offline", "--checked", "-O3", "--target", "jihoox",
+            "-e", source, "-o", image], 0, exact(""), exact(""))
+    expect_image(image, "jihoox")
+}
+
+// Endpoints cannot wrap. The invalid arm keeps the parent, without a child.
+pub fn test_window_bounds(ctx: *Context) {
+    let source: str = `def probe(buf : &mut Bytes, lo : u64, hi : u64) : Unit ! {IO, State} {
+    with part = window(buf, lo, hi) {
+        let n = byteCount(part)
+        let a = putByte(part, n, 120)
+        let b = putByte(part, 0, 121)
+        println(n)
+        println(a)
+        println(b)
+    } else {
+        let original = copyBytes(buf)
+        println(original)
+    }
+}
+def main() : Unit ! {Alloc, State, IO} {
+    with buf = bytes("abc") {
+        probe(&mut buf, 3, 3)
+        probe(&mut buf, 1, 3)
+        probe(&mut buf, 3, 2)
+        probe(&mut buf, 3, 4)
+        probe(&mut buf, 0, 18446744073709551615u64)
+        probe(&mut buf, 18446744073709551615u64, 0)
+    } else { exit(1u8) }
+}`
+    run_both(ctx, source, "0\nfalse\nfalse\n2\nfalse\ntrue\nayc\nayc\nayc\nayc\n")
+}
+
+// The parent cannot be read, mutated, reborrowed, or iterated while lent.
+pub fn test_window_loans(ctx: *Context) {
+    for use in ["let x = byteCount(b)", "let x = putByte(b, 0, 0)", "use(&mut b)", "for x in b {}",
+        "with sub = window(b, 0, 1) {} else {}"] {
+        let prefix: str = `def use(b : &mut Bytes) : Unit ! State {}
+def f(b : &mut Bytes) : Unit ! State {
+    with part = window(b, 0, 2) {`
+        let source = format(ctx.mem, f"{prefix} {use} }} else {{}} }}")
+        check_error(ctx, source, "while its window is live")
+        check_error(ctx, source, "<eval>:3:10: note: window borrowed here")
+    }
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with sub = window(b, 0, 1) {} }", "invalid byte range")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0) {} else {} }", "expected window")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0, 1) { let x = u } else {} }",
+        "cannot escape")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0, 1) {} else { let x = byteCount(u) } }",
+        "expected a live buffer")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0, 1) {} else {}; let x = byteCount(u) }",
+        "expected a live buffer")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0, 1) { let p : Unit -> String = λ k ⇒ u } else {} }",
+        "cannot escape")
+}
+
+// Nested splits and windows keep their siblings usable. Writes hit the parent.
+pub fn test_split(ctx: *Context) {
+    let source: str = `def repeat(dst : &mut Bytes, src : &mut Bytes) : Bool ! State {
+    copyInto(dst, src)
+}
+def edit(frame : &mut Bytes) : String ! State {
+    with head, body = splitAt(frame, 4) {
+        with first, last = splitAt(head, 2) {
+            let changed = repeat(&mut last, &mut first)
+            let tooLarge = repeat(&mut first, &mut body)
+            with middle = window(body, 1, 3) {
+                let copied = copyInto(middle, last)
+            } else {}
+        } else {}
+        copyBytes(body)
+    } else { copyBytes(frame) }
+}
+def main() : Unit ! {Alloc, State, IO} {
+    with frame = bytes("abcd----") {
+        let snapshot = edit(&mut frame)
+        with tag = bytes("XY") {
+            let ok = copyInto(frame, tag)
+            println(ok)
+        } else { exit(1u8) }
+        let text = copyBytes(frame)
+        println(snapshot)
+        println(text)
+    } else { exit(2u8) }
+}`
+    run_both(ctx, source, "true\n-ab-\nXYab-ab-\n")
+    let image = format(ctx.mem, f"{ctx.tmp}/split.jx")
+    expect_command(ctx, [candidate(ctx), "build", "--offline", "--checked", "-O3", "--target", "jihoox",
+            "-e", source, "-o", image], 0, exact(""), exact(""))
+    expect_image(image, "jihoox")
+}
+
+// Empty views are usable. A failed split retains the unsplit parent.
+pub fn test_split_bounds(ctx: *Context) {
+    let source: str = `def probe(buf : &mut Bytes, mid : u64) : Unit ! {IO, State} {
+    with front, back = splitAt(buf, mid) {
+        let a = byteCount(front)
+        let b = byteCount(back)
+        let ok = copyInto(back, front)
+        println(a)
+        println(b)
+        println(ok)
+    } else {
+        let original = copyBytes(buf)
+        println(original)
+    }
+}
+def main() : Unit ! {Alloc, State, IO} {
+    with buf = bytes("abc") {
+        probe(&mut buf, 0)
+        probe(&mut buf, 3)
+        probe(&mut buf, 2)
+        probe(&mut buf, 4)
+        probe(&mut buf, 18446744073709551615u64)
+    } else { exit(1u8) }
+    with empty = alloc(0) { probe(&mut empty, 0) } else { exit(2u8) }
+}`
+    run_both(ctx, source, "0\n3\ntrue\n3\n0\nfalse\n2\n1\nfalse\nabc\nabc\n0\n0\ntrue\n")
+}
+
+// Both directions of overlap, a no-op at the end, and invalid ranges.
+pub fn test_move(ctx: *Context) {
+    let source: str = `def main() : Unit ! {Alloc, State, IO} {
+    with frame = bytes("<abcdef>") {
+        with buf = window(frame, 1, 7) {
+            let right = moveWithin(buf, 2, 0, 4)
+            let first = copyBytes(buf)
+            let left = moveWithin(buf, 0, 2, 4)
+            let same = moveWithin(buf, 0, 0, 6)
+            let zero = moveWithin(buf, 6, 6, 0)
+            println(right && left && same && zero)
+            println(first)
+            let a = moveWithin(buf, 3, 0, 4)
+            let b = moveWithin(buf, 0, 3, 4)
+            let c = moveWithin(buf, 7, 0, 0)
+            let d = moveWithin(buf, 0, 7, 0)
+            let e = moveWithin(buf, 18446744073709551615u64, 0, 1)
+            let f = moveWithin(buf, 0, 18446744073709551615u64, 1)
+            let g = moveWithin(buf, 1, 1, 18446744073709551615u64)
+            let h = moveWithin(buf, 2, 1, 9223372036854775807u64)
+            println(a || b || c || d || e || f || g || h)
+        } else { exit(1u8) }
+        let text = copyBytes(frame)
+        println(text)
+    } else { exit(2u8) }
+}`
+    run_both(ctx, source, "true\nababcd\nfalse\n<abcdcd>\n")
+}
+
+// A split introduces two fresh names, never two aliases to one region.
+pub fn test_split_loans(ctx: *Context) {
+    let prefix: str = `def pair(a : &mut Bytes, b : &mut Bytes) : Unit ! State {}
+def f(b : &mut Bytes) : Unit ! State {
+    with first, last = splitAt(b, 2) {`
+    for use in ["let x = copyInto(first, b)", "let x = copyInto(b, last)", "pair(&mut b, &mut last)",
+        "let x = moveWithin(b, 1, 0, 1)", "with a, c = splitAt(b, 0) {} else {}",
+        "with a, c = splitAt(first, 0) { for x in b {} } else {}"] {
+        let source = format(ctx.mem, f"{prefix} {use} }} else {{}} }}")
+        check_error(ctx, source, "while its halves are live")
+        check_error(ctx, source, "<eval>:3:10: note: buffer split here")
+    }
+    check_error(ctx, format(ctx.mem, f"{prefix} pair(&mut last, &mut last) }} else {{}} }}"), "overlapping mutable borrows")
+    check_error(ctx, format(ctx.mem, f"{prefix} let lose = last }} else {{}} }}"), "cannot escape")
+    check_error(ctx, format(ctx.mem, f"{prefix} }} else {{ let n = byteCount(first) }} }}"), "expected a live buffer")
+    check_error(ctx, format(ctx.mem, f"{prefix} }} else {{}}; let n = byteCount(last) }}"), "expected a live buffer")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with a, a = splitAt(b, 0) {} else {} }", "duplicate local")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with a, b = splitAt(b, 0) {} else {} }", "duplicate local")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with a = splitAt(b, 0) {} else {} }", "requires two buffer names")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with a, c = window(b, 0, 1) {} else {} }", "require splitAt")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with a, c = splitAt(b, 0, 1) {} else {} }", "expected splitAt")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with a, c = splitAt(b, 0) {} }", "invalid byte range")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with a, c = splitAt(b, true) {} else {} }", "Bool != UInt64")
+    check_error(ctx, "def f(b: &mut Bytes): Bool ! State { copyInto(b, b) }", "copyInto needs disjoint buffers")
+    check_error(ctx, "def f(b: &mut Bytes): Bool ! State { copyInto(b) }", "expected a source buffer")
+    check_error(ctx, "def f(b: &mut Bytes): Bool ! State { moveWithin(b, 1, 0) }", "missing argument")
+    check_error(ctx, "def f(): Unit ! Alloc { with b = alloc(1) { with a, c = splitAt(b, 0) {} else {} } else {} }",
+        "missing State")
+}
+
+pub fn test_split_proof(ctx: *Context) {
+    replay_two(ctx, `def a(b: &mut Bytes): Bool ! State {
+    with front, back = splitAt(b, 2) { copyInto(front, back) } else { false }
+}
+def b(buf: &mut Bytes): Bool ! State {
+    with x, y = splitAt(buf, 2) { copyInto(x, y) } else { false }
+}
+pub def test_split : a ≡ b by refl
+def left(b: &mut Bytes): Bool ! State { moveWithin(b, 0, 1, 2) }
+def shift(buf: &mut Bytes): Bool ! State { moveWithin(buf, 0, 1, 2) }
+pub def test_shift : left ≡ shift by refl`)
+    check_error(ctx, `def a(b: &mut Bytes): Bool ! State {
+    with x, y = splitAt(b, 2) { copyInto(x, y) } else { false }
+}
+def b(buf: &mut Bytes): Bool ! State {
+    with x, y = splitAt(buf, 2) { copyInto(y, x) } else { false }
+}
+def wrong : a ≡ b by refl`, "refl endpoints differ")
+}
+
+// Check every width and byte order at an odd offset, including the top bit.
+pub fn test_word_order(ctx: *Context) {
+    let source: str = `def main() : Unit ! {Alloc, IO, State} {
+    with buf = alloc(15) {
+        let first = putU16LE(buf, 1, 0xff80)
+        let middle = putU32LE(buf, 3, 0x87765432)
+        let last = putU64LE(buf, 7, 0xfedcba9876543210u64)
+        let bytes = copyBytes(buf)
+        let a = getU16LE(buf, 1)
+        let b = getU32LE(buf, 3)
+        let c = getU64LE(buf, 7)
+        let d = getU16BE(buf, 1)
+        let e = getU32BE(buf, 3)
+        let f = getU64BE(buf, 7)
+        let keep = valueOr(a, 0u16) == 0xff80 && valueOr(b, 0u32) == 0x87765432
+        let flip = valueOr(d, 0u16) == 0x80ff && valueOr(e, 0u32) == 0x32547687
+        println(first && middle && last && keep && flip)
+        println(valueOr(c, 0u64) == 0xfedcba9876543210u64)
+        println(valueOr(f, 0u64) == 0x1032547698badcfeu64)
+        println(bytes)
+        let x = putU16BE(buf, 1, 0xff80)
+        let y = putU32BE(buf, 3, 0x87765432)
+        let z = putU64BE(buf, 7, 0xfedcba9876543210u64)
+        let changed = copyBytes(buf)
+        println(x && y && z)
+        println(changed)
+    } else { exit(1u8) }
+}`
+    run_both(ctx, source, "true\ntrue\ntrue\n\0\x80\xff\x32\x54\x76\x87\x10\x32\x54\x76\x98\xba\xdc\xfe\ntrue\n\0\xff\x80\x87\x76\x54\x32\xfe\xdc\xba\x98\x76\x54\x32\x10\n")
+}
+
+// A failed operation must leave all bytes untouched, even beyond a window.
+pub fn test_word_bounds(ctx: *Context) {
+    let source: str = `def main() : Unit ! {Alloc, IO, State} {
+    with buf = bytes("abcdefghij") {
+        with part = window(buf, 1, 8) {
+            let a = putU16LE(part, 6, 0)
+            let b = putU32BE(part, 4, 0)
+            let c = putU64LE(part, 0, 0)
+            let d = putU32LE(part, 18446744073709551615u64, 0)
+            let e = putU16BE(part, 9223372036854775807u64, 0)
+            println(a || b || c || d || e)
+            let x = getU16BE(part, 6)
+            let y = getU32LE(part, 18446744073709551615u64)
+            let z = getU64BE(part, 0)
+            println(valueOr(x, 1u16))
+            println(valueOr(y, 2u32))
+            println(valueOr(z, 3u64))
+        } else { exit(1u8) }
+        let text = copyBytes(buf)
+        println(text)
+    } else { exit(2u8) }
+}`
+    run_both(ctx, source, "false\n1\n2\n3\nabcdefghij\n")
+    check_error(ctx, "def bad(b: &mut Bytes): Bool ! State { putU16LE(b, 0, 65536) }", "outside unsigned word type")
+    check_error(ctx, "def bad(b: &mut Bytes): Option(u32) ! State { getU64BE(b, 0) }", "wrong result")
+    check_error(ctx, `def le(b: &mut Bytes): Option(u16) ! State { getU16LE(b, 0) }
+def be(b: &mut Bytes): Option(u16) ! State { getU16BE(b, 0) }
+def wrong : le ≡ be by refl`, "refl endpoints differ")
+}

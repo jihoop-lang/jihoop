@@ -66,6 +66,16 @@ const contracts = {
 }
 const experiments = {
   ...contracts,
+  'examples/checked/header.jihoop': {
+    change: text => text.replace('byte - 32', 'byte - 1'),
+    action: ['Subtract one instead', '1만 빼기'],
+    repair: ['Use the ASCII offset', 'ASCII 간격 사용하기']
+  },
+  'examples/checked/counter.jihoop': {
+    change: text => text.replace('IO, State, Div', 'IO, State'),
+    action: ['Remove Div', 'Div 빼기'],
+    repair: ['Allow the while loop', 'while 반복 허용하기']
+  },
   'examples/learn/switch.jhp': {
     change: text => text.replace('flip(flip(on))', 'flip(on)'),
     action: ['Try just one flip', '한 번만 누르기'],
@@ -182,8 +192,13 @@ const experiments = {
     repair: ['Use both bytes', '두 바이트 모두 사용']
   }
 }
+// Existing bookmarks use a bare stem. A checked example carries its
+// extension all the way to the compiler in the worker.
+const exampleFile = name => name.endsWith('.jihoop') ? name : name + '.jhp'
 const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
-  .map(el => 'examples/' + (el.dataset.file || el.value) + '.jhp'))
+  .map(el => 'examples/' + exampleFile(el.dataset.file || el.value)))
+const projects = new Map([...$('#examples').querySelectorAll('[data-project]')]
+  .map(el => ['examples/' + exampleFile(el.dataset.file || el.value), el.dataset.project]))
 const course = createCourse({editor, t, showSource})
 const corrections = createCorrections({editor, t, goToLine})
 const checking = () => course.checking || proofs.has(current)
@@ -224,7 +239,11 @@ function proofPanel() {
   // Ignore comments and quoted text, preserving line numbers in the outline.
   const text = editor.value.replace(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"/g,
     token => token.replace(/[^\n]/g, ' '))
-  const show = checking() || /^\s*(?:pub\s+)?theorem\s/m.test(text)
+  // A checked def can prove a path. Use the exported theorem names for
+  // the outline so ordinary definitions do not appear as proofs.
+  const report = reports?.[current]
+  const exported = new Set(report?.rules?.map(([name]) => name))
+  const show = checking() || exported.size > 0 || /^\s*(?:pub\s+)?theorem\s/m.test(text)
   $('#contract').hidden = !show
   $('.ide').classList.toggle('proof', show)
   const rules = $('#proof-rules')
@@ -263,7 +282,9 @@ function proofPanel() {
   const links = $('#clauses')
   links.replaceChildren()
   text.split('\n').forEach((s, index) => {
-    const clause = theorem ? s.trim().match(/^(?:pub\s+)?theorem\s+([^\s.:[(]+)/) :
+    const definition = exported.size && s.trim().match(/^(?:pub\s+)?def\s+([^\s.:[(]+)/)
+    const clause = theorem ? (definition && exported.has(definition[1]) ? definition :
+      s.trim().match(/^(?:pub\s+)?theorem\s+([^\s.:[(]+)/)) :
       s.trim().match(/^(requires|invariant|decreases|ensures)\b/)
     if (!clause || links.childElementCount >= 32) return
     const line = index + 1
@@ -276,7 +297,6 @@ function proofPanel() {
     link.onclick = () => goToLine(line)
     links.append(link)
   })
-  const report = reports?.[current]
   if (!checked || !report || sources[current] !== report.source || editor.value !== report.source.trimEnd()) return
   if (report.rules) {
     for (const [name, uses] of report.rules) {
@@ -489,6 +509,7 @@ function execute(view = false) {
   controls()
   const source = course.active && !view ? course.start() : editor.value
   const request = {source, name: current, mode: check ? 'check' : 'run', goals: view}
+  if (projects.has(current)) request.project = projects.get(current)
   if (!check && !inputPanel.hidden && stdin.value) request.stdin = stdin.value
   runner.start(request, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
@@ -580,7 +601,7 @@ function select(button) {
   if (course.active) course.close()
   examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
   if (button) moreExamples.value = ''
-  const filename = (button?.dataset.file ?? moreExamples.value) + '.jhp'
+  const filename = exampleFile(button?.dataset.file ?? moreExamples.value)
   const path = 'examples/' + filename
   const sample = button ? '' : moreExamples.selectedOptions[0].dataset.stdin
   showSource(filename, drafts.get(path) ?? sources[path].trimEnd(), sample)
@@ -596,7 +617,7 @@ function openExample() {
   const name = query().get('example')
   const option = [...moreExamples.options].find(o => o.value === name && !o.disabled)
   const button = option ? null : [...examples].find(b => b.dataset.file === name) || examples[0]
-  if (current === 'examples/' + (button?.dataset.file ?? option.value) + '.jhp') return
+  if (current === 'examples/' + exampleFile(button?.dataset.file ?? option.value)) return
   if (option) moreExamples.value = option.value
   select(button)
 }

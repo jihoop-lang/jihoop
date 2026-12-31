@@ -33,6 +33,25 @@ out/jihoop run examples/verified_count.jhp
 out/jihoop check --explain examples/verified_count.jhp
 ```
 
+## 실행 파일 전체 재검사하기
+
+[증명을 내장한 명령](../../examples/verified_capture.jhp)을 만들려면
+`std.verified.functional.count { count }`에서 직접 가져오고 입력 배열에
+지역 이름을 붙이세요. 이렇게 하면 명시적인 계약이 있는 부호 있는 정수용
+반복문을 선택하고 검사기가 빌린 배열을 추적할 스택 프레임도 정해집니다.
+재검사할 때는 캡처한 기준치와 데이터가 모두 반영됩니다.
+
+```sh
+out/jihoop check --certified -O0 --core-proof out/capture.jpc examples/verified_capture.jhp
+out/jihoop build --certified -O3 examples/verified_capture.jhp -o out/capture
+out/jproof out/capture out/capture.jpc
+out/capture
+```
+
+검사기는 `matched expected input Core`를 표시하고 실행 파일은 `3`을
+출력합니다. [증명을 내장한 명령](pcc.md)을 배포할 때는 독립적으로 생성한
+대조용 파일을 보관하세요.
+
 두 특수화 모두에서 `inferred and proved`를 찾아보세요. 첫 번째 조건은
 기준치 하나를, 두 번째 조건은 하한과 상한을 캡처합니다.
 [콜백의 효과 예제](../../examples/callback_effects.jhp)에서는 정렬 여부를

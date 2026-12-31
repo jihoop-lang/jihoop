@@ -1,0 +1,208 @@
+import "../../testing/fixtures.jhp" *
+import std.text { contains }
+
+// A systems program can use a checked view without an intermediate executable.
+pub fn test_targets(ctx: *Context) {
+    let source: str = "examples/checked_header.jhp"
+    let file = format(ctx.mem, f"{ctx.tmp}/header")
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--static-safety", ctx.opt, source],
+        0, exact("NAME=jihoop\n"), exact(""))
+    for target in ["x86_64", "aarch64", "macos", "windows", "wasm32", "jihoox"] {
+        expect_command(ctx, [candidate(ctx), "build", "--offline", "--target", str(target), ctx.opt,
+                source, "-o", file], 0, exact(""), exact(""))
+        expect_image(file, str(target))
+    }
+    let core = output(ctx, [candidate(ctx), "emit-core", "--offline", ctx.opt, source])
+    expect_equal(core.code, 0)
+    expect(!contains(core.stdout, "call nextIteration "))
+}
+
+// The proof concerns the pure transformation. Replay does not run the action.
+pub fn test_proof(ctx: *Context) {
+    let source: str = "examples/checked/header.jihoop"
+    let proof = format(ctx.mem, f"{ctx.tmp}/header.jcube")
+    let goals = format(ctx.mem, f"{ctx.tmp}/header.jgoals")
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--cubical-proof", proof, source],
+        0, exact(""), exact(""))
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--cubical-goals", goals, source],
+        0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), proof, goals], 0,
+        exact("checked cubical theorems: 1\nmatched expected cubical goals\n"), exact(""))
+}
+
+fn run_pair(ctx: *Context, library: str, program: str, wanted: str) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "lib.jihoop", library)
+    write(ctx, "main.jhp", program)
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", "--static-safety", str(opt), "main.jhp"],
+            0, exact(wanted), exact(""))
+    }
+}
+
+// Check word widths, empty effects, immutable snapshots, direct zero-argument calls
+// and a pure callback from the same module. Endpoints are unsigned, even at u64 max.
+pub fn test_words(ctx: *Context) {
+    let library: str = `pub def bump(x : u8) : u8 = x + 1
+pub def next(x : u8) : u8 ! State {
+    var a : u8 = x
+    let old = a
+    a += 1
+    if old == x { a } else { x }
+}
+pub def twice(x : u16) : u16 ! State { x * 2 }
+pub def choose(flag : Bool, x y : i64) : i64 ! State {
+    var b : Bool = flag
+    b = !b
+    if b { x } else { y }
+}
+pub def ready() : Bool ! {} { true }
+pub def count(lo hi : u64) : u32 ! State {
+    var n : u32 = 0
+    for i in lo..=hi { n += 1 }
+    n
+}`
+    let program: str = `import "lib.jihoop" as ops
+const table: [2]i64 = [for i in 0..2 => ops.bump(i as u8) as i64]
+fn apply(x: u8, comptime f: pure fn(u8) -> u8) -> u8 { f(x) }
+fn main() {
+    println(ops.next(255), ops.next(90), ops.twice(32769))
+    println(ops.choose(false, -3, 4), ops.choose(true, -3, 4), ops.ready())
+    let max = 0xffffffffffffffffu64
+    println(ops.count(max - 1, max), ops.count(max, 0), ops.count(max, max))
+    println(apply(4, ops.bump), table)
+}`
+    run_pair(ctx, library, program, "0 91 2\n-3 4 true\n2 0 1\n5 [1, 2]\n")
+}
+
+// Check sibling windows, empty views, out-of-bounds writes, restored parent scope
+// and the distinction between the current byte and later bytes in an iteration.
+pub fn test_borrows(ctx: *Context) {
+    let library: str = `pub def ramp(data : &mut Bytes, fill : u8) : u64 ! State {
+    let size = byteCount(data)
+    var sum : u64 = 0
+    for i in 0..size { let ok = putByte(data, i, fill + (i as u8)) }
+    for byte in data { sum += byte as u64 }
+    sum
+}
+def set(data : &mut Bytes, at : u64, byte : u8) : Bool ! State {
+    putByte(data, at, byte)
+}
+pub def inside(data : &mut Bytes, lo hi : u64) : Bool ! State {
+    with view = window(data, lo, hi) {
+        let n = byteCount(view)
+        with left, right = splitAt(view, 1) {
+            let a = set(&mut left, 0, 88)
+            let b = set(&mut right, n - 2, 89)
+            a && b
+        } else { false }
+    } else {
+        let n = byteCount(data)
+        set(&mut data, n, 0)
+    }
+}
+pub def bounds(data : &mut Bytes, index : u64) : Bool ! State {
+    set(&mut data, index, 90)
+}
+pub def toggle(data : &mut Bytes) : Unit ! State {
+    for i, byte in data {
+        if i == 0 {
+            let a = putByte(data, 0, 0)
+            let b = putByte(data, 1, 66)
+        }
+        let ok = putByte(data, i, byte ^ 32)
+    }
+}`
+    let program: str = `import "lib.jihoop" as ops
+fn main() {
+    var bytes = [60u8, 0u8, 0u8, 0u8, 0u8, 0u8, 62u8]
+    let view = bytes[1..6]
+    let max = 0xffffffffffffffffu64
+    println(ops.ramp(view, 65), str(bytes[..]))
+    println(ops.inside(view, 1, 4), str(bytes[..]))
+    println(ops.inside(view, 4, 1), ops.inside(view, 1, max), ops.inside(view, max, 3))
+    println(ops.inside(view, 1, 1), ops.inside(view, 0, 6), ops.bounds(view, max))
+    println(ops.ramp(view[5..5], 0), ops.bounds(view[5..5], 0), ops.bounds(view, 4))
+    ops.toggle(view)
+    println(str(bytes[..]))
+}`
+    run_pair(ctx, library, program, "335 <ABCDE>\ntrue <AXCYE>\nfalse false false\nfalse false false\n0 false true\n<abcyz>\n")
+}
+
+fn unsupported(ctx: *Context, library: str) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "lib.jihoop", library)
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "lib.jihoop"],
+        0, exact(""), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    replace_file(ctx, "main.jhp", format(ctx.mem, f"import \"lib.jihoop\" as ops\n{source}\n"))
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "main.jhp"], 1, exact(""), includes(diagnostic))
+}
+
+// Only checked words and a single writable byte view can cross the boundary.
+pub fn test_signatures(ctx: *Context) {
+    unsupported(ctx, `pub def two(a : &mut Bytes, b : &mut Bytes) : Bool ! State { copyInto(a, b) }
+pub def reference(n : &mut u64) : Unit ! State { n += 1 }
+pub def text(s : String) : Bool ! State { true }
+pub def copy(b : &mut Bytes) : String ! State { copyBytes(b) }
+pub def lookup(b : &mut Bytes) : Option(u8) ! State { getByte(b, 0) }
+pub def write(b : &mut Bytes) : Bool ! State { putByte(b, 0, 65) }`)
+    reject(ctx, "fn main() { var b = [1u8]; println(ops.two(b[..], b[..])) }",
+        "systems calls allow at most one &mut Bytes parameter")
+    for bad in ["fn main() { var n = 0u64; ops.reference(&n) }", "fn main() { println(ops.text(\"ok\")) }"] {
+        reject(ctx, str(bad), "checked action arguments must be Bool, a machine word or borrowed Bytes")
+    }
+    for bad in ["fn main() { var b = [1u8]; println(ops.copy(b[..])) }",
+        "fn main() { var b = [1u8]; println(ops.lookup(b[..])) }"] {
+        reject(ctx, str(bad), "checked actions must return Bool, a machine word or Unit to systems code")
+    }
+    reject(ctx, "fn main() { let b = [1u8]; println(ops.write(b[..])) }", "expected [var]u8, found []u8")
+    reject(ctx, "readonly fn change(b: [var]u8) -> bool { ops.write(b) } fn main() {}",
+        "readonly fn cannot write or call code with unknown effects")
+}
+
+// Check the declared row even if a particular body performs no IO.
+pub fn test_effects(ctx: *Context) {
+    unsupported(ctx, `pub def io() : Bool ! {State, IO} { true }
+pub def allocates() : Bool ! {Alloc, State} { true }
+pub def loops() : Unit ! Div { while false {} }
+pub def validate(b : &mut Bytes) : Bool ! State { validUtf8(b) }
+pub def divide(x y : u64) : u64 ! State { var n : u64 = x; n += 2; n / y }`)
+    for bad in ["fn main() { println(ops.io()) }", "fn main() { println(ops.allocates()) }",
+        "fn main() { ops.loops() }"] {
+        reject(ctx, str(bad), "systems calls allow only State or an empty effect row")
+    }
+    reject(ctx, "fn main() { var b = [1u8]; println(ops.validate(b[..])) }",
+        "this checked buffer operation is unavailable in a systems call")
+    reject(ctx, "fn main() { println(ops.divide(1, 0)) }", "runtime def needs a known nonzero divisor")
+}
+
+// Direct calls keep State visible. Taking an address must not erase the action row.
+pub fn test_direct(ctx: *Context) {
+    unsupported(ctx, `pub def inc(n : u64) : u64 ! State { var x : u64 = n; x += 1; x }
+pub def ready() : Bool ! State { true }`)
+    for bad in ["fn main() { let f = ops.inc; println(f(0)) }", "fn main() { println(ops.ready) }",
+        "fn apply(f: fn(u64) -> u64) -> u64 = f(1) fn main() { println(apply(ops.inc)) }",
+        "fn apply(comptime f: fn(u64) -> u64) -> u64 = f(1) fn main() { println(apply(ops.inc)) }"] {
+        reject(ctx, str(bad), "a checked action requires a direct systems call")
+    }
+}
+
+// Reusing an already materialized action must not bypass a later proof boundary.
+pub fn test_contracts(ctx: *Context) {
+    unsupported(ctx, `pub def flip(x : Bool) : Bool ! State { var b : Bool = x; b = !b; b }`)
+    let diagnostic: str = "checked actions cannot supply a verified systems implementation"
+    reject(ctx, `fn plain(x: bool) -> bool { ops.flip(x) }
+fn proved(x: bool) -> bool ensures result != x { ops.flip(x) }
+fn main() {}`, diagnostic)
+    replace_file(ctx, "main.jhp", `import "lib.jihoop" as ops
+fn apply(x: bool) -> bool { ops.flip(x) }
+fn main() -> i64 { if apply(false) { 0 } else { 1 } }`)
+    for mode in ["--verified", "--certified"] {
+        expect_command(ctx, [candidate(ctx), "check", "--offline", str(mode), "main.jhp"],
+            1, exact(""), includes(diagnostic))
+    }
+}

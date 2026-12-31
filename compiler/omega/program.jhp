@@ -1,0 +1,71 @@
+include "abi.jhp"
+include "../aleph/extract.jhp"
+include "../aleph/firmware.jhp"
+
+// The checked entry type selects one installed runtime. Keep native
+// process and clock calls out of modules targeting WASI or UEFI.
+fn omega_runtime_path(c: *Compiler) -> *u8 {
+    if c.target == UEFI { return "@libjihoop/uefi.jhp" }
+    let ty = root_symbol(c, "main").logic.checked.ty
+    if aleph_action(c, ty) {
+        let row = ty.b.a.n
+        if (row & ALEPH_TASKS) != 0 { return "@libjihoop/checked_tasks.jhp" }
+        if (row & ALEPH_CLOCK) != 0 { return "@libjihoop/checked_clock.jhp" }
+        if (row & ALEPH_FILES) != 0 { return "@libjihoop/checked_image.jhp" }
+    }
+    "@libjihoop/omega.jhp"
+}
+
+// A program is a closed kernel value. Reading a file or printing never
+// runs during conversion. Only the closed entry action is extracted.
+fn omega_program(c: *Compiler, opt: *Options, checking: bool) -> *Compiler {
+    var item = c.items
+    while item != null {
+        if item.symbol != null && (item.symbol.func != null || item.symbol.init != null) {
+            error(item.keyword, "use def and declare effects on its result type")
+        }
+        if opt.test_proofs && project_public(c.src.root, item) &&
+            has_prefix(item.symbol.name, "test_") && !spelled(item.keyword, "theorem") &&
+            !path_definition(item.symbol) {
+            error(item.symbol.token, "a test must prove a Path, possibly after parameters")
+        }
+        item = item.next
+    }
+    let main = root_symbol(c, "main")
+    var code: *Buffer = null
+    if c.target == UEFI {
+        code = aleph_firmware(c, checking)
+    } else if main != null {
+        if main.logic == null || !spelled(main.definition.keyword, "def") || main.logic.universes != null {
+            error(main.token, "expected a closed def main() : Unit ! effects or def main : IO Unit")
+        }
+        let checked = main.logic.checked
+        let ty = checked.ty
+        let action = aleph_action(c, ty)
+        let valid = if action { ty.b.a.kind == K_BITS && omega_type(c, aleph_result(ty), "Unit") }
+        else { omega_type(c, ty, "IO") && ty.a != null && ty.a.b == null && omega_type(c, ty.a.a, "Unit") }
+        if !valid || checked.val.free != null {
+            error(main.token, "main must have type Unit ! effects or IO Unit")
+        }
+        if action && (ty.b.a.n & ALEPH_HARDWARE) != 0 {
+            error(main.token, "Hardware requires def efi_main and --target uefi")
+        }
+        if c.target == WASM32 && action && (ty.b.a.n & (ALEPH_TASKS | ALEPH_CLOCK)) != 0 {
+            error(main.token, "Clock and Tasks need a native target")
+        }
+        if c.target == JIHOOX {
+            let row = if action { ty.b.a.n } else { ALEPH_IO }
+            aleph_services(c, main.token, row, opt.service_list)
+        }
+        let saved = begin_work(c.kernel, main.token, "extract")
+        omega_abi(c)
+        code = omega_extract(c, main.token, checked.val, action)
+        end_work(c.kernel, saved)
+    } else if !checking { error(c.src.root.head, "expected def main : IO Unit or def main() : Unit ! effects") }
+    audit_theorems(c, &opt.cubical)
+    if opt.cubical.stats { work_summary(c.kernel) }
+    if checking { return c }
+    let backend = omega_native(c, opt, code)
+    backend.omega_source = c
+    backend
+}

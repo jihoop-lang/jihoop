@@ -3,14 +3,23 @@
 // word that may be read directly across blocks. Addresses and stores do
 // not read the numeric contents of the pointed-to aggregate. An indirect
 // load gets its own snapshot, invalidated separately on possible writes.
-fn range_layout(g: *RangeFlow, body: *Body) {
+fn range_layout(g: *RangeFlow, body: *Body, total: i64) {
+    if total == 0 { return }
+    let through = alloc_slice(i64, g.mem, total)
+    var back = 0
     let usage = alloc_array(Slot, g.mem, g.slots)
     var group = 0
     var i = body.first
     while i != null {
         let pos = i.position
         let k = i.kind
-        if k == OP_LABEL { group += 1 }
+        if k == OP_LABEL && group < pos { group += 1 }
+        let end = g.blocks[pos].last_back
+        if end > back { back = end }
+        // Every word touched in a loop can be needed on another trip.
+        // Cover the complete outermost loop, including its last back edge.
+        if group < 0 || group >= through.len { fatal("invalid range block") }
+        through[group] = if back > pos { back - 1 } else { pos }
         // Use the register allocator's operand table with one pair of
         // positions per block. A first touch at an odd position was a
         // write, and any access in a later block increases the end.
@@ -31,22 +40,59 @@ fn range_layout(g: *RangeFlow, body: *Body) {
                 n += 1
             }
         } else { collect_uses(usage, i, null, false) }
+        // Re-reading memory can use an earlier load through the read
+        // cache even after its last direct use in Core.
+        if g.observe && range_observable(i) {
+            usage[i.dst].pointer_read = true
+            if i.y == 16 { usage[i.dst + 1].pointer_read = true }
+        }
         i.position = pos
         if k == OP_JUMP || k == OP_FALSE || k == OP_RETURN || k == OP_CALL || never_returns(i) {
             group += 1
         }
         i = i.next
     }
-    g.keep = alloc_array(i64, g.mem, g.slots)
+    range_slots(g, body, usage, through)
+}
+
+fn range_slots(g: *RangeFlow, body: *Body, usage: *Slot, through: [var]i64) {
+    let total = through.len
+    // Bucket slots by their last possible use. Decreasing order makes
+    // every incoming frame a prefix of the predecessor's live words.
+    // Inputs remain available for return summaries on every exit.
     var n = 0
     while n < g.slots {
         let u = usage + n
-        let load = g.observe && u.definition != null && range_observable(u.definition)
-        let shared = load || u.grouped || g.exposed[n] || u.writes != 1 || (u.begin & 1) == 0 ||
+        let permanent = n < body.inputs || u.pointer_read || g.exposed[n]
+        let shared = permanent || u.grouped || u.writes != 1 || (u.begin & 1) == 0 ||
             u.begin != u.end
-        if n < body.inputs || (u.reads > 0 && shared) {
-            g.keep[g.count] = n
-            g.count += 1
+        if n < body.inputs || u.pointer_read || (u.reads > 0 && shared) {
+            var last = total - 1
+            if !permanent {
+                let block = u.end / 2 - 1
+                if block < 0 || block >= total { fatal("invalid range use") }
+                last = through[block]
+            }
+            u.scratch = last + 1
+            g.blocks[last].live += 1
+        }
+        n += 1
+    }
+    var pos = total
+    while pos > 0 {
+        pos -= 1
+        through[pos] = g.count
+        g.count += g.blocks[pos].live
+        g.blocks[pos].live = g.count
+    }
+    g.keep = alloc_array(i64, g.mem, g.count)
+    n = 0
+    while n < g.slots {
+        let last = usage[n].scratch - 1
+        if last >= total { fatal("invalid range lifetime") }
+        if last >= 0 {
+            g.keep[through[last]] = n
+            through[last] += 1
         }
         n += 1
     }
@@ -171,6 +217,7 @@ fn range_round(g: *RangeFlow, first: *Ins, frame: *RangeCell, branch: *RangeCell
     while i != null {
         let k = i.kind
         let join = g.blocks + i.position
+        g.count = join.live
         if join.loop || join.seen {
             range_restore_reads(&g.reads, join.reads, !live && !join.loop)
             range_restore_reads(&g.narrow, join.narrow, !live && !join.loop)
@@ -214,7 +261,7 @@ fn range_narrow(g: *RangeFlow, first: *Ins, refine: bool) -> bool {
         if b.sampled {
             if refine {
                 var j = 0
-                while j < g.count {
+                while j < b.live {
                     if range_strengthen(&b.entry[j].span, b.candidate + j, 1) { changed = true }
                     j += 1
                 }
@@ -277,7 +324,7 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
         i = i.next
     }
     flow.observe = checks && loads > 1
-    range_layout(&flow, body)
+    range_layout(&flow, body, total)
     flow.initial = range_inputs(&flow, body)
     let frame = alloc_array(RangeCell, a, flow.slots)
     var trace = body.first

@@ -1,6 +1,9 @@
 import "../../testing/fixtures.jhp" *
 import libjihoop.jihoox as os
 import libjihoop.jx as jx
+import libjihoop.jx_debug as debug
+import std.slice { clone }
+import std.option { value_or }
 import libjihoop.platform { HOST_TARGET }
 import libjihoop.target as target
 import "../../lib/libjihoop/socket.jihoox.jhp" as unavailable
@@ -8,7 +11,7 @@ import std.bytes { copy_into }
 import std.testing { check_image, check_dynamic_image, image_code_size }
 import std.internal.release { native_image }
 import std.result { Ok, Err }
-import std.text { contains, starts_with }
+import std.text { contains, starts_with, index_of }
 
 fn can_run() -> bool { HOST_TARGET == target.JIHOOX }
 
@@ -177,6 +180,107 @@ pub fn test_debug(ctx: *Context) {
     }
     expect_equal(at, image.debug.len)
     rejected(ctx, debug[..debug.len - 1])
+}
+
+// Every byte in a mapped function resolves to that exact function.
+// Multiple expressions on one source line preserve their byte columns.
+pub fn test_source(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/tree")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "-g",
+            "examples/tree.jhp", "-o", path])
+    let bytes = read(ctx, path)
+    let image = jx.inspect(bytes)
+    let main = debug.function(bytes, "main")
+    expect_equal(main.path, "examples/tree.jhp")
+    expect_equal(main.line, 14)
+    expect_equal(main.column, 4)
+    expect(main.start > 0 && main.size > 0)
+    var first = false
+    var second = false
+    for offset in 0..main.size {
+        let site = debug.lookup(bytes, main.start + offset)
+        expect_equal(site.name, "main")
+        expect_equal(site.start, main.start)
+        expect_equal(site.size, main.size)
+        if site.line == 18 {
+            if site.column == 22 { first = true }
+            if site.column == 29 { second = true }
+        }
+    }
+    expect(first && second)
+    expect(debug.lookup(bytes, main.start + main.size).name != "main")
+    let startup = debug.lookup(bytes, image.entry)
+    expect_equal(startup.name, "_start")
+    expect_equal(startup.path, "")
+    expect_equal(debug.lookup(bytes, -1).start, 0)
+    expect_equal(debug.lookup(bytes, image.text.address + image.text.size).start, 0)
+    expect_equal(debug.function(bytes, "").start, 0)
+    expect_equal(debug.function(bytes, "missing").start, 0)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox",
+            "examples/tree.jhp", "-o", path])
+    expect_equal(debug.function(read(ctx, path), "main").start, 0)
+}
+
+// CRLF and a path with spaces and Hangul survive file switches, including
+// inline bodies that share a machine function with their callers.
+pub fn test_source_files(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "main.jhp", `import "한 글.jhp" { twice }
+fn main(argc: i64) -> i64 {
+    twice(argc + 5) + twice(argc - 1)
+}
+`)
+    write(ctx, "한 글.jhp", "\r\npub fn twice(n: i64) -> i64 {\r\n    n + n\r\n}\r\n")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "-g", "main.jhp", "-o", "app"])
+    let bytes = read(ctx, "app")
+    let code = jx.inspect(bytes).text
+    var imported = false
+    var caller = false
+    for offset in 0..code.size {
+        let site = debug.lookup(bytes, code.address + offset)
+        if site.line != 3 { continue }
+        if site.path == "한 글.jhp" && site.column == 7 { imported = true }
+        if site.path == "main.jhp" && site.column == 21 { caller = true }
+    }
+    expect(imported && caller)
+}
+
+// The loader ignores debug data. A malformed record must not produce a
+// plausible source position or allow reads outside the declared suffix.
+pub fn test_source_bounds(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/app")
+    jihoop(ctx, ["build", "--offline", "-O0", "--target", "jihoox", "-g",
+            "examples/tree.jhp", "-o", path])
+    let bytes = clone(u8, ctx.mem, read(ctx, path))
+    let image = jx.inspect(bytes)
+    let start = bytes.len - image.debug.len
+    let records = str(image.debug)
+    let line = value_or(index_of(records, ".debug_line"), -1)
+    let sequence = value_or(index_of(records, "\x00\x09\x02"), -1)
+    let end = value_or(index_of(records, ".debug_frame"), -1)
+    if line <= 0 || sequence <= line || end <= sequence { return fail("missing DWARF sequence") }
+    // Name length, payload size, function offset, DWARF length and ABI,
+    // extended opcode, high address bits and broken end of sequence.
+    for off in [0, 10, 14, line + 14, line + 19, sequence + 2, sequence + 10, end - 2] {
+        let at = start + off
+        if at < 0 || at >= bytes.len { return fail("missing debug record") }
+        let saved = bytes[at]
+        bytes[at] = 255
+        expect(jx.inspect(bytes).entry != 0)
+        expect_equal(debug.function(bytes, "main").start, 0)
+        bytes[at] = saved
+    }
+    // An invalid, unterminated ULEB operand cannot swallow the rest of
+    // the next row. The same read must still work after restoration.
+    let at = start + sequence + 11
+    let last = at + 6
+    if at < 0 || last < at || last > bytes.len { return fail("truncated line table") }
+    let row = bytes[at..last]
+    let saved = clone(u8, ctx.mem, row)
+    expect(copy_into(row, "\x05\x80\x80\x80\x80\x80"))
+    expect_equal(debug.function(bytes, "main").start, 0)
+    expect(copy_into(row, saved))
+    expect(debug.function(bytes, "main").start != 0)
 }
 
 // Cross-build process APIs and exercise threads, clocks, CPU queries and stream descriptors.

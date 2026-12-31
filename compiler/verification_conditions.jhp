@@ -40,7 +40,7 @@ fn vc_dependencies(graph: *Graph, f: *Function, depth: i64) {
     }
     var i = f.code.first
     while i != null {
-        if i.heap_op != 0 { error(i.token, "unsupported heap operation in VC export") }
+        if instruction_heap_op(i) != 0 { error(i.token, "unsupported heap operation in VC export") }
         if i.kind == OP_CALL {
             if !symbolic_function(i.func) { error(i.token, "VC export needs direct calls") }
             if !recursive_call(f, i.func) { vc_collect(graph, i.func, depth + 1) }
@@ -100,14 +100,15 @@ fn vc_measure(b: *Buffer, law: *IntContract, measure: *IntMeasure) {
 
 fn vc_instruction(b: *Buffer, graph: *Graph, f: *Function, i: *Ins) {
     let op = i.kind
-    if i.subscript != 0 {
-        if i.subscript > 0 && op == OP_ADD { append_string(b, if i.subview { "view" } else { "address" }) }
-        else if i.subscript < 0 && op == OP_AND { append_string(b, "narrow") }
+    let subscript = instruction_subscript(i)
+    if subscript != 0 {
+        if subscript > 0 && op == OP_ADD { append_string(b, if instruction_subview(i) { "view" } else { "address" }) }
+        else if subscript < 0 && op == OP_AND { append_string(b, "narrow") }
         else { error(i.token, "invalid VC subscript operation") }
         vc_number(b, i.dst)
         vc_number(b, i.x)
         vc_number(b, i.y)
-        if i.subscript > 0 { vc_number(b, i.subscript - 1) }
+        if subscript > 0 { vc_number(b, subscript - 1) }
     } else if op == OP_LABEL {
         var loop = f.code.int_loops
         while loop != null && loop.header != i { loop = loop.next }
@@ -140,17 +141,26 @@ fn vc_instruction(b: *Buffer, graph: *Graph, f: *Function, i: *Ins) {
         append_string(b, "lit")
         vc_number(b, i.dst)
         vc_number(b, i.x)
+    } else if op == OP_ADDR && i.memory != null && i.memory.kind == TY_ARRAY &&
+        i.memory.base.kind == TY_INT && i.y == words(i.memory) && i.y <= LIN_VARS {
+        // Preserve the storage range and the right to write through
+        // this borrow. The reader rechecks each view and call on it.
+        append_string(b, "local")
+        vc_number(b, i.dst)
+        vc_number(b, i.x)
+        vc_number(b, i.y)
+        vc_number(b, if i.immutable_address { 0 } else { 1 })
     } else if op == OP_RETURN || op == OP_INDEX || op == OP_END || op == OP_BOUNDS {
         append_string(b, opcode(op))
         vc_number(b, i.x)
         vc_number(b, i.y)
-    } else if (op == OP_EXTRACT || op == OP_INSERT) && i.dynamic != null && i.y == 8 {
+    } else if (op == OP_EXTRACT || op == OP_INSERT) && instruction_offset(i) != null && i.y == 8 {
         append_string(b, if op == OP_EXTRACT { "extract" } else { "insert" })
         vc_number(b, i.dst)
         vc_number(b, i.x)
-        vc_number(b, i.dynamic.slot)
-        vc_number(b, i.dynamic.start)
-        vc_number(b, i.dynamic.span)
+        vc_number(b, i.extra.dynamic.slot)
+        vc_number(b, i.extra.dynamic.start)
+        vc_number(b, i.extra.dynamic.span)
     } else if (op == OP_STORE || op == OP_LOAD) && i.y == 8 {
         append_string(b, opcode(op))
         vc_number(b, i.dst)
@@ -200,7 +210,6 @@ fn vc_function(b: *Buffer, graph: *Graph, id: i64) {
     let law = f.contract_item.contract.integer
     // A procedure with no buffer still needs an explicit result shape.
     if law.outputs == 0 && law.buffer == null { append_string(b, "unit\n") }
-    if law.boolean { append_string(b, "boolean\n") }
     var r = law.buffer
     while r != null {
         append_string(b, "buffer")
@@ -211,6 +220,7 @@ fn vc_function(b: *Buffer, graph: *Graph, id: i64) {
         append_string(b, "\n")
         r = r.next
     }
+    if law.boolean { append_string(b, "boolean\n") }
     if law.traversal != null {
         let tr = law.traversal
         append_string(b, "traversal ")
@@ -253,7 +263,7 @@ fn vc_body(b: *Buffer, graph: *Graph, id: i64, optimized: bool) {
     var i = f.code.first
     while i != null {
         if optimized {
-            if i.heap_op != 0 || i.subscript != 0 { error(i.token, "unsupported optimized VC memory operation") }
+            if instruction_heap_op(i) != 0 || instruction_subscript(i) != 0 { error(i.token, "unsupported optimized VC memory operation") }
             if i.kind == OP_CALL && (!symbolic_function(i.func) || function_id(graph, i.func) >= id) {
                 error(i.token, "optimized VC requires an earlier verified callee")
             }
@@ -423,7 +433,10 @@ fn vc_translation(mem: *Arena, c: *Compiler, graph: *Graph, original: *Buffer, c
 }
 
 fn vc_finish(mem: *Arena, c: *Compiler, graph: *Graph, core: *Buffer, core_only: bool, translation: bool) -> *Buffer {
-    if core_only { vc.validate_core(mem, core); return core }
+    // An independent input graph describes the already proved source.
+    // A paired graph also publishes optimized code. Establish equivalence
+    // even when the caller only wants the graph, without its evidence.
+    if core_only && !translation { vc.validate_core(mem, core); return core }
     var scope = zeroed(Logic)
     scope.compiler = c
     scope.k = c.kernel
@@ -433,5 +446,5 @@ fn vc_finish(mem: *Arena, c: *Compiler, graph: *Graph, core: *Buffer, core_only:
     let proof = vc.certify(mem, core, &context as *u8, solve_vc)
     vc.replay(mem, proof.data, proof.len, core);
     end_work(scope.k, saved)
-    proof
+    if core_only { core } else { proof }
 }

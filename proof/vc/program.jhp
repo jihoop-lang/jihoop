@@ -18,6 +18,7 @@ const VIEW = 35
 const ENDPOINT = 36
 const LOW_MASK = 37
 const REMAINDER = 38
+const LOCAL = 39
 
 struct Measure {
     part: *Expr
@@ -57,6 +58,7 @@ struct Function {
     buffer: i64
     first_buffer: *BufferArg
     buffers: [VARIABLES]*BufferArg
+    locals: bool
     multiple: bool
     writable: bool
     traversal: *Traversal
@@ -337,6 +339,19 @@ fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64, bits: bool) {
         if ins.span < 1 || ins.start + ins.span > f.slots || ins.x % 8 != 0 ||
             (ins.op == INSERT && ins.start < f.inputs) { fatal("invalid VC array storage") }
         if ins.op == EXTRACT { ins.writes = 1 }
+    } else if equal(s, "local") {
+        ins.op = LOCAL
+        ins.dst = natural(r, last)
+        ins.x = natural(r, last)
+        ins.span = natural(r, VARIABLES)
+        ins.target = natural(r, 1)
+        ins.writes = 1
+        if f.buffer >= 0 || ins.span == 0 || ins.x + ins.span > f.slots ||
+            (ins.target != 0 && ins.x < f.inputs) ||
+            (ins.dst >= ins.x && ins.dst < ins.x + ins.span) {
+            fatal("invalid VC local storage")
+        }
+        f.locals = true
     } else if equal(s, "address") || equal(s, "view") {
         ins.op = if equal(s, "address") { ADDRESS } else { VIEW }
         ins.dst = natural(r, last)
@@ -356,7 +371,11 @@ fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64, bits: bool) {
         ins.x = natural(r, last)
         if ins.op == LOAD { ins.writes = 1 }
         if ins.op == STORE && f.delegated { fatal("direct store in delegated VC sort") }
-        if f.buffer < 0 || (ins.op == STORE && !f.writable) { fatal("invalid VC buffer permission") }
+        // Local permissions are checked on the actual ADDRESS at each
+        // access. A function cannot have both local and formal buffers.
+        if !f.locals && (f.buffer < 0 || (ins.op == STORE && !f.writable)) {
+            fatal("invalid VC buffer permission")
+        }
     } else { fatal("unsupported VC instruction") }
     check_destination(f, ins)
     expect(r, "\n")
@@ -371,6 +390,9 @@ fn control_flow(f: *Function) {
         let i = f.code + pc
         i.parent = if depth > 0 { stack[depth - 1] } else { -1 }
         if i.op == LOOP {
+            // A loop summary only accounts for direct slot writes. A
+            // local view can update a different slot through a call.
+            if f.locals && i.y == 0 { fatal("VC local views require bounded loops") }
             if f.sorting && (depth > 1 || i.inner != (depth == 1)) { fatal("invalid VC insertion loop nesting") }
             if depth >= 64 { fatal("invalid VC loop nesting") }
             if f.code[i.target].op != LABEL ||
@@ -514,12 +536,13 @@ fn read_program(e: *Engine) {
         }
         if starts(r, "boolean\n") {
             expect(r, "boolean\n")
-            if f.outputs != 1 || f.inputs == 0 || f.buffer >= 0 { fatal("invalid VC Boolean signature") }
+            if f.outputs != 1 || f.inputs == 0 || f.traversal != null { fatal("invalid VC Boolean signature") }
             f.boolean = true
         }
         f.delegated = starts(r, "stable_call")
         f.stable = f.delegated || starts(r, "stable_permutation")
         if f.stable || starts(r, "sorted_permutation") {
+            if f.boolean { fatal("invalid VC Boolean insertion signature") }
             if f.delegated { expect(r, "stable_call") }
             else { expect(r, if f.stable { "stable_permutation" } else { "sorted_permutation" }) }
             if f.multiple || !f.writable || natural(r, f.inputs - 1) != f.buffer {

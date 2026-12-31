@@ -1,5 +1,60 @@
 # 컴파일러, 검증, 실행 성능
 
+## 0.29.0 → 0.30.0
+
+두 버전으로 같은 [컴파일러 소스](https://github.com/jihoop-lang/jihoop/tree/v0.29.0/compiler)와
+변경하지 않은 [Jem 0.9.0 소스](https://github.com/jihoop-lang/jem/tree/8827b68e18681dbf9291247ea46c82534a25cef0)를
+처리했습니다. 이 입력에는 양쪽 모두 0.29.0의 라이브러리를 사용했습니다.
+공유 AMD EPYC 9V74 리눅스 호스트의 CPU 3에서 첫 한 쌍을 제외하고
+실행 순서를 번갈아 바꿔 측정한 경과 시간의 중앙값입니다.
+컴파일러 명령은 [첫 9쌍](../../bench/results/0.30.0/selfhost-first.json)과
+표에 연결한 다음 9쌍을 합쳐 계산했습니다. Jem은 한 번에 15쌍을 측정했습니다.
+
+| 입력과 명령 | 횟수 | 0.29.0 (ms) | 0.30.0 (ms) | 시간 감소 |
+| --- | ---: | ---: | ---: | ---: |
+| [Jihoop · `check`](../../bench/results/0.30.0/selfhost.json) | 18 | 5,887.209 | 3,409.213 | 42.1% |
+| [Jihoop · `build`](../../bench/results/0.30.0/selfhost.json) | 18 | 5,800.656 | 3,282.955 | 43.4% |
+| [Jihoop · `build -O3`](../../bench/results/0.30.0/selfhost.json) | 18 | 5,814.399 | 3,370.013 | 42.0% |
+| [Jem · `check --offline`](../../bench/results/0.30.0/jem.json) | 15 | 1,520.944 | 985.232 | 35.2% |
+
+[컴파일러 측정 프로그램](../../bench/selfhost.jhp)은 먼저 각 도구를 자체
+라이브러리와 `-O3 -march=native`로 빌드합니다. 그 도구로 다시 빌드했을 때
+바이트가 같아야 합니다. 이 CPU에서는 두 실행 파일이 각 버전의 최적화된 리눅스
+시드와 일치했습니다. 각 빌드의 출력 해시는 반복 측정에서도 일정했습니다.
+같은 호스트에서 다른 작업도 실행했고 첫 측정에서 특히 `check`의 편차가 컸습니다.
+표의 수치는 이 환경과 두 입력에 해당합니다.
+
+### 바이트 순회의 성능
+
+[21회 측정](../../bench/results/0.30.0/buffers.json)에서 64 MiB를 순회하는
+시스템 코드의 실행 파일은 두 버전에서 바이트까지 일치했습니다.
+중앙값은 0.29.0에서 55.698 ms, 0.30.0에서 55.950 ms였습니다.
+[효과를 검사하는 유한 순회](../../bench/buffers/checked.jihoop)는 56.452 ms가 걸렸습니다.
+4 MiB에서는 같은 순회가 3.536 ms, 인덱스마다 바이트를 선택형으로 읽는
+`while`이 339.002 ms였습니다. 두 방식 모두 0.30.0의 효과 검사를 사용했습니다.
+프로그램 시작과 할당, 출력이 측정에 포함됩니다. 실행 순서를 바꾸며 매번 합계를 확인합니다.
+
+x86-64 리눅스에서 아래의 두 형제 디렉터리를 새로 만들 수 있도록 준비하고 CPU 번호를
+사용 가능한 값으로 바꾸세요. 두 번째 9쌍은 JSON 파일 이름을 바꿔 같은 명령으로
+측정합니다. 소스와 잠금 파일에 고정된 패키지가 있으면 오프라인으로 실행할 수 있습니다.
+
+```sh
+./bootstrap/stage1
+git worktree add --detach ../baseline v0.29.0
+(cd ../baseline && ./bootstrap/stage1)
+out/jihoop bench/selfhost.jhp -- ../baseline --cpu 3 --repeats 9 --json out/selfhost.json
+out/jihoop bench/buffers.jhp -- ../baseline --cpu 3 --repeats 21 --json out/buffers.json
+
+git clone https://github.com/jihoop-lang/jem.git ../jem-baseline
+git -C ../jem-baseline checkout --detach 8827b68e18681dbf9291247ea46c82534a25cef0
+../baseline/out/jihoop -C ../jem-baseline fetch --locked
+gzip -dc ../baseline/bootstrap/jihoop-x86_64-linux.gz > ../baseline/out/optimized
+chmod +x ../baseline/out/optimized
+JIHOOP_LIB="$PWD/../baseline/lib" out/jihoop bench/names.jhp -- ../baseline/out/optimized \
+    --current bootstrap/jihoop-x86_64-linux --cpu 3 --source ../jem-baseline/src/main.jhp \
+    --repeats 15 --json out/bench-jem.json
+```
+
 ## 개발 버전의 검사 시간
 
 두 버전의 컴파일러로 같은 소스에 `check --offline`을 실행했습니다.

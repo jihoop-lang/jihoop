@@ -67,6 +67,8 @@ const K_BITS = 84
 const K_BITS_OP = 85
 const K_BITS_MODEL = 86
 const K_BITS_PROOF = 87
+const K_REPEAT = 88
+const K_OCTETS = 89
 
 // Exact sets of free variable IDs. Sparse 64-bit blocks in descending
 // order share tails across the graph. Closed terms use a null pointer.
@@ -97,6 +99,8 @@ struct Term {
     data: *Ty
     symbol: *Global
     name: *Token
+    octets: *Octets
+    raw_height: i64
 }
 
 // Use construction order for the cache index. Addresses vary between
@@ -153,6 +157,7 @@ struct FreeRemoval {
 
 struct Kernel {
     compiler: *Compiler
+    action_family: *Global
     mem: *Arena
     site: *Token
     limits: *CubicalOptions
@@ -272,6 +277,7 @@ fn fresh_term(k: *Kernel, tag: i64) -> *Term {
     t.node_id = k.node_offset + k.counts.nodes
     t.kind = tag
     t.height = 1
+    t.raw_height = 1
     return t
 }
 
@@ -318,6 +324,20 @@ fn shared_node(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term, sym
     }
     let t = make_term(k, tag, x, a, b, c)
     t.symbol = symbol
+    // A command's field spine encodes a flat argument list. Count each
+    // command once on the path to its continuation, independently of how
+    // many effect indices and proof arguments precede that continuation.
+    if tag == K_CELL && k.action_family != null && symbol != null && symbol.higher != null &&
+        symbol.higher.symbol == k.action_family && b != null && c == null {
+        var h = a.height
+        var field = b
+        while field != null {
+            if field.a.height > h { h = field.a.height }
+            if field.c != null && field.c.height > h { h = field.c.height }
+            field = field.b
+        }
+        t.height = h + 1
+    }
     k.shared[index] = t
     return t
 }
@@ -334,6 +354,13 @@ fn make_term(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *T
     if c != null && c.height > height { height = c.height }
     if height >= 256 { error(k.site, "cubical term too deep") }
     t.height = height + 1
+    // Bound physical recursion separately, including every field link.
+    var raw = 0
+    if a != null { raw = a.raw_height }
+    if b != null && b.raw_height > raw { raw = b.raw_height }
+    if c != null && c.raw_height > raw { raw = c.raw_height }
+    if raw >= 1024 { error(k.site, "cubical representation too deep") }
+    t.raw_height = raw + 1
     t.x = x
     if a != null { t.free = a.free }
     if x != null { t.free = free_remove(k, t.free, x.n) }
@@ -399,6 +426,10 @@ fn k_named(k: *Kernel, tag: i64, g: *Global, a: *Term, b: *Term) -> *Term {
 }
 
 fn k_scoped(k: *Kernel, tag: i64, g: *Global, a: *Term, b: *Term, slot: *Term) -> *Term {
+    if tag == K_CELL && b != null && slot == null {
+        let compact = compact_sequence(k, g, a, b)
+        if compact != null { return compact }
+    }
     return shared_node(k, tag, null, a, b, slot, g)
 }
 
@@ -492,6 +523,9 @@ fn k_proj(k: *Kernel, tag: i64, p: *Term) -> *Term {
 
 fn k_app(k: *Kernel, f: *Term, arg: *Term) -> *Term {
     if f.kind == K_LAM { return k_sub(k, f.a, f.x, arg) }
+    if f.kind == K_ELIM && (f.a.kind == K_REPEAT || f.a.kind == K_OCTETS) {
+        return applied_induction(k, f.a, f.b, f.c, arg)
+    }
     return k_node(k, K_APP, f, arg, null)
 }
 
@@ -592,6 +626,7 @@ fn compare_terms(k: *Kernel, left: *Term, right: *Term, d: *Difference) -> bool 
     if l == r { return true }
     if l.kind != r.kind || l.n != r.n || l.data != r.data || l.symbol != r.symbol ||
         l.kind == K_VAR || l.kind == K_DIM { return different(d, l, r) }
+    if l.kind == K_OCTETS && !same_octets(k, l, r) { return different(d, l, r) }
     // Use source order for pairs, arguments and case lists. A dependent
     // binder's domain precedes its body.
     let domain = l.kind == K_PI || l.kind == K_SIGMA
@@ -657,6 +692,12 @@ fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
     spend(k)
     if t.kind == K_UNIV { return substitute_level(k, t, x, v) }
     let tag = t.kind
+    if tag == K_APP && t.a.kind == K_ELIM && k.compiler != null && k.compiler.src.omega_prelude != null {
+        let subject = k_sub(k, t.a.a, x, v)
+        let cases = k_sub(k, t.a.b, x, v)
+        let motives = k_sub(k, t.a.c, x, v)
+        return applied_induction(k, subject, cases, motives, k_sub(k, t.b, x, v))
+    }
     // A side that becomes empty drops its body. A total side determines
     // the result independently of the remaining sides and the base.
     // All sides were checked for compatibility before forming the box.
@@ -700,6 +741,7 @@ fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
 fn rebuild_node(k: *Kernel, t: *Term, binder: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
     let tag = t.kind
     if a == t.a && b == t.b && c == t.c && binder == t.x { return t }
+    if tag == K_REPEAT || tag == K_OCTETS { return sequence_join(k, t, b) }
     if tag == K_APP { return k_app(k, a, b) }
     if tag == K_LAM { return k_lambda(k, binder, a) }
     if (tag == K_PI || tag == K_SIGMA || tag == K_PATH || tag == K_LINE) && t.symbol == null {
@@ -810,6 +852,12 @@ fn substitute_arguments(k: *Kernel, t: *Term, args: *ArgumentBinding) -> *Term {
         return slot.result
     }
     spend(k)
+    if t.kind == K_APP && t.a.kind == K_ELIM && k.compiler != null && k.compiler.src.omega_prelude != null {
+        let subject = substitute_arguments(k, t.a.a, p)
+        let cases = substitute_arguments(k, t.a.b, p)
+        let motives = substitute_arguments(k, t.a.c, p)
+        return applied_induction(k, subject, cases, motives, substitute_arguments(k, t.b, p))
+    }
     // A binder only scopes over a. Shadow a colliding name with a fresh
     // variable there, leaving the domain and both path endpoints alone.
     var binder = t.x

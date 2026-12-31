@@ -1,4 +1,8 @@
-# jihoop 문서
+# Jihoop 문서
+
+- [효과와 증명](checked.md)에서 `.jihoop` 프로그램을 만들고 동작을 검사하세요.
+- [버퍼](buffers.md)에서 대여와 유한 순회를, [Jihoox 작업](checked-jobs.md)에서 서비스 권한을 다룹니다.
+- [프로젝트 빌드](ecosystem.md)에서 실제 저장소의 호환성 검사 방법을 확인할 수 있습니다.
 
 터미널에서 `jihoop learn --ko`를 실행하면 한 줄씩 고쳐 보는 실습이
 시작됩니다. 브라우저에서 바로 [첫 프로그램과 증명](start.md)을 열어
@@ -35,7 +39,7 @@ jihoop doc --ko "증명 전술"
 
 ## 자주 쓰는 명령
 
-아래 명령은 이 소스로 빌드한 컴파일러 기준입니다. `jihoop repl`에서 `:save`로 저장한 선언은
+아래 명령은 이전 배포판 기준입니다. `jihoop repl`에서 `:save`로 저장한 선언은
 같은 디렉터리에서 새 세션을 열어 `:load`로 불러오세요.
 테스트 예제의 `math`는 프로젝트에 있는 그룹 이름으로 바꾸세요.
 
@@ -111,4 +115,4 @@ jihoop doc --ko "증명 전술"
 | [result.jhp](../../examples/result.jhp) | 결과 타입이 다른 함수들을 오류와 함께 연결하기 |
 | [univalence.jhp](../../examples/univalence.jhp) | 런타임 표현이 다른 두 타입 사이의 운반 |
 | [tactics.jhp](../../examples/tactics.jhp) | 신호등의 색이 세 번 뒤에 되돌아온다는 증명 |
-| [compiler/main.jhp](../../compiler/main.jhp) | 완전한 자체 호스팅 프로그램 |
+| [compiler/main.jhp](../../compiler/main.jhp) | 저장소에 포함된 시드로 빌드하는 컴파일러의 진입점 |

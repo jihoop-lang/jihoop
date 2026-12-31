@@ -1,0 +1,379 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/checked.jhp" { check_candidate, replay_candidate_goals }
+import std.text { repeat, replace }
+import std.build { mkdir }
+
+// The source used for each executable is also the source of its statements.
+fn replay_example(ctx: *Context, file: str, count: i64) {
+    let exe = candidate(ctx)
+    let cert = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    expect_command(ctx, [exe, "fmt", "--check", file], 0, exact(""), exact(""))
+    expect_command(ctx, [exe, "check", "--offline", "--cubical-proof", cert, file], 0, exact(""), exact(""))
+    expect_command(ctx, [exe, "check", "--offline", "--cubical-goals", goals, file], 0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), cert, goals], 0,
+        exact(format(ctx.mem, f"checked cubical theorems: {count}\nmatched expected cubical goals\n")), exact(""))
+}
+
+// A checked function and a UTF-8 string are used in the same IO continuation.
+pub fn test_hello(ctx: *Context) {
+    let src: str = "examples/checked/hello.jihoop"
+    replay_example(ctx, src, 1)
+    let expected = exact("Name?\nHello, 지후!\n42\n")
+    for opt in ["-O0", "-O3"] {
+        expect_input(ctx, [candidate(ctx), "run", "--offline", str(opt), src], "지후\n", 0, expected, exact(""))
+    }
+}
+
+// Exercise both branches of the path through the universe on runtime input.
+pub fn test_transport(ctx: *Context) {
+    let exe = candidate(ctx)
+    let src: str = "examples/checked/toggle.jihoop"
+    // Include the universe path declared with def.
+    replay_example(ctx, src, 4)
+    expect_command(ctx, [exe, "emit-core", "--offline", src], 0, includes("fn omega1 "), exact(""))
+    let bin = format(ctx.mem, f"{ctx.tmp}/toggle")
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [exe, "build", "--offline", str(opt), src, "-o", bin], 0, exact(""), exact(""))
+        expect_input(ctx, [bin], "on\n", 0, exact("false\n"), exact(""))
+        expect_input(ctx, [bin], "off\n", 0, exact("true\n"), exact(""))
+    }
+    let wrong = replace(ctx.mem, read(ctx, src), "toggle b ≡ flip b", "toggle b ≡ b")
+    check_candidate(ctx, wrong, 1, includes("refl endpoints differ"))
+}
+
+// Prove the same total integer polynomial that runs on the two input lines.
+pub fn test_distance(ctx: *Context) {
+    let src: str = "examples/checked/distance.jihoop"
+    replay_example(ctx, src, 2)
+    let bin = format(ctx.mem, f"{ctx.tmp}/distance")
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "build", "--offline", str(opt), src, "-o", bin], 0, exact(""), exact(""))
+        expect_input(ctx, [bin], "-9223372036854775808\n9223372036854775807\n", 0,
+            exact("340282366920938463426481119284349108225\n"), exact(""))
+        expect_input(ctx, [bin], "+100000000000000000000000000000000000000000\n-1\n", 0,
+            exact("10000000000000000000000000000000000000000200000000000000000000000000000000000000001\n"), exact(""))
+        expect_input(ctx, [bin], "-0000\n+0\n", 0, exact("0\n"), exact(""))
+        expect_input(ctx, [bin], "-\n", 1, exact(""), exact("Expected a decimal integer\n"))
+        expect_input(ctx, [bin], "4\n12a\n", 1, exact(""), exact("Expected a decimal integer\n"))
+    }
+}
+
+// Structural induction in the theorem and native postorder recursion on arguments.
+pub fn test_mirror(ctx: *Context) {
+    let src: str = "examples/checked/mirror.jihoop"
+    replay_example(ctx, src, 2)
+    expect_command(ctx, [candidate(ctx), src], 0, exact(""), exact(""))
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", str(opt), src, "--", "one two", "", "셋"],
+            0, exact("셋\n\none two\n"), exact(""))
+    }
+}
+
+// A nontrivial universe path must agree with both endpoints of the circle loop.
+pub fn test_circle(ctx: *Context) {
+    let src: str = "examples/checked/circle.jihoop"
+    replay_example(ctx, src, 2)
+    let bin = format(ctx.mem, f"{ctx.tmp}/circle")
+    expect_command(ctx, [candidate(ctx), "build", "--offline", "-O3", src, "-o", bin], 0, exact(""), exact(""))
+    expect_command(ctx, [bin], 0, exact("false\n"), exact(""))
+    expect_command(ctx, [bin, "x"], 0, exact("true\n"), exact(""))
+    expect_command(ctx, [bin, "x", "y"], 0, exact("false\n"), exact(""))
+    expect_command(ctx, [bin, "x", "y", "z"], 0, exact("true\n"), exact(""))
+    check_candidate(ctx, `data Circle | base | loop : Path Circle base base
+def bad : Circle → Bool
+  | base ⇒ true
+  | loop i ⇒ false`, 1, includes("constructor boundary mismatch at i0"))
+}
+
+// Direct printer calls dispatch by checked type. Ordinary shadowing still wins.
+pub fn test_display(ctx: *Context) {
+    let source: str = `def main : IO Unit = do
+  println (7 * 6)
+  println (99 - 100)
+  println (2 ≤ 2 ∧ 1 ≠ 0)
+  println 255u8
+  println (65535u16 + 1)
+  println 18446744073709551615u64
+  println (-7)
+  let println := λ (n : Nat) ⇒ printlnNat (succ n)
+  println 8`
+    expect_input(ctx, [candidate(ctx), "run", "--offline", "-"], source, 0,
+        exact("42\n0\ntrue\n255\n0\n18446744073709551615\n-7\n9\n"), exact(""))
+    check_candidate(ctx, "def main : IO Unit = println (pure 4)", 1, includes("for printing"))
+    check_candidate(ctx, "def main : IO Unit = println (1 + true)", 1, includes("Bool != Nat"))
+}
+
+// Both source suffixes share visibility and protect inputs from output collisions.
+pub fn test_modules(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    let math: str = `def hidden (n : Nat) : Nat = n * n
+pub def square (n : Nat) : Nat = hidden n
+pub theorem sample : square 6 ≡ 36 by refl`
+    let root: str = `import "math.jhp" as m
+def main : IO Unit = do
+  name ← readLine
+  println (m.square (lengthString name))`
+    write(ctx, "math.jhp", math)
+    write(ctx, "app.jihoop", root)
+    expect_input(ctx, [exe, "run", "--offline", "app.jihoop"], "hello\n", 0, exact("25\n"), exact(""))
+    for path in ["app.jihoop", "math.jhp"] {
+        expect_command(ctx, [exe, "build", "app.jihoop", "-o", str(path)], 1, exact(""), includes("replace an input"))
+    }
+    expect_equal(read(ctx, "app.jihoop"), root)
+    expect_equal(read(ctx, "math.jhp"), math)
+    replace_file(ctx, "app.jihoop", replace(ctx.mem, root, "m.square", "m.hidden"))
+    expect_command(ctx, [exe, "check", "--offline", "app.jihoop"], 1, exact(""), includes("private module name hidden"))
+    replace_file(ctx, "app.jihoop", root)
+    replace_file(ctx, "math.jhp", replace(ctx.mem, math, "36", "37"))
+    expect_command(ctx, [exe, "run", "app.jihoop"], 1, exact(""), includes("refl endpoints differ"))
+    write(ctx, "legacy.jhp", "pub fn stray() = 42")
+    replace_file(ctx, "app.jihoop", "import \"legacy.jhp\" as old\ndef main : IO Unit = pure unit")
+    expect_command(ctx, [exe, "check", "app.jihoop"], 1, exact(""), includes("pure declaration"))
+}
+
+// Detect a library whose typed actions would select the wrong runtime tag.
+pub fn test_abi(ctx: *Context) {
+    let root = format(ctx.mem, f"{ctx.tmp}/lib")
+    let dir = format(ctx.mem, f"{root}/std/omega")
+    mkdir(ctx, dir)
+    mkdir(ctx, format(ctx.mem, f"{root}/std/aleph"))
+    write(ctx, format(ctx.mem, f"{root}/std/aleph/actions.jhp"), read(ctx, "lib/std/aleph/actions.jhp"))
+    for name in ["prelude", "nat", "io", "option", "string", "list", "decimal", "traversal"] {
+        let contents = read(ctx, format(ctx.mem, f"lib/std/omega/{name}.jhp"))
+        write(ctx, format(ctx.mem, f"{dir}/{name}.jhp"), contents)
+    }
+    set_env(ctx, "JIHOOP_LIB", root)
+    let src: str = "def main : IO Unit = println 42"
+    check_candidate(ctx, src, 0, exact(""))
+    let prelude = format(ctx.mem, f"{dir}/prelude.jhp")
+    let typed = read(ctx, prelude)
+    replace_file(ctx, prelude, replace(ctx.mem, typed, "code: UInt32", "code: UInt16"))
+    check_candidate(ctx, src, 1, includes("incompatible Jihoop constructor field for taskExited"))
+    replace_file(ctx, prelude, typed)
+    let path = format(ctx.mem, f"{dir}/io.jhp")
+    let original = read(ctx, path)
+    let inserted = replace(ctx.mem, original, "writeText(", "temp(")
+    let swapped = replace(ctx.mem, replace(ctx.mem, inserted, "writeError(", "writeText("), "temp(", "writeError(")
+    replace_file(ctx, path, swapped)
+    check_candidate(ctx, src, 1, includes("incompatible Jihoop constructor tag"))
+}
+
+// Type checking, holes and image-proof options fail before overwriting output or executing effects.
+pub fn test_boundary(ctx: *Context) {
+    let exe = candidate(ctx)
+    let bin = format(ctx.mem, f"{ctx.tmp}/previous")
+    write(ctx, bin, "keep")
+    for src in ["def main : Nat = 42", "def main : IO Nat = pure 42", "def main {A} (x : A) : IO Unit = pure unit"] {
+        expect_command(ctx, [exe, "build", "--checked", "-e", str(src), "-o", bin], 1, exact(""), includes("IO Unit"))
+    }
+    expect_command(ctx, [exe, "check", "--diagnostics-json", "--checked", "-e", "def main : Nat = 42"], 1,
+        includes("\"line\":1,\"column\":5"), includes("main must have type Unit ! effects or IO Unit"))
+    expect_command(ctx, [exe, "run", "--checked", "-e", "def plus (x : Nat) : Nat = x + 2"],
+        1, exact(""), includes("expected def main : IO Unit"))
+    let goal: str = "theorem missing (n : Nat) : n ≡ zero by ?"
+    expect_command(ctx, [exe, "check", "--goals", "--checked", "-e", goal], 1, exact(""), includes("goal: Path(Nat, n, zero)"))
+    let action: str = "def main : IO Unit = println \"must not run\""
+    let bad = format(ctx.mem, f"{action}\ntheorem lie : true ≡ false by refl")
+    expect_command(ctx, [exe, "run", "--checked", "-e", bad], 1, exact(""), includes("refl endpoints differ"))
+    for flag in ["--verified", "--pcc"] {
+        expect_command(ctx, [exe, "build", str(flag), "--checked", "-e", action, "-o", bin],
+            1, exact(""), includes("does not certify the native image"))
+    }
+    expect_command(ctx, [exe, "check", "--core-proof", bin, "--checked", "-e", action],
+        1, exact(""), includes("cubical proof and goal export only"))
+    expect_equal(read(ctx, bin), "keep")
+}
+
+// Formatting preserves layout, touching punctuation, and the contents of literals.
+pub fn test_format(ctx: *Context) {
+    let exe = candidate(ctx)
+    let file = format(ctx.mem, f"{ctx.tmp}/say.omega")
+    write(ctx, file, "def main:IO Unit=do\r\n  s←readLine\r\n  println (\"Hello,  \" ++ s)")
+    expect_command(ctx, [exe, "fmt", "--write", file], 0, exact(""), exact(""))
+    expect_equal(read(ctx, file), "def main : IO Unit = do\n  s ← readLine\n  println (\"Hello,  \" ++ s)\n")
+    expect_command(ctx, [exe, "fmt", "--check", file], 0, exact(""), exact(""))
+    expect_input(ctx, [exe, file], "Ω\n", 0, exact("Hello,  Ω\n"), exact(""))
+}
+
+// Mixed small and compact constructor spines normalize across open substitutions.
+pub fn test_prefix(ctx: *Context) {
+    let source: str = `def count (n : Nat) : Nat = 1000 + n
+def banner (s : String) : String = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ++ s
+theorem sums (n : Nat) : count n ≡ succ (999 + n) by refl
+theorem small : count 10 ≡ 1010 by refl
+theorem large : count 5678 ≡ 6678 by refl
+theorem cat (s : String) : lengthString (banner s) ≡ 52 + lengthString s by refl
+theorem merged : lengthString (banner (banner "!")) ≡ 105 by refl
+def main : IO Unit = do
+  s ← readLine
+  println (count (lengthString s))
+  println (banner s)`
+    replay_candidate_goals(ctx, source)
+    expect_input(ctx, [candidate(ctx), "run", "-O3", "--checked", "-e", source], "Ω\n", 0,
+        exact("1002\nabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZΩ\n"), exact(""))
+    check_candidate(ctx, replace(ctx.mem, source, "52 +", "53 +"), 1, includes("refl endpoints differ"))
+}
+
+// Equality checks every byte, even where the prefix is split into several chunks.
+pub fn test_literals(ctx: *Context) {
+    let x = repeat(ctx.mem, "abcd", 256)
+    let src = format(ctx.mem, f"def s : String = \"{x}\"\n")
+    let program = format(ctx.mem, f"{src}def main : IO Unit = do\n  println (s == \"{x}\")\n  println (s == \"{x}a\")\n  println (lengthString (reverseBytes s))\n  println (predNat 1234567890)")
+    expect_command(ctx, [candidate(ctx), "run", "--checked", "-e", program], 0, exact("true\nfalse\n1024\n1234567889\n"), exact(""))
+    let bad = format(ctx.mem, f"{src}theorem wrong : s ≡ \"{x}extra\" by refl")
+    check_candidate(ctx, bad, 1, includes("refl endpoints differ"))
+}
+
+// A nontrivial path through the universe acts on the fields of a runtime list.
+pub fn test_list_transport(ctx: *Context) {
+    let file: str = "examples/checked/signals.jihoop"
+    replay_example(ctx, file, 3)
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", str(opt), file, "--", "off", "on", "on", "off"],
+            0, exact("true\nfalse\nfalse\ntrue\n"), exact(""))
+    }
+}
+
+// The index of the mapped vector is the length of the argument list.
+pub fn test_indexed(ctx: *Context) {
+    let file: str = "examples/checked/vector.jihoop"
+    replay_example(ctx, file, 3)
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", str(opt), file, "--", "", "test", "한글"],
+            0, exact("0\n4\n6\n"), exact(""))
+    }
+    let bad = replace(ctx.mem, read(ctx, file), "Vec A (lengthList xs)", "Vec A 0")
+    check_candidate(ctx, bad, 1, includes("type mismatch"))
+}
+
+// A fixed vector index may be smaller at each recursive field.
+pub fn test_indexed_transport(ctx: *Context) {
+    let src: str = `import "examples/checked/vector.jihoop" { Vec, build, toList }
+import "examples/checked/toggle.jihoop" { line }
+def swap {n : Nat} (xs : Vec Bool n) : Vec Bool n =
+  transport (path i ⇒ Vec (line i) n) xs
+def main : IO Unit = do
+  args ← getArgs
+  let bits := mapList (λ a ⇒ a == "on") args
+  forEach (toList (swap (build bits))) printlnBool`
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", str(opt), "--checked", "-e", src, "--", "on", "off", "off"],
+            0, exact("false\ntrue\ntrue\n"), exact(""))
+    }
+    let varying: str = `import "examples/checked/toggle.jihoop" { line }
+data Mark (A : Type) : A → Type where
+  | mark : (x : A) → Mark A x
+def carry (x : Bool) (v : Mark Bool x) : Mark Bool (!x) =
+  transport (path i ⇒ Mark (line i) (transp (path j ⇒ line (i & j)) (~i) x)) v
+def observe {x : Bool} (v : Mark Bool x) : Bool =
+  match v with
+  | mark b ⇒ b
+def main : IO Unit = do
+  s ← readLine
+  let m : Mark Bool true = if s == "on" then mark true else mark true
+  println (observe (carry true m))`
+    check_candidate(ctx, varying, 1, includes("indexed or partial transport"))
+}
+
+// The prelude supplies fallback names. A local spelling cannot change the entry ABI.
+pub fn test_shadowing(ctx: *Context) {
+    let src: str = `data Nat | zero | succ Nat
+def plus : Nat → Nat → Nat
+  | zero, x ⇒ x
+  | succ n, x ⇒ succ (plus n x)
+def show : Nat → String
+  | zero ⇒ "0"
+  | succ n ⇒ "S" ++ show n
+theorem neutral (n : Nat) : plus n zero ≡ n by induction n; simp
+def main : IO Unit = println (show (plus (succ zero) (succ zero)))`
+    replay_candidate_goals(ctx, src)
+    expect_command(ctx, [candidate(ctx), "run", "--checked", "-e", src], 0, exact("SS0\n"), exact(""))
+    check_candidate(ctx, "data IO A = fake A\ndef main : IO Unit = fake ()", 1, includes("IO Unit"))
+    expect_command(ctx, [candidate(ctx), "run", "--checked", "-e",
+            "def println (x : Nat) : IO Unit = printlnNat (succ x)\ndef main = println 8"],
+        0, exact("9\n"), exact(""))
+}
+
+// An open second argument must block the match, then resume on specialization.
+pub fn test_deferred(ctx: *Context) {
+    let text: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let src: str = `def same (s : String) : Bool = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" == s
+theorem openCase (s : String) : same s ≡ eqString "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" s by refl
+theorem equalCase : same "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ≡ true by refl
+theorem different : same "abc" ≡ false by refl
+def main : IO Unit = do
+  s ← readLine
+  println (same s)`
+    replay_candidate_goals(ctx, src)
+    expect_input(ctx, [candidate(ctx), "run", "--checked", "-e", src], text, 0, exact("true\n"), exact(""))
+    expect_input(ctx, [candidate(ctx), "run", "--checked", "-e", src], "abc", 0, exact("false\n"), exact(""))
+    check_candidate(ctx, replace(ctx.mem, src, "XYZ\" ≡ true", "XY!\" ≡ true"), 1, includes("refl endpoints differ"))
+}
+
+// A structural linear step can be fused. A reference to the predecessor is distinct from its IH.
+pub fn test_arithmetic(ctx: *Context) {
+    let source: str = `def progress : Nat → Nat
+  | zero ⇒ 1
+  | succ n ⇒ succ (succ (progress n))
+def previous : Nat → Nat
+  | zero ⇒ 0
+  | succ n ⇒ succ (succ n)
+theorem power : 2 ** 32 ≡ 4294967296 by refl
+theorem product : 23456789 * 3210 ≡ 75296292690 by refl
+theorem difference : 876543210 - 23456789 ≡ 853086421 by refl
+theorem tiny : 3 - 999999999 ≡ 0 by refl
+theorem many : progress 2000000000 ≡ 4000000001 by refl
+theorem unequal : (999999998 < 999999999) ≡ true by refl
+def main : IO Unit = do
+  line ← readLine
+  let n := lengthString line
+  let large := n * 10000000000
+  println (large + 7)
+  println (large - n)
+  println (n - large)
+  println (large * n)
+  println (progress large)
+  println (previous n)
+  println (1 + 42u8)
+  println (2 + (-3))`
+    replay_candidate_goals(ctx, source)
+    let output = exact("40000000007\n39999999996\n0\n160000000000\n80000000001\n5\n43\n-1\n")
+    for opt in ["-O0", "-O3"] {
+        expect_input(ctx, [candidate(ctx), "run", str(opt), "--checked", "-e", source], "abcd\n", 0, output, exact(""))
+    }
+    check_candidate(ctx, "def bad : Nat = 2 ** 64", 1, includes("Jihoop Nat limit exceeded"))
+    let overflow: str = "def main : IO Unit = do\n  x ← readLine\n  println (lengthString x * 8000000000000000000)"
+    expect_input(ctx, [candidate(ctx), "run", "--checked", "-e", overflow], "ab", 1, exact(""), includes("Jihoop Nat limit exceeded"))
+}
+
+// Check signed conversion, neutral MathInt arithmetic, and the Nat boundary.
+pub fn test_integers(ctx: *Context) {
+    let src: str = `def big : MathInt = int_value (-9223372036854775808) * 2
+theorem negative : parseMath "-18446744073709551616" ≡ some big by refl
+theorem signedZero : parseMath "-0" ≡ parseMath "+00" by refl
+theorem invalid : parseMath "+" ≡ none by refl
+theorem digits : parseNat "10000000000" ≡ some 10000000000 by refl
+def main : IO Unit = do
+  text ← readLine
+  let n := valueOr (parseNat text) 0
+  let x := toMath n
+  println (x < big)
+  println (x + big)
+  println (x * big)
+  println (big - x)
+  println (x - x)
+  println (succ n)`
+    replay_candidate_goals(ctx, src)
+    let expected = exact("false\n-13835058055282163712\n-85070591730234615865843651857942052864\n-23058430092136939520\n0\n4611686018427387905\n")
+    for opt in ["-O0", "-O3"] {
+        expect_input(ctx, [candidate(ctx), "run", str(opt), "--checked", "-e", src], "4611686018427387904", 0, expected, exact(""))
+    }
+    let boundary: str = `def main : IO Unit = do
+  text ← readLine
+  let n := valueOr (parseNat text) 0
+  println (succ n)`
+    expect_input(ctx, [candidate(ctx), "run", "--checked", "-e", boundary], "9223372032559808512", 1,
+        exact(""), includes("Jihoop Nat limit exceeded"))
+}

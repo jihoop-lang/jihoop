@@ -2,6 +2,14 @@
 import "../lib/std/internal/replace.jhp" as replacement
 include "packages.jhp"
 include "modules.jhp"
+include "omega/source.jhp"
+include "omega/literals.jhp"
+include "omega/sequences.jhp"
+include "omega/arithmetic.jhp"
+include "omega/native.jhp"
+include "omega/extract.jhp"
+include "omega/program.jhp"
+include "certified.jhp"
 include "editor.jhp"
 include "namespaces.jhp"
 include "signatures.jhp"
@@ -178,6 +186,7 @@ fn check_destination(c: *Compiler, path: *u8) {
     var dst = os_file_info(path, false)
     if dst.status == -2 { return }
     if dst.status < 0 || dst.kind != REGULAR_FILE { fatal("output must be a regular file") }
+    if c.omega_source != null { check_destination(c.omega_source, path) }
     var file = c.src.sources
     while file != null {
         if file != c.src.project.snippet { check_input(&dst, file.path) }
@@ -229,6 +238,11 @@ fn execute(a: *Arena, image: *Buffer, argc: i64, argv: **u8, opt: *Options) {
 }
 
 struct Options {
+    omega: bool
+    test_proofs: bool
+    certified: bool
+    dump: bool
+    executable: bool
     service_list: *u8
     proof_required: bool
     static_safety: bool
@@ -351,10 +365,13 @@ fn prepare_input(a: *Arena, opt: *Options, env: **u8, watch: *Watcher) -> bool {
 
 fn source_compiler(a: *Arena, src: *Input, opt: *Options, checking: bool) -> *Compiler {
     let c = compiler(a, src)
+    opt.executable = !checking && !opt.dump
     if opt.service_list != null {
         c.services = jihoox.service_mask(str(string_bytes.from_c(opt.service_list)))
         if c.services < 0 { fatal("invalid Jihoox services, use all, none or a list of console,files,clock,threads,tasks") }
     }
+    if src.omega && opt.service_list == null { c.services = 0 }
+    if src.certified && opt.service_list == null { c.services = 0 }
     c.cubical = &opt.cubical
     // The same -O0 instruction stream must work with or without -g.
     // A Wasm stack proof during check needs the same named slots that
@@ -389,6 +406,18 @@ fn compile(a: *Arena, opt: *Options, check_only: bool) -> *Compiler {
 }
 
 fn finish_compile(c: *Compiler, opt: *Options, imports: *Item, check_only: bool) -> *Compiler {
+    if c.src.omega {
+        if opt.proof_required || opt.pcc || opt.certified {
+            fatal("Jihoop checks the source term but does not certify the native image")
+        }
+        if opt.core_output != null || opt.bv_output != null || opt.vc_output != null || opt.proof_output != null {
+            fatal("Checked programs support cubical proof and goal export only")
+        }
+        if opt.runtime_errors { fatal("use a systems entry for --runtime-errors") }
+        declare(c, imports, true, true)
+        if opt.editor_fragment != null && skip_editor_project(c.src, opt.editor_fragment) { return c }
+        return omega_program(c, opt, check_only)
+    }
     // Only pure Jihoop enters this path. The C frontend, object writer
     // and standalone Core replay keep their existing check semantics.
     c.static_safety = opt.static_safety || opt.default_static_safety
@@ -410,6 +439,7 @@ fn finish_compile(c: *Compiler, opt: *Options, imports: *Item, check_only: bool)
 
 fn finish_declarations(c: *Compiler, opt: *Options) -> *Compiler {
     lower(c)
+    if c.src.certified && c.entry != null && c.target != UEFI { certified_arity(c, c.entry) }
     verify_implementations(c)
     audit_theorems(c, &opt.cubical)
     // reach lowers local array transfers into target-specific addresses.
@@ -424,7 +454,8 @@ fn finish_declarations(c: *Compiler, opt: *Options) -> *Compiler {
     }
     if opt.bv_output != null {
         check_destination(c, opt.bv_output)
-        opt.bv_graph = bit_functions(c.mem, c, null)
+        let root = if c.target == UEFI && !opt.library { c.entry } else { null }
+        opt.bv_graph = bit_functions(c.mem, c, root)
         opt.bv_result = bit_graph_data(c.mem, opt.bv_graph)
     }
     if opt.vc_output != null {
@@ -444,7 +475,19 @@ fn prepare_code(c: *Compiler, opt: *Options) -> *Compiler {
     c.optimize = opt.optimize
     c.cpu = opt.march
     if opt.march == -1 { c.cpu = native_cpu(c.mem) }
-    if opt.pcc || opt.core_output != null { opt.before_core = pcc_snapshot(c, opt.inductive) }
+    let certificate = opt.pcc || (opt.certified && (opt.executable || (opt.dump && opt.optimize)))
+    let firmware = certificate && c.target == UEFI
+    if certificate && opt.executable && !firmware && !linux_target(c.target) && c.target != WASM32 && c.target != JIHOOX {
+        fatal("no checked executable format for this target")
+    }
+    if firmware {
+        if opt.inductive || opt.core_output != null { fatal("UEFI requires a bit-vector certificate") }
+        if !bit_program(c.entry) || !c.entry.bits_checked { error(c.entry.name, "expected a verified EFI status") }
+        opt.bv_graph = bit_functions(c.mem, c, c.entry)
+        opt.bv_result = bit_graph_data(c.mem, opt.bv_graph)
+    } else if certificate || opt.core_output != null {
+        opt.before_core = pcc_snapshot(c, opt.inductive)
+    }
     if c.optimize {
         // Library exports and inlined leaves also have a contract to
         // preserve. Their whole call graph is in the original table.
@@ -463,13 +506,39 @@ fn prepare_code(c: *Compiler, opt: *Options) -> *Compiler {
             opt.vc_result = vc_translation(c.mem, c, opt.vc_graph, opt.vc_result, opt.vc_core)
         }
     }
-    if opt.pcc || opt.core_output != null { opt.after_core = pcc_snapshot(c, opt.before_core.data[0] == 255) }
+    if opt.before_core != null { opt.after_core = pcc_snapshot(c, opt.before_core.data[0] == 255) }
     if c.static_safety { audit_static_safety(c) }
     if c.static_stack && c.target == WASM32 && c.entry != null { check_wasm_stack(c) }
+    if firmware {
+        if opt.executable {
+            let image = firmware_image.build(c.mem, opt.bv_result)
+            firmware_image.verify(c.mem, image, opt.bv_result, false)
+            c.checked_image = image
+        }
+    } else if certificate {
+        let cert = carry.certify(c.mem, opt.before_core, opt.after_core, opt.inductive)
+        if opt.executable {
+            let value = carry.replay(c.mem, cert.data, cert.len, false)
+            if c.target == JIHOOX {
+                if value.output != null && c.services != jihoox.CONSOLE {
+                    fatal("checked JX64 output requires explicit --services console")
+                }
+                if value.output == null && c.services != 0 {
+                    fatal("checked JX64 status commands require --services none")
+                }
+            }
+            let image = carrying_image.build(c.mem, c.target, cert, value)
+            // Re-read the actual envelope, snapshots and machine code.
+            carrying_image.verify(c.mem, image, cert, false);
+            c.checked_image = image
+        }
+    }
     return c
 }
 
 fn generate(c: *Compiler) -> *Buffer {
+    if c.checked_image != null { return c.checked_image }
+    if c.src.certified || c.src.omega { fatal("missing checked executable") }
     if c.target == WASM32 { return wasm_image(c) }
     if !elf_object(c) { entry_first(c) }
     if c.object != null { object_literals(c) }

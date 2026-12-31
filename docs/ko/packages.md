@@ -3,6 +3,10 @@
 리눅스, macOS, Windows에서 [jihoop](../../README.md#get-the-compiler)을 사용해 봅시다.
 소스 파일 하나는 프로젝트나 라이브러리가 없어도 컴파일할 수 있습니다.
 
+`jihoop init --checked hello`를 실행하면 `.jihoop` 프로그램과 증명, [순수한
+패키지 선언](project.md)을 만듭니다. `jihoop -C hello ci --offline`으로 확인하세요.
+아래에서는 `.jhp` 시스템 프로그램을 만듭니다.
+
 ## 설치된 라이브러리
 
 [리눅스 설치 프로그램](https://jihoop-lang.github.io/jihoop/#install)은
@@ -122,7 +126,12 @@ jihoop build --target aarch64 -o hello.arm64
 
 ```sh
 mkdir arithmetic
-echo 'pub fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
+cat > arithmetic/double.jhp <<'EOF'
+pub fn double(n: i64) -> i64
+    requires -4611686018427387904 <= n <= 4611686018427387903
+    ensures result == n * 2
+= n * 2
+EOF
 jihoop check --lib arithmetic/double.jhp
 jihoop add math path arithmetic
 ```
@@ -133,17 +142,15 @@ jihoop add math path arithmetic
 웹에서는 예제에 필요한 파일을 미리 준비해 두었습니다.
 
 ```jihoop run project=local
-import "@std/io.jhp" { print_int, println }
 import "@math/double.jhp" as arithmetic
 
-fn main() {
-    print_int(arithmetic.double(21))
-    println("")
-}
+println(arithmetic.double(21))
 ```
 
-결과는 `42`입니다. `jihoop ci`를 실행하기 전에 인사말 테스트의 기댓값도
-`"42\n"`으로 바꾸세요. 저장소의 [완성된 예제](../../examples/packages/project.jhp)는
+결과는 `42`입니다. `double`의 인자를 `4611686018427387904`로 바꿔 보세요.
+결과가 `i64` 범위를 벗어나므로 호출이 거부됩니다.
+인사말 테스트의 기댓값을 `"42\n"`으로 바꾸고 `jihoop ci`를 실행해 보세요.
+저장소의 [완성된 예제](../../examples/packages/project.jhp)는
 최상위 디렉터리에서 `out/jihoop run --offline examples/packages/src/main.jhp`로
 실행할 수 있습니다. 경로 의존성은 원래 위치에서 읽으므로 수정한 내용은
 다음 실행에 바로 반영됩니다. 하위 디렉터리에서 `add`를 실행하더라도 상대

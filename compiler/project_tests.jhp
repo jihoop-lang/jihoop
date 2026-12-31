@@ -1,4 +1,4 @@
-// A test suite is an ordinary module. Its public test_* functions form
+// A test suite is an ordinary module. Its public test_* declarations form
 // the main group. Explicitly re-exported local modules add named groups.
 // Discovery never checks a body, resolves dependencies or creates files.
 import "../lib/std/internal/json.jhp" as test_json
@@ -30,10 +30,10 @@ struct TestSelection {
     names: *TestSelector
     count: i64
     total: i64
-    args: **u8
     timeout_ms: i64
     optimize: bool
     offline: bool
+    args: **u8
 }
 
 struct TestGroup {
@@ -50,8 +50,8 @@ struct TestCase {
     id: *u8
     title: *u8
     item: *Item
-    first: *Token
     end: i64
+    first: *Token
     selected: bool
     failed_before: bool
     next: *TestCase
@@ -65,16 +65,18 @@ fn native_test_usage(fd: i64, ko: bool) -> i64 {
        SELECTION = [--all] [--shard INDEX/TOTAL] [--failed-from FILE] [--filter TEXT]
                    [GROUP | GROUP/CASE ...]
 `)
-    put(fd, if ko { `tests/main.jhp에 pub fn test_name()을 정의하세요. pub import "math.jhp" as math로
-그룹을 추가하세요. tests/optional.jhp의 검사는 이름을 지정하거나 --all로 실행합니다.
---check로 실행 없이 타입을 검사합니다. 목록과 소스 조회는 선언만 읽습니다.
+    put(fd, if ko { `tests/main.jhp에 pub fn test_name()을 정의하거나 tests/main.jihoop에 pub def test_name으로 Path를 증명하세요.
+테스트를 선택하면 해당 파일의 모든 증명을 검사합니다. pub import "math.jihoop" as math로
+그룹을 추가하세요. tests/optional.jihoop의 검사는 이름을 지정하거나 --all로 실행합니다.
+--check는 결과 목록 없이 증명을 검사합니다. 목록과 소스 조회는 선언만 읽습니다.
 --fail-fast를 쓰면 첫 실패에서 실행을 멈추고 남은 테스트 수를 표시합니다.
 --shard 1/3은 ID로 나눈 세 묶음 중 첫 번째를 선택합니다. --list로 실행 대상을 확인하세요.
 --merge-reports는 모든 묶음의 보고서를 하나로 합쳐 표준 출력에 씁니다.
 --report-json으로 결과와 시간을 새 파일에 저장하고 --failed-from으로 이전 실패만 고릅니다.
-` } else { `Define pub fn test_name() in tests/main.jhp. Add a group there with
-pub import "math.jhp" as math. Select tests/optional.jhp groups by name or use --all.
-Use --check to type-check without running. Listing and showing tests only read declarations.
+` } else { `Define pub fn test_name() in tests/main.jhp or prove a Path with pub def test_name in tests/main.jihoop.
+Selecting a test checks every proof in its file.
+Add a group with pub import "math.jihoop" as math. Select tests/optional.jihoop groups by name or use --all.
+Use --check to check proofs quietly. Listing and showing tests only read declarations.
 --fail-fast stops after the first failure and shows how many tests remain.
 --shard 1/3 selects the first of three shards by test ID. Add --list to preview the run.
 --merge-reports combines a complete set of shard reports on standard output.
@@ -172,7 +174,11 @@ fn test_cases(a: *Arena, g: *TestGroup, m: *Module, relative: *u8) {
     var cursor = m.head
     var item = m.first_item
     while item != null {
-        if project_function(m, item) && has_prefix(item.symbol.name, "test_") {
+        if project_public(m, item) && has_prefix(item.symbol.name, "test_") &&
+            (m.source.omega || spelled(item.keyword, "fn")) {
+            if m.source.omega && !spelled(item.keyword, "theorem") && !spelled(item.keyword, "def") {
+                error(item.keyword, "a test must be a public proof")
+            }
             let name = item.symbol.name
             if name[5] == 0 { error(item.symbol.token, "give the test a name after test_") }
             let test = alloc_one(TestCase, a)
@@ -184,9 +190,11 @@ fn test_cases(a: *Arena, g: *TestGroup, m: *Module, relative: *u8) {
                 if spelled(cursor, "pub") { test.first = cursor }
                 cursor = cursor.next
             }
-            var last = item.keyword
-            while last.next != item.end { last = last.next }
-            test.end = index_offset(last) + source_token_size(last)
+            if !m.source.omega {
+                var last = item.keyword
+                while last.next != item.end { last = last.next }
+                test.end = index_offset(last) + source_token_size(last)
+            }
             cursor = item.end
             *link = test
             link = &test.next
@@ -195,15 +203,37 @@ fn test_cases(a: *Arena, g: *TestGroup, m: *Module, relative: *u8) {
     }
 }
 
-fn test_suite(a: *Arena, root: *u8, first: *TestGroup, base: *TestGroup, relative: *u8) -> *TestGroup {
+// Inserted delimiters and lowered literals in Ω need not have the length
+// or position of the source tokens. Read the original range only for --show.
+fn test_case_end(a: *Arena, test: *TestCase) -> i64 {
+    if !test.item.keyword.src.omega { return test.end }
+    let item = test.item
+    var source = *item.keyword.src
+    source.start = item.keyword.line_start
+    source.pos = index_offset(item.keyword)
+    source.line = item.keyword.line
+    source.pending = null
+    var end = source.pos
+    let limit = index_offset(item.end)
+    while source.pos < limit {
+        let t = lex(a, &source)
+        if t.kind == TK_EOF || index_offset(t) >= limit ||
+            spelled(t, "pub") || spelled(t, "import") || spelled(t, "include") { break }
+        if !spelled(t, ";") { end = source.pos }
+    }
+    end
+}
+
+fn test_suite(a: *Arena, root: *u8, first: *TestGroup, base: *TestGroup, relative: *u8, checked: bool) -> *TestGroup {
     let path = file_at(a, root, relative)
     let prefix = length(path) - length(relative)
-    let suite = project_items(a, path)
+    let suite = project_items(a, path, checked)
     test_cases(a, base, suite, suite.source.path + prefix)
     var tail = base
     var imp = suite.imports
     while imp != null {
-        if imp.public && imp.alias != null && imp.site.text[0] != '@' && has_suffix(imp.site.text, ".jhp") {
+        if imp.public && imp.alias != null && imp.site.text[0] != '@' &&
+            jihoop_source_file(imp.site.text) {
             if !package_file(imp.site.text) { error(imp.site, "test group paths must stay within tests/") }
             let name = imp.alias.text
             var group = first
@@ -212,7 +242,7 @@ fn test_suite(a: *Arena, root: *u8, first: *TestGroup, base: *TestGroup, relativ
                 group = group.next
             }
             let file = file_at(a, dir_name(a, path), imp.site.text)
-            let m = project_items(a, file)
+            let m = project_items(a, file, checked || suite.source.omega)
             tail.next = alloc_one(TestGroup, a)
             tail = tail.next
             tail.name = name
@@ -227,17 +257,24 @@ fn test_suite(a: *Arena, root: *u8, first: *TestGroup, base: *TestGroup, relativ
 fn test_catalog(a: *Arena, root: *u8) -> *TestGroup {
     let first = alloc_one(TestGroup, a)
     first.name = "main"
-    let tail = test_suite(a, root, first, first, "tests/main.jhp")
-    if regular_file(a, file_at(a, root, "tests/optional.jhp")) {
+    let main = project_entry_file(a, root, "tests/main")
+    let checked = checked_catalog(a, root)
+    let tail = test_suite(a, root, first, first, main, checked)
+    // A project may mix proof and executable groups in one catalog.
+    let optional = if has_suffix(main, ".jihoop") { "tests/optional.jihoop" }
+    else if has_suffix(main, ".aleph") { "tests/optional.aleph" }
+    else if has_suffix(main, ".omega") { "tests/optional.omega" }
+    else { project_entry_file(a, root, "tests/optional") }
+    if regular_file(a, file_at(a, root, optional)) {
         var g = first
         while g != null {
-            if equal(g.name, "optional") { fatal("the optional group belongs to tests/optional.jhp") }
+            if equal(g.name, "optional") { fatal(join(a, "the optional group belongs to ", optional)) }
             g = g.next
         }
         tail.next = alloc_one(TestGroup, a)
         tail.next.name = "optional"
         tail.next.optional = true
-        test_suite(a, root, first, tail.next, "tests/optional.jhp");
+        test_suite(a, root, first, tail.next, optional, checked);
     }
     first
 }
@@ -342,7 +379,11 @@ fn test_select(a: *Arena, first: *TestGroup, opts: *TestSelection) -> bool {
             put(2, "\n")
         } else if opts.filter != null {
             put(2, "jihoop: no matching tests for --filter. Run 'jihoop test --list' to see available tests.\n")
-        } else { put(2, "jihoop: no matching tests. Define pub fn test_name() in tests/main.jhp.\n") }
+        } else {
+            put(2, "jihoop: no matching tests. Prove a Path with pub def test_name in ")
+            put(2, first.file)
+            put(2, ".\n")
+        }
         return false
     }
     true
@@ -391,7 +432,7 @@ fn test_list(a: *Arena, first: *TestGroup, mode: i64) {
                 print("  ("); test_location(1, g, test); println(")")
                 if mode == TEST_SHOW {
                     let start = index_offset(test.first)
-                    write_all(1, g.source.data + start, test.end - start)
+                    write_all(1, g.source.data + start, test_case_end(a, test) - start)
                     println("")
                 }
             }

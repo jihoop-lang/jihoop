@@ -5,7 +5,7 @@
 두 도구 모두 외부 SMT 솔버가 필요 없습니다. 저장소 루트에서 실행하세요.
 
 ```sh
-out/jihoop build jproof --offline
+./bootstrap/stage1
 out/jihoop prove examples/separation.jsl -o out/logic.jpc
 out/jproof out/logic.jpc
 out/jproof out/logic.jpc examples/separation.jsl
@@ -140,6 +140,13 @@ fn main() -> i64 {
 | [locations](../../lib/std/verified/locations.jhp) | [커서 정리](structural.md)는 원본 검색 결과를 안정 순열 및 두 이진 탐색의 경계와 연결합니다. |
 | [cell](../../lib/std/verified/cell.jhp) | `exchange`는 서로 다른 두 쓰기 가능한 셀을 교환하고 첫 번째 셀의 새 값을 반환합니다. |
 
+슬라이스 연산 중 일부만 쓸 때는 연산별 모듈에서 가져옵니다.
+예를 들어 `import std.verified.functional.filter { filter }`는 필터 루프만 불러옵니다.
+[컬렉션 예제](../../examples/verified_collections.jhp)는 `import std.verified.functional as seq`로
+일곱 연산을 모두 사용합니다. `--certified`를 지정하면 선택한 이름 목록에
+없어도 불러온 모듈의 모든 제네릭에 검증된 구체화가 필요합니다. 이 범위에
+쓰지 않은 제네릭이 있으면 `JH1046` 오류가 납니다.
+
 ### 일반 함수에서 노드의 수명
 
 `cons`와 `fork_tree`는 각각 [힙 노드](../../lib/std/heap.jhp) 하나를 할당합니다.
@@ -187,15 +194,19 @@ BST 갱신 중에는 노드가 교체될 수 있으므로 반환된 루트를 �
 [하한 탐색 예제](../../examples/verified_lower_bound.jhp)에는 가져온 탐색
 함수와 호출 함수 두 개가 들어 있습니다. 각 호출 함수는 탐색 결과로 나뉜
 두 구간 중 한쪽의 성질을 이용해 배열에서 읽은 값의 범위를 증명합니다.
+`first_hit` 정리는 원소 4097개의 경계를 증명합니다. `main`에서 지역 배열을
+슬라이스로 넘기는 호출까지 다시 검사합니다. `--certified`를 사용하면 호출자와
+가져온 함수가 같은 증명 범위에 들어갑니다.
+`out/jihoop run --certified examples/verified_lower_bound.jhp`로 실행하세요.
 
 ```sh
-out/jihoop build jproof --offline
-out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
-out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
+./bootstrap/stage1
+out/jihoop check --certified --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
+out/jihoop check --certified --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir
 ```
 
-`--vc-core`는 일반 소스 검사가 끝나면 추가 산술 증거를 요청하지 않고 그래프
+`-O0 --vc-core`는 일반 소스 검사가 끝나면 추가 산술 증거를 요청하지 않고 그래프
 구조를 확인합니다. 검증하려는 프로그램을 신뢰할 수 있는 환경에서 빌드하고 `.jvir`를 보관하세요.
 인자 두 개를 주면 `jproof`가 타깃 포인터 크기, 함수 목록, 계약, 명령과 반복문
 주석이 정확히 일치하는지 확인합니다. `out/bounds.jvc`만 주면 그 파일에 들어
@@ -266,6 +277,18 @@ out/jproof out/bounds.jvc out/bounds.jvir
 쓰기 가능한 뷰는 다른 모든 뷰와 분리되어야 합니다. `cellat`과 `oldcellat`은
 현재 값과 진입 시점의 값이 속한 버퍼의 기준 슬롯을 지정합니다. 검사기는
 주소를 만들거나 호출할 때 원래 버퍼의 권한과 범위를 확인합니다.
+
+버퍼 매개변수가 없는 정수 함수는 지역 배열에서 연속된 `i64` 최대 32개를
+빌릴 수 있습니다. `local` 명령은 결과 슬롯, 배열의 시작 슬롯, 워드 수와
+쓰기 권한을 기록합니다. 검사기는 초기화 여부, 바이트 오프셋, 길이, 쓰기
+구간의 분리와 필요한 정렬 조건을 확인합니다. 호출로 바꿀 수 있는 워드는
+쓰기 가능한 뷰 안에 한정됩니다. 각 워드의 사후조건을 검사할 때는 호출 직전의
+값을 사용합니다. 시작 위치나 길이가 가변이면 먼저 범위를 증명한 뒤 가능한
+위치를 모두 검사합니다. `view`는 배열의 끝에 닿을 수 있습니다. 실제로 읽거나
+쓸 때는 배열 안의 한 원소를 가리키는 `address`가 필요합니다. `is_sorted`가
+참이면 호출 당시의 원소만 순서대로 정렬되어 있음을 알 수 있습니다. 원소를
+덮어쓰면 새 값에는 이전 비교 결과를 적용할 수 없습니다. 반복 횟수에 상한을
+지정하고 `-O0`으로 이 증명을 내보내세요.
 
 [제자리 갱신](../../examples/verified_update.jhp)에서 검사기는 검증된 읽기
 위치에 전칭 입력 조건을 적용합니다. 반복문 시작점에서는 현재 원소에 대해
@@ -340,7 +363,7 @@ out/jproof out/bounds.jvc out/bounds.jvir
 세 번 반복하는 루프를 덧셈 한 번으로 줄이는 변환도 검사합니다.
 
 ```sh
-out/jihoop build jproof --offline
+./bootstrap/stage1
 out/jihoop check --vc-core out/refund.jvir examples/verified_refund.jhp
 out/jihoop check -O3 --vc-proof out/refund.jvc examples/verified_refund.jhp
 out/jproof out/refund.jvc out/refund.jvir
@@ -348,6 +371,7 @@ out/jihoop check -O3 --vc-core out/pair.jvir examples/verified_refund.jhp
 out/jproof out/refund.jvc out/pair.jvir
 ```
 
+`-O3 --vc-core`로 두 그래프만 내보낼 때도 동등성을 먼저 증명해야 합니다.
 첫 번째 재검사는 원본 프로그램과 계약이 기준 파일과 일치하는지 확인합니다.
 두 번째는 최적화한 명령까지 대조합니다. 다른 사람이 만든 증명을 검사할 때는
 기준 그래프를 따로 확보하세요. `JVC 2` 파일에는 `JVC 1` 그래프 전체와 원본과
@@ -363,7 +387,9 @@ out/jproof out/refund.jvc out/pair.jvir
 
 이 모드에서는 순수 정수 함수의 분기, 크기가 고정된 반환값, `unroll`로 반복 횟수에
 상한을 둔 루프, 앞서 확인한 함수 호출을 지원합니다. 검증기는 같은 인자로 호출한
-순수 함수의 결과를 재사용할 수 있습니다. 계약이 약한 함수를 인라인으로 바꾸면
+순수 함수의 결과를 재사용할 수 있습니다. 앞선 검증으로 함수가 입력 워드의 일부를
+그대로 반환함을 증명했다면 호출 전제조건을 확인한 뒤 그 워드를 재사용할 수도
+있습니다. 계약이 약한 함수를 인라인으로 바꾸면
 동등성 증명에 필요한 정보가 부족할 수 있습니다. 슬라이스, 동적 배열 접근,
 귀납적 루프, 재귀는 지원하지 않습니다. 두 그래프에 기존 자원 한도를 함께 적용합니다.
 `-O3`를 생략하면 기존 `JVC 1` 검사를 사용할 수 있습니다. 두 모드 모두 기계어는

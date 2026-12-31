@@ -4,6 +4,23 @@
 선언하는 Jihoop 모듈입니다. 빌드나 테스트에서 공개 함수를 가져와도 되고
 애플리케이션에서 직접 사용해도 됩니다.
 
+## 효과를 검사하는 프로젝트 선언하기
+
+`jihoop init --checked hello`는 다음과 같이 순수한 값으로 프로젝트를 정의합니다.
+`jihoop -C hello ci --offline`으로 빌드하고 인사말에 대한 증명을 확인해 보세요.
+
+```jihoop
+import std.checked.package *
+
+pub def project : Package = package("hello", "0.1.0", "src/main.jihoop")
+```
+
+라이브러리가 `hello/arithmetic`에 있다면
+`pub def dependencies : List Dependency = [pathDep("math", "arithmetic")]`을
+추가하세요. 패키지 설정은 동작을 실행하지 않고 리터럴 필드에서 읽습니다.
+프로그램과 테스트를 쓰는 방법은 [효과와 증명](checked.md)을 참고하세요.
+아래에서는 `jihoop init`으로 만드는 시스템 프로젝트의 설정을 설명합니다.
+
 ## 프로젝트 이름 읽기
 
 네이티브 컴파일러로 새 프로젝트를 만드세요.

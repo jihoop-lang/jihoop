@@ -1,0 +1,236 @@
+# Checked effects and proofs in Jihoop
+
+Use `def` to define a value, prove a property or describe an action.
+In [counter.jihoop](../examples/checked/counter.jihoop), the result types
+tell you which is which.
+
+```jihoop run --checked
+pub def flip(b : Bool) : Bool = !b
+
+pub def twice(b : Bool) : Path(Bool, flip(flip(b)), b) = by decide
+
+pub def increment(x : &mut u64) : Unit ! State {
+    x.* += 1
+}
+
+def main() : Unit ! {IO, State, Div} {
+    var count : u64 = 40
+    while count < 42 {
+        increment(&mut count)
+    }
+    println(count)
+    let args = getArgs()
+    forEach(args, println)
+}
+```
+
+`flip` computes a Boolean. `twice` proves that flipping twice returns
+the starting value for both possible inputs. `increment` changes a borrowed
+word. The `!` after `Unit` introduces the effects the caller must allow.
+
+[Run the counter in your browser](https://jihoop-lang.github.io/jihoop/?example=checked/counter.jihoop#playground)
+
+## Run the counter
+
+From the repository root on x86-64 or AArch64 Linux, build both tools
+with the bundled seed.
+
+```sh
+./bootstrap/stage1
+out/jihoop check --offline examples/checked/counter.jihoop
+out/jihoop run --offline examples/checked/counter.jihoop -- "two words" "" Jihoop
+out/jihoop test --offline checked checked_state checked_sources checked_buffers checked_utf8 checked_jobs
+```
+
+The counter prints `42`, `two words`, a blank line and `Jihoop`. The blank
+line comes from the empty argument. You can also run the file directly
+with `out/jihoop examples/checked/counter.jihoop Jihoop`. A `.jihoop` file always uses checked declarations. In a systems project,
+start a `.jhp` file with a line containing `checked` or pass `--checked`.
+Syntax and type errors stop compilation in the selected mode.
+
+Try `out/jihoop init --checked hello`. The new project contains the
+program, a pure manifest and a proof about the greeting. Change the text
+in `hello/src/main.jihoop` and run `out/jihoop -C hello test --offline` to
+see which claim no longer holds. With `out/jihoop repl --checked` you can
+inspect a request using `:type readLine` without reading any input.
+
+A systems program can import a checked module to transform a byte
+slice in place. See [the header example and supported operations](buffers.md#call-a-checked-function-from-systems-code).
+
+## Read an effect annotation
+
+An effect list is an upper bound. A caller can use a helper with fewer
+effects, even across modules. Use `! IO` for a single effect or a set like
+`! {IO, State}` for several. Each effect can appear once. Even `Unit ! {}`
+describes an action, so you can use it as the result of a parameterless
+`main`. Remove `Div` from the counter and `check` reports the `while` loop.
+
+`JH1047` shows the effects a call needs and points to the definition's `!`.
+For example, `sleepMillis(2)` in a definition with `! IO` needs `Clock`.
+Use `! {IO, Clock}` if the wait is intentional, or remove the call.
+The compiler offers no automatic edit because widening a Jihoox entry's
+effects can request additional services. See `jihoop doc JH1047`.
+
+| Effect | Operations it permits |
+| --- | --- |
+| `IO` | Console input and output, `getArgs()` and `exit(1u8)` |
+| `State` | Mutable words, `Bool`, shared and exclusive borrows, byte access |
+| `Div` | `while` loops whose termination the kernel does not require you to prove |
+| `Alloc` | Scoped allocation with `with` and an `else` arm |
+| `Files` | `readFile` and `createFile` |
+| `Clock` | Clock queries, waits and timeouts |
+| `Tasks` | Launching a child and capturing its output |
+| `Hardware` | UEFI revision queries and firmware console output |
+
+In an action block, `let line = readLine()` binds the result of a request.
+A pure `def` can describe a request but cannot run it to obtain a string.
+Use a pure initializer for `var`. Reading a mutable word takes its current
+value, so `let before = count` keeps that value across later writes.
+
+A block accepts up to 512 statements. Long runs of actions keep their
+order while the compiler groups them into a shallow tree. Declarations
+stay in scope through the rest of the block. Deeply nested expressions
+and long chains of dependent bindings still have separate limits. Split
+them into named helpers if the checker reports excessive depth.
+
+Unsigned arithmetic wraps at the declared width. Signed `i64` addition,
+subtraction and multiplication produce `MathInt`, so an `i64` location
+cannot accept the result of `+=` or `-=`.
+Use `return` only for a final result, where no statement follows it.
+
+Pass `&mut count` directly to a named action with all its arguments.
+The borrow ends when the call returns. An exclusive borrow prevents
+passing the same location twice in one call. For a read-only buffer,
+use `&Bytes` and pass `&buf` as in [inspect.jihoop](../examples/checked/inspect.jihoop).
+For a writer, use `&mut Bytes` and pass `&mut buf`.
+See [how to choose the borrow mode](buffers.md#choose-the-borrow-mode).
+
+## Copy bytes out of a scope
+
+Save this program as `out/prefix.jihoop` and run
+`out/jihoop out/prefix.jihoop`. It prints `Ax` after the buffer has been
+released.
+
+```jihoop run --checked
+def prefix() : String ! {Alloc, State} {
+    with buf = bytes("ABC") {
+        let ok = putByte(buf, 1, 120)
+        let piece = sliceBytes(buf, 0, 2)
+        if ok { valueOr(piece, "bad range") } else { "bad offset" }
+    } else {
+        "allocation failed"
+    }
+}
+
+def main() : Unit ! {Alloc, State, IO} {
+    let text = prefix()
+    println(text)
+}
+```
+
+`bytes(text)` copies a string into mutable storage. `alloc(n)` requests
+`n` zeroed bytes, with `n` of type `u64`. The runtime accepts sizes from
+zero through 536,870,911 bytes, subject to available memory. An invalid
+size or a failed mapping takes the required `else` arm. Only the success
+arm can use the buffer. Its storage is released on exit. The compiler
+rejects a reference that escapes.
+
+| Operation | Result |
+| --- | --- |
+| `byteCount(buf)` | Length in bytes as `u64` |
+| `getByte(buf, i)` | `Option(u8)`, with `none` for an invalid offset |
+| `putByte(buf, i, x)` | `true` on a write, `false` for an invalid offset |
+| `validUtf8(buf)` | `true` when all bytes form valid UTF-8 |
+| `putUtf8(buf, i, code)` | UTF-8 byte count as `u64`, or zero if the scalar or byte range is invalid |
+| `sliceBytes(buf, start, end)` | `Option(String)` containing a copy of the half-open range `[start, end)`, or `none` for an invalid range |
+| `copyBytes(buf)` | An independent `String` containing every byte |
+| `copyInto(dst, src)` | Copies all of `src` to a distinct buffer. Returns `false` if it does not fit |
+| `moveWithin(buf, to, from, count)` | Copies inside one buffer, allowing overlap. Returns `false` if either range is invalid |
+
+Use `with head, body = splitAt(buf, n) { ... } else { ... }` to work on
+both sides of a boundary without copying. The [buffer guide](buffers.md)
+shows how to lend each side independently and handle invalid ranges.
+
+`readFile(path)` returns `Option(String)` for a regular file.
+`createFile(path, data)` returns `Bool` and refuses to replace an existing
+path. Both preserve embedded zero bytes in the data. Paths must contain
+1–4,095 bytes and no NUL. File contents and the input to `bytes(text)`
+are limited to 16 MiB.
+
+## Break on a statement
+
+On Linux, build with `-g` to set breakpoints in an effect block. With GDB
+installed, these commands stop at line 6 where `increment` updates its
+borrowed word.
+
+```sh
+out/jihoop build --offline -g examples/checked/counter.jihoop -o out/counter
+gdb -ex 'break counter.jihoop:6' -ex run out/counter
+```
+
+Inlined actions from other files keep their source locations. For Jihoox,
+build with `-g --target jihoox` to map JX64 addresses to the original path,
+line and byte column. Statements removed by optimization have no breakpoint
+address. Checked builds hide generated temporaries. Pure computations and
+entry points written as `IO` values do not have per-statement locations.
+
+## Check the proof separately
+
+[services.jihoop](../examples/checked/services.jihoop) proves that a child
+can only pass on Jihoox services its parent granted. It builds a path
+between two implementations of the permission check, then uses
+`transport` to reuse the proof for the second implementation.
+
+```sh
+out/jihoop check --trust-summary examples/checked/services.jihoop
+out/jihoop check --cubical-proof out/services.jcube examples/checked/services.jihoop
+out/jihoop check --cubical-goals out/services.jgoals examples/checked/services.jihoop
+out/jproof out/services.jcube out/services.jgoals
+```
+
+The trust summary names `bv_decide`. The independent checker reports four
+proofs and `matched expected cubical goals`. Export selects definitions
+in the entry module whose result normalizes to a path after any parameters.
+For one proof, add `--theorem same` to both export commands.
+
+To register a proof test, use `pub def test_name` with a path as its
+result. The test command checks the whole selected file without running
+its actions. In [tests/checked/state.jihoop](../tests/checked/state.jihoop), `test_store`
+proves that `x.* += 1` and `x = x + 1` describe the same update.
+
+## Build for Jihoox and UEFI
+
+```sh
+out/jihoop build --offline -O3 --target jihoox examples/checked/counter.jihoop -o out/counter.jx
+out/jihoop run --offline examples/checked/inspect.jihoop -- out/counter.jx
+out/jihoop build --offline -O3 --target uefi examples/checked/firmware.jihoop -o out/BOOTX64.EFI
+```
+
+The inspector runs on the host and reads the JX64 v1 header. A Jihoox
+`main` requests console service (bit value 1) for `IO` and file service
+(2) for `Files` by default. The counter requests 1. Building the inspector
+for Jihoox requests 3. Specifying `--services console` for the inspector
+fails because it reads a file. The Jihoox loader validates the complete
+image and checks its request against the parent grant.
+
+The [UEFI example](../examples/checked/firmware.jihoop) uses
+`def efi_main() : u64 ! Hardware`. It reads the system table revision,
+writes a fixed message on UEFI 2 or later and returns an EFI status.
+This x86-64 entry supports heap-free code with `Hardware`, `State` and
+`Div`. The adapter keeps both firmware pointers private.
+
+## What the checks cover
+
+Finite loops require no `Div`. The [buffer guide](buffers.md) shows how
+to borrow a window without copying it and read a word. [Checked jobs](checked-jobs.md)
+covers service grants, child output and timeouts on Jihoox.
+
+The cubical kernel checks that a caller allows every effect its callee
+requests. Checking a description performs no application I/O. The compiler
+enforces borrow scope and the runtime checks byte bounds. Replaying a path
+with `jproof` checks a source claim. Native execution also relies on the
+code generator, runtime and target platform.
+
+Jihoop builds [its own source](bootstrap.md) and the [Jihoox kernel](ecosystem.md)
+directly. The [translator example](../examples/checked/translator/README.md)
+is a separate experiment that emits GNU C11 for a small subset.

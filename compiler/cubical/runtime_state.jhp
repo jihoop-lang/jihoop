@@ -1,0 +1,291 @@
+// First-order State actions can run inside a systems caller without a
+// second runtime. A call can take one writable view or read-only views.
+// Further views come from the checked window and split rules.
+// All operands below come from the normalized, kernel-checked action.
+
+fn state_scalar_type(c: *Compiler, ty: *Term) -> *Ty {
+    if ty.kind == K_BITS_TYPE { return ty.data }
+    if ty.kind == K_WORD_TYPE { return c.int_ty }
+    if ty.kind == K_DATA && ty.data == c.bool_ty { return c.bool_ty }
+    null
+}
+
+fn state_binding(c: *Compiler, older: *FiniteInput, x: *Term, pos: i64, ty: *Ty) -> *FiniteInput {
+    let item = alloc_one(FiniteInput, c.kernel.mem)
+    item.variable = x
+    item.pos = pos
+    item.ty = ty
+    item.next = older
+    item
+}
+
+// A null type denotes a private local cell. Neither a pointer nor a
+// scalar of the same layout can be substituted for a borrowed view.
+fn state_cell(c: *Compiler, inputs: *FiniteInput, x: *Term) -> i64 {
+    var item = inputs
+    while item != null {
+        if x == item.variable && item.ty == null { return item.pos }
+        item = item.next
+    }
+    error(c.prev, "expected a checked local cell")
+    0
+}
+
+fn state_view(c: *Compiler, inputs: *FiniteInput, x: *Term) -> *Value {
+    var item = inputs
+    while item != null {
+        if item.variable == x && item.ty != null && slice_kind(item.ty) && item.ty.base == c.byte_ty {
+            return value(c, item.ty, item.pos)
+        }
+        item = item.next
+    }
+    error(c.prev, "expected a checked byte view")
+    null
+}
+
+fn state_writable_view(c: *Compiler, inputs: *FiniteInput, x: *Term) -> *Value {
+    let view = state_view(c, inputs, x)
+    if view.ty.kind != TY_WRITABLE_SLICE { error(c.prev, "cannot write a read-only byte view") }
+    view
+}
+
+fn state_row(site: *Token, row: *Term) {
+    if row.kind != K_BITS || (row.n & ~ALEPH_STATE) != 0 {
+        error(site, "systems calls allow only State or an empty effect row")
+    }
+}
+
+fn state_args(c: *Compiler, term: *Term, count: i64) -> *Term {
+    var field = term.b
+    var n = 0
+    while field != null { field = field.b; n += 1 }
+    if n != count { error(c.prev, "incompatible checked action signature") }
+    state_row(c.prev, term.b.a)
+    term.b
+}
+
+fn state_case(c: *Compiler, inputs: *FiniteInput, term: *Term, head: *Term) -> i64 {
+    if head.data != c.bool_ty || head.b == null || head.b.b == null || head.b.b.b != null {
+        error(c.prev, "systems calls support Boolean action branches only")
+    }
+    let test = runtime_scalar(c, inputs, head.a)
+    let otherwise = label(c)
+    let done = label(c)
+    let result = slots(c, 1)
+    branch(c, OP_FALSE, test, otherwise)
+    copy_slots(c, result, state_emit(c, inputs, omega_in_branch(c.kernel, term, head.b.b.a)), 1)
+    branch(c, OP_JUMP, 0, done)
+    add_ins(c, otherwise)
+    copy_slots(c, result, state_emit(c, inputs, omega_in_branch(c.kernel, term, head.b.a)), 1)
+    add_ins(c, done)
+    result
+}
+
+fn state_loop(c: *Compiler, inputs: *FiniteInput, args: *Term, bytes: bool) -> i64 {
+    let word = unsigned_type(c, 64)
+    var view: *Value = null
+    var first = 0
+    var last = 0
+    var closed = false
+    var body: *Term = null
+    if bytes {
+        view = state_view(c, inputs, args.a)
+        first = immediate(c, 0)
+        last = view.pos + 1
+        body = args.b.a
+    } else {
+        first = runtime_scalar(c, inputs, args.a)
+        last = runtime_scalar(c, inputs, args.b.a)
+        let flag = args.b.b.a
+        if flag.kind != K_TAG { error(c.prev, "expected a fixed range kind") }
+        closed = flag.n == 1
+        body = args.b.b.b.a
+    }
+    if body.kind != K_LAM || (bytes && body.a.kind != K_LAM) { error(c.prev, "expected a checked loop body") }
+    let i = slots(c, 1)
+    copy_slots(c, i, first, 1)
+    let loop = begin_loop(c, null)
+    let test = if bytes { binary(c, OP_LT, i, last) }
+    else { integer_operation(c, if closed { OP_LE } else { OP_LT }, word, i, last) }
+    branch(c, OP_FALSE, test, loop.after)
+    var inner = state_binding(c, inputs, body.x, i, word)
+    if bytes {
+        let byte = iteration_value(c, view, c.prev, value(c, c.int_ty, i))
+        inner = state_binding(c, inner, body.a.x, byte.pos, c.byte_ty)
+        body = body.a
+    }
+    state_emit(c, inner, body.a);
+    // Test before incrementing when the endpoint may be the largest u64.
+    if closed { branch(c, OP_FALSE, binary(c, OP_NE, i, last), loop.after) }
+    emit(c, OP_ADD, i, i, immediate(c, 1));
+    next_iteration(c, loop)
+    add_ins(c, loop.after)
+    immediate(c, 0)
+}
+
+include "runtime_bytes.jhp"
+
+// Reuse the systems slice checks, pointer metadata and layout. Bounds
+// were tested before entry, so rejected loans take the original else arm.
+fn state_subview(c: *Compiler, parent: *Value, start: i64, end: i64) -> *Value {
+    let lo = value(c, c.int_ty, start)
+    let hi = value(c, c.int_ty, end)
+    check_endpoint(c, c.prev, hi, value(c, c.int_ty, parent.pos + 1))
+    check_endpoint(c, c.prev, lo, hi)
+    let data = value(c, pointer(c, c.byte_ty), parent.pos)
+    let base = pointer_step(c, data, lo, OP_END, true, c.prev)
+    pack_slice(c, base, binary(c, OP_SUB, end, start), parent.ty.kind == TY_WRITABLE_SLICE)
+}
+
+fn state_region(c: *Compiler, inputs: *FiniteInput, args: *Term, split: bool) -> i64 {
+    let parent = state_view(c, inputs, args.a)
+    let zero = immediate(c, 0)
+    let lo = if split { zero } else { runtime_scalar(c, inputs, args.b.a) }
+    let rest = if split { args.b } else { args.b.b }
+    let hi = runtime_scalar(c, inputs, rest.a)
+    let body = rest.b.a
+    if body.kind != K_LAM || (split && body.a.kind != K_LAM) { error(c.prev, "expected a scoped buffer continuation") }
+    let failed = label(c)
+    let done = label(c)
+    let result = slots(c, 1)
+    if !split { branch(c, OP_FALSE, binary(c, OP_GE, lo, zero), failed) }
+    branch(c, OP_FALSE, binary(c, OP_LE, lo, hi), failed)
+    branch(c, OP_FALSE, binary(c, OP_LE, hi, parent.pos + 1), failed)
+    let left = state_subview(c, parent, lo, hi)
+    var inner = state_binding(c, inputs, body.x, left.pos, left.ty)
+    var action = body.a
+    if split {
+        let right = state_subview(c, parent, hi, parent.pos + 1)
+        inner = state_binding(c, inner, action.x, right.pos, right.ty)
+        action = action.a
+    }
+    copy_slots(c, result, state_emit(c, inner, action), 1)
+    branch(c, OP_JUMP, 0, done)
+    add_ins(c, failed)
+    copy_slots(c, result, state_emit(c, inputs, rest.b.b.a), 1)
+    add_ins(c, done)
+    result
+}
+
+fn state_emit(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
+    spend(c.kernel)
+    let head = omega_function_head(t)
+    if head.kind == K_CASE { return state_case(c, inputs, t, head) }
+    if t.kind != K_CELL || t.symbol.higher.symbol != aleph_global(c, "AlephAction") {
+        error(c.prev, "cannot lower this residual action in a systems call")
+    }
+    let op = t.symbol
+    if op == aleph_global(c, "alephDone") {
+        let args = state_args(c, t, 3)
+        if omega_type(c, args.b.a, "Unit") { return immediate(c, 0) }
+        return runtime_scalar(c, inputs, args.b.b.a)
+    }
+    if op == aleph_global(c, "alephBind") {
+        let args = state_args(c, t, 7)
+        state_row(c.prev, args.b.a)
+        let ty = args.b.b.a
+        let inside = args.b.b.b.b.b
+        let cont = inside.b.a
+        if cont.kind != K_LAM { error(c.prev, "expected a checked continuation") }
+        if omega_type(c, ty, "Option") { return state_read(c, inputs, inside.a, ty, cont) }
+        let pos = state_emit(c, inputs, inside.a)
+        var repr = state_scalar_type(c, ty)
+        if omega_type(c, ty, "Unit") { repr = c.unit }
+        if repr == null && !aleph_type(c, ty, "AlephRef") {
+            error(c.prev, "systems calls require scalar checked locals")
+        }
+        return state_emit(c, state_binding(c, inputs, cont.x, pos, repr), cont.a)
+    }
+    if op == aleph_global(c, "alephLocal") {
+        let initial = runtime_scalar(c, inputs, state_args(c, t, 4).b.b.b.a)
+        let cell = slots(c, 1)
+        copy_slots(c, cell, initial, 1)
+        return cell
+    }
+    if op == aleph_global(c, "alephLoad") {
+        let cell = state_cell(c, inputs, state_args(c, t, 4).b.b.b.a)
+        let snapshot = slots(c, 1)
+        copy_slots(c, snapshot, cell, 1)
+        return snapshot
+    }
+    if op == aleph_global(c, "alephStore") {
+        let args = state_args(c, t, 5).b.b.b
+        let cell = state_cell(c, inputs, args.a)
+        copy_slots(c, cell, runtime_scalar(c, inputs, args.b.a), 1)
+        return immediate(c, 0)
+    }
+    if op == aleph_global(c, "alephForRange") { return state_loop(c, inputs, state_args(c, t, 5).b, false) }
+    if op == aleph_global(c, "alephForBytes") { return state_loop(c, inputs, state_args(c, t, 4).b.b, true) }
+    if op == aleph_global(c, "alephByteCount") {
+        return state_view(c, inputs, state_args(c, t, 3).b.b.a).pos + 1
+    }
+    if op == aleph_global(c, "alephPutByte") { return state_write(c, inputs, t, 1) }
+    if op == aleph_global(c, "alephPutU16") { return state_write(c, inputs, t, 2) }
+    if op == aleph_global(c, "alephPutU32") { return state_write(c, inputs, t, 4) }
+    if op == aleph_global(c, "alephPutU64") { return state_write(c, inputs, t, 8) }
+    if op == aleph_global(c, "alephCopyInto") { return state_copy(c, inputs, state_args(c, t, 4).b.b, false) }
+    if op == aleph_global(c, "alephMoveWithin") { return state_copy(c, inputs, state_args(c, t, 6).b.b, true) }
+    if op == aleph_global(c, "alephWithWindow") { return state_region(c, inputs, state_args(c, t, 8).b.b.b, false) }
+    if op == aleph_global(c, "alephWithSplit") { return state_region(c, inputs, state_args(c, t, 7).b.b.b, true) }
+    error(c.prev, "this checked buffer operation is unavailable in a systems call")
+    0
+}
+
+// Both access modes use the same private Bytes object. Require the
+// matching source binder and retain its access mode in every Core view.
+fn state_shared_param(site: *Token, params: *Syntax, name: *Token) -> bool {
+    var param = params
+    while param != null {
+        if param.name == name && param.a != null && param.a.kind == S_BORROW {
+            return aleph_shared(param.a)
+        }
+        param = param.next
+    }
+    error(site, "expected an explicit borrowed Bytes parameter")
+    false
+}
+
+fn runtime_state_function(c: *Compiler, site: *Token, f: *Function, instance: *Judgment, params: *Syntax) {
+    let k = c.kernel
+    var ty = instance.ty
+    var body = instance.val
+    var inputs: *FiniteInput = null
+    var link = &f.args
+    var borrowed = false
+    var writable = false
+    while ty.kind == K_PI {
+        let p = alloc_one(Field, c.mem)
+        p.name = if ty.x.name != null { ty.x.name } else { f.name }
+        if aleph_type(c, ty.b, "AlephBytes") {
+            let shared = state_shared_param(site, params, ty.x.name)
+            if borrowed && (!shared || writable) {
+                error(site, "systems calls allow at most one &mut Bytes parameter and no other views with it")
+            }
+            borrowed = true
+            writable = !shared
+            p.ty = slice_type(c, c.byte_ty, writable)
+        } else {
+            p.ty = state_scalar_type(c, ty.b)
+            if p.ty == null { error(site, "checked action arguments must be Bool, a machine word or borrowed Bytes") }
+        }
+        p.index = slots(c, words(p.ty))
+        *link = p
+        link = &p.next
+        let x = k_var(k, p.name, false)
+        inputs = state_binding(c, inputs, x, p.index, p.ty)
+        body = k_app(k, body, x)
+        ty = k_sub(k, ty.a, ty.x, x)
+    }
+    if !aleph_action(c, ty) { error(site, "expected a checked action result") }
+    state_row(site, ty.b.a)
+    let result = aleph_result(ty)
+    f.result = if omega_type(c, result, "Unit") { c.unit } else { state_scalar_type(c, result) }
+    if f.result == null { error(site, "checked actions must return Bool, a machine word or Unit to systems code") }
+    f.code.inputs = f.code.slots
+    f.state_action = true
+    let active = c.active
+    c.active = f
+    let pos = state_emit(c, inputs, body)
+    c.active = active
+    emit(c, OP_RETURN, 0, pos, words(f.result));
+}
