@@ -397,6 +397,19 @@ theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
 `Green`, `Amber`를 볼 수 있습니다. 경우의 수는 지수적으로 늘어날 수 있어
 일반적인 [검사 한도](cubical.md#적용-범위와-신뢰)가 적용됩니다.
 
+`decide`도 `cases`와 같은 범위의 `Fin` 인덱스를 처리하며 이때
+`omega`를 사용합니다. 다음 예제는 표의 여섯 칸이 각각 행과 열을
+바꾼 표의 원소와 일치하는지 검사합니다.
+
+```jihoop check
+theorem table(i: Fin(2), j: Fin(3)) ->
+    [[1,2,3],[4,5,6]][i][j] == [[1,4],[2,5],[3,6]][j][i] by decide
+```
+
+첫 표의 `5`를 `9`로 바꾸면 진단에 `i : Fin(2) = 1`, `j : Fin(3) = 1`과
+`left = 9, right = 5`가 표시됩니다. 한쪽에 계산할 수 없는 식이 남으면
+그 상태의 목표를 보여 줍니다.
+
 ### 구조적 귀납법
 
 `induction t`는 지역 변수에 대한 일반 패턴 매칭의 패턴과 귀납 가정을

@@ -407,6 +407,19 @@ to see the input `Amber` and the unequal endpoints `Green` and `Amber`.
 The number of cases can grow exponentially. The usual
 [checker limits](cubical.md#scope-and-trust) apply.
 
+`decide` also handles the same `Fin` projections as `cases`. It uses
+`omega` when splitting a bounded index. This example checks all six
+entries of a table against its transpose.
+
+```jihoop check
+theorem table(i: Fin(2), j: Fin(3)) ->
+    [[1,2,3],[4,5,6]][i][j] == [[1,4],[2,5],[3,6]][j][i] by decide
+```
+
+Replace the `5` in the first table with `9`. The diagnostic shows
+`i : Fin(2) = 1` and `j : Fin(3) = 1` with `left = 9, right = 5`.
+If a symbolic endpoint remains open, you see the remaining goal.
+
 ### Structural induction
 
 `induction t` builds the patterns and induction hypotheses of an ordinary
