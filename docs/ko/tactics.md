@@ -1224,6 +1224,16 @@ $(a+b)(a-b)$로 인수분해됩니다. 따라서 두 제곱이 같다는 목표�
 `Path(Int64, x, y)`, `Path(MathInt, x, y)`와 비교식이 참이나 거짓이라는
 명제를 다룹니다. `omega`는 두 비교식의 결과가 일치한다는 것도 증명합니다.
 
+산술식 안에서 정수 비교로 값을 고를 수도 있습니다. `omega`는 두 경우를
+모두 확인하며 선택한 값에 적용한 `+`, `-`, `*`까지 계산합니다. 아래 예제는
+부호를 정하면 일차 부등식이 됩니다. 각 경우에 곱의 범위까지 알아야 한다면
+`nlinarith`를 쓰세요.
+
+```jihoop check
+def abs(x: MathInt) -> MathInt = if x < 0 { 0 - x } else { x }
+theorem triangle(x: MathInt, y: MathInt) -> abs(x + y) <= abs(x) + abs(y) by omega
+```
+
 `omega`와 `nlinarith`는 조건식의 분기 안에서 그 조건이 다시 나올 때
 이미 아는 참·거짓을 이용합니다. 아래 정의는 호출할 때마다 같은 인자를
 두 번 쓰지만 증명에서는 `x < y`를 한 번만 사용합니다.

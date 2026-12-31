@@ -132,6 +132,15 @@ println(clamp(2, -5), clamp(2, 100))
 넘길 수 있습니다. `omega`와 `by contract`는 `snd(i)`를 가정으로 쓸 수
 있습니다. 일반 코드에서 같은 인자는 `i64` 하나입니다.
 
+[유한 인덱스 예제](../../examples/finite_lookup.jhp)에서는 함수와 정리가
+같은 `Fin` 첨자로 고정 배열을 읽습니다. `by contract`는 가능한 인덱스마다
+정리에서 고른 원소가 함수의 증명서가 보장하는 원소와 같은지 확인합니다.
+
+```jihoop check
+fn get(xs: [4]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
+theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
+```
+
 `fn`의 반환 타입 `Sigma(y: T, P)`에서 이름 `y`는 `P` 안에서만 쓸 수 있습니다.
 본문은 `T` 값을 반환하며 컴파일러는 그 값이 `P`를 만족하는지 증명합니다.
 입력의 전제조건은 반환 타입 뒤에 적습니다. `P`가 사후조건이므로 `ensures`는
@@ -929,6 +938,13 @@ out/jproof out/scores.jcube out/scores.jgoals
 가령 `if b { b } else { false }`의 첫 번째 분기에서는 `b`가 참입니다.
 따라서 산술 계산에는 `b`가 한 번만 들어갑니다. 예전 `linear` 형식에서는
 중복된 행까지 그대로 세어 기존 행 번호와 분기 지시를 보존합니다.
+
+`linear`나 `linear shared` 뒤에 `choices`가 있으면 정수 비교로 값을
+고르는 비의존 조건식을 두 경우로 나눕니다. 검사기가 타입을 확인한 항에서
+각 조건과 피연산자를 직접 구합니다. 두 분기가 같은 비교식을 검사하면
+양쪽에서 같은 경우를 선택해야 합니다. 참인 경우와 거짓인 경우 모두
+반증이 필요합니다. 예전 증명처럼 `choices`가 없으면 조건식 전체를
+하나의 변수로 다룹니다.
 
 ```sh
 out/jihoop check --cubical-proof out/count.jcube examples/verified_recursion.jhp

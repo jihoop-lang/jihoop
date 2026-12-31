@@ -133,6 +133,16 @@ For example, the [reverse index](../examples/dependent_indices.jhp) takes
 straight to a second call. Both `omega` and `by contract` can use `snd(i)`
 as a premise. In ordinary code the same argument is one `i64`.
 
+In the [finite lookup example](../examples/finite_lookup.jhp), a function
+reads a fixed array with a `Fin` argument. The proof can use the same
+subscript. For each possible index, `by contract` matches the selected
+array word with the one in the function's certificate.
+
+```jihoop check
+fn get(xs: [4]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
+theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
+```
+
 In a `fn` result, the binder in `Sigma(y: T, P)` is local to `P`. The
 body returns a `T` and the compiler must prove `P` for that value. Write
 any input preconditions after the result. The property takes the place
@@ -987,6 +997,13 @@ For example, in `if b { b } else { false }` the first arm is true on
 its branch. The resulting arithmetic rows mention `b` once. The reader
 also supports the earlier `linear` encoding with both copies, preserving
 its row indices and required splits.
+
+The optional `choices` after `linear` or `linear shared` allows a
+nondependent integer value to split on an integer comparison. The
+checker reconstructs the two guarded operands from the typed terms.
+If two pending splits use the same checked comparison, both must take
+the same branch. Each side still requires a refutation. Earlier proofs
+without `choices` keep the conditional value as a single atom.
 
 ```sh
 out/jihoop check --cubical-proof out/count.jcube examples/verified_recursion.jhp

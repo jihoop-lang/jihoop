@@ -1263,6 +1263,16 @@ conjunction, disjunction and `if`. Both handle `Path(Int64, x, y)`,
 `Path(MathInt, x, y)` and a comparison asserted true or false.
 `omega` also proves that two comparison formulas agree.
 
+An integer comparison can select a value inside an arithmetic expression.
+`omega` checks both branches, including the effect of the selection on
+`+`, `-` and `*`. In this example each choice of signs gives linear
+inequalities. Use `nlinarith` if the branches also need product bounds.
+
+```jihoop check
+def abs(x: MathInt) -> MathInt = if x < 0 { 0 - x } else { x }
+theorem triangle(x: MathInt, y: MathInt) -> abs(x + y) <= abs(x) + abs(y) by omega
+```
+
 `omega` and `nlinarith` can simplify a condition that appears again
 in one of its own branches. Even if a definition repeats its argument
 twice at each call, the following proof uses the strict bound once.
