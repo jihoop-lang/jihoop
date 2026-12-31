@@ -93,6 +93,9 @@ jihoop test browser/home_page
 `--check`는 선택한 테스트와 가져온 모듈의 타입만 검사합니다. 실행에 쓸
 인자나 시간 제한은 함께 지정할 수 없습니다.
 
+직접 빌드한 컴파일러로 다른 프로젝트를 검사하려면
+[선택 그룹 ecosystem](ecosystem.md)을 실행하세요.
+
 ## 여러 CI 작업에 테스트 나누기
 
 `--shard INDEX/TOTAL`로 선택한 테스트를 여러 작업에 나눠 실행할 수 있습니다.

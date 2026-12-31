@@ -91,6 +91,9 @@ jihoop test browser/home_page
 `--check` type-checks the selection and its imports without running any
 case. Omit runtime arguments and time limits when using this option.
 
+To exercise sibling projects with your compiler, run the optional
+[ecosystem tests](ecosystem.md).
+
 ## Split tests across CI jobs
 
 Use `--shard INDEX/TOTAL` to divide the selected tests among workers.
