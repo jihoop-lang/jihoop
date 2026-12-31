@@ -1,0 +1,190 @@
+import "../../testing/fixtures.jhp" *
+import std.text { contains }
+
+fn check_error(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--aleph", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+fn run_both(ctx: *Context, source: str, wanted: str) {
+    for opt in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", "--aleph", str(opt), "-e", source],
+            0, exact(wanted), exact(""))
+    }
+}
+
+// Range endpoints are snapshots. Cross the signed boundary and stop at u64 max.
+pub fn test_ranges(ctx: *Context) {
+    let source: str = `def main() : Unit ! {State, IO} {
+    var bound : u64 = 3
+    for i in 0..bound {
+        if i >= 3 { exit(1u8) }
+        bound += 1
+    }
+    println(bound)
+    for i in 2..2 { exit(2u8) }
+    for i in 2..=1 { exit(3u8) }
+    for i in 18446744073709551615u64..0 { exit(4u8) }
+    for i in 9223372036854775807u64..9223372036854775809u64 { println(i) }
+    for i in 18446744073709551614u64..=18446744073709551615u64 {
+        if i == 0 { exit(5u8) }
+        println(i)
+    }
+    for i in 0..2 { for j in 1..=2 { println(i * 10 + j) } }
+}`
+    run_both(ctx, source,
+        "6\n9223372036854775807\n9223372036854775808\n18446744073709551614\n18446744073709551615\n1\n2\n11\n12\n")
+    let file = format(ctx.mem, f"{ctx.tmp}/range.efi")
+    let firmware: str = "def efi_main(): u64 ! State { var n: u64 = 0; for i in 1..=7 { n += i }; n }"
+    expect_command(ctx, [candidate(ctx), "build", "--offline", "--target", "uefi", "--aleph", "-e", firmware,
+        "-o", file], 0, exact(""), exact(""))
+    expect_image(file, "uefi")
+}
+
+// The loop copies the current byte before the body. Later loads see writes.
+pub fn test_byte_loop(ctx: *Context) {
+    let source: str = `def revise(buf : &mut Bytes) : u64 ! State {
+    var sum : u64 = 0
+    for i, byte in buf {
+        let ok = putByte(buf, i, byte + 1)
+        sum += byte as u64
+        if i == 0 { let next = putByte(buf, 1, 121) }
+    }
+    for byte in buf { sum += byte as u64 }
+    sum
+}
+def main() : Unit ! {State, Alloc, IO} {
+    with buf = bytes("abc") {
+        let total = revise(&mut buf)
+        let result = copyBytes(buf)
+        println(total)
+        println(result)
+    } else { exit(1u8) }
+    with empty = alloc(0) {
+        var count : u64 = 0
+        for x in empty { count += 1 }
+        println(count)
+    } else { exit(3u8) }
+}`
+    run_both(ctx, source, "637\nbzd\n0\n")
+    let core = output(ctx, [candidate(ctx), "emit-core", "--aleph", "--offline", "-O3", "-e", source])
+    expect_equal(core.code, 0)
+    expect(!contains(core.stdout, "call nextIteration ") && !contains(core.stdout, "call readByte "))
+}
+
+// Iteration bodies check all effects, even on statically empty inputs.
+pub fn test_loop_errors(ctx: *Context) {
+    check_error(ctx, "def f(): Unit ! {} { for i in 0..0 { println(i) } }", "missing IO")
+    check_error(ctx, "def f(): Unit ! {} { for i in 0..2 { while false {} } }", "missing Div")
+    check_error(ctx, "def f(): Unit ! Alloc { with b = alloc(0) { for x in b {} } else {} }", "missing State")
+    check_error(ctx, "def f(): Unit ! State { for i in 0..2 { i = 1 } }", "assignment needs a mutable location")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { for x, x in b {} }", "duplicate local")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { for i in b { let x: u64 = i } }", "wrong type")
+    check_error(ctx, "def f(): Unit ! State { for x in b {} }", "expected a live buffer")
+    check_error(ctx, "def f(): Unit ! {} { for i in true..1 {} }", "Bool != UInt64")
+    check_error(ctx, "def f(): Unit ! {} { for i, x in 0..2 {} }", "use one name for a range")
+    check_error(ctx, "def f(): Unit ! {} { for i in 0..2 { return unit } }", "tail position")
+    check_error(ctx, "def f(): Unit ! IO { for i in 0..2 {}; println(i) }", "unknown cubical name i")
+}
+
+// The independent reader sees checked constructor arguments and both binders.
+pub fn test_loop_proof(ctx: *Context) {
+    let source: str = `def each(b: &mut Bytes): Unit ! State { for x in b { let ok = putByte(b, 0, x) } }
+def explicit(b: &mut Bytes): Unit ! State { for _, y in b { let ok = putByte(b, 0, y) } }
+pub def test_bytes : each ≡ explicit by refl
+def show() : Unit ! IO { for i in 0..4 { println(i) } }
+def again() : Unit ! IO { for x in 0..4 { println(x) } }
+pub def test_range : show ≡ again by refl`
+    let exe = candidate(ctx)
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    expect_command(ctx, [exe, "check", "--aleph", "--offline", "--cubical-proof", proof, "-e", source],
+        0, exact(""), exact(""))
+    expect_command(ctx, [exe, "check", "--aleph", "--offline", "--cubical-goals", goals, "-e", source],
+        0, exact(""), exact(""))
+    expect_command(ctx, [checker(ctx), proof, goals], 0,
+        exact("checked cubical theorems: 2\nmatched expected cubical goals\n"), exact(""))
+    check_error(ctx, `def a() : Unit ! IO { for i in 0..=4 { println(i) } }
+def b() : Unit ! IO { for i in 0..4 { println(i) } }
+def wrong : a ≡ b by refl`, "refl endpoints differ")
+}
+
+// Nested loans share the original mapping. Returned strings own copies.
+pub fn test_windows(ctx: *Context) {
+    let source: str = `def edit(parent : &mut Bytes, end : u64) : String ! State {
+    with part = window(parent, 1, end) {
+        with inner = window(part, 1, 3) {
+            for i, byte in inner { let ok = putByte(inner, i, byte - 32) }
+        } else { let ok = putByte(part, 0, 33) }
+        copyBytes(part)
+    } else { copyBytes(parent) }
+}
+def main() : Unit ! {Alloc, State, IO} {
+    with whole = bytes("abcdef") {
+        let first = edit(&mut whole, 5)
+        let second = edit(&mut whole, 2)
+        let third = edit(&mut whole, 10)
+        let full = copyBytes(whole)
+        println(first)
+        println(second)
+        println(third)
+        println(full)
+    } else { exit(1u8) }
+}`
+    run_both(ctx, source, "bCDe\n!\na!CDef\na!CDef\n")
+    let image = format(ctx.mem, f"{ctx.tmp}/window.jx")
+    expect_command(ctx, [candidate(ctx), "build", "--offline", "--aleph", "-O3", "--target", "jihoox",
+        "-e", source, "-o", image], 0, exact(""), exact(""))
+    expect_image(image, "jihoox")
+}
+
+// Endpoints cannot wrap. The invalid arm keeps the parent, without a child.
+pub fn test_window_bounds(ctx: *Context) {
+    let source: str = `def probe(buf : &mut Bytes, lo : u64, hi : u64) : Unit ! {IO, State} {
+    with part = window(buf, lo, hi) {
+        let n = byteCount(part)
+        let a = putByte(part, n, 120)
+        let b = putByte(part, 0, 121)
+        println(n)
+        println(a)
+        println(b)
+    } else {
+        let original = copyBytes(buf)
+        println(original)
+    }
+}
+def main() : Unit ! {Alloc, State, IO} {
+    with buf = bytes("abc") {
+        probe(&mut buf, 3, 3)
+        probe(&mut buf, 1, 3)
+        probe(&mut buf, 3, 2)
+        probe(&mut buf, 3, 4)
+        probe(&mut buf, 0, 18446744073709551615u64)
+        probe(&mut buf, 18446744073709551615u64, 0)
+    } else { exit(1u8) }
+}`
+    run_both(ctx, source, "0\nfalse\nfalse\n2\nfalse\ntrue\nayc\nayc\nayc\nayc\n")
+}
+
+// The parent cannot be read, mutated, reborrowed, or iterated while lent.
+pub fn test_window_loans(ctx: *Context) {
+    for use in ["let x = byteCount(b)", "let x = putByte(b, 0, 0)", "use(&mut b)", "for x in b {}",
+        "with sub = window(b, 0, 1) {} else {}"] {
+        let prefix: str = `def use(b : &mut Bytes) : Unit ! State {}
+def f(b : &mut Bytes) : Unit ! State {
+    with part = window(b, 0, 2) {`
+        let source = format(ctx.mem, f"{prefix} {use} }} else {{}} }}")
+        check_error(ctx, source, "while its window is live")
+        check_error(ctx, source, "<eval>:3:10: note: window borrowed here")
+    }
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with sub = window(b, 0, 1) {} }", "invalid byte range")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0) {} else {} }", "expected window")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0, 1) { let x = u } else {} }",
+        "cannot escape")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0, 1) {} else { let x = byteCount(u) } }",
+        "expected a live buffer")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0, 1) {} else {}; let x = byteCount(u) }",
+        "expected a live buffer")
+    check_error(ctx, "def f(b: &mut Bytes): Unit ! State { with u = window(b, 0, 1) { let p : Unit -> String = λ k ⇒ u } else {} }",
+        "cannot escape")
+}
