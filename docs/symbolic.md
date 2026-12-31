@@ -1052,6 +1052,30 @@ For example, `xs[N - 1]` selects the last element of `xs: [N]i64`.
 For a runtime position, use `at_index(xs, position, value)`. A slice
 quantifier still uses the bound index directly in a slice subscript.
 
+### Verify a grid by row and column
+
+Nest two finite ranges to describe every cell. For a grid with `W`
+columns, row `i` starts at `i * W` in the flat array.
+
+```jihoop run
+verified fn flatten(comptime H: i64, comptime W: i64, rows: [H][W]i64) -> [H * W]i64
+    ensures forall(i, 0, H, forall(j, 0, W, result[i * W + j] == rows[i][j]))
+= [for row in rows for x in row => x]
+
+println(flatten([[1, 2, 3], [4, 5, 6]]))
+```
+
+This prints `[1, 2, 3, 4, 5, 6]`. Each subscript has its own bound.
+Here `rows[0][3]` exceeds the width even though a second row follows.
+`rows.len` and `Fin(rows.len)` refer to the two rows. The
+[complete example](../examples/verified_flatten.jhp) also verifies
+transposition by comparing `result[j][i]` with `rows[i][j]`.
+
+You can mix fields and subscripts, as in `items[i].grid[j][k]`.
+Each array or record must fit in 32 adjacent `i64` words. The integer
+model uses one flat tuple in declaration and row order. For example,
+a `[2][3]i64` parameter corresponds to `[6]Int64` in a theorem.
+
 ## Quantify over a slice
 
 The verified [lower bound](../lib/std/verified/bounds.jhp) splits a sorted

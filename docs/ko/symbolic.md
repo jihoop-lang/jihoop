@@ -1029,6 +1029,30 @@ println(prepend([20, 22], 10))
 실행 중에 정하는 위치에는 `at_index(xs, position, value)`를 쓰세요.
 슬라이스 구간 양화사에서는 묶인 인덱스를 그대로 슬라이스 첨자에 씁니다.
 
+### 행과 열로 행렬 검증하기
+
+유한 범위 두 개를 중첩해 모든 칸에 대한 조건을 쓸 수 있습니다.
+열이 `W`개인 행렬을 한 줄로 펼치면 `i`번째 행은 `i * W`에서 시작합니다.
+
+```jihoop run
+verified fn flatten(comptime H: i64, comptime W: i64, rows: [H][W]i64) -> [H * W]i64
+    ensures forall(i, 0, H, forall(j, 0, W, result[i * W + j] == rows[i][j]))
+= [for row in rows for x in row => x]
+
+println(flatten([[1, 2, 3], [4, 5, 6]]))
+```
+
+결과는 `[1, 2, 3, 4, 5, 6]`입니다. 첨자마다 범위를 따로 검사합니다.
+여기서 `rows[0][3]`은 다음 행이 있어도 첫 행의 열 범위를 벗어납니다.
+`rows.len`은 행 개수인 2이고 `Fin(rows.len)`은 행 인덱스 타입입니다.
+[전체 예제](../../examples/verified_flatten.jhp)에서는 `result[j][i]`와
+`rows[i][j]`를 비교해 행렬의 전치도 검증합니다.
+
+`items[i].grid[j][k]`처럼 필드와 첨자를 섞어 써도 됩니다. 배열이나
+레코드 하나는 연속한 `i64` 32개 안에 들어가야 합니다. 정수 모델은
+필드 선언 순서와 행 순서대로 값을 한 튜플에 담습니다. 예를 들어
+`[2][3]i64` 매개변수는 정리에서 `[6]Int64`에 대응합니다.
+
 ## 슬라이스 구간 양화사
 
 검증한 [lower_bound](../../lib/std/verified/bounds.jhp)는 정렬된 슬라이스에서
