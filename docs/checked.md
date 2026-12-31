@@ -292,7 +292,7 @@ def main() : Unit ! {IO, State} {
 }
 ```
 
-The pattern binds immutable names inside the body. The body returns
+The pattern binds immutable names for the conditions and body. The body returns
 `Unit` and can update outer variables. List iteration needs no `Div` or
 `State` of its own. Here `State` allows the update to `total` and `IO`
 allows printing. The checker verifies the body even for an empty list.
@@ -314,6 +314,35 @@ def main() : Unit ! IO {
     }
 }
 ```
+
+## Skip iterations with a condition
+
+Put `if` after the source to run the body only for matching values.
+Separate the tests with commas. Here the first loop skips missing,
+invalid and zero entries. It prints `0=14` and `4=28` with the original
+positions. The range loop then prints `2` and `4`.
+
+```jihoop run --checked
+def main() : Unit ! IO {
+    let entries = [some("14"), none, some("0"), some("bad"), some("28")]
+    for i, let some(text) in entries if let some(n) = parseNat(text), n > 0 {
+        println(showNat(i) ++ "=" ++ showNat(n))
+    }
+    for k in 1..=4 if k % 2 == 0 { println(k) }
+}
+```
+
+The source is evaluated once. For each element, Jihoop checks the
+element pattern first, then the conditions from left to right. A failed
+test skips the remaining conditions and the body for that element.
+Each successful pattern binds names for the rest of that iteration.
+
+As in an action `if`, Boolean tests are pure. A `let` condition can run
+a request once when reached. For example,
+`for arg in getArgs() if arg != "", let some(s) = readLineOption() { println(s) }`
+reads a line only for a nonempty argument. Earlier writes remain visible
+even if a later test fails. You can also filter byte and UTF-8 loops,
+as in `for i, cp, valid in utf8(buf) if valid { println(i) }`.
 
 ## Match a list by length
 
