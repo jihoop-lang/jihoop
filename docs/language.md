@@ -1160,6 +1160,34 @@ type controls element writes. Reading a pointer element still lets you
 follow the pointer. Both views store a pointer and an aligned length in
 16 bytes on all targets. Passing a slice copies those two words.
 
+A slice pattern can check the length and take elements from either end.
+For a `str`, the elements are bytes and the middle is another `str`.
+This example prints `42 0`. The second input is too short, so the function
+returns before reading either byte.
+
+```jihoop run
+fn trim(frame: str) -> str {
+    let [open, ..word, close] = frame else { return "" }
+    if open == '[' && close == ']' { word } else { "" }
+}
+
+println(trim("[42]"), trim("[").len)
+```
+
+`[a, b]` requires exactly two elements, `[]` matches an empty slice and
+`[a, ..tail]` requires at least one element. Each `_` counts as one
+element. Individual values are copies. A named rest borrows the original
+storage, can be empty and keeps the permissions of the slice. For example,
+`let [_, ..tail]: []i64 = xs` makes `tail` read-only even for a writable
+input.
+
+You can omit `else` when a previous length check, a `requires` clause or
+a length-indexed type proves the shape. If the compiler cannot establish
+the length, it reports `JH1048` by default. With `--runtime-checks`,
+an unmatched pattern without `else` traps. The
+[packet example](../examples/slice_patterns.jhp) checks the frame first
+and passes its middle to a function that accepts `Vec(i64, 2)`.
+
 Given `var a = [1, 2]` and `let b = [3]`, both `[a[..], b[..]]` and
 `[b[..], a[..]]` hold two read-only `[]i64` views. Changes through `a`
 stay visible. Mixing a `str` and a `[]u8` in an array gives two byte

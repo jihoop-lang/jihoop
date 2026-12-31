@@ -58,52 +58,116 @@ fn bind_variant(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64)
     if !eat(c, ")") { report(c.tok, "too many bindings for ", name.text) }
 }
 
-// Count only the patterns after .. at this level. Delimiter links skip
-// a whole nested pattern, including any rest of its own, in one step.
-fn pattern_suffix(start: *Token, close: *Token) -> i64 {
-    var t = start
-    var size = 0
-    while t != close {
-        if spelled(t, "..") { error(t, "an array pattern can contain only one ..") }
-        if !spelled(t, ",") {
-            size += 1
+// Find the number of required elements before any reads, including
+// wildcards and the suffix after a rest. Delimiter links skip each nested
+// pattern in one step. The second pass checks the names and separators.
+struct SequencePattern {
+    count: i64
+    rest: bool
+}
+
+fn sequence_pattern(open: *Token) -> SequencePattern {
+    if open.close == null { error(open, "unclosed array pattern") }
+    var shape = zeroed(SequencePattern)
+    var t = open.next
+    while t != open.close {
+        if spelled(t, "..") {
+            if shape.rest { error(t, "an array pattern can contain only one ..") }
+            shape.rest = true
+            if t.next.kind == TK_NAME && same_line(t, t.next) { t = t.next }
+        } else if !spelled(t, ",") {
+            shape.count += 1
             if t.close != null { t = t.close }
             else if t.kind == TK_NAME { t = named_operand_end(t) }
         }
         t = t.next
     }
-    size
+    shape
+}
+
+// A fallback tests the shape before accessing the data. Otherwise use
+// ordinary endpoint obligations, even for [_, _] or an empty pattern.
+// Both directions together enforce exact length when there is no rest.
+fn match_length(c: *Compiler, pattern: *LocalPattern, open: *Token, len: i64, shape: SequencePattern) {
+    if shape.rest && shape.count == 0 { return }
+    let width = immediate(c, shape.count)
+    if pattern.has_else {
+        let op = if shape.rest { OP_LE } else { OP_EQ }
+        binding_test(c, pattern, binary(c, op, width, len))
+        return
+    }
+    if shape.count > 0 {
+        let lower = emit(c, OP_END, 0, width, len)
+        lower.token = open
+        instruction_extra(c, lower).pattern_length = true
+    }
+    if !shape.rest {
+        let upper = emit(c, OP_END, 0, len, width)
+        upper.token = open
+        instruction_extra(c, upper).pattern_length = true
+    }
+}
+
+fn from_end(c: *Compiler, len: i64, count: i64) -> *Value {
+    if count == 0 { return value(c, c.int_ty, len) }
+    value(c, c.int_ty, binary(c, OP_SUB, len, immediate(c, count)))
+}
+
+fn bind_rest(c: *Compiler, pattern: *LocalPattern, obj: *Value, i: i64, count: i64) {
+    if new_line(c) || c.tok.kind != TK_NAME { return }
+    let name = identifier(c)
+    if spelled(name, "_") { return }
+    if slice_kind(obj.ty) {
+        let len = value(c, c.int_ty, obj.pos + 1)
+        let hi = from_end(c, len.pos, count - i)
+        check_endpoint(c, name, hi, len)
+        bind_part(c, pattern, name, slice_between(c, obj, name, literal(c, i), hi))
+        return
+    }
+    let size = obj.ty.count - count
+    if size == 0 { error(name, "a named array rest needs at least one element. Use .. to skip an empty rest") }
+    var field = zeroed(Field)
+    field.ty = array_type(c, obj.ty.base, size, name)
+    layout(c, field.ty, name, 0)
+    field.offset = i * obj.ty.base.size
+    bind_part(c, pattern, name, field_place(c, obj, &field))
 }
 
 fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) {
     let open = take(c)
-    let ty = source.ty
-    if !fixed_sequence(ty) { report(open, "an array pattern needs a fixed array or vector, found ", ty.name) }
+    let shape = sequence_pattern(open)
+    var obj = source
+    if fixed_sequence(obj.ty) {
+        if shape.count > obj.ty.count { report(open, "too many elements in pattern for ", obj.ty.name) }
+        if !shape.rest && shape.count < obj.ty.count { report(open, "use .. or bind every element of ", obj.ty.name) }
+    } else {
+        obj = quoted_view(c, freeze(c, source))
+        if !slice_kind(obj.ty) { report(open, "an array pattern needs an array, vector, slice or str, found ", obj.ty.name) }
+        match_length(c, pattern, open, obj.pos + 1, shape)
+    }
     var i = 0
+    var suffix = false
     while !eat(c, "]") {
         if eat(c, "..") {
-            let rest = c.prev
-            var name: *Token = null
-            if !new_line(c) && c.tok.kind == TK_NAME { name = identifier(c) }
-            let count = ty.count - i - pattern_suffix(c.tok, open.close)
-            if count < 0 { report(rest, "too many elements in pattern for ", ty.name) }
-            if name != null && !spelled(name, "_") {
-                if count == 0 { error(name, "a named array rest needs at least one element. Use .. to skip an empty rest") }
-                var field = zeroed(Field)
-                field.ty = array_type(c, ty.base, count, name)
-                layout(c, field.ty, name, 0)
-                field.offset = i * ty.base.size
-                bind_part(c, pattern, name, field_place(c, source, &field))
-            }
-            i += count
+            bind_rest(c, pattern, obj, i, shape.count)
+            suffix = true
         } else {
-            if i >= ty.count { report(c.tok, "too many elements in pattern for ", ty.name) }
-            bind_parts(c, pattern, element_place(c, source, i), depth + 1)
+            if !eat(c, "_") {
+                var part: *Value = null
+                if fixed_sequence(obj.ty) {
+                    let index = if suffix { obj.ty.count - shape.count + i } else { i }
+                    part = element_place(c, obj, index)
+                } else {
+                    let len = obj.pos + 1
+                    let index = if suffix { from_end(c, len, shape.count - i) } else { literal(c, i) }
+                    part = slice_element_place(c, obj, c.tok, index, len)
+                }
+                bind_parts(c, pattern, part, depth + 1)
+            }
             i += 1
         }
         separator(c, "]")
     }
-    if i < ty.count { report(open, "use .. or bind every element of ", ty.name) }
 }
 
 fn bind_parts(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) {
@@ -198,7 +262,11 @@ fn bind_pattern(c: *Compiler, keyword: *Token) {
     // already has stable storage, even when declared with var. Avoid a
     // second full-sized array just to select its first or last element.
     let input = typed_expr(c, hint)
-    let source = if input.mode == LOCAL { input } else { freeze(c, input) }
-    if hint != null { require_type(init, hint, source) }
+    var source = if input.mode == LOCAL { input } else { freeze(c, input) }
+    if hint != null {
+        require_type(init, hint, source)
+        // A []T annotation can intentionally drop write permission.
+        if prefer_read_only_slice(source.ty, hint) { source = value(c, hint, freeze(c, source).pos) }
+    }
     finish_binding(c, keyword, open, end.next, source)
 }
