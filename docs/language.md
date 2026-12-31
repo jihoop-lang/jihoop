@@ -942,10 +942,8 @@ as in `Point { x, y: 0 }`.
 
 List the fields in any order, separated by commas or newlines. Each
 field can appear only once. Jihoop evaluates the expressions from left
-to right, copying each value before evaluating the next. Give type
-arguments explicitly, as in
-`Pair(i64, u8) { first: 40, second: 2 }`. A literal is a value. Bind it with
-`var` to update a field or take its address.
+to right, copying each value before evaluating the next. Bind the
+literal with `var` to update a field or take its address.
 
 To change a few fields in a copy, put `..base` last. It supplies every
 field you left out. Here the new point keeps its height.
@@ -961,6 +959,24 @@ This prints `20 21 7`. Jihoop evaluates the base once, after the explicit
 fields. It must have the same record type, including type arguments.
 The usual field visibility rules apply to the whole literal. Unions
 still take exactly one explicit field.
+
+For a generic record, you can leave out the type arguments. The
+following two pairs have the same type.
+
+```jihoop run
+struct Pair(T, U) { first: T, second: U }
+let a = Pair { first: 40, second: 2u8 }
+let b: Pair(i64, u8) = Pair { first: 40, second: 2 }
+println(a == b, b.second + 254)
+```
+
+This prints `true 0`. The suffix in `a` and the annotation on `b` make
+both second fields bytes. A function parameter, a declared return type
+or a trailing `..base` can also supply the record type. Otherwise,
+Jihoop infers each type argument from the first field that determines
+it, in the order you write them. If a parameter is still unknown, for
+example because its only use is a null pointer, give the type arguments
+explicitly, as in `Pair(i64, *u8) { first: 40, second: null }`.
 
 Use [`private` fields](modules.md#publish-an-interface) to keep a
 record or union member inside its defining module. For a complete
