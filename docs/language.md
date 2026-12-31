@@ -1065,8 +1065,15 @@ index order. Both ranges must have room for all `n` elements.
 ## Fixed arrays and unions
 
 `[4]f32` stores four consecutive values, aligned like one `f32`. A length
-is a positive integer literal or a named `i64` constant. In type signatures
-use a constant defined directly by a literal, such as `const N = 4`.
+must be a positive `i64` known at compile time. In a function body you can
+combine integer literals and named constants with arithmetic, bitwise
+operators and parentheses. Given `const WIDTH = 2 + 2`, both
+`zeroed([2 * WIDTH]u8)` and `zeroed([WIDTH + 4]u8)` produce `[8]u8`.
+Closure capacities such as `fn[WIDTH - 1](i64) -> i64` follow the same rule.
+Length expressions use constant names even when a local has the same name.
+Put calls and more complex calculations in a `const` initializer.
+In type signatures use a literal or a constant defined directly by a literal.
+
 `[2][3]i16` stores two rows of three integers. Use `zeroed([4]f32)`
 or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment and
 array parameters copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
