@@ -51,8 +51,13 @@ Rebuild the kernel, compiler and boot files together. JX64 debug records
 now include source columns. Checked UEFI entry points can read the firmware
 revision and write to its console. See the [project tests](ecosystem.md)
 for the archive reader, image codecs, editor, compositor and other users
-of the compiler. The [benchmarks](benchmarks.md) give commands for comparing
-compiler and program performance on your machine.
+of the compiler.
+
+On one shared x86-64 Linux host, rebuilding the same 0.29.0 compiler source
+with `-O3` took 42% less time at the median across 18 trials. Checking an
+unchanged Jem 0.9.0 took 35% less time across 15 trials. Both versions
+emitted the same native byte loop. The [benchmarks](benchmarks.md) include
+all samples, flags and commands to repeat these measurements.
 
 ## 0.29.0
 
