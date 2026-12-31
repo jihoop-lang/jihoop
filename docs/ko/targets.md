@@ -435,15 +435,15 @@ qemu-system-x86_64 -machine q35,accel=tcg -m 128M -nic none \
 
 ### 상태 코드만 반환하는 EFI 이미지 증명 검사하기
 
-[상태 예제](../../examples/verified_uefi.jhp)의 입력은 RCX의 이미지 핸들과
+[상태 예제](../../examples/native/verified_uefi.jhp)의 입력은 RCX의 이미지 핸들과
 RDX의 시스템 테이블 포인터입니다. `--certified`를 쓰면 두 포인터가
 널이거나 서로 같은지에 따라 상태를 결정할 수 있습니다. 이 범위에서는
 포인터 역참조와 인라인 어셈블리, 콜백, 펌웨어 호출을 허용하지 않습니다.
 별도로 검토한 [비트 벡터 그래프](symbolic.md)와 이미지를 비교하세요.
 
 ```sh
-out/jihoop check --certified --target uefi --bv-proof out/status.jbv examples/verified_uefi.jhp
-out/jihoop build --offline --certified --target uefi -O3 examples/verified_uefi.jhp -o out/status.efi
+out/jihoop check --certified --target uefi --bv-proof out/status.jbv examples/native/verified_uefi.jhp
+out/jihoop build --offline --certified --target uefi -O3 examples/native/verified_uefi.jhp -o out/status.efi
 out/jproof out/status.efi out/status.jbv
 out/jproof out/status.efi --show
 ```

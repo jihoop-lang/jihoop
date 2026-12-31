@@ -298,7 +298,7 @@ the original source.
   status from `main()` or `main(argc: i64)`. A fixed output trace can
   request one write of up to 4096 bytes with a fixed status. Jihoox
   requires `main()` and explicit `--services console` for that write.
-* On x86-64 UEFI, [a status-only entry](../examples/verified_uefi.jhp)
+* On x86-64 UEFI, [a status-only entry](../examples/native/verified_uefi.jhp)
   can compare opaque inputs with null or each other. Dereferencing the
   firmware table and calling services have no proof yet.
 * The verifier, its lowering rules, the replay checker, the pinned

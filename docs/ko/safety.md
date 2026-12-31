@@ -296,7 +296,7 @@ out/jproof out/cells out/cells.jpc
   `main(argc: i64)`의 종료 상태를 검사할 수 있습니다. 출력과 종료 상태가
   고정되어 있으면 최대 4096바이트를 한 번 쓰는 요청도 지원합니다. Jihoox에서
   출력하려면 `main()`과 명시적인 `--services console`이 필요합니다.
-* x86-64 UEFI의 [상태 반환 진입점](../../examples/verified_uefi.jhp)은
+* x86-64 UEFI의 [상태 반환 진입점](../../examples/native/verified_uefi.jhp)은
   불투명한 입력을 서로 비교하거나 널인지 확인할 수 있습니다. 펌웨어 테이블을
   역참조하거나 서비스를 호출하는 동작은 아직 증명하지 못합니다.
 * 검증기와 변환 규칙, 재검사기, 고정된 부트스트랩 시드, 기계와 호스트의

@@ -434,15 +434,15 @@ Set `QEMU_SYSTEM_X86_64`, `OVMF_CODE` and `OVMF_VARS` to override its paths.
 
 ### Replay a status-only EFI image
 
-The [status example](../examples/verified_uefi.jhp) receives an image
+The [status example](../examples/native/verified_uefi.jhp) receives an image
 handle in RCX and a system table pointer in RDX. With `--certified`
 the status may depend on null or equal inputs. This fragment excludes
 pointer dereferences, inline assembly, callbacks and firmware calls.
 Compare the image with a separately reviewed [bit-vector graph](symbolic.md).
 
 ```sh
-out/jihoop check --certified --target uefi --bv-proof out/status.jbv examples/verified_uefi.jhp
-out/jihoop build --offline --certified --target uefi -O3 examples/verified_uefi.jhp -o out/status.efi
+out/jihoop check --certified --target uefi --bv-proof out/status.jbv examples/native/verified_uefi.jhp
+out/jihoop build --offline --certified --target uefi -O3 examples/native/verified_uefi.jhp -o out/status.efi
 out/jproof out/status.efi out/status.jbv
 out/jproof out/status.efi --show
 ```
