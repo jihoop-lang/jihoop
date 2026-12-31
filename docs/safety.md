@@ -81,15 +81,28 @@ This prints `42 -1`. The early return establishes that `last` has a
 valid answer. Its result supplies the bound for `get`. Try replacing
 `last(xs)` with `xs.len` to see the failed precondition.
 
-Use a nonnegative literal, an earlier `i64` parameter or the length of
-an earlier `i64` slice or fixed array as the bound. Write the function's
-result type explicitly. Additional `requires` and `ensures` clauses apply
-alongside the bounds. The [reverse index example](../examples/dependent_indices.jhp)
+Use a nonnegative literal, a compile-time length, an earlier `i64`
+parameter or the length of an earlier `i64` slice or fixed array as the
+bound. Write the function's result type explicitly. Additional `requires`
+and `ensures` clauses apply alongside the bounds.
+The [reverse index example](../examples/dependent_indices.jhp)
 uses both and proves that reversing an index twice recovers the original.
 
+The [grid example](../examples/dependent_grid.jhp) uses `Fin(N - 1)`
+to admit only columns with a successor. `Fin(rows[0].len)` bounds a
+column by the width of a row. To accept a slice exactly as wide as a row
+inside a record, write `Vec(i64, panel.rows[0].len)`.
+
+Combine fixed lengths and literals with `+`, `-`, `*`, `/`, `%` and parentheses.
+The compiler checks each intermediate `i64` result, field access and
+subscript at each specialization. The final bound must be nonnegative.
+For a runtime length such as `xs.len`, use the length directly. Put extra
+conditions such as `i + 1 < xs.len` in `requires`.
+
 These annotations use the integer verifier. They work on concrete
-signatures with `i64`, fixed `i64` arrays and `i64` slices. `Vec` is a
-parameter type. The slice and index keep their usual runtime layouts.
+signatures with `i64`, fixed arrays and records of `i64` values, and `i64`
+slices. `Vec` is a parameter type. The slice and index keep their usual
+runtime layouts.
 Pass guarded functions directly so the caller can prove the bounds.
 Both optimization levels use verified preconditions at closed call sites.
 See [dependent results](kernel.md#use-a-proof-in-a-program)

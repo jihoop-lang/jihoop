@@ -1,0 +1,87 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
+import std.text { replace }
+
+fn prove(ctx: *Context, source: str, expected: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--certified", ctx.opt, "-e", source],
+        0, exact(expected), exact(""))
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    check_candidate(ctx, source, 1, includes(diagnostic))
+}
+
+// Rebuild the column bound at each specialization. A valid successor
+// is enough to call cell without checking the result at runtime.
+pub fn test_grid(ctx: *Context) {
+    let source = read(ctx, "examples/dependent_grid.jhp")
+    prove(ctx, source, "42 22\n")
+    reject(ctx, replace(ctx.mem, source, "grid[0], 1", "grid[0], 2"), "could not prove precondition of next")
+    reject(ctx, replace(ctx.mem, source, "[[22]], 0, 0", "[[22]], 0, 1"), "could not prove precondition of cell")
+    reject(ctx, replace(ctx.mem, source, "i: Fin(N - 1)", "i: Fin(N)"), "could not prove integer postcondition")
+    reject(ctx, replace(ctx.mem, source, "j: Fin(rows[0].len)", "j: Fin(rows[0].len + 1)"),
+        "array index may exceed bounds")
+}
+
+// Check a read-only slice against an array field in a later declaration.
+pub fn test_records(ctx: *Context) {
+    let source: str = `fn at(p: Panel, j: Fin(p.rows[0].len)) -> i64 = p.rows[1][j]
+fn same(p: Panel, xs: Vec(i64, p.rows[1].len), i: Fin(p.rows[1].len)) -> i64 = xs[i]
+struct Panel { base: i64, rows: [2][3]i64 }
+fn main() {
+    let p = Panel { base: 5, rows: [[0, 1, 2], [20, 22, 42]] }
+    println(at(p, 2), same(p, p.rows[1], 1))
+}`
+    prove(ctx, source, "42 22\n")
+    reject(ctx, replace(ctx.mem, source, "same(p, p.rows[1]", "same(p, [20, 22]"), "could not prove precondition of same")
+    reject(ctx, replace(ctx.mem, source, "p.rows[0].len", "p.rows[p.rows.len].len"), "contract index outside the array")
+    reject(ctx, replace(ctx.mem, source, "base: i64", "base: u8"), "Fin and Vec require i64")
+    reject(ctx, `module M { pub struct S { private data: [2]i64 } }
+fn get(s: M.S, i: Fin(s.data.len)) -> i64 = i`, "private field data")
+}
+
+// The erased signature still has the same Fin proof in a cubical theorem.
+pub fn test_lift(ctx: *Context) {
+    let source: str = `fn keep(xs: [2][3]i64, j: Fin(xs[0].len)) -> Fin(xs[xs.len - 1].len) = j
+theorem column(xs: [6]i64, j: Fin(3)) -> Fin(3) { keep(xs, j) }
+fn next(xs: [3]i64, i: Fin(xs.len - 1)) -> Fin(xs.len) = i + 1
+theorem successor(xs: [3]i64, i: Fin(2)) -> Fin(3) { next(xs, i) }
+fn main() { println(keep([[1, 2, 3], [4, 5, 6]], 2), next([5, 7, 9], 1)) }`
+    replay_candidate_goals(ctx, source)
+    prove(ctx, source, "2 2\n")
+    reject(ctx, replace(ctx.mem, source, "j: Fin(3))", "j: Fin(4))"), "cubical type mismatch")
+    reject(ctx, replace(ctx.mem, source, "next(xs, i)", "next(xs, (2, refl))"), "refl endpoints differ")
+}
+
+// Exercise the same checked arithmetic as the fixed slots in contracts.
+pub fn test_arithmetic(ctx: *Context) {
+    let source: str = `fn last(comptime N: i64, xs: [N]i64) -> Fin((N * (N - 1)) / 2 + N % 2)
+    ensures result == N - 2 = N - 2
+fn main() { println(last([1, 2]), last([1, 2, 3])) }`
+    prove(ctx, source, "0 1\n")
+    let head: str = "fn get(xs: [2][3]i64, i: Fin(BOUND)) -> i64 = i"
+    reject(ctx, replace(ctx.mem, head, "BOUND", "xs[0].len - 4"), "expected a nonnegative length")
+    reject(ctx, replace(ctx.mem, head, "BOUND", "xs[0].len - 3"), "requires excludes every input")
+    reject(ctx, replace(ctx.mem, head, "BOUND", "xs.len % (2 - xs.len)"), "division by zero")
+    reject(ctx, replace(ctx.mem, head, "BOUND", "9223372036854775807 + xs.len - 9223372036854775807"),
+        "i64 overflow in dependent bound")
+    reject(ctx, replace(ctx.mem, head, "BOUND", "-9223372036854775808 / -1"), "i64 division overflow")
+}
+
+// Lengths cannot depend on later names, unchecked values or a ghost.
+pub fn test_names(ctx: *Context) {
+    for bound in ["i + 1", "future.len - 1", "rows[future.len - 1].len", "answer * 1"] {
+        let source: str = `fn get(comptime N: i64, rows: [N][3]i64, i: Fin(BOUND), future: [2]i64) -> i64
+    ghost answer = 0
+    ensures result == i = i`
+        reject(ctx, replace(ctx.mem, source, "BOUND", bound), "must refer to an earlier parameter")
+    }
+    for bound in ["x + 1", "xs.len - 1", "0 * x + 2", "rows[0][0]", "rows[0].len - x"] {
+        let source: str = "fn get(rows: [2][3]i64, xs: []i64, x: i64, i: Fin(BOUND)) -> i64 = i"
+        reject(ctx, replace(ctx.mem, source, "BOUND", bound), "requires fixed lengths")
+    }
+    reject(ctx, "fn get(a: [2]i64, i: Fin(a)) -> i64 = i", "expected a nonnegative length")
+    reject(ctx, "fn get(i: Fin(1 == 1)) -> i64 = i", "expected arithmetic")
+    reject(ctx, "fn get(i: Fin(1 + )) -> i64 = i", "expected a nonnegative length")
+}
