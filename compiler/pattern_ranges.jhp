@@ -1,0 +1,155 @@
+// A leaf holds one closed interval still missing from an integer match.
+// An internal node bounds two disjoint children. Subtraction shares the
+// untouched parts so a failed guard can discard a whole arm at once.
+struct PatternGap {
+    low: i64
+    high: i64
+    left: *PatternGap
+    right: *PatternGap
+}
+
+fn pattern_gap(c: *Compiler, low: i64, high: i64) -> *PatternGap {
+    let g = alloc_one(PatternGap, c.mem)
+    g.low = low
+    g.high = high
+    g
+}
+
+fn subtract_pattern(c: *Compiler, g: *PatternGap, low: i64, high: i64) -> *PatternGap {
+    if g == null || high < g.low || g.high < low { return g }
+    if low <= g.low && g.high <= high { return null }
+    var left = g.left
+    var right = g.right
+    if left == null {
+        // Only compute a successor or predecessor when it exists.
+        if low <= g.low { return pattern_gap(c, high + 1, g.high) }
+        if high >= g.high { return pattern_gap(c, g.low, low - 1) }
+        // Split at the floor of the average without overflowing. Even
+        // adversarially ordered inputs descend at most 64 levels.
+        let mid = (g.low & g.high) + ((g.low ^ g.high) >> 1)
+        left = pattern_gap(c, g.low, mid)
+        right = pattern_gap(c, mid + 1, g.high)
+    }
+    let a = subtract_pattern(c, left, low, high)
+    let b = subtract_pattern(c, right, low, high)
+    if a == left && b == right { return g }
+    if a == null { return b }
+    if b == null { return a }
+    let result = pattern_gap(c, a.low, b.high)
+    result.left = a
+    result.right = b
+    result
+}
+
+// Keep an ordinary literal-only match linear. The first range converts
+// the unguarded points once, before considering any part of this arm.
+struct IntegerCoverage {
+    singles: *patterns.Map(i64, bool)
+    points: *i64
+    capacity: i64
+    remaining: *PatternGap
+}
+
+fn start_pattern_ranges(c: *Compiler, cases: *IntegerCoverage, ty: *Ty) {
+    var g: *PatternGap = null
+    if ty.size == 8 { g = pattern_gap(c, RANGE_MIN, RANGE_MAX) }
+    else if ty.kind == TY_SIGNED {
+        let limit = 1 << (ty.size * 8 - 1)
+        g = pattern_gap(c, -limit, limit - 1)
+    } else { g = pattern_gap(c, 0, (1 << (ty.size * 8)) - 1) }
+    var i = 0
+    while i < cases.singles.count {
+        let n = cases.points[i]
+        g = subtract_pattern(c, g, n, n)
+        i += 1
+    }
+    cases.singles = null
+    cases.remaining = g
+}
+
+// Return the Core operand and its key in signed order. Flipping bit 63
+// for u64 mirrors integer_operation and keeps both extremes representable.
+fn pattern_literal(c: *Compiler, ty: *Ty, key: *i64, endpoint: bool) -> i64 {
+    let site = c.tok
+    let negative = eat(c, "-")
+    let t = take(c)
+    let n = if negative { -t.number } else { t.number }
+    var v: *Value = null
+    if t.kind == TK_SIZED { v = sized_literal(c, t, negative) }
+    else if t.kind == TK_BYTE && !negative { v = value(c, c.byte_ty, immediate(c, n)) }
+    else if t.kind == TK_NUM || t.kind == TK_WIDE {
+        if t.number < 0 && !negative && wide_unsigned(ty) { v = value(c, ty, immediate(c, n)) }
+        else {
+            if (t.number < 0 && !negative) || (negative && t.kind == TK_WIDE) {
+                report(site, "pattern does not fit ", ty.name)
+            }
+            v = literal(c, n)
+            if !assignable(ty, v) { report(site, "pattern does not fit ", ty.name) }
+        }
+    } else if endpoint { error(site, "expected an integer literal to end the range pattern") }
+    else { error(site, "expected an integer literal or _ in this match") }
+    require_type(site, ty, v)
+    *key = if wide_unsigned(ty) { n ^ RANGE_MIN } else { n }
+    v.pos
+}
+
+// Use the original endpoint for Core comparisons, even at the largest
+// representable value. Only the coverage checker needs a closed interval.
+struct PatternSpan { op: i64, stop: i64, high: i64 }
+
+fn integer_pattern(c: *Compiler, subject: *Value, cases: *IntegerCoverage, item: *MatchPattern) -> i64 {
+    if range_marker(c.tok) { error(c.tok, "expected an integer literal to start the range pattern") }
+    let ty = subject.ty
+    let first = pattern_literal(c, ty, &item.key, false)
+    if !range_marker(c.tok) { return binary(c, OP_EQ, subject.pos, first) }
+    let marker = take(c)
+    let span = alloc_one(PatternSpan, c.mem)
+    item.span = span
+    span.op = if spelled(marker, "..=") { OP_LE } else { OP_LT }
+    span.stop = pattern_literal(c, ty, &span.high, true)
+    if range_marker(c.tok) { error(c.tok, "a range pattern takes just two endpoints") }
+    if item.key > span.high || (item.key == span.high && span.op == OP_LT) {
+        error(marker, "empty range pattern, use lo..hi with lo < hi or lo..=hi with lo <= hi")
+    }
+    if span.op == OP_LT { span.high -= 1 }
+    if cases.singles != null { start_pattern_ranges(c, cases, ty) }
+    integer_operation(c, OP_GE, ty, subject.pos, first)
+}
+
+fn integer_coverage(c: *Compiler, cases: *MatchCoverage, first: *MatchPattern) -> bool {
+    let guarded = spelled(c.tok, "if")
+    let numbers = cases.numbers
+    let singles = numbers.singles
+    var p = first
+    if singles != null {
+        while p != null {
+            let i = singles.count
+            if !patterns.put(singles, p.key, true) { error(p.site, "duplicate integer pattern") }
+            if !guarded {
+                reserve_array(c.mem, &numbers.points, i, &numbers.capacity, i + 1)
+                numbers.points[i] = p.key
+            }
+            p = p.next
+        }
+        if guarded {
+            p = first
+            while p != null { patterns.erase(singles, p.key); p = p.next }
+            return false
+        }
+        return singles.count == cases.total
+    }
+    var g = numbers.remaining
+    while p != null {
+        let high = if p.span == null { p.key } else { p.span.high }
+        let rest = subtract_pattern(c, g, p.key, high)
+        if rest == g {
+            if p.span == null { error(p.site, "duplicate integer pattern") }
+            error(p.site, "unreachable range pattern, all its values are already covered")
+        }
+        g = rest
+        p = p.next
+    }
+    if guarded { return false }
+    numbers.remaining = g
+    g == null
+}

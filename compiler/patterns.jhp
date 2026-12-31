@@ -80,7 +80,7 @@ struct MatchCoverage {
     total: i64
     count: i64
     seen: *u8
-    numbers: *patterns.Map(i64, bool)
+    numbers: *IntegerCoverage
     texts: *patterns.Map(*Token, bool)
 }
 
@@ -88,8 +88,9 @@ fn match_coverage(c: *Compiler, t: *Token, ty: *Ty) -> MatchCoverage {
     var cases = zeroed(MatchCoverage)
     if ty == c.bool_ty { cases.total = 2 }
     else if numeric(ty) {
-        cases.numbers = patterns.new(i64, bool, c.mem, integer_hash, integer_equal)
-        // Larger domains always need a default within the source size limit.
+        cases.numbers = alloc_one(IntegerCoverage, c.mem)
+        cases.numbers.singles = patterns.new(i64, bool, c.mem, integer_hash, integer_equal)
+        // Only smaller domains can be exhausted by individual literals.
         if ty.size <= 2 { cases.total = 1 << (ty.size * 8) }
     } else if ty == c.str_ty {
         cases.texts = patterns.new(*Token, bool, c.mem, text_hash, same_literal)
@@ -116,38 +117,15 @@ fn missing_pattern(c: *Compiler, t: *Token, ty: *Ty, cases: *MatchCoverage) {
 struct MatchPattern {
     site: *Token
     key: i64
+    span: *PatternSpan
     variant: *Field
     next: *MatchPattern
 }
 
-// Parse only literal patterns. The same range and suffix checks as a
-// normal operand apply, and duplicate detection uses the value, not the
-// original spelling (so 10 and 0xa are the same pattern).
-fn integer_pattern(c: *Compiler, ty: *Ty, item: *MatchPattern) -> i64 {
-    let site = c.tok
-    let negative = eat(c, "-")
-    let t = take(c)
-    let n = if negative { -t.number } else { t.number }
-    var v: *Value = null
-    if t.kind == TK_SIZED { v = sized_literal(c, t, negative) }
-    else if t.kind == TK_BYTE && !negative { v = value(c, c.byte_ty, immediate(c, n)) }
-    else if t.kind == TK_NUM || t.kind == TK_WIDE {
-        if t.number < 0 && !negative && wide_unsigned(ty) { v = value(c, ty, immediate(c, n)) }
-        else {
-            if (t.number < 0 && !negative) || (negative && t.kind == TK_WIDE) {
-                report(site, "pattern does not fit ", ty.name)
-            }
-            v = literal(c, n)
-            if !assignable(ty, v) { report(site, "pattern does not fit ", ty.name) }
-        }
-    } else { error(site, "expected an integer literal or _ in this match") }
-    require_type(site, ty, v)
-    item.key = n
-    return v.pos
-}
+include "pattern_ranges.jhp"
 
-// Claim each pattern immediately so duplicates within one arm are
-// errors, even when the entire arm has a guard.
+// The integer checker handles an arm together once it knows whether
+// any alternative is a range. Other patterns can claim a key immediately.
 fn pattern_test(c: *Compiler, subject: *Value, cases: *MatchCoverage, item: *MatchPattern) -> i64 {
     let ty = subject.ty
     item.site = c.tok
@@ -157,9 +135,7 @@ fn pattern_test(c: *Compiler, subject: *Value, cases: *MatchCoverage, item: *Mat
         return literal_test(c, subject, take(c))
     }
     if cases.numbers != null {
-        let tag = integer_pattern(c, ty, item)
-        if !patterns.put(cases.numbers, item.key, true) { error(item.site, "duplicate integer pattern") }
-        return binary(c, OP_EQ, subject.pos, tag)
+        return integer_pattern(c, subject, cases.numbers, item)
     }
     var name = c.tok
     if ty == c.bool_ty {
@@ -183,8 +159,7 @@ fn pattern_test(c: *Compiler, subject: *Value, cases: *MatchCoverage, item: *Mat
 fn release_patterns(cases: *MatchCoverage, first: *MatchPattern) {
     var p = first
     while p != null {
-        if cases.numbers != null { patterns.erase(cases.numbers, p.key); }
-        else if cases.texts != null { patterns.erase(cases.texts, p.site); }
+        if cases.texts != null { patterns.erase(cases.texts, p.site); }
         else { cases.seen[p.key] = 0 }
         p = p.next
     }
@@ -218,6 +193,10 @@ fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *I
         }
         let miss = if more { label(c) } else { next }
         branch(c, OP_FALSE, ok, miss)
+        if item.span != null {
+            let upper = integer_operation(c, item.span.op, subject.ty, subject.pos, item.span.stop)
+            branch(c, OP_FALSE, upper, miss)
+        }
         if item.variant != null { bind_payload(c, subject, item.variant, null, null, shared) }
         if shared != null { check_alternative(c, shared) }
         count += 1
@@ -235,6 +214,7 @@ fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *I
         item = item.next
     }
     if join != null { add_ins(c, join) }
+    if cases.numbers != null { return integer_coverage(c, cases, &first) }
     if spelled(c.tok, "if") {
         release_patterns(cases, &first)
         return false

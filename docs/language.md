@@ -1638,8 +1638,33 @@ println(label(0), label(1), label(12))
 
 The compiler checks that each literal fits the input type. Two spellings
 of the same number (`1` and `0x01`) count as the same pattern. A byte
-subject can also use a pattern like `'a'`. A final `_` becomes unnecessary
-if every value of a small integer type is covered.
+subject can also use a pattern like `'a'`.
+
+### Match a range of integers
+
+Use `lo..hi` to stop before `hi` or `lo..=hi` to include it. In this
+ASCII classifier, `0..32` leaves out the space character and
+`'0'..='9'` includes all ten digits.
+
+```jihoop run
+fn classify(b: u8) = match b {
+    0..32 | 127 => "control"
+    '0'..='9' => "digit"
+    'A'..='Z' | 'a'..='z' => "letter"
+    _ => "other"
+}
+println(classify(10), classify(' '), classify('9'), classify('J'))
+```
+
+This prints `control other digit letter`. Both endpoints must be literals
+that fit the input type. The compiler rejects empty ranges like `4..4`,
+while `4..=4` matches 4.
+
+Each pattern must cover at least one value left by earlier unguarded
+arms and earlier alternatives in the same arm.
+For example, after `0..10` a later `5..15` handles 10 through 14.
+Omit the final `_` when the unguarded patterns cover the entire type,
+even for `i64` and `u64`.
 
 ### Add a guard to a match arm
 
