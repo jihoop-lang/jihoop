@@ -1,0 +1,203 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { replace }
+
+fn prove(ctx: *Context, source: str, expected: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(expected), exact(""))
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    check_candidate(ctx, source, 1, includes(message))
+}
+
+// Resolve the last two result words at each specialization
+pub fn test_extend(ctx: *Context) {
+    let code: str = `verified fn extend(comptime N: i64, xs: [N]i64, x: i64) -> [N + 1]i64
+    ensures result[N] == x
+    ensures result[N - 1] == xs[N - 1]
+    ensures forall(i, 0, N, result[i] == xs[i])
+= [for i in 0..N + 1 => if i < N { xs[i] } else { x }]
+fn main() { println(extend([2, 3], 42), extend([4], 5)) }`
+    prove(ctx, code, "[2, 3, 42] [4, 5]\n")
+    reject(ctx, replace(ctx.mem, code, "result[N] == x", "result[N - 1] == x"), "counterexample: extend")
+    reject(ctx, replace(ctx.mem, code, "result[N]", "result[N + 1]"), ":2:20: error: contract index outside the array")
+    reject(ctx, replace(ctx.mem, code, "result[N]", "result[2]"), "while checking extend(xs: [1]i64")
+}
+
+// Shift a finite index and retain all executable bounds checks
+pub fn test_shift(ctx: *Context) {
+    let code: str = `verified fn prepend(comptime N: i64, xs: [N]i64, x: i64) -> [N + 1]i64
+    ensures result[0] == x
+    ensures forall(i, 0, N, result[i + 1] == old(xs[i]))
+= [for i in 0..N + 1 => if i == 0 { x } else { xs[i - 1] }]
+fn main() { println(prepend([2, 3], 42), prepend([4], 5)) }`
+    prove(ctx, code, "[42, 2, 3] [5, 4]\n")
+    reject(ctx, replace(ctx.mem, code, "i + 1", "i + 2"), ":3:36: error: quantified index outside the array")
+    reject(ctx, replace(ctx.mem, code, "i + 1", "i - 1"), "quantified index outside the array")
+    reject(ctx, replace(ctx.mem, code, "i + 1", "i"), "counterexample: prepend")
+    reject(ctx, replace(ctx.mem, code, "xs[i - 1]", "xs[i]"), "array index may exceed bounds")
+}
+
+// Combine multiple inferred lengths despite a conflicting module constant
+pub fn test_join(ctx: *Context) {
+    prove(ctx, `const N = 99
+verified fn join(comptime N: i64, comptime M: i64, a: [N]i64, b: [M]i64) -> [N + M]i64
+    ensures result[N + M - 1] == b[M - 1]
+    ensures forall(i, 0, N, result[i] == old(a[i]))
+    ensures forall(i, 0, M, result[N + i] == old(b[i]))
+= [for i in 0..N + M => if i < N { a[i] } else { b[i - N] }]
+fn main() { println(join([2], [3, 4]), join([5, 6], [7])) }`, "[2, 3, 4] [5, 6, 7]\n")
+}
+
+// Resolve both finite binders, ordinary precedence and the result length
+pub fn test_grid(ctx: *Context) {
+    let code: str = `verified fn grid(xs: [4]i64) -> [4]i64
+    ensures forall(i, 0, 2, forall(j, 0, 2, result[i * 2 + j] == xs[2 * j + i]))
+    ensures exists(i, 0, 2, result[1 + 2 * i] == xs[3])
+    ensures result[(result.len - 3) * 2 - (-1)] == xs[3]
+= [xs[0], xs[2], xs[1], xs[3]]
+fn main() { println(grid([1, 2, 3, 4])) }`
+    prove(ctx, code, "[1, 3, 2, 4]\n")
+    reject(ctx, replace(ctx.mem, code, "i * 2 + j", "i * (2 + j)"), "counterexample: grid")
+    reject(ctx, replace(ctx.mem, code, "1 + 2 * i", "2 + 2 * i"), "quantified index outside the array")
+}
+
+// Preserve argument, entry snapshot and loop-local scopes
+pub fn test_scope(ctx: *Context) {
+    let code: str = `verified fn last(comptime N: i64, xs: [N]i64) -> i64
+    ghost saved = xs[N - 1]
+    requires xs[N - 1] >= 0
+    ensures result == saved && result >= 0
+{
+    let ys = xs
+    for i in 0..N invariant ys[N - 1] == xs[xs.len - 1] {}
+    ys[N - 1]
+}
+fn main() { println(last([1, 42])) }`
+    prove(ctx, code, "42\n")
+    reject(ctx, replace(ctx.mem, code, "1, 42", "1, -1"), "could not prove precondition of last")
+    reject(ctx, replace(ctx.mem, code, "let ys = xs", "let ys = xs\n    let N = 1"), "contract index must be")
+    reject(ctx, replace(ctx.mem, code, "ghost saved", "ghost N = xs[0]\n    ghost saved"),
+        "a ghost value cannot select a fixed array element")
+    prove(ctx, `const N = 0
+verified fn keep(comptime N: i64, xs: [N]i64) -> i64
+    requires xs[N - 1] == 17
+    ensures forall(N, 0, 1, result == xs[N + 0])
+= xs[0]
+fn main() { println(keep([42, 17])) }`, "42\n")
+}
+
+// Bind the array field relative to its real offset in the record
+pub fn test_record(ctx: *Context) {
+    let code: str = `struct Row(comptime N: i64) { key: i64, values: [N]i64, last: i64 }
+verified fn final(comptime N: i64, r: Row(N)) -> i64
+    ensures result == old(r.values[N - 1])
+= r.values[N - 1]
+fn main() { println(final(Row(3) { key: 1, values: [5, 6, 42], last: 7 })) }`
+    prove(ctx, code, "42\n")
+    reject(ctx, replace(ctx.mem, code, "old(r.values[N - 1])", "old(r.values[N])"),
+        "contract index outside the array")
+}
+
+// Keep runtime values out even when bounds or algebra determine them
+pub fn test_runtime(ctx: *Context) {
+    let code: str = `verified fn get(xs: [2]i64, k: i64) -> i64
+    requires k == 0
+    ensures result == xs[k] = xs[0]`
+    for key in ["k", "k - k", "0 * k", "xs[0]"] {
+        reject(ctx, replace(ctx.mem, code, "xs[k]", format(ctx.mem, f"xs[{key}]")), "contract index must be a literal")
+    }
+    reject(ctx, "verified fn bad(xs: [2]i64) -> i64 ensures result == xs[1 == 1] = xs[1]",
+        "expected integer arithmetic in a contract index")
+    reject(ctx, "verified fn bad(xs: [2]i64) -> i64 ensures forall(i, 0, 0, result == xs[i - 1]) = xs[0]",
+        "quantified index outside the array")
+    reject(ctx, "verified fn bad(xs: [2]i64) -> [2]i64 ensures old(xs[result.len - 1]) == xs[1] = xs",
+        "contract index must be")
+}
+
+// Separate a dynamic slice witness from known fixed-array lengths
+pub fn test_slices(ctx: *Context) {
+    let code: str = `verified fn f(xs: [2]i64, bytes: []i64) -> i64
+    ensures forall(i, 0, bytes.len, bytes[i] == old(bytes[i]) && result == xs[xs.len - 1])
+= xs[1]
+fn main() { println(f([20, 42], [1])) }`
+    prove(ctx, code, "42\n")
+    reject(ctx, replace(ctx.mem, code, "xs.len - 1", "1 + i"), "use a fixed range for a fixed array")
+    reject(ctx, replace(ctx.mem, code, "xs.len - 1", "bytes.len - 1"), "contract index must be")
+    reject(ctx, replace(ctx.mem, code, "bytes[i]", "bytes[i + 1]"), "expected ]")
+}
+
+// An overflowing intermediate must never wrap to a valid element
+pub fn test_arithmetic(ctx: *Context) {
+    prove(ctx, `verified fn pick(xs: [2]i64) -> i64
+    ensures result == xs[-9223372036854775808 - -9223372036854775808]
+    ensures result == xs[9223372036854775807 - 9223372036854775807]
+= xs[0]
+fn main() { println(pick([42, 0])) }`, "42\n")
+    let examples: [5]str = [
+        "9223372036854775807 + 1 + -9223372036854775808",
+        "-9223372036854775808 - 1 - 9223372036854775807",
+        "0 - -9223372036854775808 + -9223372036854775808",
+        "-(-9223372036854775808) + -9223372036854775808",
+        "4611686018427387904 * 4"
+    ]
+    for expr in examples {
+        let code = format(ctx.mem, f"verified fn f(xs: [2]i64) -> i64 ensures result == xs[{expr}] = xs[0]")
+        reject(ctx, code, "i64 overflow in contract index")
+    }
+}
+
+// Retain the depth and expansion limits after collapsing a subscript
+pub fn test_limits(ctx: *Context) {
+    prove(ctx, `verified fn last(xs: [32]i64) -> i64
+    ensures result == xs[xs.len - 1]
+= xs[31]
+fn main() { println(last([for i in 0..32 => i])) }`, "31\n")
+    let code: str = "verified fn f(a: [1]i64) -> i64 ensures forall(i, 0, 32, result == a[INDEX]) = a[0]"
+    var expression: str = "0"
+    for i in 0..11 { expression = format(ctx.mem, f"({expression}+{expression})") }
+    reject(ctx, replace(ctx.mem, code, "INDEX", expression), "integer contract expansion limit exceeded")
+    expression = "0"
+    for i in 0..98 { expression = format(ctx.mem, f"({expression})") }
+    reject(ctx, replace(ctx.mem, code, "INDEX", expression), "integer contract too deep")
+}
+
+// The same certificate must replay against independently spelled literal slots
+pub fn test_slots(ctx: *Context) {
+    let computed: str = `verified fn reverse(xs: [3]i64) -> [3]i64
+    ensures forall(i, 0, xs.len, result[i] == xs[xs.len - 1 - i])
+= [xs[2], xs[1], xs[0]]
+fn main() { println(reverse([1, 2, 3])) }`
+    let literal: str = `verified fn reverse(xs: [3]i64) -> [3]i64
+    ensures result[0] == xs[2]
+    ensures result[1] == xs[1]
+    ensures result[2] == xs[0]
+= [xs[2], xs[1], xs[0]]
+fn main() { println(reverse([1, 2, 3])) }`
+    let core = format(ctx.mem, f"{ctx.tmp}/literal.jvir")
+    for target in ["x86_64", "wasm32"] {
+        let proof = replay_candidate_vc(ctx, computed, str(target))
+        expect_command(ctx, [candidate(ctx), "check", "--offline", "--target", target, "--vc-core", core, "-e", literal],
+            0, exact(""), exact(""))
+        expect_command(ctx, [checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+    }
+}
+
+// Keep the contract reference linked to its lexical length declaration
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "main.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, `verified fn keep(comptime N: i64, xs: [N]i64) -> i64
+    ensures result == xs[N - 1]
+= xs[N - 1]
+fn main() { println(keep([20, 42]), keep([1])) }`)
+    l.query(c, 1, "definition", file, 1, 25)
+    l.rename(c, 2, file, 1, 25, "Width")
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(0, 26, 27))
+    l.renamed(c, 2, file, "Width", [l.span(0, 26, 27), l.span(0, 39, 40), l.span(1, 25, 26), l.span(2, 5, 6)])
+}

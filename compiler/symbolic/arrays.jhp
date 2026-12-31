@@ -70,6 +70,76 @@ fn take_fixed_extent(scope: *FormulaScope, t: *Token) -> i64 {
     n
 }
 
+struct ContractIndex { binder: *Token }
+
+// Only a finite quantifier supplies a concrete index on each expansion.
+// Resolve lengths in the enclosing contract, respecting shadowing even
+// when the hidden length and a local have the same numeric value.
+fn index_operand(scope: *FormulaScope, t: *Token) -> i64 {
+    if t.kind == TK_NAME {
+        let bound = bound_index(scope, t)
+        if bound != null {
+            if bound.dynamic { error(t, "use a fixed range for a fixed array") }
+            if counter_extent(t) { error(t, "a bound index has no array length") }
+            scope.subscript.binder = t
+            return bound.value
+        }
+        if entry_ghost(scope, t) != null { error(t, "a ghost value cannot select a fixed array element") }
+        let extent = take_fixed_extent(scope, t)
+        if extent >= 0 { return extent }
+        let length = range_length(scope, t)
+        if length != null { return length_argument(t, length) }
+    }
+    error(t, "contract index must be a literal or an expression over fixed lengths and finite indices")
+    return 0
+}
+
+fn index_value(x: *IntExpr) -> i64 {
+    if x.op == OP_IMM { return x.value }
+    if x.op != OP_ADD && x.op != OP_SUB && x.op != OP_MUL {
+        error(x.site, "expected integer arithmetic in a contract index")
+    }
+    var result = 0
+    if !exact_arithmetic(x.op, index_value(x.left), index_value(x.right), &result) {
+        error(x.site, "i64 overflow in contract index")
+    }
+    result
+}
+
+// Select the existing OP_COPY slot only after checking the whole index.
+// The proof and independent replay then see the same formula as for a
+// hand-written literal, including old values and record offsets.
+fn contract_index(scope: *FormulaScope, count: i64) -> i64 {
+    let c = scope.c
+    let first = c.tok
+    if first.kind == TK_NUM && spelled(first.next, "]") {
+        if first.number < 0 || first.number >= count { error(first, "contract index must be a literal within the array") }
+        take(c)
+        take(c)
+        return first.number
+    }
+    var index = zeroed(ContractIndex)
+    var inner = *scope
+    inner.subscript = &index
+    var pos = 0
+    if first.kind == TK_NAME && spelled(first.next, "]") {
+        pos = index_operand(&inner, take(c))
+    } else {
+        let expression = int_expr(&inner, 1, 0)
+        // These nodes disappear when we select a word. Count them
+        // across expansions before discarding the expression.
+        scope.index_work += expression.size
+        if scope.index_work > 65536 { error(first, "integer contract expansion limit exceeded") }
+        pos = index_value(expression)
+    }
+    expect(c, "]")
+    if pos < 0 || pos >= count {
+        if index.binder != null { error(index.binder, "quantified index outside the array") }
+        error(first, "contract index outside the array")
+    }
+    pos
+}
+
 fn formula_slot(scope: *FormulaScope, t: *Token) -> i64 {
     let c = scope.c
     var slot = 0
@@ -112,15 +182,7 @@ fn formula_slot(scope: *FormulaScope, t: *Token) -> i64 {
     }
     if !int_array(c, ty) { error(t, "expected an i64 value in contract") }
     expect(c, "[")
-    let index = take(c)
-    let bound = if index.kind == TK_NAME { bound_index(scope, index) } else { null }
-    if bound != null && bound.dynamic { error(index, "use a fixed range for a fixed array") }
-    let pos = if bound != null { bound.value } else { index.number }
-    if (bound == null && index.kind != TK_NUM) || pos < 0 || pos >= ty.count {
-        if bound != null { error(index, "quantified index outside the array") }
-        error(index, "contract index must be a literal or a bound index within the array")
-    }
-    expect(c, "]")
+    let pos = contract_index(scope, ty.count)
     return entry + record_word(record, slot, offset + pos)
 }
 

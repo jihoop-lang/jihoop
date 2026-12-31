@@ -2270,7 +2270,10 @@ already be concrete.
 
 See [array dimensions](../examples/array_dimensions.jhp) for `append`
 and `transpose`. Integer contracts can also use `N`, including `Fin(N)`
-and `forall(i, 0, N, ...)`, within their usual proof limits.
+and `forall(i, 0, N, ...)`, within their usual proof limits. For a result
+of type `[N + 1]i64`, `ensures result[N] == x` specifies its last element.
+See [fixed-range quantifiers](symbolic.md#quantify-over-a-fixed-range)
+for an example using `result[i + 1]`.
 
 A struct can also have length parameters. The dimensions are part of
 the type. A function taking `Matrix(H, W, T)` can infer both lengths and

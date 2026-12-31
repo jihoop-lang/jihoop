@@ -1016,7 +1016,7 @@ verified fn max3(a: [3]i64) -> i64
 Both forms bind an integer in the body from the lower endpoint inclusive
 to the upper endpoint exclusive. Use a literal or a fixed array length
 from 0 through 32 for either endpoint. Here `a.len` is the constant `3`.
-Use the index as an integer or a direct fixed-array subscript. Each expanded
+Use the index as an integer or in a fixed-array subscript. Each expanded
 subscript must be in bounds. The checker expands the body as a conjunction
 or disjunction. Empty ranges give true for `forall` and false for `exists`,
 with one type check at index zero. Nested binders need distinct names.
@@ -1025,6 +1025,29 @@ including nested expansions. Ordinary formula depth and search limits apply.
 
 A ghost template can also quantify over a range, as in
 `ghost bit(y): Prop = exists(i, 0, 2, y == i)`.
+
+To describe inserting an element at the front, compare each input at
+`i` with the output at `i + 1`.
+
+```jihoop run
+verified fn prepend(comptime N: i64, xs: [N]i64, x: i64) -> [N + 1]i64
+    ensures result[0] == x
+    ensures forall(i, 0, N, result[i + 1] == xs[i])
+= [for i in 0..N + 1 => if i == 0 { x } else { xs[i - 1] }]
+
+println(prepend([20, 22], 10))
+```
+
+This prints `[10, 20, 22]`. For this call, `N` is 2 and the two comparisons
+select `result[1]` and `result[2]`. Changing `i + 1` to `i + 2` selects
+`result[3]` on the last comparison, so the checker rejects the contract.
+
+In a fixed-array subscript, combine integer literals, inferred lengths
+such as `N`, fixed array lengths such as `xs.len` and finite indices with
+`+`, `-`, `*` and parentheses. Each intermediate result must fit `i64`.
+For example, `xs[N - 1]` selects the last element of `xs: [N]i64`.
+For a runtime position, use `at_index(xs, position, value)`. A slice
+quantifier still uses the bound index directly in a slice subscript.
 
 ## Quantify over a slice
 

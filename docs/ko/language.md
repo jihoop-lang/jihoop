@@ -2259,7 +2259,10 @@ println(changes, middle(changes))
 
 [배열 차원 예제](../../examples/array_dimensions.jhp)의 `append`와
 `transpose`를 보세요. 정수 계약에서도 기존 검증 범위 안에서
-`Fin(N)`, `forall(i, 0, N, ...)`처럼 `N`을 쓸 수 있습니다.
+`Fin(N)`, `forall(i, 0, N, ...)`처럼 `N`을 쓸 수 있습니다. 반환 타입이
+`[N + 1]i64`라면 `ensures result[N] == x`로 마지막 원소를 지정할 수
+있습니다. `result[i + 1]`을 쓰는 예제는 [고정 범위 양화사](symbolic.md#고정-범위-양화사)를
+참고하세요.
 
 구조체에도 길이 매개변수를 선언할 수 있습니다. 행과 열의 개수는 타입의
 일부입니다. `Matrix(H, W, T)`를 받는 함수는 인자에서 두 길이와 원소 타입을
