@@ -809,8 +809,22 @@ The output is `[1, 4, 9]` followed by `[2, 5, 10]`. Try starting at
 the second calculation. For an index, try
 `[for i, x in squares => x + i]`. It gives `[1, 5, 11]`.
 
-An array comprehension takes a fixed array or a nonempty range with
-compile-time bounds. Literals, `const` names and array lengths work.
+An array comprehension takes a fixed array, a SIMD vector or a nonempty
+range with compile-time bounds. You can combine integer literals, `const`
+names and fixed array lengths with `i64` arithmetic. For example, an array
+of four readings has three differences between consecutive readings.
+
+```jihoop run
+let xs = [7, 10, 12, 11]
+println([for i in 0..xs.len - 1 => xs[i + 1] - xs[i]])
+```
+
+This prints `[3, 2, -1]`. The upper bound keeps `i + 1` inside the array.
+Bind the array first, as above, so the bound only needs its length.
+For a numeric bound that needs a function call or a branch, use
+[`const` or `comptime`](#compile-time-execution). A number stored in a
+local `let` or `var` cannot determine the array length.
+
 Each expression runs once per element in order. A runtime-sized slice
 needs a `for` loop or a [slice operation](#count-and-combine-values).
 The result uses the same fixed layout as an array literal. In a verified
