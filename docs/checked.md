@@ -316,7 +316,7 @@ def main() : Unit ! IO {
 }
 ```
 
-Only the `then` expression can use `text`. The `else` expression handles
+Here only the `then` expression can use `text`. The `else` expression handles
 every other case. You can also match a list, as in
 `if let [file] = args then file else ""`. To call `describe` with the
 result of a request, first bind it with `let contents = readFile(path)`.
@@ -344,9 +344,42 @@ def main() : Unit ! {Alloc, State, IO} {
 ```
 
 Use fresh names for pattern variables. Each is immutable and available
-only in the success block. Either branch can update an outer `var`.
+in later conditions and the success block. Either branch can update an outer `var`.
 You can continue with `else if let` and omit the final `else` for `Unit`.
 When returning a value, supply one on every path.
+
+## Combine tests and patterns in an if
+
+Separate conditions with commas. Jihoop checks them from left to right.
+The first false test or failed match skips the remaining conditions and
+selects the same `else`. Names from a pattern are in scope for later tests
+and the successful branch. The `else` keeps the scope from before the `if`.
+
+This program prints `42`. It reads the two digits only if the first byte
+is `P`, then accepts the number only if it is positive.
+
+```jihoop run --checked
+def positive(text : String) : Option Nat =
+    if let some(n) = parseNat(text), n > 0 then some(n) else none
+
+theorem skipZero : positive "0" ≡ none(Nat) by refl
+
+def main() : Unit ! {Alloc, State, IO} {
+    with buf = bytes("P42") {
+        if let some(tag) = getByte(buf, 0), tag == 'P',
+            let some(text) = sliceBytes(buf, 1, 3),
+            let some(n) = positive(text) {
+            println(n)
+        } else { println("invalid") }
+    } else { exit(1u8) }
+}
+```
+
+Boolean tests must be pure. In an action block each `let` condition can
+also run a request once. Later conditions see its writes. In an expression
+with `then`, bind requests separately before testing their results.
+The [header inspector](../examples/checked/inspect.jihoop) checks a file's
+length, magic and version before reading its service mask.
 
 ## Copy bytes out of a scope
 

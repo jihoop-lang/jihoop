@@ -319,7 +319,7 @@ def main() : Unit ! IO {
 }
 ```
 
-`text`는 `then` 뒤의 식에서만 쓸 수 있습니다. 패턴이 맞지 않으면
+이 예제에서 `text`는 `then` 뒤의 식에서만 쓸 수 있습니다. 패턴이 맞지 않으면
 `else` 뒤의 식을 계산합니다. `if let [file] = args then file else ""`처럼
 리스트 패턴도 쓸 수 있습니다. 파일을 읽을 때는 먼저
 `let contents = readFile(path)`로 결과를 받아 `describe`에 넘기세요.
@@ -347,11 +347,44 @@ def main() : Unit ! {Alloc, State, IO} {
 }
 ```
 
-패턴 변수에는 새 이름을 쓰세요. 이 변수는 값을 바꿀 수 없고 패턴이
-맞은 블록 안에서만 쓸 수 있습니다. 바깥에서 선언한 `var`는 어느 분기에서나
+패턴 변수에는 새 이름을 쓰세요. 이 변수는 값을 바꿀 수 없고 뒤따르는 조건과
+패턴이 맞은 블록 안에서 쓸 수 있습니다. 바깥에서 선언한 `var`는 어느 분기에서나
 갱신할 수 있습니다. `else if let`으로 조건을 이어 쓸 수 있고, 결과 타입이
 `Unit`이면 마지막 `else`를 생략할 수 있습니다. 값을 돌려줄 때는 모든
 분기에서 값을 지정하세요.
+
+## if에서 조건과 패턴 이어 쓰기
+
+조건을 쉼표로 구분하면 왼쪽부터 차례로 검사합니다. 조건이 거짓이거나
+패턴이 맞지 않으면 남은 검사를 건너뛰고 같은 `else`로 넘어갑니다.
+패턴에서 꺼낸 이름은 뒤따르는 조건과 성공한 분기에서 쓸 수 있습니다.
+`else`에서는 `if` 앞에서 보이던 이름만 쓸 수 있습니다.
+
+다음 프로그램은 첫 바이트가 `P`일 때만 뒤의 두 자리를 읽고, 양수인
+경우에만 그 수를 출력합니다. 실행하면 `42`가 출력됩니다.
+
+```jihoop run --checked
+def positive(text : String) : Option Nat =
+    if let some(n) = parseNat(text), n > 0 then some(n) else none
+
+theorem skipZero : positive "0" ≡ none(Nat) by refl
+
+def main() : Unit ! {Alloc, State, IO} {
+    with buf = bytes("P42") {
+        if let some(tag) = getByte(buf, 0), tag == 'P',
+            let some(text) = sliceBytes(buf, 1, 3),
+            let some(n) = positive(text) {
+            println(n)
+        } else { println("invalid") }
+    } else { exit(1u8) }
+}
+```
+
+참과 거짓을 검사하는 식은 순수해야 합니다. 작업 블록에서는 각 `let`
+조건에서 요청을 한 번 실행할 수도 있습니다. 다음 조건은 앞선 요청이 바꾼
+값을 읽습니다. `then`을 쓰는 식에서는 요청 결과를 미리 받아 두세요.
+[헤더 검사 예제](../../examples/checked/inspect.jihoop)는 파일 길이와
+매직 넘버, 버전을 확인한 뒤에만 서비스 마스크를 읽습니다.
 
 ## 버퍼 밖으로 값 복사하기
 

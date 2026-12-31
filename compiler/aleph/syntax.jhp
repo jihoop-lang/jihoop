@@ -32,6 +32,7 @@ struct AlephPattern {
     cases: *Syntax
     success: *Syntax
     fields: *OmName
+    can_fail: bool
 }
 
 struct AlephLine {
@@ -48,6 +49,7 @@ struct AlephLine {
     assignment: *Token
     branch: *AlephLine
     other: *AlephLine
+    guard: *AlephLine
     control: bool
     next: *AlephLine
 }
@@ -122,12 +124,8 @@ fn aleph_pattern(c: *Compiler, p: *OmReader, site: *Token, pat: *OmPattern) -> *
     let out = om_output(p)
     let target = om_output(p)
     om_emit(p, target, choice.subject)
-    let after = p.tok.close.next
-    let other = if after != p.end && spelled(after, "else") { after } else { p.tok.close }
-    // A for let or an if let without an explicit else may destructure
-    // a single-constructor value. There is no unreachable user branch.
-    no.used = other == p.tok.close
-    om_if_rows(p, out, site, target, yes, other, no)
+    om_if_rows(p, out, site, target, yes, p.tok.close, no)
+    choice.can_fail = no.used
     choice.cases = aleph_term(c, out, p.tok)
     var s = choice.cases
     while s.kind == S_CASE || s.kind == S_LET {
@@ -140,6 +138,33 @@ fn aleph_pattern(c: *Compiler, p: *OmReader, site: *Token, pat: *OmPattern) -> *
     if s.kind != S_NAME || s.site.text != marker.text { fatal("invalid checked pattern expansion") }
     choice.success = s
     choice
+}
+
+// Record each guard's own source span for mutable reads. Keep the
+// shared else on the first line, outside every pattern's scope.
+fn aleph_conditions(c: *Compiler, p: *OmReader, line: *AlephLine, last: *OmGuard) {
+    var guard = last
+    var next: *AlephLine = null
+    var reachable = false
+    var budget = OM_MATRIX_STEPS
+    var matrix = *p
+    matrix.matrix_steps = &budget
+    while guard != null {
+        let item = if guard.previous == null { line } else { alloc_one(AlephLine, c.mem) }
+        item.site = guard.site
+        item.until = guard.until
+        item.branch = line.branch
+        item.guard = next
+        item.value = aleph_term(c, guard.condition, guard.until)
+        if guard.pattern.tag != null { item.pattern = aleph_pattern(c, &matrix, item.site, &guard.pattern) }
+        if item.pattern == null || item.pattern.can_fail { reachable = true }
+        next = item
+        guard = guard.previous
+    }
+    let after = p.tok.close.next
+    if !reachable && after != p.end && spelled(after, "else") {
+        error(after, "unreachable else, the pattern always matches")
+    }
 }
 
 fn aleph_branch(c: *Compiler, p: *OmReader, line: *AlephLine, open: *Token) {
@@ -273,16 +298,20 @@ fn aleph_line(c: *Compiler, p: *OmReader) -> *AlephLine {
         // its own. Parse the condition once before choosing the grammar.
         var test = om_reader(p, site.next, p.end)
         if om_at(&test, "{") { error(test.tok, "expected an expression") }
-        var pat = zeroed(OmPattern)
-        let condition = if om_at(p, "if") { om_if_condition(&test, &pat) } else { om_infix(&test, 0) }
-        if om_at(&test, "{") {
+        if om_at(p, "while") {
+            let condition = om_infix(&test, 0)
+            if !om_at(&test, "{") { error(site, "expected a block after the while condition") }
             line.value = aleph_term(c, condition, test.tok)
-            if pat.tag != null { line.pattern = aleph_pattern(c, &test, site, &pat) }
             aleph_branch(c, p, line, test.tok)
+            return line
+        }
+        let guards = om_if_header(&test, site)
+        if om_at(&test, "{") {
+            aleph_branch(c, p, line, test.tok)
+            aleph_conditions(c, &test, line, guards)
         } else {
-            if om_at(p, "while") { error(site, "expected a block after the while condition") }
             let expr = om_output(&test)
-            om_if(&test, expr, site, condition, &pat)
+            om_if(&test, expr, guards)
             if test.tok != p.end { error(test.tok, "unexpected token after checked expression") }
             line.value = aleph_term(c, expr, p.end)
         }

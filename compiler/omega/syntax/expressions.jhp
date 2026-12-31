@@ -195,6 +195,7 @@ fn om_list_call(p: *OmReader, site: *Token, op: *u8, name: *Token,
 
 struct OmGuard {
     site: *Token
+    until: *Token
     condition: *OmTokens
     pattern: OmPattern
     previous: *OmGuard
@@ -231,43 +232,50 @@ fn om_list_yield(p: *OmReader, site: *Token, rest: *Token, result: *OmTokens) ->
     body
 }
 
-// Each failed guard keeps the accumulated tail. Only the successful
-// path can use the bindings in later guards, sources and the result.
-fn om_guarded_step(p: *OmReader, g: *OmGenerator, rest: *Token, next: *OmTokens) -> *OmTokens {
+// Only the successful path can use pattern bindings in later guards.
+// Failure selects the same outer fallback at every step.
+fn om_guarded_body(p: *OmReader, last: *OmGuard, fallback: *Token,
+    next: *OmTokens, other: *Token) -> *OmTokens {
     var body = next
-    var guard = g.guards
+    var guard = last
+    var reachable = false
     while guard != null {
         let token = guard.site
         let choice = om_output(p)
         if guard.pattern.tag == null {
-            om_emit(p, choice, token)
+            reachable = true
+            om_write(p, choice, token, "if")
             om_join(choice, guard.condition)
             om_write(p, choice, token, "{")
             om_join(choice, body)
             om_write(p, choice, token, "}")
             om_write(p, choice, token, "else")
             om_write(p, choice, token, "{")
-            om_emit(p, choice, rest)
+            om_emit(p, choice, fallback)
             om_write(p, choice, token, "}")
         } else {
             let yes = om_value_row(p, body)
             yes.patterns = &guard.pattern
             let no = om_value_row(p, om_output(p))
-            // An irrefutable guard can still bind fields. There is
-            // no user-written else arm to diagnose as unreachable.
-            no.used = true
-            om_emit(p, no.expression, rest)
+            om_emit(p, no.expression, fallback)
             om_if_rows(p, choice, token, guard.condition, yes, token, no)
+            if no.used { reachable = true }
         }
         body = choice
         guard = guard.previous
     }
+    if other != null && !reachable { error(other, "unreachable else, the patterns always match") }
+    body
+}
+
+// Each failed comprehension guard keeps the accumulated tail.
+fn om_guarded_step(p: *OmReader, g: *OmGenerator, rest: *Token, next: *OmTokens) -> *OmTokens {
     let site = g.site
     let step = om_output(p)
     om_write(p, step, site, "fn")
     om_emit(p, step, rest)
     om_write(p, step, site, "=>")
-    om_join(step, body)
+    om_join(step, om_guarded_body(p, g.guards, rest, next, null))
     step
 }
 
@@ -424,7 +432,7 @@ fn om_lambda(p: *OmReader, out: *OmTokens, site: *Token) {
 // A braced subject is valid before 'then' or a second block. Report
 // an omitted subject at the opening brace of a lone action block.
 fn om_if_subject(t: *Token, end: *Token) {
-    if t == end || spelled(t, "then") || spelled(t, "else") || spelled(t, "=>") ||
+    if t == end || spelled(t, ",") || spelled(t, "then") || spelled(t, "else") || spelled(t, "=>") ||
         (spelled(t, "{") && (t.close.next == end || spelled(t.close.next, "else"))) {
         error(t, "expected an expression after =")
     }
@@ -442,7 +450,7 @@ fn om_if_condition(p: *OmReader, pat: *OmPattern) -> *OmTokens {
         if spelled(next, ":") && !om_pair(next, p.end, ":", ":") { return om_let(p, site, null) }
     }
     while p.tok != p.end && !om_at(p, "=") && !om_at(p, ":=") && !om_pair(p.tok, p.end, ":", "=") {
-        if om_at(p, "then") || om_at(p, "else") { break }
+        if om_at(p, ",") || om_at(p, "then") || om_at(p, "else") { break }
         p.tok = om_skip(p.tok)
     }
     pat.first = first
@@ -464,6 +472,35 @@ fn om_if_shadow(p: *OmReader, pat: *OmPattern) {
         om_if_shadow(p, field)
         field = field.next
     }
+}
+
+// Parse all the tests before choosing between an expression and a
+// statement. A comma here is outside any call or pattern delimiters.
+fn om_if_header(p: *OmReader, site: *Token) -> *OmGuard {
+    let saved = p.shadows
+    var last: *OmGuard = null
+    var start = site
+    var depth = p.depth
+    while true {
+        let t = p.tok
+        if t == p.end || om_at(p, ",") || om_at(p, "then") || om_at(p, "else") ||
+            (om_at(p, "{") && (t.close.next == p.end || spelled(t.close.next, "else"))) {
+            error(t, if last == null { "expected a condition after if" } else { "expected a condition after the comma" })
+        }
+        let guard = alloc_one(OmGuard, p.mem)
+        guard.site = start
+        guard.condition = om_if_condition(p, &guard.pattern)
+        guard.until = p.tok
+        guard.previous = last
+        last = guard
+        if !om_eat(p, ",") { break }
+        start = p.tok
+        depth += 1
+        if depth > 192 { error(start, "checked expression is too deeply nested") }
+        if guard.pattern.tag != null { om_if_shadow(p, &guard.pattern) }
+    }
+    p.shadows = saved
+    last
 }
 
 fn om_if_arm(p: *OmReader, pat: *OmPattern) -> *OmRow {
@@ -496,12 +533,53 @@ fn om_if_rows(p: *OmReader, out: *OmTokens, site: *Token, condition: *OmTokens,
     om_emit_matrix(p, out, &eq, yes, site, condition)
 }
 
-fn om_if(p: *OmReader, out: *OmTokens, site: *Token, condition: *OmTokens, pat: *OmPattern) {
+// Bind the else expression once, outside the scope of every pattern.
+// The regular let checker substitutes it only at the failure leaves.
+fn om_if_chain(p: *OmReader, out: *OmTokens, last: *OmGuard) {
+    let saved = p.shadows
+    var guard = last
+    var patterns = false
+    while guard != null {
+        if guard.pattern.tag != null {
+            patterns = true
+            om_if_shadow(p, &guard.pattern)
+        }
+        guard = guard.previous
+    }
+    var yes: *OmTokens = null
+    if om_eat(p, "then") { yes = om_if_arm(p, null).expression }
+    else if !patterns && om_at(p, "{") { yes = om_atom(p) }
+    else { error(p.tok, "expected then after the conditions") }
+    p.shadows = saved
+    let other = om_expect(p, "else")
+    let fallback = om_fresh(p, other)
+    fallback.omega = alloc_one(OmTokenInfo, p.mem)
+    fallback.omega.if_fallback = true
+    om_write(p, out, other, "{")
+    om_write(p, out, other, "let")
+    om_emit(p, out, fallback)
+    om_write(p, out, other, "=")
+    om_join(out, om_infix(p, 0))
+    om_write(p, out, other, ";")
+    var budget = OM_MATRIX_STEPS
+    var matrix = *p
+    matrix.matrix_steps = &budget
+    om_join(out, om_guarded_body(&matrix, last, fallback, yes, other))
+    om_write(p, out, other, "}")
+}
+
+fn om_if(p: *OmReader, out: *OmTokens, guard: *OmGuard) {
+    if guard.previous != null { om_if_chain(p, out, guard); return }
+    let site = guard.site
+    let condition = guard.condition
+    let pat = &guard.pattern
     if pat.tag != null {
         om_expect(p, "then");
         let yes = om_if_arm(p, pat)
         let other = om_expect(p, "else")
-        om_if_rows(p, out, site, condition, yes, other, om_if_arm(p, null))
+        let no = om_if_arm(p, null)
+        om_if_rows(p, out, site, condition, yes, other, no)
+        if !no.used { error(other, "unreachable else, the pattern always matches") }
         return
     }
     om_emit(p, out, site)
@@ -534,9 +612,7 @@ fn om_atom(p: *OmReader) -> *OmTokens {
     } else if spelled(t, "fn") || spelled(t, "fun") || spelled(t, "path") || spelled(t, "\\") {
         om_lambda(p, out, t)
     } else if spelled(t, "if") {
-        var pat = zeroed(OmPattern)
-        let condition = om_if_condition(p, &pat)
-        om_if(p, out, t, condition, &pat)
+        om_if(p, out, om_if_header(p, t))
     } else if spelled(t, "do") { om_join(out, om_do(p, t)) }
     else if spelled(t, "let") { om_join(out, om_let(p, t, null)) }
     else if spelled(t, "match") { om_match(p, out, t, null) }

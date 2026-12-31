@@ -45,24 +45,33 @@ fn aleph_with_reads(a: *AlephScope, site: *Token, reads: *AlephRead, action: *Ju
     result
 }
 
-fn aleph_branch_value(a: *AlephScope, line: *AlephLine, result: *Term) -> *Judgment {
-    let q = a.q
-    let cond = check_expr(q, line.value, k_data(q.k, q.compiler.bool_ty))
-    let yes = aleph_block(a, line.site, line.branch, result)
-    let no = aleph_block(a, line.site, line.other, result)
-    require_same(q.k, line.site, yes.ty, no.ty, "incompatible branch effects")
-    judgment(q.k, boolean_case(q, cond.val, yes.val, no.val), yes.ty)
-}
-
 struct AlephArm {
     scope: *AlephScope
     line: *AlephLine
     result: *Term
+    fallback: *Judgment
+}
+
+// An earlier request can mutate a scalar used by the next condition.
+// Take that condition's snapshot only on the path that reaches it.
+fn aleph_success(arm: *AlephArm) -> *Judgment {
+    let line = arm.line
+    let next = line.guard
+    if next == null { return aleph_block(arm.scope, line.site, line.branch, arm.result) }
+    var inner = *arm.scope
+    inner.depth += 1
+    if inner.depth > 160 { error(next.site, "effect block is too deeply nested") }
+    let saved = inner.q.locals
+    let reads = aleph_snapshots(&inner, next)
+    let action = aleph_condition(&inner, next, arm.result, arm.fallback)
+    inner.q.locals = saved
+    aleph_with_reads(&inner, next.site, reads, action)
 }
 
 // The fallback has the outer scope and supplies the expected Action type.
 // Only the success leaf is checked under the pattern bindings.
-fn aleph_match(a: *AlephScope, line: *AlephLine, result: *Term, value: *Judgment) -> *Judgment {
+fn aleph_match(a: *AlephScope, line: *AlephLine, result: *Term,
+    value: *Judgment, fallback: *Judgment) -> *Judgment {
     let q = a.q
     let choice = line.pattern
     var field = choice.fields
@@ -70,12 +79,11 @@ fn aleph_match(a: *AlephScope, line: *AlephLine, result: *Term, value: *Judgment
         aleph_fresh_local(a, field.name)
         field = field.next
     }
-    let fallback = aleph_block(a, line.site, line.other, result)
     let saved = q.locals
     let outer = q.action_arm
     assume(q, choice.subject, value)
     assume(q, choice.fallback, fallback)
-    var arm = AlephArm { scope: a, line, result }
+    var arm = AlephArm { scope: a, line, result, fallback }
     q.action_arm = &arm
     let action = check_expr(q, choice.cases, fallback.ty)
     q.action_arm = outer
@@ -83,14 +91,21 @@ fn aleph_match(a: *AlephScope, line: *AlephLine, result: *Term, value: *Judgment
     action
 }
 
-fn aleph_pattern_value(a: *AlephScope, line: *AlephLine, result: *Term) -> *Judgment {
+fn aleph_condition(a: *AlephScope, line: *AlephLine, result: *Term, fallback: *Judgment) -> *Judgment {
     let q = a.q
+    if line.pattern == null {
+        let cond = check_expr(q, line.value, k_data(q.k, q.compiler.bool_ty))
+        var arm = AlephArm { scope: a, line, result, fallback }
+        let yes = aleph_success(&arm)
+        require_same(q.k, line.site, yes.ty, fallback.ty, "incompatible branch effects")
+        return judgment(q.k, boolean_case(q, cond.val, yes.val, fallback.val), yes.ty)
+    }
     let value = aleph_operand(a, line.value, null)
     let request = aleph_request(a, line.site, value)
-    if request == null { return aleph_match(a, line, result, value) }
+    if request == null { return aleph_match(a, line, result, value, fallback) }
     let x = k_var(q.k, line.pattern.subject, false)
     let bound = judgment(q.k, x, aleph_result(request.ty))
-    aleph_bind(a, line.site, request, x, aleph_match(a, line, result, bound))
+    aleph_bind(a, line.site, request, x, aleph_match(a, line, result, bound, fallback))
 }
 
 fn aleph_while(a: *AlephScope, line: *AlephLine) -> *Judgment {
@@ -136,7 +151,10 @@ fn aleph_for_list(a: *AlephScope, line: *AlephLine) -> *Judgment {
     var inner = *a
     inner.tail = false
     let body = if line.pattern == null { aleph_block(&inner, line.site, line.branch, a.unit) }
-    else { aleph_match(&inner, line, a.unit, judgment(k, x, element)) }
+    else {
+        let fallback = aleph_block(&inner, line.site, line.other, a.unit)
+        aleph_match(&inner, line, a.unit, judgment(k, x, element), fallback)
+    }
     q.locals = saved
     aleph_arg(&f, judgment(k, k_lambda(k, x, body.val), k_pi(k, x, element, body.ty)))
     if request == null { return f.head }
@@ -202,7 +220,10 @@ fn aleph_for(a: *AlephScope, line: *AlephLine) -> *Judgment {
 // must agree. Leave a choice of requests to aleph_request.
 fn aleph_value_context(expr: *Syntax) -> bool {
     var s = expr
-    while s.kind == S_LET { s = s.c }
+    while s.kind == S_LET {
+        if omega_if_marker(s.name) && aleph_value_context(s.b) { return true }
+        s = s.c
+    }
     if s.kind == S_CASE && s.motives == null {
         if s.c != null { return aleph_value_context(s.b) || aleph_value_context(s.c) }
         var arm = s.b
@@ -222,8 +243,8 @@ fn aleph_value(a: *AlephScope, line: *AlephLine, hint: *Term) -> *Judgment {
         scope.tail = a.tail && line.next == null
         if line.region != null { return aleph_region(&scope, line, hint) }
         if line.span != null { return aleph_for(&scope, line) }
-        if line.pattern != null { return aleph_pattern_value(&scope, line, hint) }
-        return aleph_branch_value(&scope, line, hint)
+        let fallback = aleph_block(&scope, line.site, line.other, hint)
+        return aleph_condition(&scope, line, hint, fallback)
     }
     aleph_operand(a, line.value, hint)
 }
