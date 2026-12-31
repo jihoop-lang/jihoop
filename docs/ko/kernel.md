@@ -133,13 +133,14 @@ println(clamp(2, -5), clamp(2, 100))
 있습니다. 일반 코드에서 같은 인자는 `i64` 하나입니다.
 
 [유한 인덱스 예제](../../examples/finite_lookup.jhp)에서는 함수와 정리가
-같은 `Fin` 첨자로 고정 배열을 읽습니다. 정리의 `get[4]`는 길이가 4인
-인스턴스를 선택합니다. `by contract`는 가능한 인덱스마다
+같은 `Fin` 첨자로 고정 배열을 읽습니다. 정리에서는 `xs`의 길이로
+인스턴스를 추론합니다. `get[4](xs, i)`라고 직접 써도 증명 목표가 같습니다.
+`by contract`는 가능한 인덱스마다
 정리에서 고른 원소가 함수의 증명서가 보장하는 원소와 같은지 확인합니다.
 
 ```jihoop check
 fn get(comptime N: i64, xs: [N]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
-theorem read(xs: [4]i64, i: Fin(4)) -> get[4](xs, i) == xs[i] by contract
+theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
 ```
 
 `fn`의 반환 타입 `Sigma(y: T, P)`에서 이름 `y`는 `P` 안에서만 쓸 수 있습니다.

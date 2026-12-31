@@ -107,13 +107,19 @@ named `comptime` callbacks in brackets, in declaration order. For example,
 `bv_model(keep[UInt8])` uses the eight-bit instance. A different callback
 selects a fresh body even if its type is unchanged.
 
-Write each length parameter as a positive integer literal. In the
-[finite lookup example](../examples/finite_lookup.jhp), `get[4](xs, i)`
-selects the same body as the executable call `get([14, 28, 42, 56], 2)`.
-The selector also works in `int_spec(get[4])`, `int_model(get[4])` and
-`certificate(get[4])`. For an input of type `[2 * N + 1]i64` with five
-elements, select `N` with `[2]`. Two dimensions must be specified
-separately, even if their product is known.
+When the only `comptime` parameters are lengths, a direct call in a
+proof can infer them from fixed `i64` array arguments. In the
+[finite lookup example](../examples/finite_lookup.jhp), `xs: [4]i64`
+selects the same instance for `get(xs, i)`, `get[4](xs, i)` and the
+executable call `get([14, 28, 42, 56], 2)`. The index still needs type
+`Fin(4)`. The same length equations apply to proofs and executable calls.
+Five elements in `[2 * N + 1]i64` give `N = 2`.
+
+Write the lengths as positive integers when the arguments leave a choice.
+For example, six words alone could describe either two rows of three or
+three rows of two. Also select the instance explicitly when referring to
+the function itself, as in `int_spec(get[4])`, `int_model(get[4])` and
+`certificate(get[4])`.
 
 See [verified_specializations.jhp](../examples/verified_specializations.jhp)
 for a named callback and independent proofs in all three domains.
