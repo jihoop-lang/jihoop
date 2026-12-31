@@ -6,8 +6,12 @@ fn omega_comprehension_call(t: *Token) -> bool {
     spelled(t, "$mapList") || spelled(t, "$filterList") || omega_fold_call(t)
 }
 
+fn omega_left_fold_call(t: *Token) -> bool {
+    spelled(t, "$foldLeft") || spelled(t, "$foldIndexedLeft")
+}
+
 fn omega_generated_list_call(t: *Token) -> bool {
-    spelled(t, "$reverseList") || spelled(t, "$zipLists") || omega_comprehension_call(t)
+    spelled(t, "$reverseList") || spelled(t, "$zipLists") || omega_comprehension_call(t) || omega_left_fold_call(t)
 }
 
 struct OmListProbe {
@@ -23,6 +27,7 @@ struct OmListProbe {
 
 fn omega_list_application(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     if spelled(s.site, "$zipLists") { return omega_zip_lists(q, s) }
+    if omega_left_fold_call(s.site) { return omega_left_fold(q, s, wanted) }
     let name = s.site.text + 1
     let helper = if spelled(s.site, "$foldIndexedList") { omega_private_definition(q.compiler, s.site, name) }
     else { omega_global(q.compiler, name) }
@@ -47,9 +52,10 @@ fn omega_list_type_arg(q: *Logic, site: *Token, ty: *Term) -> *Judgment {
     judgment(q.k, ty, level)
 }
 
-fn omega_zip_element(q: *Logic, input: *InferenceInput) -> *Term {
+fn omega_list_source(q: *Logic, input: *InferenceInput, folding: bool) -> *Term {
     let site = input.syntax.site
     if omega_empty_list(input.syntax) {
+        if folding { error(site, "an empty fold source needs a list type, as in nil(Nat)") }
         error(site, "an empty comprehension source needs a list type, as in nil(Nat)")
     }
     let xs = synthesize_input(q, input)
@@ -59,12 +65,36 @@ fn omega_zip_element(q: *Logic, input: *InferenceInput) -> *Term {
     cons.ty.b
 }
 
-fn omega_zip_binder(q: *Logic, site: *Token, kind: i64, name: *u8, body: *Syntax) -> *Syntax {
+fn omega_list_binder(q: *Logic, site: *Token, kind: i64, name: *u8, body: *Syntax) -> *Syntax {
     let t = proof_token(q, site, name)
     let binder = syntax(q.compiler, kind, t)
     binder.name = t
     binder.a = body
     binder
+}
+
+// A left fold is a right fold into B -> B, applied to the seed.
+// The seed determines B before we check the method. Neither the
+// source nor the seed has to be elaborated again at the call site.
+fn omega_left_fold(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    check_arity(s, 3)
+    let site = s.site
+    let k = q.k
+    let seed = check_expr(q, s.b.next, wanted)
+    let input = supplied_inputs(q, null, s.b.next.next)
+    let a = omega_list_source(q, input, true)
+    let transform = k_pi(k, k_var(k, null, false), seed.ty, seed.ty)
+    let member = if spelled(site, "$foldIndexedLeft") {
+        use_definition(q, omega_private_definition(q.compiler, site, "foldIndexedList"), null)
+    } else { omega_member(q, "foldList") }
+    let fold = omega_argument(q, site, member, omega_list_type_arg(q, site, a))
+    let head = omega_argument(q, site, fold, omega_list_type_arg(q, site, transform))
+    let ref = syntax(q.compiler, S_NAME, proof_token(q, site, "$seed"))
+    let identity = omega_list_binder(q, site, S_LAMBDA, "$seed", ref)
+    let args = supplied_inputs(q, null, s.b)
+    args.next = supplied_inputs(q, null, identity)
+    args.next.next = input
+    omega_argument(q, site, apply_inputs(q, head, args), seed)
 }
 
 // fn x => fn next => fn ys => match ys {
@@ -82,16 +112,16 @@ fn omega_zip_step(q: *Logic, site: *Token) -> *Syntax {
     let tail = syntax(c, S_NAME, proof_token(q, site, "$tail"))
     single.next = proof_call(q, proof_token(q, site, "$next"), tail)
     let rows = proof_call(q, proof_token(q, site, "++"), single)
-    let cell = omega_zip_binder(q, site, S_BIND, "cons", rows)
-    cell.b = omega_zip_binder(q, site, S_BIND, "$y", null)
-    cell.b.next = omega_zip_binder(q, site, S_BIND, "$tail", null)
+    let cell = omega_list_binder(q, site, S_BIND, "cons", rows)
+    cell.b = omega_list_binder(q, site, S_BIND, "$y", null)
+    cell.b.next = omega_list_binder(q, site, S_BIND, "$tail", null)
     let split = syntax(c, S_CASE, site)
     split.a = syntax(c, S_NAME, proof_token(q, site, "$ys"))
-    split.b = omega_zip_binder(q, site, S_BIND, "nil", syntax(c, S_WORD_ARRAY, site))
+    split.b = omega_list_binder(q, site, S_BIND, "nil", syntax(c, S_WORD_ARRAY, site))
     split.b.next = cell
-    let cursor = omega_zip_binder(q, site, S_LAMBDA, "$ys", split)
-    let step = omega_zip_binder(q, site, S_LAMBDA, "$next", cursor)
-    omega_zip_binder(q, site, S_LAMBDA, "$x", step)
+    let cursor = omega_list_binder(q, site, S_LAMBDA, "$ys", split)
+    let step = omega_list_binder(q, site, S_LAMBDA, "$next", cursor)
+    omega_list_binder(q, site, S_LAMBDA, "$x", step)
 }
 
 // Fold the first list into a function List(B) -> List(Sigma(_: A, B)).
@@ -101,8 +131,8 @@ fn omega_zip_lists(q: *Logic, s: *Syntax) -> *Judgment {
     let site = s.site
     let left = supplied_inputs(q, null, s.b)
     let right = next_input(q, left)
-    let a = omega_zip_element(q, left)
-    let b = omega_zip_element(q, right)
+    let a = omega_list_source(q, left, false)
+    let b = omega_list_source(q, right, false)
     let k = q.k
     let pair = k_bind(k, K_SIGMA, k_var(k, null, false), b, a, null)
     let rows = omega_argument(q, site, omega_member(q, "List"), omega_list_type_arg(q, site, pair))
@@ -110,7 +140,7 @@ fn omega_zip_lists(q: *Logic, s: *Syntax) -> *Judgment {
     let fold = omega_argument(q, site, omega_member(q, "foldList"), omega_list_type_arg(q, site, a))
     let head = omega_argument(q, site, fold, omega_list_type_arg(q, site, consume))
     let step = omega_zip_step(q, site)
-    step.next = omega_zip_binder(q, site, S_LAMBDA, "_", syntax(q.compiler, S_WORD_ARRAY, site))
+    step.next = omega_list_binder(q, site, S_LAMBDA, "_", syntax(q.compiler, S_WORD_ARRAY, site))
     let args = supplied_inputs(q, null, step)
     next_input(q, args).next = left
     apply_inputs(q, head, args)
@@ -210,6 +240,10 @@ const OM_LIST_INDEPENDENT = 3
 // arithmetic and nested literals, as in [255 + 1, ..bytes].
 fn omega_item_evidence(q: *Logic, item: *Syntax) -> i64 {
     if omega_spread(item) { return omega_append_evidence(q, item.b) }
+    // A literal seed can get its type from the surrounding list.
+    if item.kind == S_CALL && item.a.kind == S_NAME && omega_left_fold_call(item.site) {
+        return omega_item_evidence(q, item.b.next)
+    }
     if item.kind == S_WORD_ARRAY && item.name == null {
         let rank = omega_append_evidence(q, item)
         return if rank == OM_LIST_DEFAULT { OM_LIST_CONTEXTUAL } else { rank }
@@ -239,6 +273,9 @@ fn omega_list_witness(q: *Logic, s: *Syntax) -> OmListWitness {
 // An empty list depends on context. A list of numerals can synthesize
 // Nat, but a known element type on the other side takes priority.
 fn omega_append_evidence(q: *Logic, s: *Syntax) -> i64 {
+    if s.kind == S_CALL && s.a.kind == S_NAME && omega_left_fold_call(s.site) {
+        return omega_append_evidence(q, s.b.next)
+    }
     if s.kind == S_CALL && s.a.kind == S_NAME && spelled(s.site, "++") {
         spend(q.k)
         let left = omega_append_evidence(q, s.b)

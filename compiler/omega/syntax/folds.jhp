@@ -1,0 +1,131 @@
+// Only this prefix introduces a fold. Keep plain names, applications
+// such as fold x, and the cons expression fold x :: xs unchanged.
+fn om_fold_start(t: *Token, end: *Token) -> bool {
+    t != end && spelled(t, "fold") && t.next != end && same_line(t, t.next) && om_let_name(t.next, end)
+}
+
+// While scanning an enclosing argument, arm or statement, the commas,
+// pattern bars and tests in a fold header belong to that header. Skip
+// only through its arrow. The step may itself end at a comma or bar.
+fn om_expression_tail(t: *Token, end: *Token) -> *Token {
+    if t.close != null { return t.close }
+    if !om_fold_start(t, end) { return t }
+    var depth = 1
+    var lambdas = 0
+    var generator = false
+    var u = t.next.next
+    while u != end {
+        if om_fold_start(u, end) { depth += 1 }
+        if depth == 1 && om_generator_start(u, end) { generator = true }
+        if spelled(u, "fn") || spelled(u, "fun") || spelled(u, "\\") || spelled(u, "path") { lambdas += 1 }
+        if lambdas > 0 && (spelled(u, "=>") || spelled(u, "->")) { lambdas -= 1 }
+        else if spelled(u, "=>") {
+            depth -= 1
+            if depth == 0 { return if generator { u } else { t } }
+        }
+        u = om_skip(u)
+    }
+    t
+}
+
+fn om_fold_name(acc: *Token, name: *Token) {
+    if equal(acc.text, name.text) { error(name, "use a different name for the fold accumulator") }
+}
+
+fn om_fold_binding(p: *OmReader, acc: *Token, guard: *OmGuard) {
+    if guard.binding != null { om_fold_name(acc, guard.binding) }
+    if guard.pattern.tag == null { return }
+    var names: *OmName = null
+    om_binding_names(p, &guard.pattern, &names)
+    while names != null {
+        om_fold_name(acc, names.name)
+        names = names.next
+    }
+}
+
+// As in a statement loop, a single if introduces comma-separated
+// tests. They run after this group's patterns and earlier bindings.
+fn om_fold_conditions(p: *OmReader, g: *OmGenerator, acc: *Token) {
+    let site = om_take(p)
+    let last = om_if_header(p, site)
+    om_guard_shadows(p, last);
+    var first = last
+    while true {
+        om_fold_binding(p, acc, first)
+        if first.previous == null { break }
+        first = first.previous
+    }
+    first.previous = g.guards
+    g.guards = last
+}
+
+// For each x the tail provides a function next. Extend it to
+// fn acc => next(update), with acc itself on every failed test.
+// Inner groups start at the current acc. Their inputs and enclosing
+// aliases retain the snapshot taken before the inner steps.
+fn om_fold_body(p: *OmReader, acc: *Token, seed: *OmTokens, last: *OmGenerator, result: *OmTokens) -> *OmTokens {
+    var budget = OM_MATRIX_STEPS
+    var matrix = *p
+    matrix.matrix_steps = &budget
+    var body = result
+    var g = last
+    while g != null {
+        let site = g.site
+        let next = om_fresh(p, site)
+        let step = om_step_prefix(p, g, next)
+        om_write(p, step, site, "fn")
+        om_emit(p, step, acc)
+        om_write(p, step, site, "=>")
+        om_emit(p, step, next)
+        om_write(p, step, site, "(")
+        let update = om_guarded_body(&matrix, g.guards, acc, body, null)
+        om_join(step, om_generator_body(&matrix, g, update))
+        om_write(p, step, site, ")")
+        let args = om_output(p)
+        if g.previous == null { om_join(args, seed) }
+        else { om_emit(p, args, acc) }
+        om_write(p, args, site, ",")
+        om_join(args, g.input)
+        let op = if g.index == null { "$foldLeft" } else { "$foldIndexedLeft" }
+        body = om_list_call(p, site, op, g.name, step, args)
+        g = g.previous
+    }
+    body
+}
+
+fn om_fold(p: *OmReader, site: *Token) -> *OmTokens {
+    var q = om_reader(p, p.tok, p.end)
+    let acc = om_name(&q)
+    if spelled(acc, "_") { error(acc, "give the fold accumulator a name") }
+    let seed = om_output(&q)
+    var initial: *Token = null
+    if om_at(&q, ":") && !om_pair(q.tok, q.end, ":", "=") {
+        initial = om_fresh(&q, acc)
+        om_let_binding(&q, seed, om_token(&q, site, "let"), initial, q.end)
+    } else { om_assignment(&q); }
+    if q.tok == q.end || om_at(&q, "=>") || om_generator_start(q.tok, q.end) {
+        error(q.tok, "expected an initial value after =")
+    }
+    q.before_guard = true
+    om_join(seed, om_infix(&q, 0))
+    if initial != null {
+        om_write(&q, seed, site, ";")
+        om_emit(&q, seed, initial)
+        om_write(&q, seed, site, "}")
+    }
+    if q.tok == q.end || !begins_for(q.tok) { error(q.tok, "expected for after the initial fold value") }
+    var g = om_generator(&q, null, acc)
+    while om_generator_start(q.tok, q.end) {
+        q = om_reader(&q, q.tok, q.end)
+        g = om_generator(&q, g, acc)
+    }
+    let arrow = om_expect(&q, "=>")
+    if q.tok == q.end || om_at(&q, ",") || om_at(&q, "then") || om_at(&q, "else") {
+        error(arrow, "expected a fold step after =>")
+    }
+    q.before_guard = p.before_guard
+    q.let_clauses = p.let_clauses
+    let result = om_infix(&q, 0)
+    p.tok = q.tok
+    om_fold_body(&q, acc, seed, g, result)
+}

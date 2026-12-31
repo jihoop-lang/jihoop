@@ -327,6 +327,45 @@ Write `for i, let pattern in xs` to bind both the position and the
 matching fields. To keep just the positions, use `[for i, _ in xs => i]`.
 The checked fold advances the position once for every input element.
 
+## Fold a list into one value
+
+`fold total = 0 for x in xs => total + x` starts at zero and visits
+the list from left to right. The accumulator `total` is read-only.
+The expression after `=>` gives its next value. An empty list or a
+filter that skips every element leaves the initial value unchanged.
+
+This example takes parsed values below ten as decimal digits. It
+prints `42`. Use one `if` and separate its tests with commas.
+
+```jihoop run --checked
+def digits(words : List String) : Nat =
+    fold n = 0 for word in words
+        if let some(d) = parseNat(word), d < 10 => n * 10 + d
+
+theorem order : digits ["4", "bad", "12", "2"] ≡ 42 by refl
+theorem empty : digits [] ≡ 0 by refl
+
+def main() : Unit ! IO {
+    println(digits(["4", "bad", "12", "2"]))
+}
+```
+
+Use `for i, let some(x) in xs` to keep the original position of each
+match. In `fold s = 0 for x in xs, y in ys => s + x * y`, the shorter
+list determines how many pairs contribute. Another `for` starts a
+nested loop. Its sources and any earlier `let` bindings keep the
+values they had when that loop began.
+
+The initial value and the first group of sources use the surrounding
+scope. Later tests, bindings and nested sources can read the current
+accumulator. Give it a type when the seed alone is ambiguous, as in
+`fold ys : List Nat = [] for x in xs => x :: ys` or
+`offset + (fold n : u8 = 0 for b in bytes => n + b)`.
+
+This pure expression uses the checked `foldList` definition. It passes
+each updated value to the rest of the fold. For a request such as
+`getArgs()`, bind the result in an action block before folding it.
+
 ## Run an action for each list element
 
 In an action block, `for x in xs { ... }` visits the elements from

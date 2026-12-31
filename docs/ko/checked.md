@@ -331,6 +331,45 @@ def main() : Unit ! IO {
 위치만 모으려면 `[for i, _ in xs => i]`를 씁니다. 검사를 마친
 `foldList`는 입력 원소마다 위치를 한 번씩 늘립니다.
 
+## 리스트를 하나의 값으로 접기
+
+`fold total = 0 for x in xs => total + x`는 0에서 시작해 리스트를
+왼쪽부터 순회합니다. 누적값 `total`은 읽기 전용입니다. `=>` 뒤의 식이
+다음 누적값이 됩니다. 리스트가 비었거나 조건에 맞는 원소가 하나도 없으면
+초깃값을 그대로 돌려줍니다.
+
+다음 예제는 숫자로 변환한 값 중 10보다 작은 것만 골라 십진수를
+만듭니다. 출력은 `42`입니다. 조건이 여러 개면 `if`를 한 번 쓰고
+조건을 쉼표로 구분하세요.
+
+```jihoop run --checked
+def digits(words : List String) : Nat =
+    fold n = 0 for word in words
+        if let some(d) = parseNat(word), d < 10 => n * 10 + d
+
+theorem order : digits ["4", "bad", "12", "2"] ≡ 42 by refl
+theorem empty : digits [] ≡ 0 by refl
+
+def main() : Unit ! IO {
+    println(digits(["4", "bad", "12", "2"]))
+}
+```
+
+`for i, let some(x) in xs`를 쓰면 패턴에 맞는 원소의 원래 위치도
+알 수 있습니다. `fold s = 0 for x in xs, y in ys => s + x * y`는
+더 짧은 리스트의 길이만큼 원소를 짝지어 곱한 값을 더합니다.
+`for`를 한 번 더 쓰면 안쪽 반복이 시작됩니다. 안쪽 반복의 입력과
+그 앞의 `let`에 붙인 이름은 반복을 시작할 때의 값을 유지합니다.
+
+초깃값과 첫 입력 그룹에는 바깥쪽 이름을 씁니다. 이후의 조건과 바인딩,
+안쪽 반복의 입력에서는 현재 누적값도 읽을 수 있습니다. 초깃값만으로
+타입이 분명하지 않으면 `fold ys : List Nat = [] for x in xs => x :: ys`나
+`offset + (fold n : u8 = 0 for b in bytes => n + b)`처럼 타입을 적으세요.
+
+이 순수한 식은 검사를 마친 `foldList` 정의를 사용해 새 누적값을
+다음 단계로 넘깁니다. `getArgs()`처럼 요청으로 리스트를 얻을 때는
+먼저 작업 블록에서 결과에 이름을 붙인 뒤 그 리스트를 접으세요.
+
 ## 리스트의 각 원소에 작업 수행하기
 
 작업 블록에서 `for x in xs { ... }`는 첫 원소부터 차례로 순회합니다.
