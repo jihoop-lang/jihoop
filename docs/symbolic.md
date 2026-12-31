@@ -871,6 +871,30 @@ for each array length. A fixed projection such as `rows[0].items.len`
 can also supply a bound. A slice length depends on the input, so it
 cannot serve as a fixed bound.
 
+To infer the bound, write `unroll` without a number. Here the loop
+adds three at a time until it reaches or passes `n`.
+
+```jihoop check
+verified fn step(n: i64) -> i64
+    requires 0 <= n <= 12
+    ensures n <= result <= n + 2
+{
+    var i = 0
+    loop unroll {
+        if i >= n { break i }
+        i += 3
+    }
+}
+```
+
+`jihoop check --explain` reports a bound of 5. For `n = 12` the loop
+adds three four times, then enters once more to return the result.
+The verifier records the largest number of entries on any path it
+explores, separately for each loop. It uses 1 for a loop that never
+runs and rejects a possible 65th entry. The proof checker replays
+the bound just as it would for `unroll 5`. An explicit bound stays
+fixed, so `unroll 4` fails here.
+
 Explicit induction uses at least one `invariant` followed by
 one `decreases` expression. They can reference in-scope `i64` locals.
 Nested loops have separate measures. The [transfer example](../examples/verified_loops.jhp)

@@ -164,6 +164,10 @@ The executable keeps the loop. When both operands are constant on the
 current path, the verifier can evaluate [signed division](symbolic.md#divide-signed-words)
 directly after checking its guards.
 
+Write `unroll` on its own to [infer a bound](symbolic.md) from the
+reachable paths. Run `jihoop check --explain` to see the bound. For
+longer loops use an invariant and a decreasing measure.
+
 ## Binary search on a slice
 
 Open the [editable binary search](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)

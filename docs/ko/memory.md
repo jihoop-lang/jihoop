@@ -162,6 +162,10 @@ verified fn find_or(a: [7]i64, key: i64, fallback: i64) -> i64
 안전 조건을 확인한 뒤 [부호 있는 나눗셈](symbolic.md#부호-있는-나눗셈)을
 직접 계산합니다.
 
+숫자를 생략하고 `unroll`만 쓰면 검증기가 도달 가능한 경로에서
+[상한을 추론합니다](symbolic.md). `jihoop check --explain`으로 상한을 확인하세요.
+더 긴 반복문에는 불변식과 감소 척도를 쓰세요.
+
 ## 슬라이스의 이진 탐색
 
 [이진 탐색 예제](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)를
