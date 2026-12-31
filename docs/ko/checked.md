@@ -179,6 +179,31 @@ def main() : Unit ! IO {
 인자로 쓸 수 있습니다. `[x, y, ..ys]`의 `ys`는 두 원소를 떼어 낸
 리스트이므로 직접 재귀 호출의 인자로 쓸 수 없습니다.
 
+## 식에서 패턴으로 값 꺼내기
+
+한 패턴이 맞을 때와 그 외의 경우를 나누려면 `if let`을 씁니다.
+다음 함수는 파일이 비어 있는 경우와 읽기에 실패한 경우를 구별합니다.
+실행하면 `bytes = 0`과 `read failed`가 차례로 출력됩니다.
+
+```jihoop run --checked
+def describe(contents : Option(String)) : String =
+    if let some(text) = contents
+    then "bytes = " ++ showNat(lengthString(text))
+    else "read failed"
+
+def main() : Unit ! IO {
+    println(describe(some("")))
+    println(describe(none(String)))
+}
+```
+
+`text`는 `then` 뒤의 식에서만 쓸 수 있습니다. 패턴이 맞지 않으면
+`else` 뒤의 식을 계산합니다. `if let [file] = args then file else ""`처럼
+리스트 패턴도 쓸 수 있습니다. 파일을 읽을 때는 먼저
+`let contents = readFile(path)`로 결과를 받아 `describe`에 넘기세요.
+구조적 재귀를 정의할 때는 함수의 패턴별 등식이나 매개변수에 직접 적용한
+`match`를 사용합니다.
+
 ## 버퍼 밖으로 값 복사하기
 
 다음 프로그램을 `out/prefix.jihoop`로 저장하고 `out/jihoop out/prefix.jihoop`를

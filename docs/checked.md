@@ -176,6 +176,30 @@ This prints `a -> b` and `extra arguments = 1`. The pattern `[x, ..xs]`
 means `x :: xs`. You can recurse on `xs` because it is the immediate
 tail. In `[x, y, ..ys]`, `ys` is two steps into the list.
 
+## Bind a pattern in an expression
+
+Use `if let` when you need one pattern and a fallback. This function
+distinguishes an empty file from a failed read. It prints `bytes = 0`
+and then `read failed`.
+
+```jihoop run --checked
+def describe(contents : Option(String)) : String =
+    if let some(text) = contents
+    then "bytes = " ++ showNat(lengthString(text))
+    else "read failed"
+
+def main() : Unit ! IO {
+    println(describe(some("")))
+    println(describe(none(String)))
+}
+```
+
+Only the `then` expression can use `text`. The `else` expression handles
+every other case. You can also match a list, as in
+`if let [file] = args then file else ""`. For an action, first bind its
+result with `let contents = readFile(path)` and pass it to `describe`.
+Use function equations or a direct `match` to introduce structural recursion.
+
 ## Copy bytes out of a scope
 
 Save this program as `out/prefix.jihoop` and run
