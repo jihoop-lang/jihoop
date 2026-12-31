@@ -207,6 +207,27 @@ The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
   condition. In either loop, `break` exits the innermost loop and
   `continue` skips to its next iteration. A `for` loop advances for you.
 
+### Unpack each element
+
+Use a binding pattern in place of the element name in a `for` loop or
+array comprehension. For instance, unpack a point into its fields, then
+pick the first and last values of each row.
+
+```jihoop run
+struct Point { x: i64, y: i64 }
+let points = [Point { x: 2, y: 3 }, Point { x: 4, y: 5 }]
+let rows = [for { x, y } in points => [x, x + y, y]]
+for i, [first, .., last] in rows {
+    println(i, first + last)
+}
+```
+
+This prints `0 5` and `1 9`. A plain pattern must match every element.
+You can nest record and fixed array patterns, skip fields with `..`, or
+unpack a sum with a single constructor. Each name holds a read-only copy
+for the current iteration. The index is also visible in loop invariants.
+For a numeric range, keep a single name such as `for i in 0..n`.
+
 ### Get a value from a loop
 
 Use `loop { ... }` when the body decides both when to stop and which

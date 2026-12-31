@@ -1,0 +1,218 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--lib", "--offline", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Open the entry source with a record pattern
+pub fn test_record(ctx: *Context) {
+    check(ctx, `struct Point { x: i64, y: i64 }
+for { x, y } in [Point { x: 20, y: 22 }] { println(x + y) }`, "42\n")
+}
+
+// Distinguish an initial array pattern from an ordinary subscript
+pub fn test_first(ctx: *Context) {
+    check(ctx, `for [x, y] in [[1, 2], [3, 4]] { println(x + y) }`, "3\n7\n")
+}
+
+// Bind prefix, middle and suffix before comprehension guards
+pub fn test_rows(ctx: *Context) {
+    check(ctx, `let rows = [[1, 2, 3], [4, 5, 6]]
+var total = 0
+for i, [a, ..middle, b] in rows { total += a + middle[0] + b + i }
+println(total, [for [a, .., b] in rows => a + b], [for i, [x, ..] in rows if x > 1 => i + x])`, "22 [4, 10] [5]\n")
+}
+
+// Destructure a single-constructor sum, record and array together
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `struct P { coords: [2]i64, active: bool }
+type Item = Box(P)
+let xs = [Box(P { coords: [20, 22], active: true })]
+for Box({ coords: [x, y], .. }) in xs { println(x + y) }`, "42\n")
+}
+
+// Evaluate each source once and bind renamed fields before guards
+pub fn test_order(ctx: *Context) {
+    check(ctx, `struct P { x: i64, y: i64 }
+fn points(n: *i64) { *n += 1; [P { x: 1, y: 2 }, P { x: 3, y: 4 }] }
+var n = 0
+var total = 0
+for i, { x: a, y: b } in points(&n) { total += a + b + i }
+let out = [for i, { x: a, .. } in points(&n) if a > 1 => i + a]
+println(total, n, out)`, "11 2 [4]\n")
+}
+
+// Bind a custom iterator item without mutating the source cursor
+pub fn test_iterator(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+struct Pairs { n: i64 }
+fn next(cursor: *Pairs) -> Option([2]i64) {
+    if cursor.n >= 3 { return None }
+    cursor.n += 1
+    Some([cursor.n, cursor.n + 1])
+}
+let pairs = Pairs { n: 0 }
+for i, [a, b] in pairs {
+    if i == 1 { continue }
+    println(i, a, b)
+}
+println(pairs.n)`, "0 1 2\n2 3 4\n0\n")
+}
+
+// Read fields before body writes but see the next row at its own iteration
+pub fn test_snapshot(ctx: *Context) {
+    check(ctx, `var rows = [[1, 2], [3, 4]]
+for i, [a, b] in rows {
+    if i == 0 { rows[0][1] = 7; rows[1][0] = 9 }
+    println(a, b)
+}
+println(rows)`, "1 2\n9 4\n[[1, 7], [9, 4]]\n")
+}
+
+// Read an array element from a slice at runtime and in a constant
+pub fn test_slice(ctx: *Context) {
+    check(ctx, `fn sum(rows: [][2]i64) {
+    var total = 0
+    for [a, b] in rows { total += a + b }
+    total
+}
+println(sum([[1, 2], [19, 20]]), comptime sum([[20, 1], [2, 19]]))`, "42 42\n")
+}
+
+// Keep subscripts named for and plain names that coincide with constructors
+pub fn test_names(ctx: *Context) {
+    check(ctx, `type Item = Yes | No
+let for = [40, 2]
+println(for[0] + for[1], [for[1], for[0]])
+for No in [Yes, No] { println(No) }`, "42 [2, 40]\nYes\nNo\n")
+}
+
+// A plain pattern cannot silently discard an element
+pub fn test_irrefutable(ctx: *Context) {
+    reject(ctx, `import std.option { Some, None }
+for Some(x) in [Some(42), None] { println(x) }`,
+        "this pattern can fail")
+    reject(ctx, `for [1, x] in [[1, 2], [3, 4]] { println(x) }`,
+        "this pattern can fail")
+    reject(ctx, `let xs = [for [a, b] in ["hi", "x"] => a]`,
+        "this pattern can fail")
+    reject(ctx, `for [a, b] in 0..3 {}`,
+        "use one name for a range")
+}
+
+// Keep the index separate and report duplicate pattern names
+pub fn test_duplicates(ctx: *Context) {
+    reject(ctx, `for i, [x, i] in [[1, 2]] {}`,
+        ":1:12: error: use different names for the index and element")
+    reject(ctx, `let xs = [for [x, x] in [[1, 2]] => x]`,
+        "duplicate binding x")
+    reject(ctx, `for [x] in [[1, 2]] {}`,
+        "use .. or bind every element")
+    reject(ctx, `for { x } in [[1, 2]] {}`,
+        "a record pattern needs a struct")
+}
+
+// Keep the index and fields read-only and local to this iteration
+pub fn test_scope(ctx: *Context) {
+    reject(ctx, `for [x, y] in [[x, 2]] {}`,
+        "unknown name x")
+    reject(ctx, `for i, [x, y] in [[1, 2]] {}
+println(i)`,
+        "unknown name i")
+    reject(ctx, `let a = [for [x, y] in [[1, 2]] => x]
+println(y)`,
+        "unknown name y")
+    reject(ctx, `for [x, y] in [[1, 2]] { x = 3 }`,
+        "assignment needs a writable place")
+    reject(ctx, `let xs = [for [row] in [[[1]], [[2]]] => row[..]]`,
+        "[JH1036]")
+}
+
+// Resolve the outer source before installing the index and element names
+pub fn test_editor(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let code: str = `let x = 1
+for i, [x, y] in [[x, 2]] {
+    println(i, x, y)
+}
+let out = [for [x, y] in [[x, 2]] => x + y]
+println(x)`
+    let c = l.session(ctx)
+    l.open(c, uri, code)
+    l.query(c, 1, "definition", uri, 1, 19)
+    l.query(c, 2, "definition", uri, 2, 15)
+    l.query(c, 3, "definition", uri, 4, 27)
+    l.query(c, 4, "definition", uri, 4, 37)
+    l.query(c, 5, "definition", uri, 5, 8)
+    l.run(c)
+    l.counts(c, uri, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(0, 4, 5))
+    expect_equal(l.range(l.result(c, 2)), l.span(1, 8, 9))
+    expect_equal(l.range(l.result(c, 3)), l.span(0, 4, 5))
+    expect_equal(l.range(l.result(c, 4)), l.span(4, 16, 17))
+    expect_equal(l.range(l.result(c, 5)), l.span(0, 4, 5))
+}
+
+// Format the whole binder without changing subscripts named for
+pub fn test_format(ctx: *Context) {
+    expect_input(ctx, [ctx.compiler, "fmt", "-"], `for[x,y]in[[1,2]]{println(x+y)}
+let for=[40,2]
+println(for[0])
+for i,[a,b]in[[1,2]]{println(i,a,b)}
+for {x,y}in[P{x:1,y:2}]{println(x,y)}
+for Box(x)in[Box(1)]{println(x)}
+let a=[for [x,..] in [[1,2]]=>x]`,
+        0, exact(`for [x, y] in [[1, 2]] { println(x + y) }
+let for = [40, 2]
+println(for[0])
+for i, [a, b] in [[1, 2]] { println(i, a, b) }
+for { x, y } in [P { x: 1, y: 2 }] { println(x, y) }
+for Box(x) in [Box(1)] { println(x) }
+let a = [for [x, ..] in [[1, 2]] => x]
+`), exact(""))
+}
+
+fn replay(ctx: *Context, code: str) {
+    let source = format(ctx.mem, f"{ctx.tmp}/patterns.jhp")
+    write(ctx, source, code)
+    let core = format(ctx.mem, f"{ctx.tmp}/core")
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let checker = proof_checker(ctx)
+    for target in ["x86_64", "wasm32"] {
+        let arch = str(target)
+        jihoop(ctx, ["check", "--target", arch, "--vc-core", core, source])
+        jihoop(ctx, ["check", "--target", arch, "--vc-proof", proof, source])
+        expect_command(ctx, [checker, proof, core], 0, includes("matched expected Core"), AnyOutput)
+    }
+}
+
+// Replay bounded and inductive iterations and keep fields out of invariants
+pub fn test_proof(ctx: *Context) {
+    replay(ctx, `struct Point { x: i64, y: i64 }
+verified fn total() -> i64 ensures result == 42 {
+    let points = [Point { x: 10, y: 12 }, Point { x: 4, y: 16 }]
+    var n = 0
+    for { x, y } in points unroll 2 { n += x + y }
+    n
+}
+verified fn values() -> [2]i64 ensures result[0] == 3 && result[1] == 39 {
+    [for [a, b] in [[1, 2], [20, 19]] => a + b]
+}
+verified fn count() -> i64 ensures result == 2 {
+    var total = 0
+    for i, [a, b] in [[1, 2], [20, 19]] invariant i == total { total += 1 }
+    total
+}`)
+    reject(ctx, `verified fn count() -> i64 ensures result == 2 {
+    var total = 0
+    for i, [a,b] in [[1,2],[20,19]] invariant a == total { total += 1 }
+    total
+}`, "expected an i64 local: a")
+}
