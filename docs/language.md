@@ -1515,6 +1515,27 @@ the underlying storage. If a guard might write, later arms read the updated
 elements and the compiler keeps only coverage that survives such changes,
 including checks on the original length.
 
+Inside a pattern on `str`, `[]u8`, `[var]u8` or `[N]u8`, a nonempty
+string literal matches its exact bytes. For example, `["JH", v, ..body]`
+reads a version byte after the two-byte header. On `[2]str`, `["A", "B"]`
+still matches two strings.
+
+```jihoop run
+fn path(s: str) = match s {
+    ["GET " | "PUT ", ..p, " HTTP/1.1"] => p
+    _ => "-"
+}
+println(path("GET /news HTTP/1.1"), path("PUT /42 HTTP/1.1"))
+```
+
+This prints `/news /42`. Alternatives in one position must have the same
+byte length. To match prefixes of different lengths, write
+`["GET ", ..p] | ["POST ", ..p]`. Count bytes after decoding escapes.
+`"지"` takes three bytes and `"A\0"` takes two. Use `[]` for an empty
+sequence. An alias such as `tag @ "A"` binds a single `u8`. For several
+bytes, `tag @ "JH"` borrows a view or copies a fixed array, just like
+a named rest.
+
 Given `var a = [1, 2]` and `let b = [3]`, both `[a[..], b[..]]` and
 `[b[..], a[..]]` hold two read-only `[]i64` views. Changes through `a`
 stay visible. Mixing a `str` and a `[]u8` in an array gives two byte

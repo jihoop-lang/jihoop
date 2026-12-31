@@ -112,7 +112,7 @@ fn bind_child(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64, f
         spelled(t.next, "(") || spelled(t.next, ".")) {
         pattern.path = pattern_child(c, parent, field, index, view)
     }
-    if choices { bind_choices(c, pattern, input, depth + 1) }
+    if choices { bind_choices(c, pattern, input, depth + 1, null) }
     else { bind_parts(c, pattern, input, depth + 1) }
     pattern.path = parent
 }
@@ -200,7 +200,7 @@ struct SequencePattern {
     rest: bool
 }
 
-fn sequence_pattern(open: *Token) -> SequencePattern {
+fn sequence_pattern(open: *Token, bytes: bool) -> SequencePattern {
     if open.close == null { error(open, "unclosed array pattern") }
     var shape = zeroed(SequencePattern)
     var t = open.next
@@ -211,8 +211,9 @@ fn sequence_pattern(open: *Token) -> SequencePattern {
             if t.next.kind == TK_NAME && same_line(t, t.next) { t = t.next }
             if pattern_separator(t.next) { error(t.next, "an array rest cannot be part of an element alternative") }
         } else if !spelled(t, ",") {
-            shape.count += 1
             let last = pattern_list_end(t, true)
+            if bytes && last != null { shape.count += byte_pattern_width(t, last) }
+            else { shape.count += 1 }
             if last != null { t = last }
             else if t.close != null { t = t.close }
         }
@@ -253,6 +254,14 @@ fn from_end(c: *Compiler, len: i64, count: i64) -> *Value {
     value(c, c.int_ty, binary(c, OP_SUB, len, immediate(c, count)))
 }
 
+fn array_part(c: *Compiler, obj: *Value, site: *Token, i: i64, size: i64) -> *Value {
+    var field = zeroed(Field)
+    field.ty = array_type(c, obj.ty.base, size, site)
+    layout(c, field.ty, site, 0)
+    field.offset = i * obj.ty.base.size
+    field_place(c, obj, &field)
+}
+
 fn bind_rest(c: *Compiler, pattern: *LocalPattern, obj: *Value, i: i64, count: i64) {
     if new_line(c) || c.tok.kind != TK_NAME { return }
     let name = identifier(c)
@@ -266,25 +275,31 @@ fn bind_rest(c: *Compiler, pattern: *LocalPattern, obj: *Value, i: i64, count: i
     }
     let size = obj.ty.count - count
     if size == 0 { error(name, "a named array rest needs at least one element. Use .. to skip an empty rest") }
-    var field = zeroed(Field)
-    field.ty = array_type(c, obj.ty.base, size, name)
-    layout(c, field.ty, name, 0)
-    field.offset = i * obj.ty.base.size
-    bind_part(c, pattern, name, field_place(c, obj, &field))
+    bind_part(c, pattern, name, array_part(c, obj, name, i, size))
 }
+
+fn sequence_element(c: *Compiler, obj: *Value, position: i64) -> *Value {
+    if fixed_sequence(obj.ty) { return element_place(c, obj, position) }
+    let len = obj.pos + 1
+    let index = if position < 0 { from_end(c, len, -position) } else { literal(c, position) }
+    slice_element_place(c, obj, c.tok, index, len)
+}
+
+include "pattern_bytes.jhp"
 
 fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) {
     let open = take(c)
-    let shape = sequence_pattern(open)
     var obj = source
+    if !fixed_sequence(obj.ty) {
+        obj = quoted_view(c, freeze(c, source))
+        if !slice_kind(obj.ty) { report(open, "an array pattern needs an array, vector, slice or str, found ", obj.ty.name) }
+    }
+    let bytes = obj.ty.base == c.byte_ty
+    let shape = sequence_pattern(open, bytes)
     if fixed_sequence(obj.ty) {
         if shape.count > obj.ty.count { report(open, "too many elements in pattern for ", obj.ty.name) }
         if !shape.rest && shape.count < obj.ty.count { report(open, "use .. or bind every element of ", obj.ty.name) }
-    } else {
-        obj = quoted_view(c, freeze(c, source))
-        if !slice_kind(obj.ty) { report(open, "an array pattern needs an array, vector, slice or str, found ", obj.ty.name) }
-        match_length(c, pattern, open, obj, shape)
-    }
+    } else { match_length(c, pattern, open, obj, shape) }
     var i = 0
     var suffix = false
     while !eat(c, "]") {
@@ -292,21 +307,21 @@ fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
             bind_rest(c, pattern, obj, i, shape.count)
             suffix = true
         } else {
+            var width = 1
             if pattern_alias(c.tok) || !eat(c, "_") {
-                var part: *Value = null
                 var position = i
-                if fixed_sequence(obj.ty) {
-                    if suffix { position += obj.ty.count - shape.count }
-                    part = element_place(c, obj, position)
-                } else {
-                    if suffix { position -= shape.count }
-                    let len = obj.pos + 1
-                    let index = if suffix { from_end(c, len, shape.count - i) } else { literal(c, i) }
-                    part = slice_element_place(c, obj, c.tok, index, len)
+                if suffix {
+                    position -= shape.count
+                    if fixed_sequence(obj.ty) { position += obj.ty.count }
                 }
-                bind_child(c, pattern, part, depth, null, position, slice_kind(obj.ty))
+                if bytes && byte_segment_start(c.tok) {
+                    width = bind_byte_group(c, pattern, obj, depth + 1, position)
+                } else {
+                    let part = sequence_element(c, obj, position)
+                    bind_child(c, pattern, part, depth, null, position, slice_kind(obj.ty))
+                }
             }
-            i += 1
+            i += width
         }
         separator(c, "]")
     }
