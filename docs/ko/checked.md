@@ -124,6 +124,12 @@ def main() : Unit ! {Alloc, State, IO} {
 | `putByte(buf, i, x)` | 쓰면 `true`, 범위를 벗어나면 `false` |
 | `sliceBytes(buf, start, end)` | `start`부터 `end` 직전까지의 복사본을 담은 `Option(String)`. 잘못된 범위에는 `none` |
 | `copyBytes(buf)` | 모든 바이트를 복사한 독립적인 `String` |
+| `copyInto(dst, src)` | `src` 전체를 다른 버퍼에 복사합니다. 공간이 부족하면 `false` |
+| `moveWithin(buf, to, from, count)` | 한 버퍼에서 겹치는 구간도 복사합니다. 어느 한쪽이라도 범위를 벗어나면 `false` |
+
+`with head, body = splitAt(buf, n) { ... } else { ... }`로 복사 없이
+경계 양쪽을 함께 사용할 수 있습니다. 각 부분을 따로 빌려주고 잘못된
+범위를 처리하는 방법은 [버퍼 가이드](buffers.md)를 참고하세요.
 
 `readFile(path)`는 일반 파일을 읽어 `Option(String)`을 돌려줍니다.
 `createFile(path, data)`는 새 파일의 생성 여부를 `Bool`로 돌려주며 기존

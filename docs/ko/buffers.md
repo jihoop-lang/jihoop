@@ -56,6 +56,35 @@ def extract(data : &mut Bytes, lo hi : u64) : Option(String) ! State {
 빌린 범위는 성공 블록 밖으로 나갈 수 없습니다. 실패 블록과 전체 블록 뒤에서는
 원본을 사용할 수 있습니다.
 
+## 겹치지 않는 두 범위 다루기
+
+```jihoop
+def repeatPrefix(frame : &mut Bytes, n : u64) : Bool ! State {
+    with prefix, rest = splitAt(frame, n) {
+        copyInto(rest, prefix)
+    } else { false }
+}
+```
+
+`splitAt(frame, n)`은 원본의 `[0, n)`과 `[n, byteCount(frame))` 두 범위를
+동시에 빌립니다. 어느 쪽이든 빈 범위일 수 있습니다. `n`이 버퍼 길이보다
+크면 실패 블록만 실행합니다. 성공 블록에서는 `&mut prefix`와 `&mut rest`를
+한 함수에 함께 넘길 수 있습니다. 한쪽의 일부를 다시 빌려주는 동안에도
+다른 쪽은 계속 사용할 수 있습니다. 두 범위를 빌려준 동안 원본 이름인
+`frame`을 쓰면 컴파일러가 오류를 보고합니다.
+
+* `copyInto(dst, src)`는 다른 버퍼의 시작 위치에 원본 전체를 복사합니다.
+  남은 바이트는 건드리지 않습니다. 예를 들어 `abcdef`가 든 버퍼에
+  `repeatPrefix(&mut frame, 2)`를 호출하면 `ababef`가 됩니다.
+  복사할 공간이 부족하면 아무것도 쓰지 않고 `false`를 반환합니다.
+* `moveWithin(buf, to, from, count)`는 한 버퍼 안에서 범위가 겹쳐도
+  안전하게 복사합니다. `abcdef`에서 0번 위치부터 네 바이트를 2번 위치로
+  옮기면 `ababcd`가 됩니다. 길이가 0이어도 두 범위가 모두 유효해야 하며
+  이때는 각 시작 위치가 버퍼 길이와 같아도 됩니다.
+
+세 연산 모두 `State`만 필요합니다. 쓰기 전에 범위를 검사하고 임시 버퍼
+없이 일정한 크기의 추가 공간만 사용합니다.
+
 ## 여러 바이트를 한 번에 읽고 쓰기
 
 위치는 바이트 단위로 지정하며 정렬할 필요가 없습니다. 모든 연산에

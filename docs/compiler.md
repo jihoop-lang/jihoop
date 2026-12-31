@@ -703,6 +703,8 @@ block, `readFile(` shows the path parameter, the result and the required
 `Files` effect. The server also finds prelude names and unsaved imports.
 A successful `with view = window(packet, 0, 4)` makes `view` available in
 place of `packet`. In the `else` branch you can use `packet` again.
+For `with head, body = splitAt(packet, 2)`, the editor offers both
+`head` and `body` as `&mut Bytes` inside the success block.
 
 Hover over `MOVES` in `const MOVES = ["turn", "slide"]` to see its
 inferred type `[2]str` beside the original expression. Type `.` after
