@@ -1017,11 +1017,15 @@ This prints `[7, 0, 9] [[0, 3], [1, 7]]`. Indices start at zero in the
 view. Jihoop evaluates the array and both endpoints once and checks
 the range as usual. A write to a later element is visible on its turn.
 
-Without a filter, a known positive width gives a fixed array. You can
-use literals, integer constants, specialized lengths and the array's
-`.len` as endpoints. An empty range, a runtime endpoint or a filter
-gives a read-only slice of local storage. Use it inside the function.
-Verified functions require a fixed result.
+Without a filter, a known positive width gives a fixed array. As with
+numeric ranges, the endpoints can combine literals, integer constants,
+specialized lengths and the array's `.len` with `i64` arithmetic. For
+example, `[for x in xs[1..xs.len - 1] => x]` gives the middle two
+elements here.
+
+An empty range, a runtime endpoint or a filter gives a read-only slice
+of local storage. Use it inside the function. Verified functions
+require a fixed result.
 
 See [a partially filled buffer](../examples/bounded_slices.jhp) for
 the bounds check on `used`. For a slice stored in a local or passed as
