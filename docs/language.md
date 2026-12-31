@@ -1777,9 +1777,9 @@ for recursive data as in [tree.jhp](../examples/tree.jhp).
 A `match` evaluates the subject once. The compiler checks constructor
 names, payload arity, duplicate bindings, result types and coverage. The
 pattern `_` handles remaining constructors. A payload binding can also
-be `_`. Use a second match for a nested sum. Constructors share the
-scope of their defining module. Use `opt.Some(n)` in a pattern when
-you import the Option module as `opt`.
+be `_`. Nest constructor patterns to inspect a sum in a payload.
+Constructors share the scope of their defining module. Use `opt.Some(n)`
+in a pattern when you import the Option module as `opt`.
 
 You can also match booleans and integers in ordinary code. For example,
 `match ready { true => "go", false => "wait" }` covers both values.
@@ -1924,6 +1924,34 @@ the missing case `Sample(true, 79, _)`. You can use the same tests in
 `if let`, `while let`, comprehension filters and `let` with `else`. For
 example, `let ['J', 'H', '0'..='9', ..body] = text else { return }`
 checks three bytes before making the rest of the string available as `body`.
+
+### Name a matched value
+
+Use `name @ pattern` to keep the value that matched a pattern. Here a
+batch needs at least three readings and its first score must be in the
+range 1 through 100.
+
+```jihoop run
+import std.option { Option, Some, None }
+
+fn score(input: Option([]i64)) = match input {
+    Some(batch @ [n @ 1..=100, ..]) if batch.len >= 3 => n
+    _ => 0
+}
+
+let readings = [42, 22, 0]
+println(score(Some(readings[..])), score(Some(readings[..1])), score(None))
+```
+
+This prints `42 0 0`. The guard sees the whole slice as `batch` and the
+arm returns its first element as `n`. Naming a pattern leaves its coverage
+unchanged. Use `other @ _` to name the remaining values. With alternatives,
+bind the same names and types on each side, as in `n @ 1..4 | n @ 8..10`.
+
+You can also name values in `let`, `var`, `if let`, `while let` and element
+patterns in loops and comprehensions. In `var pair @ [x, y] = [20, 22]`,
+changing `x` leaves `pair` intact. A copied slice still refers to the same
+elements and keeps its original access permissions.
 
 ### Open a single case
 

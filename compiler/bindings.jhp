@@ -13,7 +13,22 @@ struct LocalPattern {
     seen: *u8
 }
 
-fn binding_end(open: *Token) -> *Token {
+fn pattern_alias(t: *Token) -> bool { t.kind == TK_NAME && spelled(t.next, "@") }
+
+// An alias does not add a level to the pattern or another array item.
+// Keep lookahead linear even when several names capture the same value.
+fn alias_target(first: *Token) -> *Token {
+    var t = first
+    while pattern_alias(t) { t = t.next.next }
+    if t != first && t.kind != TK_NAME && t.kind != TK_STR && !integer_pattern_start(t) &&
+        !spelled(t, "{") && !spelled(t, "[") {
+        error(t, "expected a pattern after @")
+    }
+    t
+}
+
+fn binding_end(first: *Token) -> *Token {
+    let open = alias_target(first)
     if open.kind == TK_STR { return open }
     if open.kind == TK_NAME { return named_operand_end(open) }
     if spelled(open, "{") || spelled(open, "[") { return open.close }
@@ -37,11 +52,50 @@ fn binding_test(c: *Compiler, pattern: *LocalPattern, test: i64) {
     pattern.test = c.body.last
 }
 
+// A verified dynamic array access extracts one signed word at a time.
+// Use the same checked offset for every word of a captured row.
+fn alias_snapshot(c: *Compiler, input: *Value) -> *Value {
+    if input.mode == FIELD && input.dynamic != null && input.ty.size > 8 &&
+        symbolic_lowering(c.body.func) && int_value(c, input.ty) {
+        let slot = slots(c, words(input.ty))
+        var part = *input
+        part.ty = c.int_ty
+        for i in 0..words(input.ty) {
+            transfer_field(c, &part, slot + i, false)
+            part.offset += 8
+        }
+        return value(c, input.ty, slot)
+    }
+    quoted_view(c, freeze(c, input))
+}
+
+// Test exactly the value we capture. A writable name needs private
+// storage even when the subject is an immutable local or a parameter.
+fn bind_aliases(c: *Compiler, pattern: *LocalPattern, input: *Value) -> *Value {
+    let target = alias_target(c.tok)
+    let source = alias_snapshot(c, input)
+    if source.ty == c.unit || source.ty == c.never || source.ty == c.null_ty {
+        error(c.tok, "binding needs a value with a concrete type")
+    }
+    while c.tok != target {
+        let name = identifier(c)
+        if spelled(name, "_") { error(name, "use a name before @ or remove _ @") }
+        take(c)
+        var alias = source
+        if pattern.writable {
+            alias = value(c, source.ty, slots(c, words(source.ty)))
+            copy_slots(c, alias.pos, source.pos, words(source.ty))
+        }
+        bind_part(c, pattern, name, alias)
+    }
+    source
+}
+
 // In a match, the coverage checker needs to distinguish tests on different
 // fields of the same type. Plain binders add no tests and need no path.
 fn bind_child(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64, field: *Field, index: i64, view: bool) {
     let parent = pattern.path
-    let t = c.tok
+    let t = alias_target(c.tok)
     if pattern.item != null && (t.kind != TK_NAME || boolean_pattern(t) || spelled(t.next, "(") || spelled(t.next, ".")) {
         pattern.path = pattern_child(c, parent, field, index, view)
     }
@@ -143,9 +197,9 @@ fn sequence_pattern(open: *Token) -> SequencePattern {
             if t.next.kind == TK_NAME && same_line(t, t.next) { t = t.next }
         } else if !spelled(t, ",") {
             shape.count += 1
-            if t.close != null { t = t.close }
-            else if t.kind == TK_NAME { t = named_operand_end(t) }
-            else if integer_pattern_start(t) { t = integer_pattern_end(t) }
+            let last = binding_end(t)
+            if last != null { t = last }
+            else if t.close != null { t = t.close }
         }
         t = t.next
     }
@@ -223,7 +277,7 @@ fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
             bind_rest(c, pattern, obj, i, shape.count)
             suffix = true
         } else {
-            if !eat(c, "_") {
+            if pattern_alias(c.tok) || !eat(c, "_") {
                 var part: *Value = null
                 var position = i
                 if fixed_sequence(obj.ty) {
@@ -243,8 +297,13 @@ fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
     }
 }
 
-fn bind_parts(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) {
+fn bind_parts(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64) {
     if depth > 128 { error(c.tok, "binding pattern nesting too deep") }
+    var source = input
+    if pattern_alias(c.tok) {
+        source = bind_aliases(c, pattern, input)
+        if eat(c, "_") { return }
+    }
     let site = c.tok
     if spelled(site, "[") { bind_array(c, pattern, source, depth); return }
     if site.kind == TK_STR { bind_text(c, pattern, source); return }
@@ -332,7 +391,7 @@ fn finish_binding(c: *Compiler, keyword: *Token, open: *Token, after: *Token, so
     install_bindings(c, &pattern, c.tok, c.body.scope_end)
 }
 
-fn binding_source(c: *Compiler, hint: *Ty) -> *Value {
+fn binding_source(c: *Compiler, open: *Token, hint: *Ty) -> *Value {
     let init = c.tok
     // No user expression runs between the individual copies. Locals and
     // fields already have stable storage, even when selected by an index.
@@ -340,9 +399,15 @@ fn binding_source(c: *Compiler, hint: *Ty) -> *Value {
     let input = typed_expr(c, hint)
     let source = if input.mode == INDIRECT { freeze(c, input) } else { input }
     if hint != null {
-        require_type(init, hint, source)
-        // A []T annotation can intentionally drop write permission.
-        if prefer_read_only_slice(source.ty, hint) { return value(c, hint, freeze(c, source).pos) }
+        let capture = pattern_alias(open)
+        if capture { require_value(init, hint, source) }
+        else { require_type(init, hint, source) }
+        // A []T annotation can drop write permission. A whole-value
+        // binding must also see the declared width of a literal or
+        // the explicit pointer type of a quoted string or null.
+        if prefer_read_only_slice(source.ty, hint) || (capture && (source.ty != hint || source.quoted != null)) {
+            return value(c, hint, freeze(c, source).pos)
+        }
     }
     source
 }
@@ -356,5 +421,5 @@ fn bind_pattern(c: *Compiler, keyword: *Token) {
     var hint: *Ty = null
     if eat(c, ":") { hint = concrete_type(c) }
     expect(c, "=")
-    finish_binding(c, keyword, open, end.next, binding_source(c, hint))
+    finish_binding(c, keyword, open, end.next, binding_source(c, open, hint))
 }
