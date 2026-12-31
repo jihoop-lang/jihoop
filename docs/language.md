@@ -469,6 +469,29 @@ module, the editor highlights your call and can link to the failing line.
 - To check a contract, give the parameters and result explicit types.
   After the contract, use `= expression` or a block.
 
+### Take an argument apart in the parameter list
+
+Use a pattern where you would write a parameter name. The type after
+the pattern describes the whole argument. If you omit it, each call
+supplies the type.
+
+```jihoop run
+struct Point { x: i64, y: i64 }
+fn sum([x, y]: [2]i64) = x + y
+fn product({ x, y }) = x * y
+fn first(pair @ [x, _]: [2]i64) -> i64 ensures result == pair[0] = x
+println(sum([20, 22]), product(Point { x: 6, y: 7 }), first([42, 0]))
+```
+
+Each argument is evaluated once. The parts are read-only names in the
+body. An outer alias such as `pair` also names the whole input in a
+contract or a later parameter's type.
+
+The pattern must cover every possible input. A slice pattern like
+`xs @ [head, ..]: []i64` needs a proof such as `requires xs.len > 0`.
+To handle an empty slice yourself, accept `xs: []i64` and use `if let`
+in the body.
+
 ### State what a function must prove
 
 Put the contract directly on `fn`. Suppose a room has at most 50 seats.

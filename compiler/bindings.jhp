@@ -7,6 +7,7 @@ struct LocalPattern {
     failure: *Ins
     test: *Ins // final branch or the success label shared by alternatives
     writable: bool
+    prove_length: bool // a verified parameter can discharge slice bounds at entry
     item: *MatchPattern
     outer_names: *patterns.Map(*u8, *AlternativeBinding)
     path: *PatternPath
@@ -227,7 +228,7 @@ fn match_length(c: *Compiler, pattern: *LocalPattern, open: *Token, obj: *Value,
     if shape.rest && shape.count == 0 { return }
     let len = obj.pos + 1
     let width = immediate(c, shape.count)
-    if pattern.failure != null {
+    if pattern.failure != null && !pattern.prove_length {
         let op = if shape.rest { OP_LE } else { OP_EQ }
         binding_test(c, pattern, binary(c, op, width, len))
         if pattern.item != null { constrain_length(c, pattern, shape.count, shape.rest) }
@@ -503,9 +504,26 @@ fn parameter_name(c: *Compiler, p: *Field) {
     if last == null { error(open, "expected a parameter pattern") }
     p.parameter_pattern = open
     p.name = if pattern_alias(open) && single_pattern_end(open) == last { open }
-    else { entry_token(c.mem, open, TK_NAME, "_", last.next) }
+    else {
+        // A position such as #1 identifies the input in counterexamples
+        // and cannot be mistaken for a source identifier in contracts.
+        let key = join(c.mem, "#", int_string(c.mem, p.index + 1))
+        entry_token(c.mem, open, TK_NAME, key, last.next)
+    }
     c.prev = last
     c.tok = last.next
+}
+
+fn unnamed_parameter(p: *Field) -> bool {
+    p.parameter_pattern != null && p.parameter_pattern != p.name
+}
+
+fn parameter_label(a: *Arena, p: *Field) -> *u8 {
+    if !unnamed_parameter(p) { return p.name.text }
+    let open = p.parameter_pattern
+    let end = p.name.next
+    if open.src != end.src || index_offset(open) >= index_offset(end) { return "_" }
+    index_title(a, open.src, index_offset(open), index_offset(end))
 }
 
 // Reserve the complete input frame before projecting fields. In
@@ -515,11 +533,15 @@ fn parameter_name(c: *Compiler, p: *Field) {
 fn bind_parameters(c: *Compiler, f: *Function) {
     var p = f.args
     var slot = 0
+    let lambda = spelled(f.start, "=>")
+    var scope = 0
+    if spelled(f.start, "=") && f.name.src.index != null { scope = index_scope(f.start.next, f.finish) }
     while p != null {
         let open = p.parameter_pattern
         if open != null {
             var pattern = zeroed(LocalPattern)
             pattern.failure = label(c)
+            pattern.prove_length = f.contract_item != null
             let source = value(c, p.ty, slot)
             if read_binding(c, &pattern, f.name, open, binding_end(open).next, source) {
                 error(open, "a parameter pattern must always match. Name the argument and use if let in the body")
@@ -529,6 +551,9 @@ fn bind_parameters(c: *Compiler, f: *Function) {
             while arg != null {
                 let name = arg.t
                 if name != p.name {
+                    if !lambda && (named_parameter(f.type_args, name.text) != null || bound_function(c, name) != null) {
+                        report(name, "duplicate parameter ", name.text)
+                    }
                     let prior = lookup_local(c, name.text)
                     if prior != null {
                         // A later simple parameter already owns an input slot.
@@ -537,7 +562,8 @@ fn bind_parameters(c: *Compiler, f: *Function) {
                     }
                     push_local(c, name, arg.v.ty, arg.v.pos, false)
                     if name.src.index != null {
-                        index_argument(name, arg.v.ty, f.start.next, local_end(name, c.body.scope_end))
+                        let end = if scope != 0 { scope } else { local_end(name, c.body.scope_end) }
+                        index_argument(name, arg.v.ty, f.start.next, end)
                     }
                 }
                 arg = arg.next
