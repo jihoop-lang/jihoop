@@ -66,6 +66,12 @@ out/jihoop test --offline checked_sources checked_buffers checked_utf8 checked_j
 사용할 수 있습니다. 카운터의 효과 목록에서 `Div`를 빼고 `check`를 실행하면
 `while`이 있는 줄에 오류가 표시됩니다.
 
+`JH1047`은 작업에 필요한 효과와 선언의 `!` 위치를 함께 알려 줍니다.
+예를 들어 `! IO` 안에서 `sleepMillis(2)`를 호출하면 `Clock`이 필요합니다.
+대기를 의도했다면 `! {IO, Clock}`으로 바꾸고, 필요 없다면 호출을 빼세요.
+Jihoox 진입점의 효과를 늘리면 서비스 요청도 늘어날 수 있어 자동으로
+수정하지 않습니다. `jihoop doc --ko JH1047`로 도움말을 볼 수 있습니다.
+
 | 효과 | 허용하는 작업 |
 | --- | --- |
 | `IO` | 콘솔 입출력, `getArgs()`와 `exit(1u8)` |
