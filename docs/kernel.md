@@ -134,13 +134,14 @@ straight to a second call. Both `omega` and `by contract` can use `snd(i)`
 as a premise. In ordinary code the same argument is one `i64`.
 
 In the [finite lookup example](../examples/finite_lookup.jhp), a function
-reads a fixed array with a `Fin` argument. The proof can use the same
+reads a fixed array with a `Fin` argument. The proof selects the
+four-element instance with `get[4]` and uses the same
 subscript. For each possible index, `by contract` matches the selected
 array word with the one in the function's certificate.
 
 ```jihoop check
-fn get(xs: [4]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
-theorem read(xs: [4]i64, i: Fin(4)) -> get(xs, i) == xs[i] by contract
+fn get(comptime N: i64, xs: [N]i64, i: Fin(xs.len)) -> i64 ensures result == xs[i] = xs[i]
+theorem read(xs: [4]i64, i: Fin(4)) -> get[4](xs, i) == xs[i] by contract
 ```
 
 In a `fn` result, the binder in `Sigma(y: T, P)` is local to `P`. The

@@ -2457,6 +2457,8 @@ length, even when supplying `T` explicitly. Repeated occurrences of `N`
 must agree. Slices, filtered comprehensions and SIMD vectors cannot
 supply a length. Each specialization checks its own body and contracts,
 and the length occupies no runtime argument.
+In [proofs](symbolic.md), a selector such as `get[4]` names the
+instance with length four.
 
 The size can also be an expression. For example, four totals give
 three differences. Their middle element is at index 1.

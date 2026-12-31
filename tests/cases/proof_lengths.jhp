@@ -1,0 +1,95 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import "../../testing/mutation.jhp" { changed }
+import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
+import std.text { count }
+
+fn prove(ctx: *Context, source: str, expected: str) -> str {
+    replay_candidate_goals(ctx, source);
+    replay_candidate_vc(ctx, source, "x86_64");
+    expect_command(ctx, [candidate(ctx), "run", "--offline", "--certified", ctx.opt, "-e", source],
+        0, exact(expected), exact(""))
+    invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", "-e", source])
+}
+
+fn reject(ctx: *Context, source: str, find: str, replacement: str, message: str) {
+    check_candidate(ctx, changed(ctx, source, find, replacement), 1, includes(message))
+}
+
+// Theorems, model access, the specification and executable code select the same body.
+pub fn test_instances(ctx: *Context) {
+    let source: str = `fn width(comptime N: i64, xs:[N]i64) -> i64 ensures result == N = N
+theorem two(xs: [2]i64) -> width[2](xs) == 2 by contract
+theorem three(xs: [3]i64) -> width[3](xs) == 3 by contract
+theorem receipt(xs: [2]i64) -> Path(Bool, int_model(width[2])(xs) == 2, true) { certificate(width[2])(xs) }
+theorem spec: Path(Bool, int_spec(width[2])((3, 4), 2), true) { refl }
+fn main() { println(width([30, 12]), width([1, 2, 3])) }`
+    let core = prove(ctx, source, "2 3\n")
+    expect_equal(count(core, "fn width[2] (2 words) -> i64"), 1)
+    expect_equal(count(core, "fn width[3] (3 words) -> i64"), 1)
+    reject(ctx, source, "certificate(width[2])", "certificate(width[3])", "cubical type mismatch")
+    reject(ctx, source, "width[3](xs)", "width[2](xs)", "cubical type mismatch")
+}
+
+// Equal word counts can require different offsets and different certificates.
+pub fn test_dimensions(ctx: *Context) {
+    let source: str = `fn diag(comptime H: i64, comptime W: i64, rows: [H][W]i64) -> i64
+    ensures result == rows[H - 1][0] = rows[H - 1][0]
+theorem lower(xs: [6]i64) -> diag[2, 3](xs) == xs[3] by contract
+theorem upper(xs: [6]i64) -> diag[3, 2](xs) == xs[4] by contract
+theorem end(xs: [6]i64) -> Path(Bool, int_model(diag[2, 3])(xs) == xs[3], true) { certificate(diag[2, 3])(xs) }
+fn main() { println(diag([[1, 2, 3], [4, 5, 42]]), diag([[1,2], [3,4], [5,6]])) }`
+    let core = prove(ctx, source, "4 5\n")
+    expect_equal(count(core, "fn diag[2, 3] (6 words) -> i64"), 1)
+    expect_equal(count(core, "fn diag[3, 2] (6 words) -> i64"), 1)
+    reject(ctx, source, "== xs[4]", "== xs[3]", "no linear refutation")
+    reject(ctx, source, "certificate(diag[2, 3])", "certificate(diag[3, 2])", "cubical type mismatch")
+    reject(ctx, source, "diag[3, 2]", "diag[3]", "missing array length for verified function")
+}
+
+// Read length, type and function selectors in declaration order.
+pub fn test_mixed(ctx: *Context) {
+    let source: str = `verified fn id(x: i64) -> i64 ensures result == x = x
+verified fn pick(comptime N: i64, comptime T: type, xs: [N]T, i: Fin(N), comptime f: fn(T) -> T) -> T
+    ensures result == f(xs[i]) = f(xs[i])
+theorem value(xs: [3]i64, i: Fin(3)) -> pick[3, Int64, id](xs, i) == xs[i] by contract
+fn main() { println(pick([11, 42, 33], 1, id)) }`
+    let core = prove(ctx, source, "42\n")
+    expect_equal(count(core, "fn pick[3, i64, id] (4 words) -> i64"), 1)
+    reject(ctx, source, "[3, Int64, id]", "[3]", "missing type argument")
+    reject(ctx, source, "[3, Int64, id]", "[3, Int64]", "expected a named comptime callback")
+}
+
+// Select the parameter N itself, even when the array length is an expression.
+pub fn test_arithmetic(ctx: *Context) {
+    let source: str = `fn mid(comptime N: i64, xs: [2 * N + 1]i64) -> i64 ensures result == xs[N] = xs[N]
+theorem middle(xs: [5]i64) -> mid[2](xs) == xs[2] by contract
+fn main() { println(mid([1, 2, 42, 4, 5])) }`
+    let core = prove(ctx, source, "42\n")
+    expect_equal(count(core, "fn mid[2] (5 words) -> i64"), 1)
+    reject(ctx, source, "mid[2]", "mid[5]", "cubical type mismatch")
+    for arg in ["-2", "2u8", "xs", "1 + 1"] {
+        reject(ctx, source, "mid[2]", format(ctx.mem, f"mid[{arg}]"), "expected a positive array length literal")
+    }
+    for arg in ["0", "1048577"] {
+        reject(ctx, source, "mid[2]", format(ctx.mem, f"mid[{arg}]"), "array length must be between 1 and 1048576")
+    }
+    reject(ctx, source, "mid[2]", "mid[2, 2]", "too many arguments for verified specialization")
+}
+
+// A proof may be the only use and may select a body with no runtime arguments.
+pub fn test_proof_only(ctx: *Context) {
+    let source: str = `verified fn size(comptime N: i64) -> i64 ensures result == N = N
+theorem answer -> size[42]() == 42 by refl`
+    replay_candidate_goals(ctx, source);
+    replay_candidate_vc(ctx, source, "wasm32");
+}
+
+// The callback domain must agree with the selected dimension.
+pub fn test_callback(ctx: *Context) {
+    let source: str = `fn head(xs: [3]i64) -> i64 ensures result == xs[0] = xs[0]
+fn select(comptime N: i64, xs: [N]i64, comptime f: fn([N]i64) -> i64) -> i64
+    ensures result == f(xs) = f(xs)
+theorem choice(xs: [3]i64) -> select[2, head](xs) == xs[0] by contract`
+    check_candidate(ctx, source, 1, includes("expected [2]i64, found [3]i64"))
+}

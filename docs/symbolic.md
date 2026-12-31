@@ -102,10 +102,18 @@ println(keep(42), keep(true))
 A proof-required template without a concrete instance is rejected
 (`JH1046`). A call or proof selects an instance. Each instance needs
 its own proof. An unsupported signature or a failed
-precondition stops the build. In the logic, put the types and any named
-`comptime` callbacks in brackets, in declaration order. For example,
+precondition stops the build. In the logic, put lengths, types and any
+named `comptime` callbacks in brackets, in declaration order. For example,
 `bv_model(keep[UInt8])` uses the eight-bit instance. A different callback
 selects a fresh body even if its type is unchanged.
+
+Write each length parameter as a positive integer literal. In the
+[finite lookup example](../examples/finite_lookup.jhp), `get[4](xs, i)`
+selects the same body as the executable call `get([14, 28, 42, 56], 2)`.
+The selector also works in `int_spec(get[4])`, `int_model(get[4])` and
+`certificate(get[4])`. For an input of type `[2 * N + 1]i64` with five
+elements, select `N` with `[2]`. Two dimensions must be specified
+separately, even if their product is known.
 
 See [verified_specializations.jhp](../examples/verified_specializations.jhp)
 for a named callback and independent proofs in all three domains.
