@@ -864,7 +864,14 @@ verified fn count(n: i64) -> i64
    return value is `n`. A `break` leaves with its own path facts. A
    `return` must satisfy the postconditions immediately.
 
-A loop can use a [checked unroll bound](memory.md). Explicit induction uses at least one `invariant` followed by
+A loop can use a [checked unroll bound](memory.md). In
+[verified_span.jhp](../examples/verified_span.jhp), a single loop
+updates both ends of an interval. Its bound `unroll N` is evaluated
+for each array length. A fixed projection such as `rows[0].items.len`
+can also supply a bound. A slice length depends on the input, so it
+cannot serve as a fixed bound.
+
+Explicit induction uses at least one `invariant` followed by
 one `decreases` expression. They can reference in-scope `i64` locals.
 Nested loops have separate measures. The [transfer example](../examples/verified_loops.jhp)
 uses two invariants to prove that moving units preserves a sum.

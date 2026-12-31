@@ -153,7 +153,12 @@ verified fn find_or(a: [7]i64, key: i64, fallback: i64) -> i64
 when the key is absent. Any matching position works for duplicate keys.
 `find_or` uses this contract to prove both safety and the value of a read.
 
-`unroll k` accepts bounds from 1 to 64. Verification fails if the guard
+`unroll k` accepts bounds from 1 to 64. The bound can use integer literals,
+module constants of type `i64`, length parameters, fixed array lengths and
+checked arithmetic (`+`, `-`, `*`, `/`, `%`). In the
+[span example](../examples/verified_span.jhp), `unroll N` and
+`unroll xs.len` give the same bound for `xs: [N]i64`. Each iteration
+counts even if a `for` guard skips its body. Verification fails if the guard
 can still hold after the last iteration. Try lowering the bound to 2.
 The executable keeps the loop. When both operands are constant on the
 current path, the verifier can evaluate [signed division](symbolic.md#divide-signed-words)

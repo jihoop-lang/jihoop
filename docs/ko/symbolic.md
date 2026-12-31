@@ -843,7 +843,13 @@ verified fn count(n: i64) -> i64
    `n`임을 알 수 있습니다. `break`로 빠져나가면 그 경로에서 확보한 조건을
    유지합니다. `return`에 도달하면 즉시 사후조건을 검사합니다.
 
-[반복 횟수 상한](memory.md)을 검증할 수도 있습니다. 귀납 조건을 직접 적을 때는 `invariant`가 하나 이상, 그 뒤에 `decreases`가
+[반복 횟수 상한](memory.md)을 검증할 수도 있습니다.
+[verified_span.jhp](../../examples/verified_span.jhp)는 한 반복문에서 구간의
+양 끝을 함께 갱신합니다. `unroll N`의 상한은 배열 길이마다 따로 계산합니다.
+`rows[0].items.len`처럼 필드에 든 고정 배열의 길이도 쓸 수 있습니다.
+슬라이스 길이는 입력에 따라 달라지므로 고정 상한으로 쓸 수 없습니다.
+
+귀납 조건을 직접 적을 때는 `invariant`가 하나 이상, 그 뒤에 `decreases`가
 하나 필요합니다. 두 식에서 현재 범위의 `i64` 지역 변수를 참조할 수 있습니다.
 중첩된 반복문은 각각 감소 척도를 가집니다.
 [transfer 예제](../../examples/verified_loops.jhp)에서는 불변식 두 개로 값을 옮겨도
