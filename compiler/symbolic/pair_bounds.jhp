@@ -1,0 +1,105 @@
+// The two projection orders give independent intervals. Feeding a
+// rounded endpoint back through a mixed inequality can narrow the other
+// interval. Each update retains the rows that justify the new endpoint.
+struct AxisBounds {
+    lower: *Elimination
+    upper: *Elimination
+}
+
+const AXIS_SCALE = 2048
+const AXIS_HIGH = LIN_HIGH / (4 * AXIS_SCALE + 1)
+
+fn axis_factor(x: *Linear, col: i64) -> i64 {
+    let c = x.coeff[col]
+    if c < 0 { -c } else { c }
+}
+
+// Compare constants after scaling the two coefficients to equal
+// magnitude. The lower constant gives the stronger bound in either
+// direction. The limits also cover combining the two opposite bounds.
+fn stronger_axis(row: *Elimination, prior: *Elimination, col: i64) -> bool {
+    let a = row.form
+    let right = axis_factor(a, col)
+    if right < 1 || right > AXIS_SCALE || a.hi < -AXIS_HIGH || a.hi > AXIS_HIGH { return false }
+    if prior == null { return true }
+    let b = prior.form
+    let left = axis_factor(b, col)
+    let lo = a.lo * left - b.lo * right
+    a.hi * left - b.hi * right + (lo >> 32) < 0
+}
+
+fn best_axis(rows: *Elimination, col: i64) -> *Elimination {
+    var best: *Elimination = null
+    var r = rows
+    while r != null {
+        if stronger_axis(r, best, col) { best = r }
+        r = r.next
+    }
+    best
+}
+
+// Cancel the old coordinate using its opposite endpoint. A unit result
+// is doubled so the explicit cut keeps proof weights local to this step.
+fn derive_axis(v: *Prover, facts: *Fact, f: *Fact, old: *Elimination, i: i64) -> *Elimination {
+    let x = axis_factor(f.form, i)
+    let y = axis_factor(old.form, i)
+    if x < 1 || y < 1 { return null }
+    let d = linear_divisor(x, y)
+    var left = y / d
+    var right = x / d
+    var scale = left * axis_factor(f.form, 1 - i)
+    if scale > AXIS_SCALE {
+        // Use one copy of the tighter bound and cancel the remaining
+        // coefficient with a weaker unit bound from the input. Rounding
+        // may give the same endpoint with much smaller weights.
+        left = (y + x - 1) / x
+        scale = left * axis_factor(f.form, 1 - i)
+        let remainder = left * x - y
+        if scale > AXIS_SCALE || remainder == 0 { return null }
+        let unit = gap_bound(2, facts, i, if f.form.coeff[i] > 0 { -1 } else { 1 })
+        if unit == null { return null }
+        let partial = combine_rows(v, source_row(v, f), old, left, 1)
+        let adjusted = combine_rows(v, partial, source_row(v, unit), 1, remainder)
+        round_box(v, adjusted, scale)
+        return adjusted
+    }
+    if scale == 1 { left *= 2; right *= 2; scale = 2 }
+    let row = combine_rows(v, source_row(v, f), old, left, right)
+    round_box(v, row, scale)
+    row
+}
+
+fn narrow_pair(v: *Prover, facts: *Fact, second: AxisBounds) -> *Elimination {
+    var axes = zeroed([2]AxisBounds)
+    axes[0].lower = best_axis(v.positive[0], 0)
+    axes[0].upper = best_axis(v.negative[0], 0)
+    axes[1].lower = best_axis(second.lower, 1)
+    axes[1].upper = best_axis(second.upper, 1)
+    for round in 0..BOX_ROUNDS {
+        var changed = false
+        for i in 0..2 {
+            let j = 1 - i
+            let axis = &axes[j]
+            var next = facts
+            while next != null {
+                let f = next
+                next = f.next
+                let a = f.form
+                if a.coeff[i] == 0 || a.coeff[j] == 0 { continue }
+                let old = if a.coeff[i] > 0 { axes[i].upper } else { axes[i].lower }
+                if old == null { continue }
+                let row = derive_axis(v, facts, f, old, i)
+                let side = if a.coeff[j] > 0 { &axis.lower } else { &axis.upper }
+                if row == null || !stronger_axis(row, *side, j) { continue }
+                *side = row
+                changed = true
+                if axis.lower != null && axis.upper != null {
+                    let close = eliminate_pair(v, axis.lower, axis.upper, j)
+                    if close.form.hi < 0 { return close }
+                }
+            }
+        }
+        if !changed { break }
+    }
+    null
+}

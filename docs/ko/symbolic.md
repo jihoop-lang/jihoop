@@ -1344,6 +1344,12 @@ out/jihoop run examples/integers_verified.jhp
 두 변수가 있는 작은 문제에서는 증명기가 두 순서를 모두 시도할 수 있습니다.
 검사기는 어느 순서에서 얻은 증명서든 같은 규칙으로 검사합니다.
 
+좁힌 범위를 다른 부등식에 다시 쓸 수도 있습니다. 예를 들어 `-2 <= y`이고
+`6*x + 7*y <= 1`일 때 `7*x + 4*y <= 6`임을 보이려고
+`7*x + 4*y >= 7`을 가정합니다. `x`를 없애면 `25*y <= -35`이므로
+`y`는 `-2`입니다. 이 값을 대입하면 `6*x <= 15`와 `7*x >= 15`가
+나옵니다. 두 조건을 모두 만족하는 정수는 없습니다.
+
 ```sh
 out/jihoop check --vc-proof out/round.jvc examples/verified_rounding.jhp
 out/jproof out/round.jvc

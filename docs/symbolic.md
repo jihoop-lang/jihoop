@@ -1372,6 +1372,12 @@ The order of elimination can affect which bounds get rounded. With
 with two variables, the prover can try both orders. The checker verifies
 the resulting cuts in exactly the same way.
 
+It can also reuse a rounded endpoint in the other inequality. For
+example, suppose `-2 <= y` and `6*x + 7*y <= 1`. To prove
+`7*x + 4*y <= 6`, assume `7*x + 4*y >= 7`. Eliminating `x` gives
+`25*y <= -35`, so `y` must be `-2`. Substituting this value back gives
+both `6*x <= 15` and `7*x >= 15`. No integer satisfies both.
+
 ```sh
 out/jihoop check --vc-proof out/round.jvc examples/verified_rounding.jhp
 out/jproof out/round.jvc
