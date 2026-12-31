@@ -226,9 +226,10 @@ expansion.
 | `cd(ctx, dir)` | Change the working directory for the job and its children, retaining the original `ctx.root` |
 | `write(ctx, name, data)`, `read(ctx, name)` | Create a new file or read a regular file, preserving embedded zeros |
 | `replace_file(ctx, name, data)` | Create or replace a regular file for private use (Unix mode `0600`) |
+| `try_replace_file(ctx, name, data)` | Atomically create or replace a private file (Unix mode `0600`), returning `false` on failure |
 | `publish_file(ctx, name, data)` | Create or replace a regular file for publication (Unix mode `0644`) |
 
-Both replacement functions reject symbolic links at the destination.
+All three replacement functions reject symbolic links at the destination.
 To replace an existing file, they finish writing a separate file in the
 same directory before renaming it. The temporary name is independent of
 the destination name, so even a maximum-length filename can be reused.
