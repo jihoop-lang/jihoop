@@ -29,24 +29,72 @@ fn aleph_emit_case(b: *OmegaBlock, t: *Term, application: *Term) -> i64 {
     dst
 }
 
-fn aleph_emit_loop(b: *OmegaBlock, args: *Term) -> i64 {
-    let outer = b.values
+// Record the body separately so even the first iteration can skip an
+// arena when it only uses words. Nested loops manage their own storage.
+fn aleph_loop_body(b: *OmegaBlock) -> OmegaBlock {
+    var inner = *b
+    inner.code = buffer(b.mem)
+    inner.scratch = false
+    inner
+}
+
+fn aleph_loop(b: *OmegaBlock, header: str, inner: *OmegaBlock) -> i64 {
+    b.serial = inner.serial
     let scope = omega_slot(b)
     let out = b.code
-    append_string(out, "if true {\n")
-    let heap = b.program.source.target != UEFI
+    let heap = inner.scratch && b.program.source.target != UEFI
     if heap {
+        append_string(out, "if true {\n")
         omega_line(out, format(b.mem, f"let outer{scope} = enterLoop(a)"))
         omega_line(out, format(b.mem, f"defer leaveLoop(a, outer{scope})"))
     }
-    append_string(out, "while true {\n")
+    omega_line(out, header)
     if heap { append_string(out, "nextIteration(a)\n") }
-    let test = aleph_emit(b, args.a)
-    omega_line(out, format(b.mem, f"if v{test} == 0 {{ break }}"))
-    aleph_emit(b, args.b.a);
-    append_string(out, "}\n}\n")
-    b.values = outer
+    append(out, inner.code.data, inner.code.len)
+    append_string(out, "}\n")
+    if heap { append_string(out, "}\n") }
     omega_let(b, "-1")
+}
+
+fn aleph_emit_while(b: *OmegaBlock, args: *Term) -> i64 {
+    var inner = aleph_loop_body(b)
+    let test = aleph_emit(&inner, args.a)
+    omega_line(inner.code, format(b.mem, f"if v{test} == 0 {{ break }}"))
+    aleph_emit(&inner, args.b.a);
+    aleph_loop(b, "while true {", &inner)
+}
+
+fn aleph_emit_range(b: *OmegaBlock, args: *Term) -> i64 {
+    let first = omega_value(b, args.a)
+    let last = omega_value(b, args.b.a)
+    let flag = args.b.b.a
+    let body = args.b.b.b.a
+    if flag.kind != K_TAG || body.kind != K_LAM { error(b.program.site, "expected a finite range continuation") }
+    let i = omega_slot(b)
+    omega_line(b.code, format(b.mem, f"var v{i} = v{first}"))
+    let order = if flag.n == 1 { "<=" } else { "<" }
+    let header = format(b.mem, f"while (v{i} as u64) {order} (v{last} as u64) {{")
+    var inner = aleph_loop_body(b)
+    inner.locals = omega_local(b.mem, body.x, i, inner.locals)
+    aleph_emit(&inner, body.a);
+    // A closed range may end at the largest unsigned word.
+    if flag.n == 1 { omega_line(inner.code, format(b.mem, f"if v{i} == v{last} {{ break }}")) }
+    omega_line(inner.code, format(b.mem, f"v{i} = ((v{i} as u64) + 1u64) as i64"))
+    aleph_loop(b, header, &inner)
+}
+
+fn aleph_emit_bytes_for(b: *OmegaBlock, args: *Term) -> i64 {
+    let bytes = omega_value(b, args.a)
+    let body = args.b.a
+    if body.kind != K_LAM || body.a.kind != K_LAM { error(b.program.site, "expected a byte loop continuation") }
+    let i = omega_slot(b)
+    let header = format(b.mem, f"for v{i}, byte{i} in v{bytes}.data {{")
+    var inner = aleph_loop_body(b)
+    let x = omega_let(&inner, format(b.mem, f"byte{i} as i64"))
+    inner.locals = omega_local(b.mem, body.x, i, inner.locals)
+    inner.locals = omega_local(b.mem, body.a.x, x, inner.locals)
+    aleph_emit(&inner, body.a.a);
+    aleph_loop(b, header, &inner)
 }
 
 fn aleph_emit_region(b: *OmegaBlock, args: *Term, text: bool) -> i64 {
@@ -101,12 +149,6 @@ fn aleph_emit(b: *OmegaBlock, t: *Term) -> i64 {
         b.values = outer
         return result
     }
-    if op == aleph_global(c, "alephIO") {
-        let request = omega_value(b, aleph_arguments(b, t, 4).b.b.b.a)
-        let value = omega_let(b, format(b.mem, f"performIO(a, io, v{request}, apply)"))
-        omega_line(b.code, format(b.mem, f"if io.stopped {{ return v{value} }}"))
-        return value
-    }
     if op == aleph_global(c, "alephLocal") {
         let initial = omega_value(b, aleph_arguments(b, t, 4).b.b.b.a)
         let place = omega_slot(b)
@@ -125,7 +167,32 @@ fn aleph_emit(b: *OmegaBlock, t: *Term) -> i64 {
         return omega_let(b, "-1")
     }
     if op == aleph_global(c, "alephWhile") {
-        return aleph_emit_loop(b, aleph_arguments(b, t, 4).b.b)
+        return aleph_emit_while(b, aleph_arguments(b, t, 4).b.b)
+    }
+    if op == aleph_global(c, "alephForRange") {
+        return aleph_emit_range(b, aleph_arguments(b, t, 5).b)
+    }
+    if op == aleph_global(c, "alephForBytes") {
+        return aleph_emit_bytes_for(b, aleph_arguments(b, t, 4).b.b)
+    }
+    if op == aleph_global(c, "alephPutByte") {
+        let args = aleph_arguments(b, t, 5).b.b
+        let bytes = omega_value(b, args.a)
+        let index = omega_value(b, args.b.a)
+        let value = omega_value(b, args.b.b.a)
+        return omega_let(b, format(b.mem, f"writeByte(v{bytes}, v{index}, v{value})"))
+    }
+    if op == aleph_global(c, "alephByteCount") {
+        let bytes = omega_value(b, aleph_arguments(b, t, 3).b.b.a)
+        return omega_let(b, format(b.mem, f"v{bytes}.data.len"))
+    }
+    // Every remaining operation may allocate, including Option results.
+    b.scratch = true
+    if op == aleph_global(c, "alephIO") {
+        let request = omega_value(b, aleph_arguments(b, t, 4).b.b.b.a)
+        let value = omega_let(b, format(b.mem, f"performIO(a, io, v{request}, apply)"))
+        omega_line(b.code, format(b.mem, f"if io.stopped {{ return v{value} }}"))
+        return value
     }
     if op == aleph_global(c, "alephRevision") {
         aleph_arguments(b, t, 2);
@@ -149,18 +216,14 @@ fn aleph_emit(b: *OmegaBlock, t: *Term) -> i64 {
     if op == aleph_global(c, "alephWith") || op == aleph_global(c, "alephWithText") {
         return aleph_emit_region(b, aleph_arguments(b, t, 6).b.b.b, op == aleph_global(c, "alephWithText"))
     }
-    if op == aleph_global(c, "alephGetByte") || op == aleph_global(c, "alephPutByte") {
-        let write = op == aleph_global(c, "alephPutByte")
-        let args = aleph_arguments(b, t, if write { 5 } else { 4 }).b.b
+    if op == aleph_global(c, "alephGetByte") {
+        let args = aleph_arguments(b, t, 4).b.b
         let bytes = omega_value(b, args.a)
         let index = omega_value(b, args.b.a)
-        if !write { return omega_let(b, format(b.mem, f"readByte(a, v{bytes}, v{index})")) }
-        let value = omega_value(b, args.b.b.a)
-        return omega_let(b, format(b.mem, f"writeByte(v{bytes}, v{index}, v{value})"))
+        return omega_let(b, format(b.mem, f"readByte(a, v{bytes}, v{index})"))
     }
-    if op == aleph_global(c, "alephCopyBytes") || op == aleph_global(c, "alephByteCount") {
+    if op == aleph_global(c, "alephCopyBytes") {
         let bytes = omega_value(b, aleph_arguments(b, t, 3).b.b.a)
-        if op == aleph_global(c, "alephByteCount") { return omega_let(b, format(b.mem, f"v{bytes}.data.len")) }
         return omega_let(b, format(b.mem, f"fromBytes(a, str(v{bytes}.data))"))
     }
     if op == aleph_global(c, "alephSliceBytes") {
