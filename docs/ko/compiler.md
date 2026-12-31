@@ -427,6 +427,11 @@ printf '%s\n' 'fn twice(x: i64) -> i64 requires 0 <= x <= 100 = x + x' | jihoop 
 같은 파일 이름을 채웁니다. 다 담지 못해도 전체 개수를 반환하세요. 디렉터리를
 조회할 수 없으면 `-1`을 반환합니다.
 
+`.jihoop` 편집기에서는 같은 인수로 `prompt.complete_checked`를 호출하세요.
+효과 목록, 반복 변수, 빌린 바이트 구간과 기본 제공 이름을 인식합니다.
+`prompt.checked_signature("readFile")`은 효과가 포함된 내장 함수의
+시그니처를 반환합니다. 모르는 이름이면 빈 문자열을 반환합니다.
+
 커서에 `result.insert`를 삽입한 뒤 줄에 이미 있는 `result.skip`바이트만큼
 앞으로 이동합니다. `result.names`는 후보 목록이고 `result.hint`에는 호출할
 함수의 시그니처가 담길 수 있습니다. 후보 목록을 터미널 폭에 맞춰 줄을
@@ -487,7 +492,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 ## 언어 서버
 
 네이티브 컴파일러를 빌드한 뒤 편집기의 [LSP](https://microsoft.github.io/language-server-protocol/)
-설정에서 `.jhp` 파일을 열 때 `jihoop lsp --stdio`를 실행하도록 지정합니다.
+설정에서 `.jhp` 또는 `.jihoop` 파일을 열 때 `jihoop lsp --stdio`를 실행하도록 지정합니다.
 저장소에서 빌드했다면 `out/jihoop`의 절대 경로를 사용합니다. `--stdio`는
 생략할 수 있습니다. 서버는 로컬 `file:` URI와 문서 전체 교체, 부분 변경을
 지원합니다. 기본 위치 단위는 UTF-16 코드 단위입니다. 초기화할 때 편집기가 보낸
@@ -684,6 +689,14 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 소스나 가져온 파일이 바뀌기 전까지는 같은 커서 위치에서 자동 완성과 호출
 도움말이 검사 결과를 함께 사용할 수 있습니다.
 오류 표시와 정의 이동은 원래 입력한 내용을 기준으로 합니다.
+
+`.jihoop` 파일에서 `def read() : Unit ! {IO, Fi`까지 입력해 보세요.
+자동 완성은 이미 나열한 효과를 제외하고 `Files`를 제안합니다.
+블록 안에서 `readFile(`을 입력하면 경로 매개변수와 결과 타입, 필요한
+효과 `Files`가 표시됩니다. 기본 제공 이름과 저장 전의 다른 모듈에서
+가져온 이름도 찾습니다. `with view = window(packet, 0, 4)`가 성공한
+블록에서는 `packet` 대신 `view`를 제안하고, `else` 블록에서는
+`packet`을 다시 제안합니다.
 
 `const MOVES = ["turn", "slide"]`에서 `MOVES`에 마우스를 올리면 원래 식 옆에
 추론한 타입 `[2]str`도 표시됩니다. 문자열, 배열, 슬라이스, SIMD 벡터 뒤에
