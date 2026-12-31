@@ -2174,9 +2174,30 @@ println(area(a), area(b), area(c))
 
 길이 인자는 함수 안에서도 시그니처의 산술 검사 규칙을 따릅니다.
 길이는 1부터 1,048,576까지이며 기존의 1 MiB 크기 제한도 적용합니다.
-길이 매개변수는 함수와 구조체에서 쓸 수 있습니다.
+길이 매개변수는 함수, 구조체, 합 타입에서 쓸 수 있습니다.
 [행렬 예제](../../examples/matrix.jhp)에서 결과 타입의 행과 열을
 바꾸는 방법을 확인하세요.
+
+합 타입에서는 페이로드가 없는 경우에도 모든 생성자가 같은 길이
+매개변수를 공유합니다.
+
+```jihoop run
+type Series(comptime N: i64) = Values([N]i64) | Totals([N + 1]i64) | Missing
+
+fn width(comptime N: i64, data: Series(N)) = N
+fn readings(ok: bool) = if ok { Values([2, 3, 4]) } else { Missing }
+
+let sums: Series(3) = Totals([1, 3, 6, 10])
+println(width(readings(false)), width(sums), width(Series(2).Missing))
+```
+
+이 예제는 `3 3 2`를 출력합니다. `readings`는 `Values`에 담은 원소가
+세 개이므로 `Missing`을 돌려줄 때도 길이가 3입니다. `sums`에서는 타입
+표기로 `N`을 정한 뒤 누적값이 네 개인지 검사합니다. `Totals`의
+`N + 1`만으로는 `N`을 알아낼 수 없습니다.
+[일별 측정값 예제](../../examples/series.jhp)처럼 뒤에 오는 인자에서
+길이를 추론할 수도 있습니다. `?`를 쓸 때 오류 페이로드가 있다면
+배열 길이까지 타입이 일치해야 합니다.
 
 `None |> value_or(42)`에서는 기본값 `42`가 `None`의 타입이 `Option(i64)`임을
 알려 줍니다. `result_or(Err("sold out"), 0)`에서는 오류 메시지로 오류 타입을,

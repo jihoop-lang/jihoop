@@ -2184,9 +2184,30 @@ struct type. Every field must agree with the final dimensions.
 
 Length arguments use checked signature expressions even inside a
 function. They range from 1 to 1,048,576, and the usual 1 MiB layout
-limit still applies. Only functions and structs accept length parameters.
+limit still applies. Functions, structs and sum types accept length parameters.
 The [matrix example](../examples/matrix.jhp) also shows how to swap
 dimensions in a result type.
+
+In a sum type, the length belongs to every variant, including one
+without a payload.
+
+```jihoop run
+type Series(comptime N: i64) = Values([N]i64) | Totals([N + 1]i64) | Missing
+
+fn width(comptime N: i64, data: Series(N)) = N
+fn readings(ok: bool) = if ok { Values([2, 3, 4]) } else { Missing }
+
+let sums: Series(3) = Totals([1, 3, 6, 10])
+println(width(readings(false)), width(sums), width(Series(2).Missing))
+```
+
+This prints `3 3 2`. In `readings`, the three values determine the
+length even when the function returns `Missing`. The annotation on
+`sums` supplies `N` so that Jihoop can check the four totals.
+`Totals` alone cannot determine `N` from `N + 1`. A later argument can
+supply the length, as in the [daily readings example](../examples/series.jhp).
+When using `?`, any error payload must still have the same type,
+including its dimensions.
 
 In `None |> value_or(42)`, the fallback `42` makes the missing value an
 `Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error

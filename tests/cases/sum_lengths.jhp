@@ -1,0 +1,275 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import std.text { count }
+
+fn both(ctx: *Context, source: str, expected: str) {
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", mode, "-e", source],
+            0, exact(expected), exact(""))
+    }
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(message))
+}
+
+// Plain, delayed, qualified and empty constructors share one checked layout.
+pub fn test_series(ctx: *Context) {
+    let file: str = "examples/series.jhp"
+    for level in ["-O0", "-O3"] {
+        for mode in ["--static-safety", "--runtime-checks"] {
+            expect_command(ctx, [candidate(ctx), "run", "--offline", level, mode, file], 0,
+                exact("[4, 2, 1]\n[2, 3, 4]\n[7, 7, 7]\n[0, 0, 0]\n"), exact(""))
+        }
+    }
+    let core = invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", file])
+    expect_equal(count(core, "fn daily[3] (8 words) -> [3]i64"), 1)
+}
+
+// Use the element type from a scalar and the width from a later array.
+pub fn test_inference(ctx: *Context) {
+    both(ctx, `type Signal(comptime N: i64, T) = Samples([N]T) | Constant(T) | Silent
+fn fill(comptime N: i64, comptime T: type, x: Signal(N, T), fallback: [N]T) -> [N]T =
+    match x {
+        Samples(xs) => xs
+        Constant(value) => [for _ in 0..N => value]
+        Silent => fallback
+    }
+fn size(comptime N: i64, x: Signal(N, u8)) = N
+let a = Samples([1, 2, 3])
+let b = if true { Silent } else { Samples([true, false]) }
+let c: Signal(2, u8) = Constant(255)
+println(fill(a, [0, 0, 0]), b |> fill([true, true]), fill(c, [0, 1]))
+println(Silent |> fill([4, 5]), Constant(6) |> fill([0, 0, 0]), size(Samples([7, 8])))`, "[1, 2, 3] [true, true] [255, 255]\n[4, 5] [6, 6, 6] 2\n")
+}
+
+// Earlier returns and multiple branches each provide part of the layout.
+pub fn test_exits(ctx: *Context) {
+    both(ctx, `type Pair(comptime N: i64, T, comptime M: i64, U) = Left([N]T) | Right([M]U) | Empty
+fn select(n: i64, p: *i64) {
+    if n == 0 { return Empty }
+    if n == 1 { return Left({ *p += 1; [10, 11] }) }
+    Right({ *p += 2; [true, false, true] })
+}
+fn width(comptime N: i64, comptime M: i64, t: Pair(N, i64, M, bool)) = N * 10 + M
+var calls = 0
+println(select(0, &calls), select(1, &calls), select(2, &calls), calls)
+println(width(select(0, &calls)), calls)`, "Empty Left([10, 11]) Right([true, false, true]) 3\n23 3\n")
+    both(ctx, `type Pair(comptime N: i64, T, comptime M: i64, U) = Left([N]T) | Right([M]U) | Empty
+fn choose(n: i64) = match n {
+    0 => Empty
+    1 => Left([1u8, 2])
+    _ => Right([true, false, true])
+}
+let a: Pair(2, u8, 3, bool) = choose(1)
+println(a, choose(2), choose(0), if true { Left([4, 5]) } else { Right([true, false, true]) })`, "Left([1, 2]) Right([true, false, true]) Empty Left([4, 5])\n")
+}
+
+// Only the tag and copies can wait for a second incomplete constructor.
+pub fn test_order(ctx: *Context) {
+    both(ctx, `type Pair(comptime N: i64, T, comptime M: i64, U) = Left([N]T) | Right([M]U) | Empty
+fn both(comptime A: type, x: A, y: A) { println(x, y) }
+var i = 0
+var xs = [1, 2, 3]
+both(Left({ i = i * 10 + 1; xs }), Right({ i = i * 10 + 2; xs[0] = 9; [true] }))
+println(xs, i)`, "Left([1, 2, 3]) Right([true])\n[9, 2, 3] 12\n")
+}
+
+// Guide a nested literal with the known part of its payload or field type.
+pub fn test_nested(ctx: *Context) {
+    both(ctx, `struct Row(comptime N: i64, T) { xs: [N]T }
+type Table(comptime H: i64, comptime W: i64, T) = Grid([H][W]T) | Fill(T) | Blank
+type Message(comptime N: i64) = Body(Row(N, u8)) | Skip
+fn volume(comptime H: i64, comptime W: i64, x: Table(H, W, u8)) = H * W
+let b = Body(Row { xs: [1, 2, 3] })
+let target: Message(3) = b
+println(target, volume(Grid([[255, 2, 3], [4, 5, 6]])))`, "Body(Row { xs: [1, 2, 3] }) 6\n")
+    both(ctx, `type Image(comptime H: i64, comptime W: i64, T) = Pixels([H][W]T) | Blank
+struct Frame(comptime H: i64, comptime W: i64) { image: Image(H, W, u8) }
+let frame = Frame { image: Pixels([[1, 2], [3, 4]]) }
+println(frame)`, "Frame { image: Pixels([[1, 2], [3, 4]]) }\n")
+}
+
+// A callback can provide a missing length or receive one from another payload.
+pub fn test_callbacks(ctx: *Context) {
+    both(ctx, `type Block(comptime N: i64) = Data([N]u8) | End
+fn run(comptime N: i64, row: Block(N), comptime f: fn([N]u8) -> i64) =
+    match row { Data(xs) => f(xs), End => N }
+fn count(xs: [3]u8) = xs.len
+fn blank(comptime N: i64, x: Block(N)) -> [N]u8 = zeroed([N]u8)
+let xs: [2]u8 = blank(End)
+let f: fn(Block(4)) -> [4]u8 = &blank
+println(xs, run(End, count), Data([3, 4, 5]) |> run(count), f(End))`, "[0, 0] 3 3 [0, 0, 0, 0]\n")
+    both(ctx, `type Transform(comptime H: i64, comptime W: i64, T, U) = Apply([H]T, fn([H]T) -> [W]U) | Empty
+let p = Apply([1, 2], fn row => [row[0] > 0, row[1] > 0, true])
+let Apply(a, f) = p else { return }
+println(f(a))`, "[true, true, true]\n")
+}
+
+// Unwrap at a different width, leaving the error payload unchanged.
+pub fn test_propagate(ctx: *Context) {
+    both(ctx, `type Batch(comptime N: i64) = Some([N]u8) | None
+fn longer(x: Batch(2)) -> Batch(3) {
+    let a = x?
+    Some([a[0], a[1], 9])
+}
+fn failed() -> Batch(3) {
+    let a: [2]u8 = None?
+    Some([a[0], a[1], 4])
+}
+println(longer(Some([1, 2])), longer(None), failed())`, "Some([1, 2, 9]) None None\n")
+    both(ctx, `type Reply(comptime N: i64, comptime M: i64) = Ok([N]u8) | Err([M]i64)
+fn bigger(x: Reply(2, 1)) -> Reply(3, 1) {
+    let a = x?
+    Ok([a[0], a[1], 9])
+}
+fn inferred(x: Reply(2, 1)) {
+    let a = x?
+    Ok([a[0], a[1], 8])
+}
+println(bigger(Ok([1, 2])), bigger(Err([5])), inferred(Ok([1, 2])), inferred(Err([6])))`, "Ok([1, 2, 9]) Err([5]) Ok([1, 2, 8]) Err([6])\n")
+    both(ctx, `type Reply(comptime N: i64, comptime M: i64) = Ok([N]u8) | Err([M]i64)
+fn transfer(comptime N: i64, comptime M: i64, x: Reply(N, M)) -> Reply(N, M) = x
+fn bigger() -> Reply(3, 1) {
+    let a: [2]u8 = transfer(Err([4]))?
+    Ok([a[0], a[1], 9])
+}
+fn smaller() -> Reply(1, 1) {
+    let a: [2]u8 = transfer(Ok([4, 5]))?
+    Ok([a[1]])
+}
+println(bigger(), smaller())`, "Err([4]) Ok([5])\n")
+    reject(ctx, `type Reply(comptime N: i64) = Ok([N]i64) | Err([N]u8)
+fn bigger(x: Reply(2)) -> Reply(3) {
+    let a = x?
+    Ok([a[0], a[1], 9])
+}`, "? requires the same error type")
+    reject(ctx, `type Reply(comptime N: i64, comptime E:i64) = Ok([N]i64) | Err([E]u8)
+fn bad() -> Reply(3,2) {
+    let a:[3]i64 = Err([1,2,3])?
+    Ok(a)
+}`, "? requires the same error type")
+}
+
+// A previous question mark can fill a hole after the actual arguments.
+pub fn test_prior(ctx: *Context) {
+    both(ctx, `type Batch(comptime N: i64) = Some([N]u8) | None
+fn width(comptime N: i64, x: Batch(N)) = N
+fn defaulted(comptime N: i64, x: Batch(N), xs: [N]u8) -> [N]u8 = match x { Some(a) => a, None => xs }
+fn process(x: Batch(2)) {
+    let a = x?
+    println(width(None), defaulted(None, [1, 2, 3]))
+    Some(a)
+}
+println(process(Some([5, 6])), process(None))`, "2 [1, 2, 3]\nSome([5, 6]) None\n")
+}
+
+// Match fixed array payloads from loops, constants and qualified declarations.
+pub fn test_patterns(ctx: *Context) {
+    both(ctx, `type Message(comptime N: i64) = Body([N]u8) | Off
+fn first(comptime N: i64, m: Message(N)) -> u8 {
+    let Body([x, ..]) = m else { return 0 }
+    x
+}
+fn read(enabled: bool) = loop {
+    if !enabled { break Off }
+    break Body([41, 42])
+}
+println(first(read(true)), first(read(false)), Body([9]) == Message(1).Body([9]))
+let m: Message(2) = Off
+println(Off == m, m == Off)`, "41 0 true\ntrue true\n")
+    both(ctx, `module Packets {
+    pub fn first(x: Packet(WIDTH, u8)) = match x { Data([a, ..]) => a, Empty => 0u8 }
+    pub type Packet(comptime N: i64, T) = Data([N]T) | Empty
+    pub const WIDTH = BASE + 1
+    const BASE = 1
+}
+const WIDTH = 3
+let x = Packets.Data([9u8, 8])
+let y: Packets.Packet(2, u8) = Packets.Empty
+println(Packets.first(x), Packets.first(y), Packets.Packet(WIDTH, u8).Empty)`, "9 0 Empty\n")
+    both(ctx, `type Count(comptime N: i64) = Bin([N]u8) | Missing
+fn read(comptime N: i64, x: Count(N)) = N
+const x = Bin([1, 2])
+const y = read(x)
+let xs = [Missing, Bin([3, 4])]
+println(y, xs, read(xs[0]))`, "2 [Missing, Bin([3, 4])] 2\n")
+}
+
+// The length participates in type identity even when it takes no space.
+pub fn test_identity(ctx: *Context) {
+    both(ctx, `type Flag(comptime N:i64) = Mark | Clear
+fn value(comptime N:i64, x: Flag(N)) = N
+let x: Flag(2) = Mark
+let y: Flag(3) = Clear
+println(value(x), value(y), value(Flag(4).Mark), size_of(Flag(5)))`, "2 3 4 8\n")
+    reject(ctx, `type Flag(comptime N: i64) = Mark | Clear
+let x: Flag(2) = Flag(3).Mark`, "expected Flag(2), found Flag(3)")
+    reject(ctx, `type Packet(comptime N: i64, T) = Value(T) | Missing
+fn pair(comptime N: i64, x: Packet(N, i64), y: Packet(N, i64)) = N
+println(pair(Packet(2, i64).Missing, Packet(3, i64).Value(5)))`, "expected Packet(2, i64), found Packet(3, i64)")
+    reject(ctx, `type Pair(comptime N: i64, T, U) = Left([N]T) | Right([N]U) | Empty
+fn both(comptime A: type, x: A, y: A) { println(x, y) }
+both(Left([1, 2]), Right([true, false, true]))`, "expected array length 2, found 3")
+    reject(ctx, `type Square(comptime N: i64, T) = Matrix([N][N]T) | Empty
+let x = Matrix([[1, 2, 3], [4, 5, 6]])`, "expected [2][2]i64, found [2][3]i64")
+}
+
+// Constrain a derived length only when the independent argument is known.
+pub fn test_evidence(ctx: *Context) {
+    reject(ctx, `type Series(comptime N: i64) = Values([N]i64) | Totals([N + 1]i64) | Missing
+let x = Totals([1, 2, 3])`, "cannot infer array length N")
+    reject(ctx, `type Series(comptime N: i64) = Values([N]i64) | Totals([N + 1]i64) | Missing
+fn use(comptime N: i64, d: Series(N), xs: [N]i64) = N
+println(use(Totals([1, 2]), [3, 4]))`, "expected [3]i64, found [2]i64")
+    reject(ctx, `type Response(comptime N: i64, T, E) = Accepted([N]T) | Rejected(E)
+let a = Accepted([1, 2])`, "cannot infer E")
+    reject(ctx, `type Packet(comptime N: i64) = Bytes([N]u8) | Empty
+fn packet(n: i64) = Packet(n).Empty`, "expected a fixed array length")
+}
+
+// Check every variant, including payloads omitted at the construction site.
+pub fn test_limits(ctx: *Context) {
+    reject(ctx, `type Big(comptime N: i64) = Payload([N]u8) | Empty
+let x: Big(0) = Empty`, "array length must be between")
+    reject(ctx, `type Big(comptime N: i64) = Payload([N]u8) | Empty
+println(size_of(Big(1048576)))`, "sum exceeds 1 MiB")
+    reject(ctx, `type Big(comptime N: i64) = Payload([N * 9223372036854775807 + 3]u8) | Empty
+let x: Big(2) = Empty`, "i64 overflow in constant expression")
+    reject(ctx, `type Big(comptime N: i64) = Payload([2 / (N - 1)]u8) | Empty
+let x: Big(1) = Empty`, "division by zero in comptime")
+}
+
+// Keep pointer and slice lifetimes across recursive and delayed constructors.
+pub fn test_storage(ctx: *Context) {
+    both(ctx, `type Node(comptime N: i64) = Leaf([N]i64) | Link(*Node(N)) | End
+fn first(comptime N: i64, node: Node(N)) -> i64 = match node { Leaf(xs) => xs[0], Link(n) => first(*n), End => 0 }
+var a = Leaf([42, 1])
+let b = Link(&a)
+println(first(b), first(Node(3).End))`, "42 0\n")
+    reject(ctx, `type Node(comptime N: i64) = Link(Node(N)) | Nil
+println(size_of(Node(2)))`, "recursive value needs a pointer to Node(2)")
+    reject(ctx, `type Node(comptime N: i64) = Link(Node(N + 1)) | Nil
+println(size_of(Node(2)))`, "type nesting too deep")
+    reject(ctx, `type Packet(comptime N: i64) = Data([N]i64) | Link(*Packet(N))
+fn escape() { var a = Data([1, 2]); Link(&a) }`, "cannot return a pointer to local storage")
+    reject(ctx, `type Window(comptime N: i64, T) = Ready([N]T) | Borrowed([]T)
+fn escape(ok: bool) { let xs = [1, 2]; if ok { return Borrowed(xs[..]) }; Ready(xs) }`, "cannot return a view of local storage")
+}
+
+// Verify concrete payloads. A dimension is never a finite proof parameter.
+pub fn test_proofs(ctx: *Context) {
+    let source: str = `type Batch(comptime N: i64) = Some([N]i64) | None
+verified fn first(comptime N: i64, x: [N]i64) -> i64 ensures result == x[0] = x[0]
+fn read(comptime N: i64, x: Batch(N)) = match x { Some(xs) => first(xs), None => 0 }
+println(read(Some([21, 3])), read(Some([42, 1, 2])), read(Batch(3).None))`
+    both(ctx, source, "21 42 0\n")
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, `type Packet(comptime N: i64) = Bytes([N]u8) | Empty
+fn bad(comptime N: i64, x: Packet(N)) -> u8 = match x { Bytes(xs) => xs[N], Empty => 0 }
+println(bad(Bytes([1, 2])))`, "could not prove the index is in bounds")
+    reject(ctx, `type Flag(comptime N: i64) = Mark | Clear
+verified fn yes(x: Flag(2)) -> bool ensures result = true`, "cannot verify Flag(2)")
+}
