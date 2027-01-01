@@ -116,6 +116,7 @@ record SourceUnit(file: Bytes, base: U64, legacy: Bool, uses: List[FileImport],
                   prefix: Bytes, nested: List[LocalScope])
 record DeclInput(unit: SourceUnit, rest: Cursor)
 record InputSet(units: List[SourceUnit], legacy: ModuleScope, total: U64)
+record IndexedInputs(units: List[SourceUnit], legacy: ModuleScope, total: U64, paths: SourcePaths)
 
 def noModuleName(): ModuleName = ModuleName("", "", "", nil[ModuleName](), 0)
 
@@ -130,6 +131,17 @@ def moduleName(xs: List[ModuleName], name: Bytes, fallback: ModuleName): ModuleN
     let item = headOr(xs, fallback) in
     if same(item.label, name) then item else moduleName(tail(xs), name, fallback)
 
+def importedLabel(item: ModuleName): Bytes =
+    if len(item.key) == 0 then "the module" else
+    if at(item.key, 0) == 36 then moduleBase(slice(item.key, 1, len(item.key) - 1))
+    else moduleBase(item.key)
+
+def ambiguousImport(old: ModuleName, item: ModuleName): ModuleScope =
+    let origin = if same(old.owner, item.owner) then
+                     cat3(importedLabel(old), " and ", cat3(importedLabel(item), " in ", item.owner))
+                 else cat3(old.owner, " and ", item.owner) in
+    scopeIssue(item.site, cat3(cat("ambiguous name ", item.label), " from ", origin))
+
 def bindName(scope: ModuleScope, item: ModuleName, exported: Bool, declaration: Bool): ModuleScope =
     if failed(scope.issue) then scope else
     let name = item.label in
@@ -141,10 +153,10 @@ def bindName(scope: ModuleScope, item: ModuleName, exported: Bool, declaration: 
     let present = len(old.label) != 0 in
     if present && declaration then scopeIssue(item.site, cat("duplicate declaration ", name)) else
     if present && not(same(old.key, item.key) && same(old.owner, item.owner)) then
-        scopeIssue(item.site, cat3(cat("ambiguous name ", name), " from ", cat3(old.owner, " and ", item.owner)))
+        ambiguousImport(old, item)
     else
         let locals = if present then scope.visible else cons(item, scope.visible) in
-        let repeated = present && len(moduleName(scope.exports, name, noModuleName()).label) != 0 in
+        let repeated = exported && present && len(moduleName(scope.exports, name, noModuleName()).label) != 0 in
         let sent = if exported && not(repeated) then cons(item, scope.exports) else scope.exports in
         ModuleScope(locals, sent, scope.issue, scope.braces)
 
@@ -214,20 +226,23 @@ def moduleCursor(src: Source, file: Bytes): Cursor =
     let cursor = scan(src.contents, 0) in
     if pureFile(file) then bracedCursor(cursor) else cursor
 
-def readUnits(files: List[Source], roots: List[PackageRoot], start: U64, acc: InputSet): InputSet =
+def readIndexed(files: List[Source], roots: List[PackageRoot], start: U64, acc: IndexedInputs): IndexedInputs =
     if empty(files) || failed(acc.legacy.issue) then acc else
     let src = headOr(files, Source("", "")) in
     let file = modulePath(src.name) in
-    let blank = freshUnit("", 0, 0) in
-    if len(sourceUnit(acc.units, file, blank).file) != 0 then
-        InputSet(acc.units, scopeIssue(start, cat("duplicate module path ", file)), acc.total)
+    if len(sourceStatus(acc.paths, file).unit.file) != 0 then
+        IndexedInputs(acc.units, scopeIssue(start, cat("duplicate module path ", file)), acc.total, acc.paths)
     else
         let source = moduleCursor(src, file) in
         let unit = readUnit(len(src.contents) + 1, source, freshUnit(file, start, acc.total), false, roots) in
-        if failed(unit.scope.issue) then InputSet(acc.units, unit.scope, acc.total) else
+        if failed(unit.scope.issue) then IndexedInputs(acc.units, unit.scope, acc.total, acc.paths) else
         let legacy = if unit.legacy then legacyNames(unit.scope.visible, acc.legacy) else acc.legacy in
-        readUnits(tail(files), roots, start + len(src.contents) + 1,
-                  InputSet(cons(unit, acc.units), legacy, unit.nextId))
+        let next = IndexedInputs(cons(unit, acc.units), legacy, unit.nextId, enterSource(acc.paths, unit, 0)) in
+        readIndexed(tail(files), roots, start + len(src.contents) + 1, next)
+
+def readUnits(files: List[Source], roots: List[PackageRoot], start: U64, acc: InputSet): IndexedInputs =
+    let paths = enterSources(acc.units, emptyPaths(files), 0) in
+    readIndexed(files, roots, start, IndexedInputs(acc.units, acc.legacy, acc.total, paths))
 
 // An optional host adapter can discover the source closure without
 // sharing a second parser. One record per supplied file: its normalized

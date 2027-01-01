@@ -22,6 +22,9 @@ def cReplacement(xs: List[Term], key: Bytes): Term =
 // Failure to examine the whole tree is treated as a possible capture.
 def cMentions(fuel: U64, t: Term, key: Bytes): Bool =
     if fuel == 0 then true else if len(key) == 0 then false else
+    // Only a negative result is conclusive. Colliding names still
+    // go through the exact, capture-avoiding traversal below.
+    if (t.mentions & nameBit(key)) == 0 then false else
     ((is(t, "var") || is(t, "param") || is(t, "localDef") || cBinder(t)) && same(t.name, key)) ||
     cAnyMention(fuel - 1, t.kids, key)
 
@@ -38,30 +41,43 @@ def cFresh(fuel: U64, xs: List[Term], candidate: Bytes): Bytes =
 def cFailedList(xs: List[Term]): Bool =
     if empty(xs) then false else cBad(headOr(xs, none()))
 
-def cReplaceKids(fuel: U64, xs: List[Term], env: List[Term]): List[Term] =
+def cReplaceKids(fuel: U64, xs: List[Term], env: List[Term], keys: U64): List[Term] =
     if fuel == 0 then terms1(cPoison()) else
     if empty(xs) then xs else
-    let first = cReplace(fuel - 1, headOr(xs, none()), env) in
+    let first = cReplaceTree(fuel - 1, headOr(xs, none()), env, keys) in
     if cBad(first) then terms1(first) else
-    let rest = cReplaceKids(fuel - 1, tail(xs), env) in
+    let rest = cReplaceKids(fuel - 1, tail(xs), env, keys) in
     if cFailedList(rest) then rest else cons(first, rest)
 
-def cReplaceBinder(fuel: U64, t: Term, env: List[Term]): Term =
+def cReplaceBinder(fuel: U64, t: Term, env: List[Term], keys: U64): Term =
     if fuel == 0 then cPoison() else
     let line = is(t, "path") in
-    let domain = if line then none() else cReplace(fuel - 1, child(t, 0), env) in
+    let domain = if line then none() else cReplaceTree(fuel - 1, child(t, 0), env, keys) in
     let rename = len(t.name) != 0 && cAnyMention(4096, env, t.name) in
     let key = if rename then cFresh(512, cons(t, env), "$") else t.name in
     if (rename && len(key) == 0) || cBad(domain) then cPoison() else
     let scoped = if rename then cons(param(t.name, variable(key)), env) else env in
-    let body = cReplace(fuel - 1, cBody(t), scoped) in
+    let inner = if rename then keys | nameBit(t.name) else keys in
+    let body = cReplaceTree(fuel - 1, cBody(t), scoped, inner) in
     if cBad(body) then body else
-    Term(t.tag, key, t.num, t.pos, if line then terms1(body) else terms2(domain, body),
+    measured(t.tag, key, t.num, t.pos, if line then terms1(body) else terms2(domain, body),
          t.proofOnly, t.proofLevels)
+
+// Reuse a whole immutable subtree if the substitution cannot affect it.
+// Never use a hash match as evidence of either equality or capture.
+def cKeys(xs: List[Term], bits: U64): U64 =
+    if empty(xs) then bits else
+    let key = first(xs).name in
+    if len(key) == 0 then 0 - 1 else cKeys(tail(xs), bits | nameBit(key))
 
 def cReplace(fuel: U64, input: Term, env: List[Term]): Term =
     if fuel == 0 then cPoison() else
-    if empty(env) then input else
+    if empty(env) then input else cReplaceTree(fuel, input, env, cKeys(env, 0))
+
+def cReplaceTree(fuel: U64, input: Term, env: List[Term], keys: U64): Term =
+    if fuel == 0 then cPoison() else
+    if (input.cost & maxTermSize()) == maxTermSize() then cPoison() else
+    if (keys & input.mentions) == 0 then input else
     let t = if empty(input.proofLevels) then input
             else proofAt(input, substituteOffsets(input.proofLevels, env, universe(0))) in
     if is(t, "var") then
@@ -69,8 +85,8 @@ def cReplace(fuel: U64, input: Term, env: List[Term]): Term =
         if has(v) then v else t
     else if empty(t.kids) then t else
     if is(t, "Type") then substituteOffsets(t.kids, env, universe(t.num)) else
-    if cBinder(t) then cReplaceBinder(fuel - 1, t, env) else
-    let children = cReplaceKids(fuel - 1, t.kids, env) in
+    if cBinder(t) then cReplaceBinder(fuel - 1, t, env, keys) else
+    let children = cReplaceKids(fuel - 1, t.kids, env, keys) in
     if cFailedList(children) then cPoison() else
     // Fuse projections with substitution. A known pair component or
     // point endpoint no longer needs the other fields of its subject.

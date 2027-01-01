@@ -2,10 +2,13 @@ import "../lambda.jhp" { native_lambda, rejects }
 import "../../testing/cli.jhp" { absent, scratch }
 import libjihoop.platform { HOST_TARGET }
 import libjihoop.target { linux_target }
+import std.arena { buffer }
 import std.build { mkdir }
+import std.string { append, view }
 import std.task { Context, Output, feed, output, read, replace_file, write }
 import std.testing { expect, expect_equal }
-import std.text { contains, starts_with }
+import std.text { contains, repeat, starts_with }
+import std.vec
 
 fn accepts(ctx: *Context, command: []str) {
     expect_equal(output(ctx, command), Output { code: 0, stdout: "", stderr: "" })
@@ -51,6 +54,44 @@ def main(): U64 =
     replace_file(ctx, "entry.jhl", `import "base data.jhl" as v
 theorem falseClaim(): Path(U64, v.total(1, 2), 5) = v.law()`)
     fails(ctx, [compiler, "check", "--", "base data.jhl", "entry.jhl"], "entry.jhl:2:")
+}
+
+// Every leaf brings the same definition into scope privately first,
+// then re-exports it by name, by alias and through a namespace. The
+// repeated imports exceed the old depth bound even in this shallow DAG.
+pub fn test_closure(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let command = vec.new(str, ctx.mem)
+    vec.append(command, [compiler, "check", "--", "base.jhl"])
+    write(ctx, "base.jhl", `pub def answer(): U64 = 42
+pub def other(): U64 = 7`)
+    let imports = buffer(ctx.mem)
+    for i in 0..128 {
+        let name = format(ctx.mem, f"leaf{i}.jhl")
+        vec.push(command, name)
+        let share = format(ctx.mem, f"pub import \"./base.jhl\" {{ answer, answer as via{i} }}")
+        write(ctx, name, format(ctx.mem, f"import \"base.jhl\" {{ answer }}\n{share}\npub import \"base.jhl\" as origin\n"))
+        append(imports, format(ctx.mem, f"pub import \"{name}\" *\n"))
+    }
+    append(imports, repeat(ctx.mem, "pub import \"./base.jhl\" { answer }\n", 4200))
+    write(ctx, "api.jhl", str(view(imports)))
+    write(ctx, "client.jhl", `import "api.jhl" { answer, origin, via0, via127 }
+theorem shared(): Path(U64, answer() + origin.answer(), via0() + via127()) = refl`)
+    vec.append(command, ["api.jhl", "client.jhl"])
+    accepts(ctx, vec.view(command))
+    replace_file(ctx, "leaf127.jhl", `pub import "base.jhl" { other as answer }`)
+    fails(ctx, vec.view(command), "api.jhl:128:12: error: ambiguous name answer from answer and other in base.jhl")
+    replace_file(ctx, "leaf127.jhl", `pub import "api.jhl" *`)
+    fails(ctx, vec.view(command), "leaf127.jhl:1:12: error: cyclic import leaf127.jhl -> api.jhl")
+    replace_file(ctx, "leaf127.jhl", `pub def value(): U64 = 1
+pub def value(): U64 = 2`)
+    fails(ctx, vec.view(command), "leaf127.jhl:2:9: error: duplicate declaration value")
+    replace_file(ctx, "leaf127.jhl", `pub import "missing.jhl" *`)
+    fails(ctx, vec.view(command), "leaf127.jhl:1:12: error: missing module missing.jhl")
+    vec.push(command, "./leaf0.jhl")
+    fails(ctx, vec.view(command), "duplicate module path leaf0.jhl")
 }
 
 // Distinct private names stay private. Imported nominal types with

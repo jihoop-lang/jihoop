@@ -114,8 +114,7 @@ pub fn test_elf(ctx: *Context) {
 }
 
 // Exercise conversion and termination without assuming a working emitter.
-fn checker(ctx: *Context) -> str {
-    let src = format(ctx.mem, f"{ctx.tmp}/check.jhl")
+fn checker_source(ctx: *Context, entry: str) -> str {
     let b = buffer(ctx.mem)
     for file in lambda_files(ctx, "lambda/compiler") {
         if starts_with(file, "lambda/compiler/x64") ||
@@ -124,11 +123,17 @@ fn checker(ctx: *Context) -> str {
         append(b, read(ctx, file))
         append(b, "\n")
     }
-    append(b, `def main(source: Bytes, args: List[Bytes]): Output =
+    append(b, entry)
+    str(view(b))
+}
+
+fn checker(ctx: *Context) -> str {
+    let src = format(ctx.mem, f"{ctx.tmp}/check.jhl")
+    let source = checker_source(ctx, `def main(source: Bytes, args: List[Bytes]): Output =
     let result = verify(parse(source)) in
     if failed(result.problem) then diagnostic(source, result.problem.where, result.problem.error)
     else Output(0, "", "")`)
-    write(ctx, src, str(view(b)))
+    write(ctx, src, source)
     let exe = seed_program(ctx, src)
     expect_equal(feed(ctx, [exe], read(ctx, src)), Output { code: 0, stdout: "", stderr: "" })
     exe
@@ -1233,6 +1238,9 @@ pub fn test_pair(ctx: *Context) {
 pub fn test_conversion(ctx: *Context) {
     if !linux_target(HOST_TARGET) { return }
     let compiler = bootstrap_lambda(ctx, compiler_source(ctx))
+    let charges = checker_source(ctx, read(ctx, "lambda/tests/charges.jhl"))
+    let probe = compile_program(ctx, compiler, "charges", charges)
+    expect_equal(feed(ctx, [probe], ""), Output { code: 0, stdout: "", stderr: "" })
     let good = `record Slots(left: U64, right: U64)
 def firstRight(xs: List[Slots]): U64 = headOr(tail(xs), Slots(6, 7)).right
 def project(a: U64, b: U64): U64 =
@@ -1349,6 +1357,20 @@ theorem observed(): Path(Path(U64, observe(0), observe(0)),
     rejects(ctx, compiler, replace(ctx.mem, point, "loop(0)", "other(0)"), "refl endpoints differ")
     rejects(ctx, compiler, replace(ctx.mem, point, "loop(0), i", "loop(0), rev(i)"), "refl endpoints differ")
     rejects(ctx, compiler, replace(ctx.mem, point, "burn(8", "burn(32"), "conversion work limit exceeded")
+
+    let projected = `def Ops(): Type = Sigma(f: U64 -> U64, U64)
+def ops(): Ops() = (λ x => x + 0, 0)
+def line(): Path(Ops(), ops(), ops()) = refl
+theorem sameOp(): Path(Path(U64, fst(ops())(burn(32, 0)), fst(ops())(burn(32, 0))),
+    path i => fst(papp(line(), i))(burn(32, 0)), path i => fst(ops())(burn(32, 0))) = refl
+theorem sameArg(): Path(Path(U64, 0, 0),
+    path i => fst(papp(line(), i))(papp(loop(0), i)), path i => fst(ops())(papp(loop(0), i))) = refl`
+    let calls = format(ctx.mem, f"{point}\n{projected}")
+    expect_equal(feed(ctx, [compiler, "check"], calls), Output { code: 0, stdout: "", stderr: "" })
+    let cheap = replace(ctx.mem, calls, "burn(32", "burn(0")
+    rejects(ctx, compiler, replace(ctx.mem, cheap, "def line", "opaque line"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, calls, "fst(ops())(papp(loop", "fst(ops())(papp(other"),
+            "refl endpoints differ")
 }
 
 // Exposing one matching call or transport should not force their common
@@ -1407,6 +1429,43 @@ theorem sameLine(x: U64): Path(Path(U64, x, x), slow(x), refl(x)) = refl`
     rejects(ctx, compiler, replace(ctx.mem, source, "papp(p, i1)", "papp(p, i1) + 1"),
             "path boundary mismatch at i1")
     rejects(ctx, compiler, replace(ctx.mem, source, "def slow", "opaque slow"), "refl endpoints differ")
+
+    // The two type expressions need only the projections used by their
+    // bodies. Opaque heads still require all their arguments to convert.
+    let bodies = `def convert(p: let n = work(32, 0) in Path(U64, 0, 0)):
+    let n = work(32, 1) in Path(U64, 0 + 0, 0) = p
+def Tag(A: Type, label: U64): Type = Sigma(a: A, A)
+def useTag(A: Type, p: Tag(A, work(32, 0))): Tag(A, 0) = p`
+    let indices = format(ctx.mem, f"{aliases}\n{bodies}")
+    expect_equal(feed(ctx, [compiler, "check"], indices), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, indices, "0 + 0, 0", "0 + 1, 0"), "expected let")
+    let distinct = replace(ctx.mem, indices, "Tag(A, work(32, 0))", "Tag(A, 1)")
+    rejects(ctx, compiler, replace(ctx.mem, distinct, "Sigma(a: A, A)",
+            "Sigma(a: A, Path(U64, label, label))"), "expected Tag(A, 0)")
+    let opaque = replace(ctx.mem, distinct, "def Tag", "opaque Tag")
+    rejects(ctx, compiler, opaque, "expected Tag(A, 0)")
+    let equal = replace(ctx.mem, opaque, "Tag(A, 1)", "Tag(A, 1 - 1)")
+    expect_equal(feed(ctx, [compiler, "check"], equal), Output { code: 0, stdout: "", stderr: "" })
+
+    // Compare the common call before forcing it through an alias, a
+    // projected structure, or a function returned by a projection.
+    let projections = `def held(x: U64): U64 = let n = x + 0 in f(n)
+def wrapped(x: U64): Sigma(a: U64, U64) = let n = x + 0 in (f(n), f(x))
+def projected(x: U64): U64 = fst((λ y: U64 => wrapped(y))(x))
+def handlers(): Sigma(a: U64 -> U64, U64) = (λ x => f(x), 0)
+def applyF(): U64 -> U64 = λ y => f(y + 0)
+theorem delayed(x: U64): Path(U64, f(x), held(x)) = refl
+theorem visible(x: U64): Path(U64, f(x), fst(wrapped(x))) = refl
+theorem sameProj(x: U64): Path(U64, projected(x), fst(wrapped(x))) = refl
+theorem sameCall(x: U64): Path(U64, fst(handlers())(x), applyF()(x)) = refl`
+    let heads = format(ctx.mem, f"{aliases}\n{projections}")
+    expect_equal(feed(ctx, [compiler, "check"], heads), Output { code: 0, stdout: "", stderr: "" })
+    let quick = format(ctx.mem, f"{small}\n{projections}")
+    for name in ["wrapped", "projected", "held", "handlers"] {
+        rejects(ctx, compiler, replace(ctx.mem, quick, format(ctx.mem, f"def {name}"),
+                format(ctx.mem, f"opaque {name}")), "refl endpoints differ")
+    }
+    rejects(ctx, compiler, replace(ctx.mem, quick, "f(y + 0)", "f(y + 1)"), "refl endpoints differ")
 }
 
 // Compare functions under a fresh argument and dependent pairs by
@@ -1508,6 +1567,25 @@ theorem reverseAxis(A: Type, x: A, p: Path(A, x, x), q: Path(A, x, x)):
     rejects(ctx, compiler, `theorem bad(A: Type, x: A, y: A, p: Path(A, x, y), u: Path(Path(A, x, y), p, p)):
     Path(Path(A, x, y), path i => hcomp(A, papp(papp(u, i), i), i1,
         refl(papp(papp(u, i), i))), p) = refl`, "refl endpoints differ")
+    // Two partial applications of the same map hide the inner line.
+    // Exchanging the dimensions preserves every edge but not the square.
+    let square = `hit Globe {
+    pole: Globe,
+    face: Path(Path(Globe, pole, pole), refl(pole), refl(pole))
+}
+
+def Square(A: Type, a: A): Type = Path(Path(A, a, a), refl(a), refl(a))
+def fold(A: Type, a: A, p: Square(A, a), z: Globe): A =
+    match z { pole => a, face(i, j) => p(i, j) }
+def image[A: Type, B: Type](f: A -> B, x: A, p: Path(A, x, x)): Path(B, f(x), f(x)) =
+    path i => f(p(i))
+def twoMaps(A: Type, a: A, p: Square(A, a)): Square(A, a) =
+    let f = image(fold(A, a, p), pole) in
+    let g = image(f, refl(pole)) in
+    g(face)
+theorem natural(A: Type, a: A, p: Square(A, a)): Path(Square(A, a), twoMaps(A, a, p), p) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], square), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, square, "p(i, j)", "p(j, i)"), "refl endpoints differ")
 }
 
 // Neutral motives may depend on a projected reflexivity proof. Compare

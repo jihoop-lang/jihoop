@@ -4,11 +4,13 @@ import "../../lambda/driver/port.jhp" { publish_port }
 import "../../testing/cli.jhp" { absent, rename, scratch }
 import libjihoop.platform { HOST_TARGET, os_symlink }
 import libjihoop.target { linux_target }
+import std.arena { buffer, push }
 import std.build { mkdir }
 import std.result { Ok, Err }
+import std.string { append, view }
 import std.task { Context, Output, arguments, entries, files, output, read, write }
 import std.testing { expect, expect_equal }
-import std.text { contains, join, repeat }
+import std.text { contains, count, join, repeat }
 
 fn rejects(ctx: *Context, destination: str, data: str, count: i64, expected: i64) {
     match publish_port(ctx, destination, data, count) {
@@ -90,20 +92,77 @@ pub fn test_publication(ctx: *Context) {
     expect_equal(entries(ctx, "work").len, 3)
 }
 
-// A NUL byte in a literal stays inside the program, never the host
-// framing. The import also requires an exported empty namespace.
-fn binary_project(ctx: *Context) {
+// Preserve valid Unicode, escape arbitrary bytes in comments and keep
+// each end-of-line comment with its declaration. A NUL in the program
+// must stay inside the literal, never the transport framing.
+pub fn test_text(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    setup(ctx)
     mkdir(ctx, "한글 경로")
-    write(ctx, "한글 경로/한 점.jhp", `// 한글
-pub module Test {}
-pub def raw() -> Bytes { "수학\x00\x02\n" }`)
-    write(ctx, "한글 경로/실행.jhp", `import "한 점.jhp" { Test, raw }
+    let controls: str = "// controls \0\x1b\x7f\x80\xc0\xaf\xed\xa0\x80\xf4\x90\x80\x80\xe2\x80\xae\xe2\x82\r\n"
+    let library = `// 한글 é 😀
+pub module Test { // opening
+    // keep
+} // close
+pub def raw() -> Bytes { "수학\x00\x02\xff\n" } // payload
+pub def text() -> Bytes { "// not a comment" }
+// end`
+    write(ctx, "한글 경로/한 점.jhp", format(ctx.mem, f"{controls}{library}"))
+    write(ctx, "한글 경로/실행.jhp", `import "한 점.jhp" { Test, raw } // import
 def main() -> Bytes { raw() }`)
     expect_equal(output(ctx, ["./jhl", "port", "-o", "한글 대상/", "./한글 경로//실행.jhp"]),
         Output { code: 0, stdout: "한글 대상/실행.jhl\n", stderr: "" })
-    expect(contains(read(ctx, "한글 대상/한 점.jhl"), "// 한글"))
+    let rendered = read(ctx, "한글 대상/한 점.jhl")
+    expect(contains(rendered, `// controls \x00\x1b\x7f\x80\xc0\xaf\xed\xa0\x80\xf4\x90\x80\x80\xe2\x80\xae\xe2\x82`))
+    expect(contains(rendered, "// 한글 é 😀\npub module Test { // opening\n    // keep\n} // close"))
+    expect(contains(rendered, `"수학\x00\x02\xff\n" // payload`))
+    expect_equal(count(rendered, "// not a comment"), 1)
+    expect(contains(rendered, "// end\n"))
+    expect(contains(read(ctx, "한글 대상/실행.jhl"), `import "한 점.jhl" { Test, raw } // import`))
     expect_equal(output(ctx, ["./jhl", "run", "한글 대상/실행.jhl"]),
-        Output { code: 0, stdout: "수학\0\x02\n", stderr: "" })
+        Output { code: 0, stdout: "수학\0\x02\xff\n", stderr: "" })
+    let source = buffer(ctx.mem)
+    let expected = buffer(ctx.mem)
+    let digits: str = "0123456789abcdef"
+    append(source, `def main() -> Bytes { "`)
+    for high in digits {
+        for low in digits {
+            append(source, `\x`)
+            push(source, high as i64)
+            push(source, low as i64)
+            push(expected, expected.len)
+        }
+    }
+    append(source, `" }`)
+    write(ctx, "bytes.jhp", str(view(source)))
+    expect_equal(output(ctx, ["./jhl", "port", "-o", "bytes", "bytes.jhp"]),
+        Output { code: 0, stdout: "bytes/bytes.jhl\n", stderr: "" })
+    expect_equal(output(ctx, ["./jhl", "run", "bytes/bytes.jhl"]),
+        Output { code: 0, stdout: str(view(expected)), stderr: "" })
+}
+
+// An @ at the beginning of a relative component needs ./ in an
+// import. The package with the same spelling deliberately disagrees.
+fn literal_directory(ctx: *Context) {
+    mkdir(ctx, "literal/nested/@local")
+    mkdir(ctx, "other package")
+    write(ctx, "literal/nested/@local/value.jhp", "pub def value() -> U64 { 42 }")
+    write(ctx, "literal/nested/read.jhp", `pub import "./@local/value.jhp" { value }`)
+    write(ctx, "literal/start.jhp", `import "nested/read.jhp" { value }
+def main() -> U64 { value() }`)
+    write(ctx, "other package/value.jhp", "pub def value() -> U64 { 1 }")
+    write(ctx, "other package/value.jhl", "pub def value(): U64 = 1")
+    let expected = Output { code: 42, stdout: "", stderr: "" }
+    let run = ["./jhl", "run", "--package", "local", "other package"]
+    let port = ["./jhl", "port", "--package", "local", "other package", "-o"]
+    expect_equal(output(ctx, arguments(ctx, run, ["literal/start.jhp"])), expected)
+    expect_equal(output(ctx, arguments(ctx, port, ["outer", "literal/start.jhp"])),
+        Output { code: 0, stdout: "outer/start.jhl\n", stderr: "" })
+    expect_equal(output(ctx, arguments(ctx, port, ["inner", "literal/nested/read.jhp"])),
+        Output { code: 0, stdout: "inner/read.jhl\n", stderr: "" })
+    rename(ctx, "literal", "original")
+    expect(contains(read(ctx, "inner/read.jhl"), "./@local/value.jhl"))
+    expect_equal(output(ctx, arguments(ctx, run, ["outer/start.jhl"])), expected)
 }
 
 // The first entry imports the second. The third is independent except
@@ -163,7 +222,7 @@ def leak(): U64 = F.seed()`)
         Output { code: 0, stdout: "", stderr: "" })
     expect_equal(output(ctx, ["./jhl", "run", "new target/start.jhl"]),
         Output { code: 42, stdout: "", stderr: "" })
-    binary_project(ctx)
+    literal_directory(ctx)
 }
 
 // Invalid options, unreadable entries and a later type error cannot
@@ -189,6 +248,38 @@ pub fn test_errors(ctx: *Context) {
     fails(ctx, ["./jhl", "port", "-o", "out", "ok.jhp", "bad.jhp"], 1, "expected U64")
     absent(ctx, "out")
     absent(ctx, "other")
+}
+
+// Select reserved names under one another's escaped spellings. A
+// record parameter shadows the file alias while its fields stay local.
+fn aliases(ctx: *Context) {
+    write(ctx, "overloads.jhp", `pub def same(x: U64) -> U64 { x + 1 }
+pub def same_(x: U64) -> U64 { x + 10 }
+pub def by(x: U64) -> U64 { x + 100 }
+pub def by_(x: U64) -> U64 { x + 1000 }
+pub def renderLine() -> U64 { 10 }
+pub def BiEquiv(x: U64) -> U64 { x }
+pub module List {
+    pub def nil() -> U64 { by_(0) }
+    pub def cons(x: U64) -> U64 { x + 100 }
+}`)
+    write(ctx, "aliases.jhp", `import "overloads.jhp" {
+    by as by_, by_ as by, same as same_, same_ as same, List as Circle, renderLine, BiEquiv
+}
+import "overloads.jhp" as all
+record Box(same: U64 -> U64, by: U64 -> U64, jhl_unused0: U64)
+def local(all: Box) -> U64 { all.same(all.by(all.jhl_unused0)) }
+def test() -> Bool {
+    local(Box(same_, by, 0)) == 1001 && same(by_(0)) == 110 &&
+    all.same(all.by(0)) == 101 && Circle.cons(Circle.nil()) == 1100
+}
+theorem checks() -> test() { refl }
+def main() -> U64 { if test() { 32 + BiEquiv(renderLine()) } else { 0 } }`)
+    let expected = Output { code: 42, stdout: "", stderr: "" }
+    expect_equal(output(ctx, ["./jhl", "run", "aliases.jhp"]), expected)
+    expect_equal(output(ctx, ["./jhl", "port", "-o", "api", "aliases.jhp"]),
+        Output { code: 0, stdout: "api/aliases.jhl\n", stderr: "" })
+    expect_equal(output(ctx, ["./jhl", "run", "api/aliases.jhl"]), expected)
 }
 
 // The native nil[U64]() shares a file with a user-defined nil constructor.
@@ -229,4 +320,5 @@ def main() -> U64 {
         Output { code: 0, stdout: "new/bindings.jhl\n", stderr: "" })
     expect(contains(read(ctx, "new/bindings.jhl"), "nil[U64]()"))
     expect_equal(output(ctx, ["./jhl", "run", "new/bindings.jhl"]), expected)
+    aliases(ctx)
 }

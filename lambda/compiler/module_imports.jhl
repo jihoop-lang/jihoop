@@ -30,44 +30,69 @@ def bindImport(use: FileImport, target: SourceUnit, scope: ModuleScope): ModuleS
     else if empty(use.items) then importAll(target.scope.exports, use, scope)
     else selectImports(use.items, target, use.exported, scope)
 
-def importScope(xs: List[FileImport], ready: List[SourceUnit], scope: ModuleScope): ModuleScope =
+def importScope(xs: List[FileImport], paths: SourcePaths, scope: ModuleScope): ModuleScope =
     if empty(xs) || failed(scope.issue) then scope else
     let use = headOr(xs, noImport()) in
-    let target = sourceUnit(ready, use.target, freshUnit("", 0, 0)) in
-    importScope(tail(xs), ready, bindImport(use, target, scope))
+    let target = sourceStatus(paths, use.target).unit in
+    importScope(tail(xs), paths, bindImport(use, target, scope))
 
 def interfaceError(site: U64, message: Bytes): Interfaces =
     Interfaces(nil[SourceUnit](), bad(located(none(), site), message))
 
-def resolveImports(fuel: U64, group: InputSet, xs: List[FileImport],
-                   trail: List[Term], state: Interfaces): Interfaces =
-    if fuel == 0 then interfaceError(first(trail).pos, "import depth exceeded") else
-    if empty(xs) || failed(state.issue) then state else
-    let use = headOr(xs, noImport()) in
-    if termName(trail, use.target, none()) then
-        interfaceError(use.site, cat3(cat("cyclic import ", first(trail).name), " -> ", use.target))
-    else
-        let target = sourceUnit(group.units, use.target, freshUnit("", 0, 0)) in
-        if len(target.file) == 0 then
-            interfaceError(use.site, cat3("missing module ", use.target, " (supply the source after '--')"))
+// One step per root, one per completed file and one per import. An
+// explicit stack avoids both a fixed depth limit and recursive machine
+// stack growth when a file has many imports or a deep chain of aliases.
+record ImportFrame(unit: SourceUnit, remaining: List[FileImport])
+
+def importCount(xs: List[FileImport], n: U64): U64 =
+    if empty(xs) then n else importCount(tail(xs), n + 1)
+
+def importBudget(xs: List[SourceUnit], n: U64, fallback: SourceUnit): U64 =
+    if empty(xs) then n else
+    let unit = headOr(xs, fallback) in
+    importBudget(tail(xs), importCount(unit.uses, n + 2), fallback)
+
+def pushImport(unit: SourceUnit, stack: List[ImportFrame]): List[ImportFrame] =
+    cons(ImportFrame(unit, unit.uses), stack)
+
+def resolveImports(fuel: U64, roots: List[SourceUnit], legacy: ModuleScope, paths: SourcePaths,
+                   stack: List[ImportFrame], ready: List[SourceUnit]): Interfaces =
+    if fuel == 0 then interfaceError(0, "import depth exceeded") else
+    if empty(stack) then
+        if empty(roots) then Interfaces(ready, ok(none(), none())) else
+        let root = headOr(roots, paths.absent.unit) in
+        if sourceStatus(paths, root.file).phase == 2 then
+            resolveImports(fuel - 1, tail(roots), legacy, paths, stack, ready)
         else
-            let ready = resolveUnit(fuel - 1, group, target, trail, state) in
-            resolveImports(fuel - 1, group, tail(xs), trail, ready)
+            resolveImports(fuel - 1, tail(roots), legacy, enterSource(paths, root, 1),
+                           pushImport(root, stack), ready)
+    else
+        let frame = headOr(stack, ImportFrame(paths.absent.unit, nil[FileImport]())) in
+        let unit = frame.unit in
+        if empty(frame.remaining) then
+            // Bind in source order only after checking every dependency.
+            // Plain files see their peers but export only their own names.
+            let scope = if unit.legacy then ModuleScope(legacy.visible, unit.scope.visible, unit.scope.issue, false)
+                        else importScope(unit.uses, paths, unit.scope) in
+            let done = SourceUnit(unit.file, unit.base, unit.legacy, unit.uses, unit.decls, scope,
+                                  unit.nextId, unit.prefix, unit.nested) in
+            if failed(scope.issue) then Interfaces(cons(done, ready), scope.issue) else
+            resolveImports(fuel - 1, roots, legacy, enterSource(paths, done, 2), tail(stack), cons(done, ready))
+        else
+            let use = headOr(frame.remaining, noImport()) in
+            let target = sourceStatus(paths, use.target) in
+            if len(target.unit.file) == 0 then
+                interfaceError(use.site, cat3("missing module ", use.target, " (supply the source after '--')"))
+            else if target.phase == 1 then
+                interfaceError(use.site, cat3(cat("cyclic import ", unit.file), " -> ", use.target))
+            else
+                let pending = cons(ImportFrame(unit, tail(frame.remaining)), tail(stack)) in
+                if target.phase == 2 then resolveImports(fuel - 1, roots, legacy, paths, pending, ready)
+                else resolveImports(fuel - 1, roots, legacy, enterSource(paths, target.unit, 1),
+                                    pushImport(target.unit, pending), ready)
 
-def resolveUnit(fuel: U64, group: InputSet, unit: SourceUnit, trail: List[Term], state: Interfaces): Interfaces =
-    if fuel == 0 then interfaceError(unit.base, "import depth exceeded") else
-    if len(sourceUnit(state.ready, unit.file, freshUnit("", 0, 0)).file) != 0 then state else
-    let here = located(variable(unit.file), unit.base) in
-    let built = resolveImports(fuel - 1, group, unit.uses, cons(here, trail), state) in
-    if failed(built.issue) then built else
-    // A plain file can see its plain peers, but only exports its own names.
-    let scope = if unit.legacy then ModuleScope(group.legacy.visible, unit.scope.visible, unit.scope.issue, false)
-                else importScope(unit.uses, built.ready, unit.scope) in
-    let ready = SourceUnit(unit.file, unit.base, unit.legacy, unit.uses, unit.decls, scope, unit.nextId, unit.prefix, unit.nested) in
-    Interfaces(cons(ready, built.ready), scope.issue)
-
-def resolveUnits(xs: List[SourceUnit], group: InputSet, state: Interfaces): Interfaces =
-    if empty(xs) || failed(state.issue) then state else
-    let unit = headOr(xs, freshUnit("", 0, 0)) in
-    let built = resolveUnit(4096, group, unit, nil[Term](), state) in
-    resolveUnits(tail(xs), group, built)
+def resolveUnits(xs: List[SourceUnit], group: IndexedInputs, state: Interfaces): Interfaces =
+    if failed(state.issue) then state else
+    let paths = enterSources(state.ready, group.paths, 2) in
+    let budget = importBudget(group.units, 1, paths.absent.unit) in
+    resolveImports(budget, xs, group.legacy, paths, nil[ImportFrame](), state.ready)

@@ -38,7 +38,7 @@ def hex(bytes: Bytes): Bytes = hexScan(len(bytes), bytes, 0, "")
 // These extraction hints never participate in conversion or proof checking.
 // proofLevels records which levels still have to be zero before erasure.
 record Term(tag: Bytes, name: Bytes, num: U64, pos: U64, kids: List[Term],
-            proofOnly: Bool, proofLevels: List[Term])
+            proofOnly: Bool, proofLevels: List[Term], cost: U64, mentions: U64)
 record Global(gKind: Bytes, gName: Bytes, gId: U64, gPos: U64,
               gParams: List[Term], gResult: Term, gBody: Term)
 record NameIndex(bucket: List[Global], lo: List[NameIndex], hi: List[NameIndex])
@@ -46,10 +46,44 @@ record GlobalTable(items: List[Global], root: NameIndex, absent: Global, indexed
 record Env(globals: GlobalTable, locals: List[Term])
 record Checked(value: Term, ty: Term, error: Bytes, where: U64)
 
+// The measure describes the full tree, counting a shared child once per
+// occurrence. Saturate above every supported work budget. The depth is
+// the minimum fuel of a traversal that spends one step on a node and
+// another on each successive list cell before visiting that child.
+def maxTermSize(): U64 = 0xffffffff
+
+def nameBit(key: Bytes): U64 =
+    if len(key) == 0 then 0 else
+    let k = len(key) in
+    1 << ((k * 31 + at(key, 0) * 7 + at(key, k - 1) * 17 + at(key, k / 2)) & 63)
+
+def none(): Term =
+    Term("", "", 0, 0, nil[Term](), false, nil[Term](), 0x100000001, 0)
+
+// Pack depth and size into one word. Saturation in either half can
+// never turn a term that exceeded the allowance into a smaller term.
+def termCost(xs: List[Term], offset: U64, size: U64, depth: U64): U64 =
+    if empty(xs) then (depth << 32) | size else
+    let info = headOr(xs, none()).cost in
+    let sum = size + (info & maxTermSize()) in
+    let high = (info >> 32) + offset in
+    if sum >= maxTermSize() || high >= maxTermSize() then maxTermSize() else
+    termCost(tail(xs), offset + 1, sum, if high > depth then high else depth)
+
+// A conservative bit set over all names, including bound names, universe
+// offsets and the levels carried only by extraction annotations.
+def termNames(xs: List[Term], bits: U64): U64 =
+    if empty(xs) then bits else termNames(tail(xs), bits | headOr(xs, none()).mentions)
+
+def measured(tag: Bytes, name: Bytes, num: U64, pos: U64, kids: List[Term],
+             proof: Bool, levels: List[Term]): Term =
+    let cost = if same(tag, "$bad") then maxTermSize() else termCost(kids, 2, 1, 1) in
+    let bits = termNames(kids, termNames(levels, nameBit(name))) in
+    Term(tag, name, num, pos, kids, proof, levels, cost, bits)
+
 def node(tag: Bytes, name: Bytes, num: U64, pos: U64, kids: List[Term]): Term =
-    Term(tag, name, num, pos, kids, false, nil[Term]())
+    measured(tag, name, num, pos, kids, false, nil[Term]())
 def atom(tag: Bytes): Term = node(tag, "", 0, 0, nil[Term]())
-def none(): Term = atom("")
 def terms1(x: Term): List[Term] = cons(x, nil[Term]())
 def terms2(x: Term, y: Term): List[Term] = cons(x, terms1(y))
 def terms3(x: Term, y: Term, z: Term): List[Term] = cons(x, terms2(y, z))
@@ -70,13 +104,13 @@ def universe(level: U64): Term = node("Type", "", level, 0, nil[Term]())
 def variable(name: Bytes): Term = node("var", name, 0, 0, nil[Term]())
 def param(name: Bytes, ty: Term): Term = node("param", name, 0, 0, terms1(ty))
 def replaceKids(t: Term, kids: List[Term]): Term =
-    Term(t.tag, t.name, t.num, t.pos, kids, t.proofOnly, t.proofLevels)
+    measured(t.tag, t.name, t.num, t.pos, kids, t.proofOnly, t.proofLevels)
 def located(t: Term, pos: U64): Term =
-    Term(t.tag, t.name, t.num, pos, t.kids, t.proofOnly, t.proofLevels)
+    Term(t.tag, t.name, t.num, pos, t.kids, t.proofOnly, t.proofLevels, t.cost, t.mentions)
 def proofAt(t: Term, level: Term): Term =
     let possible = is(level, "Type") && level.num == 0 in
     Term(t.tag, t.name, t.num, t.pos, t.kids, possible && empty(level.kids),
-         if possible then level.kids else nil[Term]())
+         if possible then level.kids else nil[Term](), t.cost, t.mentions | level.mentions)
 def bind(env: Env, name: Bytes, ty: Term): Env = Env(env.globals, cons(param(name, ty), env.locals))
 
 def localIn(xs: List[Term], name: Bytes): Term =
@@ -100,7 +134,7 @@ def equalChildren(fuel: U64, a: List[Term], b: List[Term]): Bool =
 
 def equalNode(fuel: U64, a: Term, b: Term): Bool =
     if fuel == 0 then false else
-    not(is(a, "$bad")) && same(a.tag, b.tag) && a.num == b.num && same(a.name, b.name) &&
+    a.cost == b.cost && not(is(a, "$bad")) && same(a.tag, b.tag) && a.num == b.num && same(a.name, b.name) &&
     equalChildren(fuel - 1, a.kids, b.kids)
 def sameTerm(a: Term, b: Term): Bool = equalNode(2048, a, b)
 

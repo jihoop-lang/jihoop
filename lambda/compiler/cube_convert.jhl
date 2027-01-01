@@ -35,6 +35,7 @@ def cConvBinder(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     let domain = if is(a, "path") then CDecision(true, work)
                  else cCompare(fuel - 1, work, env, child(a, 0), child(b, 0)) in
     if not(domain.cEqual) then domain else
+    if biInvShape(a) && biInvShape(b) then domain else
     if same(a.name, b.name) then cCompare(fuel - 1, domain.cRemaining, env, cBody(a), cBody(b)) else
     let key = cFresh(512, terms2(a, b), "$") in
     if len(key) == 0 then CDecision(false, 0) else
@@ -72,9 +73,13 @@ def cLineEta(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     let direct = cEta(t) in
     if has(direct) then cReuse(direct, work - 1) else
     let inner = cBody(t) in
-    let body = if is(inner, "path") then cLineEta(fuel - 1, work - 1, env, inner)
-               else if is(inner, "pair") then cLinePair(fuel - 1, work - 1, env, inner)
+    // A partially applied map can hide the next dimension behind a
+    // beta step. Peel the exposed line before contracting this one.
+    let open = if is(inner, "path") || is(inner, "pair") then cReuse(inner, work - 1)
                else cRun(fuel - 1, work - 1, env, inner) in
+    let body = if is(open.cResult, "path") then cLineEta(fuel - 1, open.cWork, env, open.cResult)
+               else if is(open.cResult, "pair") then cLinePair(fuel - 1, open.cWork, env, open.cResult)
+               else open in
     if body.cWork == 0 || not(has(body.cResult)) then body else
     cReuse(cEta(replaceKids(t, terms1(body.cResult))), body.cWork)
 
@@ -126,6 +131,14 @@ def cConvEta(fuel: U64, work: U64, env: Env, t: Term, other: Term): CDecision =
         cCompare(fuel - 1, cCharge(4096, cCharge(4096, work, left), right), env, left, right)
     else CDecision(false, work)
 
+def cProjection(t: Term): Bool = is(t, "fst") || is(t, "snd")
+
+// Only inspect the outer syntax to choose an unfolding order. Actual
+// reduction below still substitutes every binding needed by the result.
+def cAliasBody(fuel: U64, t: Term): Term =
+    if fuel == 0 then none() else
+    if is(t, "let") then cAliasBody(fuel - 1, cBody(t)) else t
+
 // Two aliases can build the same structure from convertible arguments.
 // Compare the common constructor before expanding all of its fields.
 def cMatchingHead(env: Env, t: Term, other: Term): Bool =
@@ -133,11 +146,25 @@ def cMatchingHead(env: Env, t: Term, other: Term): Bool =
     if not(is(other, "transport") || (is(other, "call") && not(same(t.name, other.name)))) then false else
     let g = global(env, t.name) in
     if not(cTransparent(g)) then false else
-    if is(other, "transport") then is(g.gBody, "transport") else
-    if not(is(g.gBody, "call")) then false else
-    if same(g.gBody.name, other.name) then true else
+    let body = cAliasBody(512, g.gBody) in
+    if is(other, "transport") then is(body, "transport") else
+    if cProjection(body) then true else
+    if not(is(body, "call")) then false else
+    if same(body.name, other.name) then true else
     let h = global(env, other.name) in
-    cTransparent(h) && is(h.gBody, "call") && same(g.gBody.name, h.gBody.name)
+    if not(cTransparent(h)) then false else
+    let target = cAliasBody(512, h.gBody) in
+    is(target, "call") && same(body.name, target.name)
+
+def cProjectedAlias(env: Env, t: Term, other: Term): Bool =
+    if not(is(t, "call") && cProjection(other)) || primitive(t.name) then false else
+    let g = global(env, t.name) in
+    cTransparent(g) && same(g.gBody.tag, other.tag)
+
+def cTestHead(t: Term, other: Term): Bool =
+    if is(t, "app") then is(other, "call") || cProjection(other) ||
+                         (is(other, "app") && cProjection(child(t, 0)))
+    else cProjection(t) && is(other, "call")
 
 // A single beta or delta step can expose the same call or transport on
 // both sides. Use congruence before forcing a call or constructing a box.
@@ -145,11 +172,47 @@ def cExposeHead(fuel: U64, work: U64, env: Env, t: Term, other: Term): CReductio
     if fuel == 0 || work == 0 then cBlocked(work) else
     if is(t, "app") && is(child(t, 0), "lam") then
         cReduct(cEliminate(t, child(t, 0)), work)
-    else if is(t, "app") && is(other, "call") then
-        // The lambda may be the result of a projection or a partial call.
-        cStep(fuel - 1, work, env, t)
-    else if cMatchingHead(env, t, other) then cGlobalStep(fuel - 1, work, env, t, nil[Term]())
+    else if cProjection(t) && same(t.tag, other.tag) && is(child(t, 0), "app") then
+        // Keep the projection while opening a partial application beneath
+        // it. The resulting subjects can coincide before either pair grows.
+        let step = cStep(fuel - 1, work, env, child(t, 0)) in
+        if not(has(step.cResult)) then step else cReduct(replaceKids(t, terms1(step.cResult)), step.cWork)
+    else if is(t, "let") && is(other, "call") then
+        // A projected field can retain let bindings from its constructor.
+        cReduct(cEliminate(t, child(t, 0)), work)
+    else if cTestHead(t, other) then
+        if cProjectedAlias(env, other, t) then cBlocked(work) else cStep(fuel - 1, work, env, t)
+    else if cProjectedAlias(env, t, other) || cMatchingHead(env, t, other) then
+        cGlobalStep(fuel - 1, work, env, t, nil[Term]())
     else cBlocked(work)
+
+// A single differing argument of a transparent Sigma type may contribute
+// only one projection. If several differ, prefer comparing them once each
+// over duplicating them together throughout the fields and their laws.
+def cSeveralDifferences(xs: List[Term], ys: List[Term], seen: Bool): Bool =
+    if empty(xs) || empty(ys) then false else
+    if sameTerm(first(xs), first(ys)) then cSeveralDifferences(tail(xs), tail(ys), seen) else
+    seen || cSeveralDifferences(tail(xs), tail(ys), true)
+
+// Congruence can avoid duplicating a shared binding or unfolding an open
+// recursive call. For different let bodies, compare after substitution so
+// unused parts of the bound values need not agree.
+def cUseCongruence(env: Env, a: Term, b: Term): Bool =
+    if is(a, "transport") && is(b, "transport") then true else
+    // A projected function along a line can be constant even when the
+    // rest of the pair varies. Compare it before feeding its own result
+    // back into another application in a dependent family.
+    if is(a, "app") && is(b, "app") then
+        let x = child(a, 0) in
+        let y = child(b, 0) in
+        cProjection(x) && same(x.tag, y.tag) && (is(child(x, 0), "point") || is(child(y, 0), "point"))
+    else
+    if not(same(a.name, b.name)) then false else
+    if is(a, "let") && is(b, "let") then sameTerm(cBody(a), cBody(b)) else
+    if not(is(a, "call") && is(b, "call")) then false else
+    if primitive(a.name) then true else
+    let g = global(env, a.name) in
+    not(cTransparent(g) && is(g.gBody, "sigma")) || cSeveralDifferences(a.kids, b.kids, false)
 
 def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if fuel == 0 then CDecision(false, 0) else
@@ -160,11 +223,7 @@ def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if cAtBoundary(a) || cAtBoundary(b) then
         cCompare(fuel - 1, work - 1, env, cBoundaryValue(a), cBoundaryValue(b))
     else
-    // Compare equally named let bindings before duplicating their values
-    // at every use. Congruence also avoids unfolding an open recursive call.
-    let common = (is(a, "transport") && is(b, "transport")) ||
-                 (((is(a, "call") && is(b, "call")) || (is(a, "let") && is(b, "let"))) &&
-                  same(a.name, b.name)) in
+    let common = cUseCongruence(env, a, b) in
     let args = if common then cConvKids(fuel - 1, work - 1, env, a.kids, b.kids)
                else CDecision(false, work - 1) in
     if args.cEqual || args.cRemaining == 0 then args else
@@ -172,11 +231,11 @@ def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if has(firstStep.cResult) then cCompare(fuel - 1, firstStep.cWork, env, firstStep.cResult, b) else
     let secondStep = cExposeHead(fuel - 1, firstStep.cWork, env, b, a) in
     if has(secondStep.cResult) then cCompare(fuel - 1, secondStep.cWork, env, a, secondStep.cResult) else
-    // An application tested against a call has already tried its head
-    // step. If it reached here the head was neutral.
-    let left = if is(a, "app") && is(b, "call") then cReuse(a, secondStep.cWork)
+    // An application or projection that already tried its head step
+    // above is neutral if it reached here.
+    let left = if cTestHead(a, b) then cReuse(a, secondStep.cWork)
                else cRun(fuel - 1, secondStep.cWork, env, a) in
-    let right = if is(b, "app") && is(a, "call") then cReuse(b, left.cWork)
+    let right = if cTestHead(b, a) then cReuse(b, left.cWork)
                 else cRun(fuel - 1, left.cWork, env, b) in
     let x = left.cResult in
     let y = right.cResult in
