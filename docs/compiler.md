@@ -144,9 +144,17 @@ Try `jihoop run --en -e 'let n = 6; n += 1; println(n)'`. The compiler
 marks `+=`. The hint points you back to `let`. Change it to `var` and
 run again to see `7`.
 
+Try `jihoop check -e 'println([1,2)'`. The `JH1018` error marks `)`
+and a note points to the unmatched `[`. The suggested `) → ])` keeps
+the closing parenthesis for `println`. If a closer is missing at the
+end of the file, look for the opening character under the caret.
+For example, `println(42 // comment` gets `+ 1:11 | insert )`, just
+before the space and comment.
+
 A suggestion such as `+ 1:1 | let → var` gives the line and byte column
-of the token to change. An import on a `+` line goes at the top of the
-file. The terminal leaves your file alone. In the playground, **Apply**
+of the token to change. An import on a `+` line goes before the first
+line of code, after any `#!` interpreter line. The terminal leaves your
+file alone. In the playground, **Apply**
 appears only if the proposed change passes a fresh check of the whole
 draft. You can undo it, edit it or run it yourself. A type check cannot
 tell whether a program prints the answer you meant.

@@ -2,7 +2,7 @@ import std.string { from_c }
 import "../../testing/fixtures.jhp" *
 import "../../testing/cli.jhp" { absent, failure, scratch, stdout, success }
 import std.json
-import std.text { contains, count, ends_with, repeat }
+import std.text { contains, count, ends_with, join, repeat }
 
 // Running the same check without the flag must give the same stderr and
 // exit status. Parse the complete output so that stray text fails the test.
@@ -26,6 +26,66 @@ fn span(value: *json.Value, line: i64, column: i64, offset: i64, length: i64) {
     expect_equal(json.integer(json.field(value, "column")), column)
     expect_equal(json.integer(json.field(value, "offset")), offset)
     expect_equal(json.integer(json.field(value, "length")), length)
+}
+
+// Apply exactly the replacement and byte range that a client received.
+fn repaired(ctx: *Context, source: str, result: *json.Value, expected: str) {
+    let fix = json.field(result, "fix")
+    let start = json.integer(json.field(fix, "offset"))
+    let end = start + json.integer(json.field(fix, "length"))
+    if 0 <= start <= end <= source.len {
+        let replacement = str(from_c(json.get(fix, "replacement")))
+        let draft = join(ctx.mem, [source[..start], replacement, source[end..]], "")
+        expect_equal(draft, expected)
+        expect_input(ctx, [ctx.compiler, "check", "--diagnostics-json", "-"], draft, 0, exact(""), exact(""))
+    } else { fail("fix outside source") }
+}
+
+// Link a wrong closing token to its actual opener using UTF-8 byte columns.
+pub fn test_mismatch(ctx: *Context) {
+    let source: str = "let 값 = 2\r\nprintln(\"🐇\", 값] // 어\r\n"
+    let result = event(ctx, ["--ko", "-"], source)
+    expect_equal(json.get(result, "code"), "JH1018")
+    expect_equal(json.get(result, "message"), "expected ')' to close '(', found ']'")
+    expect(contains(str(from_c(json.get(result, "hint"))), "여는 괄호"))
+    span(result, 2, 20, 32, 1)
+    let note = json.at(json.field(result, "notes"), 0)
+    span(note, 2, 8, 20, 1)
+    expect_equal(json.get(note, "message"), "opening delimiter")
+    span(json.field(result, "fix"), 2, 20, 32, 1)
+    repaired(ctx, source, result, "let 값 = 2\r\nprintln(\"🐇\", 값) // 어\r\n")
+}
+
+// Place a missing closer after the raw spelling and before trailing comments.
+pub fn test_unclosed(ctx: *Context) {
+    let source: str = "println(\"🐇\\t\" // ]\r\n"
+    let result = event(ctx, ["-"], source)
+    span(result, 1, 8, 7, 1)
+    span(json.field(result, "fix"), 1, 17, 16, 0)
+    repaired(ctx, source, result, "println(\"🐇\\t\") // ]\r\n")
+    let raw: str = "println(`first\n줄` // )"
+    let multi = event(ctx, ["-"], raw)
+    span(json.field(multi, "fix"), 2, 5, 19, 0)
+    repaired(ctx, raw, multi, "println(`first\n줄`) // )")
+    let body: str = "fn main() {\n    println(42)"
+    let block = event(ctx, ["-"], body)
+    span(block, 1, 11, 10, 1)
+    repaired(ctx, body, block, "fn main() {\n    println(42)}")
+}
+
+// Preserve an outer closer and decline guesses when one edit cannot close the group.
+pub fn test_nested(ctx: *Context) {
+    for source in ["println([1,2)", "println([1,2))"] {
+        let result = event(ctx, ["-"], str(source))
+        span(result, 1, 13, 12, 1)
+        span(json.at(json.field(result, "notes"), 0), 1, 9, 8, 1)
+        repaired(ctx, str(source), result, "println([1,2])")
+    }
+    for bad in ["println([1,2)]", "println([1,2", "println(42))", "println(1 +", "fn main( {}"] {
+        let result = event(ctx, ["-"], str(bad))
+        expect_equal(json.get(result, "code"), "JH1018")
+        expect(json.field(result, "fix") == null)
+    }
 }
 
 // Preserve Korean filenames, count byte columns and distinguish the failed operator from the declaration to edit.
