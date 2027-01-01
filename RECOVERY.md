@@ -82,6 +82,29 @@ and the proof kernel itself still need separate justification. See the
 [safety limitations](docs/safety.md) for details. No global memory or latency
 bound is inferred by this acceptance test.
 
+## Verify an actual selection algorithm
+
+[`examples/verified_argmax.jhp`](examples/verified_argmax.jhp) returns the
+index and value of the **first** maximum among four signed measurements. It
+uses comparisons, not arithmetic on the measured values, so the entire `i64`
+range is admitted. Its contract proves the index is valid, the returned value
+is the input at that index, all inputs are at most that value, and all earlier
+inputs are strictly smaller. The cubical theorems reuse the integer certificate
+to prove the index bound and that an all-equal array chooses index zero.
+
+```sh
+out/jihoop run examples/verified_argmax.jhp
+out/jihoop test verified_argmax --offline
+```
+
+The test independently replays the symbolic proof and two exported cubical
+goals, runs the example at `-O0` and `-O3`, checks all 625 combinations of five
+representative signed values, and rejects an incorrect tie policy, a skipped
+comparison, a wrong index, and an incorrect theorem. The 625 cases are native
+regression tests; the source-level contract applies to arbitrary four-word
+inputs within the verifier's model. Neither establishes whole-compiler
+correctness.
+
 ## Next steps
 
 Use these checks to keep the user-facing workflow stable before changing the
