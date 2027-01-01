@@ -164,6 +164,13 @@ end of the file, look for the opening character under the caret.
 For example, `println(42 // comment` gets `+ 1:11 | insert )`, just
 before the space and comment.
 
+For `fn add(x, y) = x + y`, the call `40 |> add()` passes only `x`.
+`JH1044` reports `expected 2, found 1` and points to `y` in the
+declaration. Write `40 |> add(2)` to get `42`. Count each value and
+callback once, skipping explicit type arguments. If a direct call passes
+an argument of the wrong type, look for the `parameter declared here`
+note, even when the function comes from another module.
+
 A suggestion such as `+ 1:1 | let → var` gives the line and byte column
 of the token to change. An import on a `+` line goes before the first
 line of code, after any `#!` interpreter line. The terminal leaves your
@@ -217,7 +224,7 @@ and spans `length` bytes. A zero length marks a position such as EOF.
   `replacement` string. An insertion has length zero. Review the edit and
   check again. The compiler leaves the source unchanged.
 - Each entry in `notes` has its own path, range and message. It can
-  point to a previous declaration, a precondition or the operation
+  point to a parameter, a previous declaration, a precondition or the operation
   that invalidated a pointer. For a generic function, up to six call
   sites can follow.
 

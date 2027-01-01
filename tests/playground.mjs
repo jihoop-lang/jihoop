@@ -25,6 +25,7 @@ for (const [code, [en, ko]] of Object.entries(guidance)) {
 for (const [source, code, en, ko] of [
   ['println(sum([14, 28]))', 'JH1010', 'import', 'import'],
   ['println([1,2)', 'JH1018', 'innermost pair', '여는 괄호'],
+  ['fn add(x, y) = x + y\nprintln(add(42))', 'JH1044', 'pipeline', '첫 번째 인자'],
   ['println(f"{}")', 'JH1032', 'literal {', '중괄호'],
   ['fn square(n: i64) { n * n; }\nprintln(square(3))', 'JH1033', 'trailing semicolon', '세미콜론'],
   ['println("item " + 3)', 'JH1034', 'text[n..]', '같이 출력'],
