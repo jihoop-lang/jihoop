@@ -98,6 +98,14 @@ the first component through intermediate fibers. A transport through
 parameters in each constructor field. The example moves a runtime
 Boolean under a nested packet constructor and a list.
 
+When the constructor is unknown at compile time, the extractor emits
+one [mapping function per family](compiler/lower_map.jhl). Its closure
+carries an action for each type argument. Lists use two tail-recursive
+loops. The [wire example](examples/transport_runtime.jhl) flips an input
+sequence of ASCII bits by transporting a signal through an equivalence.
+[Reverse Glue](examples/reverse_glue.jhl) uses a path supplied by the
+inverse law when repacking a value does not compute to the original.
+
 ## Total recursion
 
 A recursive component may call itself or another member only on a

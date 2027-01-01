@@ -1,0 +1,132 @@
+// Extract transport on a neutral spine using the strictly positive shape
+// checked in dataParams. One worker per family receives a closure in slot
+// zero, with one action per parameter, and the source value in slot one.
+// Reserving each worker first also handles mutually recursive families and
+// nested occurrences such as Forest(List(A)). No name is source-visible.
+record Mapper(world: Env, formals: List[Term], family: Term, number: U64)
+
+def mapApply(f: Code, x: Code): Code = Code("apply", 0, "", list2(f, x))
+def mapInvoke(id: U64, xs: List[Code]): Code = Code("call", id, "", xs)
+def mapCons(x: Code, xs: Code): Code = Code("cons", 0, "", list2(x, xs))
+def mapIf(test: Code, a: Code, b: Code): Code = Code("if", 0, "", list3(test, a, b))
+
+def reserveMapper(p: Plan, key: Bytes, count: U64): Plan =
+    let g = Global("mapper", key, p.fresh, 0, nil[Term](), none(), none()) in
+    Plan(p.fresh + count, cons(g, p.live), p.pending, p.blocks, p.width, "", 0)
+
+def mapParameter(ps: List[Term], key: Bytes, i: U64): Code =
+    if empty(ps) then unknownAccess() else
+    if same(first(ps).name, key) then fieldOf(slot(0), i)
+    else mapParameter(tail(ps), key, i + 1)
+
+// Map onto an accumulator and reverse once. Both loops are tail calls,
+// including when the input length cannot be known at compile time.
+def mapListWorkers(key: Bytes, id: U64, p: Plan): Plan =
+    let empty0 = Code("empty", 0, "", list1(slot(0))) in
+    let empty1 = Code("empty", 0, "", list1(slot(1))) in
+    let next = mapApply(fieldOf(slot(0), 1), fieldOf(slot(1), 0)) in
+    let step = mapInvoke(id + 1, list3(slot(0), fieldOf(slot(1), 1), mapCons(next, slot(2)))) in
+    let done = mapInvoke(id + 2, list2(slot(2), literal(0))) in
+    let reverse = mapInvoke(id + 2, list2(fieldOf(slot(0), 1), mapCons(fieldOf(slot(0), 0), slot(1)))) in
+    let start = Fun(key, 2, 2, mapInvoke(id + 1, list3(slot(0), slot(1), literal(0)))) in
+    let visit = Fun("$map.items", 3, 3, mapIf(empty1, done, step)) in
+    let finish = Fun("$map.reverse", 2, 2, mapIf(empty0, slot(1), reverse)) in
+    let a = addBlock(p, id, start, p.width) in
+    let b = addBlock(a, id + 1, visit, p.width) in
+    addBlock(b, id + 2, finish, p.width)
+
+def mapKey(ty: Term): Bytes =
+    if is(ty, "List") then "$map.List" else
+    if is(ty, "data") then cat("$map.", ty.name) else "$map.identity"
+
+def mapper(fuel: U64, env: Env, ty: Term, args: List[Code], plan: Plan): Piece =
+    if fuel == 0 then stopLower(plan, ty, "transport family nesting limit exceeded") else
+    if stopped(plan) then Piece(literal(0), plan) else
+    let key = mapKey(ty) in
+    let known = findGlobal(plan.live, key, missing()) in
+    if same(known.gKind, "mapper") then Piece(Code("closure", known.gId, "", args), plan) else
+    let id = plan.fresh in
+    let closure = Code("closure", id, "", args) in
+    let p = reserveMapper(plan, key, if is(ty, "List") then 3 else 1) in
+    if is(ty, "List") then Piece(closure, mapListWorkers(key, id, p)) else
+    if not(is(ty, "data")) then Piece(closure, addBlock(p, id, Fun(key, 2, 2, slot(1)), p.width)) else
+    let g = global(env, ty.name) in
+    let self = replaceKids(ty, etaArguments(g.gParams, nil[Term]())) in
+    let ctx = Mapper(env, g.gParams, self, id) in
+    let dispatch = mapArms(fuel - 1, ctx, g.gBody.kids, p) in
+    if stopped(dispatch.plan) then dispatch else
+    let f = Fun(key, 2, 2, dispatch.code) in
+    Piece(closure, addBlock(dispatch.plan, id, f, p.width))
+
+def fieldMapper(fuel: U64, ctx: Mapper, ty: Term, plan: Plan): Piece =
+    if fuel == 0 then stopLower(plan, ty, "transport field nesting limit exceeded") else
+    if is(ty, "var") then
+        let code = mapParameter(ctx.formals, ty.name, 1) in
+        if len(code.op) == 0 then stopLower(plan, ty, "unknown family parameter")
+        else Piece(code, plan)
+    else if sameTerm(ty, ctx.family) then Piece(slot(0), plan) else
+    let args = fieldMappers(fuel - 1, ctx, ty.kids, plan) in
+    mapper(fuel - 1, ctx.world, ty, args.parts, args.after)
+
+def fieldMappers(fuel: U64, ctx: Mapper, xs: List[Term], plan: Plan): Operands =
+    if fuel == 0 then Operands(noCode(), stopLower(plan, first(xs), "too many transport arguments").plan) else
+    if empty(xs) || stopped(plan) then Operands(noCode(), plan) else
+    let a = fieldMapper(fuel - 1, ctx, first(xs), plan) in
+    let b = fieldMappers(fuel - 1, ctx, tail(xs), a.plan) in
+    Operands(cons(a.code, b.parts), b.after)
+
+// A field independent of every parameter is already in the target
+// fiber. This also preserves sharing for constant lists and subtrees.
+def mapVaries(ps: List[Term], ty: Term): Bool =
+    if empty(ps) then false else
+    cMentions(4096, ty, first(ps).name) || mapVaries(tail(ps), ty)
+
+def mapField(fuel: U64, ctx: Mapper, ty: Term, value: Code, plan: Plan): Piece =
+    if fuel == 0 then stopLower(plan, ty, "transport field nesting limit exceeded") else
+    if sameTerm(ty, ctx.family) then Piece(mapInvoke(ctx.number, list2(slot(0), value)), plan) else
+    if not(mapVaries(ctx.formals, ty)) then Piece(value, plan) else
+    let f = fieldMapper(fuel - 1, ctx, ty, plan) in
+    Piece(mapApply(f.code, value), f.plan)
+
+def mapFields(fuel: U64, ctx: Mapper, xs: List[Term], i: U64, plan: Plan): Operands =
+    if fuel == 0 then Operands(noCode(), stopLower(plan, first(xs), "too many transport fields").plan) else
+    if empty(xs) || stopped(plan) then Operands(noCode(), plan) else
+    let a = mapField(fuel - 1, ctx, first(first(xs).kids), fieldOf(slot(1), i), plan) in
+    let b = mapFields(fuel - 1, ctx, tail(xs), i + 1, a.plan) in
+    Operands(cons(a.code, b.parts), b.after)
+
+def mapArms(fuel: U64, ctx: Mapper, xs: List[Term], plan: Plan): Piece =
+    if fuel == 0 then stopLower(plan, first(xs), "too many transport constructors") else
+    if empty(xs) then stopLower(plan, ctx.family, "empty transport family") else
+    let ctor = global(ctx.world, first(xs).name) in
+    let fields = mapFields(fuel - 1, ctx, ctor.gBody.kids, 1, plan) in
+    let tag = literal(ctor.gBody.num) in
+    let pack = Code("pack", 0, "", cons(tag, fields.parts)) in
+    if empty(tail(xs)) || stopped(fields.after) then Piece(pack, fields.after) else
+    let test = Code("==", 0, "", list2(fieldOf(slot(1), 0), tag)) in
+    let other = mapArms(fuel - 1, ctx, tail(xs), fields.after) in
+    Piece(mapIf(test, pack, other.code), other.plan)
+
+// Only the action on a parameter needs to refer to the source context.
+// Capture its free values using the ordinary closure ABI.
+def mapActions(xs: List[Term], axis: Bytes, value: Bytes): List[Term] =
+    if empty(xs) then nil[Term]() else
+    let body = cCarry(axis, first(xs), variable(value)) in
+    let lam = Term("lam", value, 0, first(xs).pos, terms2(none(), body)) in
+    cons(lam, mapActions(tail(xs), axis, value))
+
+def lowerMap(fuel: U64, ctx: Lexical, t: Term, plan: Plan): Piece =
+    if fuel == 0 then stopLower(plan, t, "transport depth exceeded") else
+    let p = whnf(2048, ctx.world, child(t, 0)) in
+    let ty = if is(p, "path") then whnf(2048, ctx.world, first(p.kids)) else none() in
+    if not(is(ty, "List") || is(ty, "data")) then
+        stopLower(plan, t, "unresolved cubical computation: transport")
+    else
+        let name = cFresh(512, terms2(p, ty), "$arg") in
+        if len(name) == 0 then stopLower(plan, t, "transport binder limit exceeded") else
+        let input = lower(fuel - 1, ctx, child(t, 1), plan) in
+        if stopped(input.plan) then input else
+        let actions = mapActions(ty.kids, p.name, name) in
+        let args = lowerArgs(fuel - 1, ctx, actions, input.plan) in
+        let f = mapper(2048, ctx.world, ty, args.parts, args.after) in
+        Piece(mapApply(f.code, input.code), f.plan)
