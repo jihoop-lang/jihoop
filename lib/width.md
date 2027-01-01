@@ -103,5 +103,5 @@ trailing component must reduce to a literal zero in this representation.
 The erased path witnesses meet this condition. Recognized two-register
 arithmetic operations keep their own calling convention. General products
 that would require an allocator remain outside the freestanding ABI.
-The [Apple Silicon guide](../macos.md) shows how to link a C caller
+The [Apple Silicon guide](../docs/macos.md) shows how to link a C caller
 against an object that also takes an immutable byte range.

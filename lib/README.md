@@ -51,7 +51,7 @@ out/jihoop prove lib/bounded_laws.jhl
 out/jihoop prove lib/univalence.jhl
 ~~~
 
-Use the [module guide](../modules.md) for import aliases and re-exports.
+Use the [module guide](../docs/modules.md) for import aliases and re-exports.
 
 ## Arithmetic
 

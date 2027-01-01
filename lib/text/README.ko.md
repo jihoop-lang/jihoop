@@ -9,22 +9,21 @@ UTF-8 문자열을 만듭니다. 위치는 0부터 바이트 단위로 셉니다
 
 ## 바로 실행하기
 
-리눅스에서 저장소 루트를 기준으로 실행합니다. `printf`를 쓰면 입력 끝에
+[Jihoop을 빌드](../../docs/bootstrap.ko.md)한 뒤 저장소 루트에서 실행하세요. `printf`를 쓰면 입력 끝에
 줄바꿈이 붙지 않습니다.
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/lib/text/mod.jhl
-printf '한글🙂' | out/jhl run lambda/examples/utf8.jhl
-printf '한글🙂' | out/jhl run lambda/examples/utf8.jhl -- --reverse
+out/jihoop check lib/text/mod.jhl
+printf '한글🙂' | out/jihoop run examples/utf8.jhl
+printf '한글🙂' | out/jihoop run examples/utf8.jhl -- --reverse
 ```
 
 첫 실행은 `scalars=3 bytes=10`을, 두 번째 실행은 `🙂글한`을 출력합니다.
 스칼라 단위로 순서를 뒤집기 때문에 결합 문자나 CR과 LF의 순서도 바뀝니다.
-두 모드 모두 입력 중간의 NUL 바이트를 그대로 읽습니다.
+두 예제 모두 입력 중간의 NUL 바이트를 그대로 읽습니다.
 
 ```sh
-printf '한\360\237' | out/jhl run lambda/examples/utf8.jhl
+printf '한\360\237' | out/jihoop run examples/utf8.jhl
 ```
 
 위 입력은 3번 바이트부터 시작한 4바이트 문자가 도중에 끊겼습니다.
@@ -54,8 +53,8 @@ def main(input: Bytes): Bytes =
 ```
 
 ```sh
-printf 'A한🙂' | out/jhl run --package lib lambda/lib out/word.jhl
-printf 'A🙂' | out/jhl run --package lib lambda/lib out/word.jhl
+printf 'A한🙂' | out/jihoop run --package lib lib out/word.jhl
+printf 'A🙂' | out/jihoop run --package lib lib out/word.jhl
 ```
 
 첫 명령은 `한`을 출력합니다. 두 번째는 4번 바이트가 이모지의 한가운데에
@@ -90,8 +89,12 @@ printf 'A🙂' | out/jhl run --package lib lambda/lib out/word.jhl
 임의의 ASCII 바이트 하나를 읽는 동작, 잘못된 스칼라가 인코딩되지 않는다는
 성질도 확인합니다. [laws.jhl](laws.jhl)과 각 정의 옆의 증명을 참고하세요.
 
-`out/jihoop test --offline -O3 lambda_text`로 실행 테스트를 돌릴 수 있습니다.
-[왕복 테스트](../../tests/utf8_roundtrip.jhl)는 유효한 스칼라 1,112,064개와
-서로게이트 2,048개를 여러 구간으로 나누어 검사합니다. 테스트를 실행하는
-호스트는 결과 바이트를 `std.utf8`과 비교합니다. 잘못된 입력과 바이트 범위,
-유효성 증명을 잘못 작성한 코드의 거부 여부도 검사합니다.
+`out/jihoop test utf8 library`로 유효한 정의와 실패해야 하는 증명을
+확인하세요. [왕복 검사](../../tests/utf8_roundtrip.jhl)는 입력의 첫 바이트를
+블록 번호로 사용합니다. 0부터 67까지 실행하면 유효한 스칼라 1,112,064개와
+서로게이트 2,048개를 전부 검사합니다. 잘못된 스칼라는 `ff`로 표시합니다.
+
+```sh
+out/jihoop build -o out/roundtrip tests/utf8_roundtrip.jhl
+printf '\000' | out/roundtrip | wc -c
+```

@@ -1,15 +1,14 @@
 # Lambda에서 다루는 구성적 대수
 
-[English](README.md) · [언어 안내서](../../README.ko.md) · [공개 이름](mod.jhl)
+[English](README.md) · [언어 안내서](../../docs/language.ko.md) · [공개 이름](mod.jhl)
 
-x86-64 또는 AArch64 Linux에서 저장소 최상위 디렉터리로 이동해 실행하세요.
+[Jihoop을 빌드](../../docs/bootstrap.ko.md)한 뒤 저장소 루트에서 실행하세요.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
-out/jhl check lambda/lib/math/mod.jhl
-printf 0 | out/jhl run lambda/examples/switches.jhl
-printf 1 | out/jhl run lambda/examples/field.jhl
-printf 01 | out/jhl run lambda/examples/foundations.jhl
+out/jihoop check lib/math/mod.jhl
+printf 0 | out/jihoop run examples/switches.jhl
+printf 1 | out/jihoop run examples/field.jhl
+printf 01 | out/jihoop run examples/foundations.jhl
 ```
 
 세 프로그램은 차례로 `false true false`, `1+1=0  1*1=1  zero=false`,
@@ -40,7 +39,7 @@ theorem zeroAnnihilates(x: Bool): Path(times(fieldRing(F2()))(x)(false), false) 
 | [F₂](f2.jhl) | 불리언으로 구성한 두 원소 체, 표수와 영 판정 |
 
 [jihoop-lang/libmath의 830b61f 버전](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af)
-일부를 [Apache-2.0](../../../LICENSE)에 따라 옮겼습니다. Lambda에 맞게
+일부를 [Apache-2.0](../../LICENSE)에 따라 옮겼습니다. Lambda에 맞게
 이름과 함수 타입, 증명을 수정했습니다. 커널은 의존 파일과 각 증명 본문을
 오프라인으로 검사합니다. `mod.jhl`에서 필요한 이름만 골라 가져오거나
 작은 모듈을 직접 가져올 수 있습니다.

@@ -1,6 +1,6 @@
 # Jihoop Lambda의 자료구조
 
-[English](README.md) · [모듈](../../modules.ko.md) · [줄별 출현 횟수](../../examples/collections.jhl)
+[English](README.md) · [모듈](../../docs/modules.ko.md) · [줄별 출현 횟수](../../examples/collections.jhl)
 
 이 모듈들은 이전 버전을 보존하는 자료구조와 그 성질에 대한 증명을 모두
 `.jhl`로 작성했습니다. 큐에 원소를 넣거나 테이블을 수정해도 원래 값과
@@ -9,14 +9,13 @@
 
 ## 처음 등장한 순서대로 줄별 출현 횟수 세기
 
-리눅스에서 저장소 루트를 기준으로 드라이버를 빌드하고 예제를 실행합니다.
+[Jihoop을 빌드](../../docs/bootstrap.ko.md)한 뒤 저장소 루트에서 실행하세요.
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/lib/data/mod.jhl
-printf 'zinc\ncopper\nzinc\n' | out/jhl run lambda/examples/collections.jhl
-printf 'zinc\ncopper\nzinc\n' | out/jhl run lambda/examples/collections.jhl -- --once
-printf 'zinc\ncopper\nzinc\n' | out/jhl run lambda/examples/collections.jhl -- --repeated
+out/jihoop check lib/data/mod.jhl
+printf 'zinc\ncopper\nzinc\n' | out/jihoop run examples/collections.jhl
+printf 'zinc\ncopper\nzinc\n' | out/jihoop run examples/collections.jhl -- --once
+printf 'zinc\ncopper\nzinc\n' | out/jihoop run examples/collections.jhl -- --repeated
 ```
 
 첫 실행에서는 출현 횟수와 원문을 탭으로 구분해 출력합니다.
@@ -39,7 +38,7 @@ zinc만 남습니다. LF와 CRLF를 모두 지원하며 빈 줄과 줄바꿈 없
 ## 자료구조 가져오기
 
 이 예제를 `out/total.jhl`로 저장하고
-`out/jhl run --package data lambda/lib/data out/total.jhl`을 실행하면
+`out/jihoop run --package data lib/data out/total.jhl`을 실행하면
 `42`를 출력합니다.
 
 ```jhl
@@ -101,6 +100,5 @@ theorem fifo(A: Type, q: Queue(A)):
 필요할 수 있습니다. `foldRightViaReverse` 증명은 `reverse`와 `foldLeft`를
 조합해 오른쪽에서 접는 순서를 유지하는 방법을 보여 줍니다.
 
-`out/jihoop test --offline -O3 lambda_collections`로 라이브러리와 예제를
-검사합니다. 마지막에 넣은 원소가 먼저 나온다는 주장이나 서로 다른 키에
+`out/jihoop test library`로 라이브러리의 증명과 거부 사례를 검사합니다. 마지막에 넣은 원소가 먼저 나온다는 주장이나 서로 다른 키에
 대한 정리를 같은 키에 적용하는 시도가 거부되는지도 확인합니다.

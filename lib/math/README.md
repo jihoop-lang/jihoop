@@ -1,15 +1,14 @@
 # Constructive algebra in Lambda
 
-[한국어](README.ko.md) · [Language guide](../../README.md) · [Exports](mod.jhl)
+[한국어](README.ko.md) · [Language guide](../../docs/language.md) · [Exports](mod.jhl)
 
-Run the examples from the repository root on x86-64 or AArch64 Linux.
+After [building Jihoop](../../docs/bootstrap.md), run from the checkout root.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
-out/jhl check lambda/lib/math/mod.jhl
-printf 0 | out/jhl run lambda/examples/switches.jhl
-printf 1 | out/jhl run lambda/examples/field.jhl
-printf 01 | out/jhl run lambda/examples/foundations.jhl
+out/jihoop check lib/math/mod.jhl
+printf 0 | out/jihoop run examples/switches.jhl
+printf 1 | out/jihoop run examples/field.jhl
+printf 01 | out/jihoop run examples/foundations.jhl
 ```
 
 The three programs print `false true false`, `1+1=0  1*1=1  zero=false`
@@ -40,7 +39,7 @@ theorem zeroAnnihilates(x: Bool): Path(times(fieldRing(F2()))(x)(false), false) 
 | [F₂](f2.jhl) | The field on Bool, its characteristic and decisions about zero |
 
 These modules adapt a subset of [jihoop-lang/libmath at 830b61f](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af)
-under [Apache-2.0](../../../LICENSE). Names, signatures and proofs have
+under [Apache-2.0](../../LICENSE). Names, signatures and proofs have
 been adapted to Lambda. The kernel checks the dependencies and every
 proof body offline. A consumer can import selected names from `mod.jhl`
 or depend directly on a smaller module.

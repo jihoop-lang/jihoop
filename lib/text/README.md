@@ -9,22 +9,20 @@ scalars, for example an `e` followed by a combining accent.
 
 ## Try it
 
-From the repository root on Linux, build the driver and run the example
-on stdin. `printf` keeps the input free of a trailing newline.
+After [building Jihoop](../../docs/bootstrap.md), run the example from the checkout root. `printf` keeps the input free of a trailing newline.
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/lib/text/mod.jhl
-printf '한글🙂' | out/jhl run lambda/examples/utf8.jhl
-printf '한글🙂' | out/jhl run lambda/examples/utf8.jhl -- --reverse
+out/jihoop check lib/text/mod.jhl
+printf '한글🙂' | out/jihoop run examples/utf8.jhl
+printf '한글🙂' | out/jihoop run examples/utf8.jhl -- --reverse
 ```
 
 The first run prints `scalars=3 bytes=10`. The second writes `🙂글한`.
 Reversal works on scalar values, so it also reverses the order of
-combining marks and of CR and LF. Both modes read embedded NUL bytes.
+combining marks and of CR and LF. Both commands read embedded NUL bytes.
 
 ```sh
-printf '한\360\237' | out/jhl run lambda/examples/utf8.jhl
+printf '한\360\237' | out/jihoop run examples/utf8.jhl
 ```
 
 The truncated four-byte sequence begins at byte 3. The program writes
@@ -53,8 +51,8 @@ def main(input: Bytes): Bytes =
 ```
 
 ```sh
-printf 'A한🙂' | out/jhl run --package lib lambda/lib out/word.jhl
-printf 'A🙂' | out/jhl run --package lib lambda/lib out/word.jhl
+printf 'A한🙂' | out/jihoop run --package lib lib out/word.jhl
+printf 'A🙂' | out/jihoop run --package lib lib out/word.jhl
 ```
 
 The first command prints `한`. The second prints `bad cut` because byte
@@ -90,8 +88,13 @@ encoding and width, runs one symbolic ASCII byte through the scanner and
 shows that an invalid scalar cannot be encoded. See [laws.jhl](laws.jhl)
 and the proofs next to the definitions.
 
-Run `out/jihoop test --offline -O3 lambda_text` for the executable tests.
-The [round-trip test](../../tests/utf8_roundtrip.jhl) visits all
-1,112,064 scalars and all 2,048 surrogate values in blocks. Its host
-compares the output with `std.utf8`. The suite also checks malformed
-input, byte ranges and rejected attempts to forge validity proofs.
+Run `out/jihoop test utf8 library` for the accepted definitions and
+rejected claims. The [round-trip program](../../tests/utf8_roundtrip.jhl)
+reads the block number from the first input byte. Blocks 0 through 67
+cover all 1,112,064 scalar values and 2,048 surrogates. An invalid scalar
+is represented by the byte `ff`.
+
+```sh
+out/jihoop build -o out/roundtrip tests/utf8_roundtrip.jhl
+printf '\000' | out/roundtrip | wc -c
+```

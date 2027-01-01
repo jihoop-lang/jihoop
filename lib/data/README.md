@@ -1,6 +1,6 @@
 # Collections in Jihoop Lambda
 
-[한국어](README.ko.md) · [Modules](../../modules.md) · [Line counts](../../examples/collections.jhl)
+[한국어](README.ko.md) · [Modules](../../docs/modules.md) · [Line counts](../../examples/collections.jhl)
 
 These modules define persistent data structures and prove laws about them
 in `.jhl`. You can keep an old queue or table and use it alongside a new
@@ -9,14 +9,13 @@ For a smaller import, take just the file you need.
 
 ## Count lines in first-seen order
 
-From the repository root on Linux, build the driver and try the example.
+Run the example from the checkout root after [building Jihoop](../../docs/bootstrap.md).
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/lib/data/mod.jhl
-printf 'zinc\ncopper\nzinc\n' | out/jhl run lambda/examples/collections.jhl
-printf 'zinc\ncopper\nzinc\n' | out/jhl run lambda/examples/collections.jhl -- --once
-printf 'zinc\ncopper\nzinc\n' | out/jhl run lambda/examples/collections.jhl -- --repeated
+out/jihoop check lib/data/mod.jhl
+printf 'zinc\ncopper\nzinc\n' | out/jihoop run examples/collections.jhl
+printf 'zinc\ncopper\nzinc\n' | out/jihoop run examples/collections.jhl -- --once
+printf 'zinc\ncopper\nzinc\n' | out/jihoop run examples/collections.jhl -- --repeated
 ```
 
 The first command with input prints the count, a tab and the original line.
@@ -39,7 +38,7 @@ quadratic time.
 ## Import a collection
 
 Save this example as `out/total.jhl`. Run
-`out/jhl run --package data lambda/lib/data out/total.jhl` to print `42`.
+`out/jihoop run --package data lib/data out/total.jhl` to print `42`.
 
 ```jhl
 import "@data/mod.jhl" as d
@@ -101,7 +100,6 @@ direct definitions of `map`, `filter`, `foldRight` and `toList` can use a
 native stack frame per element. The proof `foldRightViaReverse` shows
 how to preserve right-fold order with `reverse` and `foldLeft`.
 
-Run `out/jihoop test --offline -O3 lambda_collections` to exercise the
-library and example. The rejection cases include claiming that a FIFO
+Run `out/jihoop test library` to check library laws and rejection cases. The rejection cases include claiming that a FIFO
 returns the newest item first, and using the unequal-key theorem on
 two identical keys.
