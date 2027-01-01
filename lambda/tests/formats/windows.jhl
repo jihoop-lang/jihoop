@@ -1,0 +1,109 @@
+// Build alongside compiler/common.jhl and pass one generated .exe or
+// .obj on stdin. Check the serialized fields independently of the writer.
+def win16(b: Bytes, i: U64): U64 = at(b, i) | (at(b, i + 1) << 8)
+def win32(b: Bytes, i: U64): U64 = win16(b, i) | (win16(b, i + 2) << 16)
+def win64(b: Bytes, i: U64): U64 = win32(b, i) | (win32(b, i + 4) << 32)
+def winRound(n: U64, k: U64): U64 = (n + k - 1) / k * k
+def winString(b: Bytes, i: U64, s: Bytes): Bool = same(slice(b, i, len(s) + 1), cat(s, "\x00"))
+
+def winHeaders(b: Bytes): Bool =
+    len(b) >= 1536 && len(b) % 512 == 0 && same(slice(b, 0, 2), "MZ") && win32(b, 60) == 64 &&
+    win32(b, 64) == 0x4550 && win32(b, 68) == 0x28664 && win32(b, 72) == 0 &&
+    win16(b, 84) == 240 && win16(b, 86) == 0x22 && win16(b, 88) == 0x20b &&
+    win32(b, 104) == 4096 && win64(b, 112) == 0x140000000 &&
+    win32(b, 120) == 4096 && win32(b, 124) == 512 && win32(b, 148) == 512 &&
+    win16(b, 156) == 3 && (win16(b, 158) & 0x160) == 0x160 && win32(b, 196) == 16
+
+def winSections(b: Bytes): Bool =
+    let code = win32(b, 336) in
+    let dataSize = win32(b, 376) in
+    let base = win32(b, 380) in
+    let raw = win32(b, 388) in
+    winString(b, 328, ".text") && winString(b, 368, ".rdata") &&
+    win32(b, 364) == 0x60000020 && win32(b, 404) == 0x40000040 &&
+    code > 7 && dataSize > 64 && win32(b, 340) == 4096 && win32(b, 348) == 512 &&
+    win32(b, 344) == winRound(code, 512) && win32(b, 384) == winRound(dataSize, 512) &&
+    base == 4096 + winRound(code, 4096) && raw == 512 + winRound(code, 512) &&
+    win32(b, 144) == base + winRound(dataSize, 4096) && raw + winRound(dataSize, 512) == len(b)
+
+def winImport(b: Bytes, slot: U64, api: Bytes): Bool =
+    let base = win32(b, 380) in
+    let raw = win32(b, 388) in
+    let end = raw + 64 + 2 * win32(b, 300) in
+    let address = win64(b, end - slot * 8) in
+    address >= base && address < base + win32(b, 376) && address % 2 == 0 &&
+    winString(b, raw + address - base + 2, api)
+
+def winImports(b: Bytes): Bool =
+    let base = win32(b, 380) in
+    let raw = win32(b, 388) in
+    let iat = win32(b, 296) in
+    let size = win32(b, 300) in
+    let end = raw + 64 + 2 * size in
+    let shell = win32(b, 212) == 60 in
+    let argv = win32(b, raw + 20) == iat - 16 && win32(b, raw + 36) == iat + size - 16 &&
+               winString(b, raw + win32(b, raw + 32) - base, "SHELL32.dll") &&
+               winImport(b, 2, "CommandLineToArgvW") in
+    win32(b, 208) == base && win32(b, raw) == base + 64 && win32(b, raw + 16) == iat &&
+    iat == base + 64 + size && size >= 144 && size % 8 == 0 && 64 + 2 * size < win32(b, 376) &&
+    same(slice(b, raw + 64, size), slice(b, raw + 64 + size, size)) &&
+    win64(b, end - 8) == 0 && win64(b, end - 24) == 0 &&
+    winString(b, raw + win32(b, raw + 12) - base, "KERNEL32.dll") &&
+    winImport(b, 4, "ExitProcess") && winImport(b, 5, "VirtualAlloc") &&
+    winImport(b, 6, "VirtualFree") && winImport(b, 8, "ReadFile") && winImport(b, 9, "WriteFile") &&
+    (if shell then argv else win32(b, 212) == 40 && win64(b, end - 16) == 0)
+
+def winTargets(n: U64, b: Bytes, table: U64, i: U64, end: U64, optional: U64): Bool =
+    if n == 0 then true else
+    let delta = win32(b, i) in
+    let target = (table + delta) & 0xffffffff in
+    let valid = if delta == 0 then optional != 0 else target >= 4103 && target < end in
+    valid && winTargets(n - 1, b, table, i + 4, end, if optional == 0 then 0 else optional - 1)
+
+def winRelative(b: Bytes): Bool =
+    let base = win32(b, 380) in
+    let raw = win32(b, 388) in
+    let table = win32(b, 296) + win32(b, 300) in
+    let reloc = win32(b, 240) in
+    let block = raw + reloc - base in
+    same(slice(b, 512, 3), "\x4c\x8d\x25") && win32(b, 515) + 4103 == table &&
+    reloc >= table + 32 && reloc % 4 == 0 && reloc + 12 <= base + win32(b, 376) &&
+    win32(b, 244) == 12 && win32(b, block) == 4096 && win32(b, block + 4) == 12 &&
+    win32(b, block + 8) == 0 &&
+    winTargets((reloc - table) / 4, b, table, raw + table - base, 4096 + win32(b, 336), 7)
+
+def winPe(b: Bytes): Bool = winHeaders(b) && winSections(b) && winImports(b) && winRelative(b)
+
+// Match each function's local symbol to the destination reached by its
+// R13-relative table slot. The public symbol must own the C wrapper.
+def winSymbols(n: U64, b: Bytes, ptr: U64, strings: U64, table: U64, item: U64, low: U64): Bool =
+    if n == 0 then true else
+    let value = win32(b, ptr + 8) in
+    let name = strings + win32(b, ptr + 4) in
+    win32(b, ptr) == 0 && win32(b, ptr + 12) == 0x200001 && win16(b, ptr + 16) == 3 &&
+    same(slice(b, name, 7), "jihoop.") && value >= low && value < win32(b, 36) &&
+    value == table + win32(b, item) &&
+    winSymbols(n - 1, b, ptr + 18, strings, table, item + 4, value + 1)
+
+def winObject(b: Bytes): Bool =
+    let sym = win32(b, 8) in
+    let count = win32(b, 12) in
+    let strings = sym + 18 * count in
+    let lea = if at(b, 64) == 0x4c then 64 else 68 in
+    let table = lea + 7 + win32(b, lea + 3) - 60 in
+    win32(b, 0) == 0x18664 && win32(b, 4) == 0 && win32(b, 16) == 0 &&
+    winString(b, 20, ".text") && win32(b, 40) == 60 && win64(b, 44) == 0 &&
+    win32(b, 52) == 0 && win32(b, 56) == 0x60500020 &&
+    same(slice(b, 60, 4), "\x41\x55\x57\x56") && same(slice(b, lea, 3), "\x4c\x8d\x2d") &&
+    count >= 2 && sym == 60 + winRound(win32(b, 36), 4) && strings + 16 < len(b) &&
+    strings + win32(b, strings) == len(b) && winString(b, strings + 4, "jihoop_main") &&
+    win32(b, sym) == 0 && win32(b, sym + 4) == 4 && win32(b, sym + 8) == 0 &&
+    win32(b, sym + 12) == 0x200001 && win16(b, sym + 16) == 2 &&
+    winSymbols(count - 1, b, sym + 18, strings, table, 60 + table, table + 4 * (count - 1))
+
+def main(b: Bytes): Output =
+    let object = win16(b, 0) == 0x8664 in
+    let valid = if object then winObject(b) else winPe(b) in
+    if not(valid) then Output(1, "", "expected a Jihoop Windows x64 PE image or COFF object\n") else
+    let bad = if object then winObject(store(b, 59, 0xe0)) else winPe(store(b, 367, 0xe0)) in
+    if bad then Output(2, "", "writable code section accepted\n") else Output(0, "", "")
