@@ -55,8 +55,11 @@ boot_jihoop_pc out/preempt.bin
 
 The first prints `Jihoop 0.32` and a newline. The second prints `P` and
 a newline. Each letter of the first line comes from a different task
-than its neighbor. Each task remembers its own position. The worker in
-the second program never sleeps. The timer has to interrupt it, run an
+than its neighbor. Each task remembers its own position. A timer
+interrupt can arrive before a task emits its byte. Shared byte zero counts
+completed writes. Each task checks the byte before printing and advances
+it on its next turn. The second task can be scheduled first without
+printing first. The worker in the second program never sleeps. The timer has to interrupt it, run an
 observer on stack 8, return to the worker and interrupt it again. The
 observer checks both ends of shared memory.
 
