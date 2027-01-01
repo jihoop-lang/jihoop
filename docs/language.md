@@ -1492,14 +1492,20 @@ in expressions and in patterns. Try changing the last pattern to
 `End() → End` with `JH1045`. Keep the parentheses in `Number(19)` to
 give it a value and in `Number(n)` to bind that value.
 
+The declaration `Pair(i64, i64)` requires two values. If you write
+`Pair(20)` or match with `Pair(a)`, `JH1046` reports the count and links
+back to the declaration. Write `Pair(a, _)` to ignore the second value
+and test the first with an expression such as `a == 20` in the arm.
+For a nested sum, bind the inner value first, then use another `match`
+on it inside the arm.
+
 A constructor creates an ordinary value with a tag and enough inline space
 for the largest payload. No allocation is implicit. Use explicit pointers
 for recursive data as in [tree.jhp](../examples/tree.jhp).
 
 A `match` evaluates the subject once. The compiler checks constructor
 names, payload arity, duplicate bindings, result types and coverage. The
-pattern `_` handles remaining constructors. A payload binding can also
-be `_`. Use a second match for a nested sum. Constructors share the
+pattern `_` handles remaining constructors. Constructors share the
 scope of their defining module. Use `opt.Some(n)` in a pattern when
 you import the Option module as `opt`.
 
