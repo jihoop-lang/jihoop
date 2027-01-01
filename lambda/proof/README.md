@@ -86,6 +86,34 @@ The checks assume the modeled instruction semantics, valid stack
 arguments and the specified calling convention. They cover the listed
 IR shapes. Parsing, lowering, the general correctness of the matcher on
 other trees, hardware behavior, allocation and linking remain outside
-the proofs. Both the model and library use the same base-2³²
-identity for the high product word. Their agreement alone does not
-prove that identity over arbitrary-precision integers.
+the proofs. The model and machine library use
+the same base-2³² identity for the high product word.
+
+## The arithmetic behind the high word
+
+The [natural number proof](../lib/product.jhl) independently derives
+the identity for any positive radix b. Let `split(v)` give the remainder
+and quotient of v divided by b. The proof uses four partial products.
+
+```text
+(pl, ph) = split(xl × yl)
+(ql, qh) = split(xh × yl + ph)
+(rl, rh) = split(xl × yh + ql)
+lo       = pl + b × rl
+hi       = xh × yh + qh + rh
+```
+
+The kernel checks that `lo + b² × hi` equals the product and that
+`lo < b²`. The function `digitAt` supplies each division with a range
+proof and a reconstruction proof. In `exactProduct` the first parameter
+is b − 1, so division by zero is excluded by construction.
+
+```sh
+out/jihoop-lambda check -- lambda/lib/bits.jhl lambda/lib/bits_laws.jhl lambda/lib/product.jhl
+```
+
+For b = 2³² the inputs to each split fit in a 64-bit register when the
+input digits are below b. For example, each cross product plus a carried
+digit is at most (b − 1)² + (b − 1). The conversion between machine
+bit operations and natural-number splits, including these bounds on
+intermediate registers, has no formal refinement proof here.

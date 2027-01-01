@@ -313,6 +313,27 @@ out/jihoop-lambda -o out/ripple -- lambda/lib/bits.jhl lambda/lib/bits_laws.jhl 
 printf '1011 1101\n' | out/ripple
 ```
 
+## 상위 워드까지 구하는 곱셈
+
+[자연수 모델](lib/product.jhl)은 양의 기수 b에 대해 두 수를 각각
+`xl + b × xh`와 `yl + b × yh`로 나타냅니다. `exactProduct`는 곱의 하위 값
+lo, 상위 값 hi, 남은 거리 d와 함께 두 등식의 증명을 반환합니다.
+
+- `lo + b² × hi = (xl + b × xh) × (yl + b × yh)`
+- `d + lo = b² − 1`
+
+d가 자연수이므로 lo는 b²보다 작고 hi는 곱을 b²으로 나눈 정확한 몫입니다.
+[십진수 예제](examples/product.jhl)는 b = 10을 사용합니다. `9973`을 입력하면
+99와 73을 곱해서 `7227`을 출력합니다. 이 예제에서는 귀납적으로 정의한
+자연수를 씁니다. 기계어 워드 계산에는 [mulWide](lib/word.jhl)를 사용하세요.
+[명령어 검증 문서](proof/README.md)에 남은 가정을 정리했습니다.
+
+```sh
+out/jihoop-lambda -o out/product -- lambda/lib/bits.jhl lambda/lib/bits_laws.jhl \
+    lambda/lib/product.jhl lambda/examples/product.jhl
+printf '9973\n' | out/product
+```
+
 ## 길이로 구분하는 메모리
 
 [메모리 라이브러리](lib/bounded.jhl)에서 `Image(n)`은 바이트열과 길이

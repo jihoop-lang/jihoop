@@ -26,6 +26,7 @@ overflow beyond 128 bits exits 2. Neither case writes a partial sum.
 | Sources | Property |
 | --- | --- |
 | [bits](bits.jhl) and [bits_laws](bits_laws.jhl) | Carry and borrow equations by induction over arbitrary bit columns, interpreted as natural numbers |
+| [product](product.jhl) with bits and bits_laws | A two-word product, quotient and remainder bounds for any positive radix |
 | [width](width.md) and [width_laws](width_laws.jhl) | Word widths, masking invariants, conversions and checked constructors |
 | [bounded](bounded.jhl) and [bounded_laws](bounded_laws.jhl) | A length-indexed image and address type, updates, and the values preserved by an exchange |
 | [paths](paths.jhl) and [path_laws](path_laws.jhl) | Inverting transport, recovering both actions, and the round trip for paths |

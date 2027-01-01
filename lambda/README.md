@@ -324,6 +324,29 @@ out/jihoop-lambda -o out/ripple -- lambda/lib/bits.jhl lambda/lib/bits_laws.jhl 
 printf '1011 1101\n' | out/ripple
 ```
 
+## Multiplication with a high word
+
+The [natural number model](lib/product.jhl) splits each argument into
+two parts at a positive radix b. The value of the first argument is
+`xl + b × xh`. The same definition applies to the second. For their
+product, `exactProduct` computes lo, hi and a distance d together with
+proofs of both equations.
+
+- `lo + b² × hi = (xl + b × xh) × (yl + b × yh)`
+- `d + lo = b² − 1`
+
+The second equation bounds the low word and makes hi the exact quotient.
+The [decimal example](examples/product.jhl) uses b = 10. The input
+`9973` multiplies 99 by 73 and prints `7227`. The example uses unary
+numbers for clarity. Use [mulWide](lib/word.jhl) for machine words.
+The [instruction checks](proof/README.md) describe the remaining assumptions.
+
+```sh
+out/jihoop-lambda -o out/product -- lambda/lib/bits.jhl lambda/lib/bits_laws.jhl \
+    lambda/lib/product.jhl lambda/examples/product.jhl
+printf '9973\n' | out/product
+```
+
 ## Memory indexed by length
 
 In the [bounded memory library](lib/bounded.jhl), `Image(n)` stores bytes
