@@ -1,0 +1,105 @@
+// Validate the complete tree before creating anything. Record each path
+// once, in parent-before-child order. Phase 1 is a directory, 2 a file.
+record NewPath(name: Bytes, contents: Bytes, directory: Bool)
+record Tree(paths: SourcePaths, rev: List[NewPath], issue: Bytes)
+
+def treeError(t: Tree, name: Bytes): Tree =
+    Tree(t.paths, t.rev, cat("unsafe or conflicting output name ", name))
+
+def treeItem(t: Tree, name: Bytes, body: Bytes, directory: Bool): Tree =
+    let previous = sourceStatus(t.paths, name).phase in
+    if directory && previous == 1 then t else
+    if previous != 0 then treeError(t, name) else
+    let seen = enterSource(t.paths, freshUnit(name, 0, 0), if directory then 1 else 2) in
+    Tree(seen, cons(NewPath(name, body, directory), t.rev), "")
+
+def treePath(n: U64, src: Source, start: U64, i: U64, t: Tree): Tree =
+    if len(t.issue) != 0 then t else
+    let name = src.name in
+    let c = at(name, i) in
+    if n == 0 || c == 47 then
+        let part = slice(name, start, i - start) in
+        if len(part) == 0 || len(part) > 255 || same(part, ".") || same(part, "..") then treeError(t, name) else
+        if n == 0 then treeItem(t, name, src.contents, false) else
+        treePath(n - 1, src, i + 1, i + 1, treeItem(t, slice(name, 0, i), "", true))
+    else if c < 32 || c == 127 || c == 92 || c == 58 then treeError(t, name)
+    else treePath(n - 1, src, start, i + 1, t)
+
+def treeFiles(xs: List[Source], t: Tree): Tree =
+    if empty(xs) || len(t.issue) != 0 then t else
+    let src = headOr(xs, Source("", "")) in
+    if len(src.name) >= 4096 || not(cliText(len(src.name), src.name, 0)) ||
+       not(cliText(len(src.contents), src.contents, 0)) then treeError(t, src.name)
+    else treeFiles(tail(xs), treePath(len(src.name), src, 0, 0, t))
+
+def treeReverse(xs: List[NewPath], acc: List[NewPath]): List[NewPath] =
+    if empty(xs) then acc else
+    treeReverse(tail(xs), cons(headOr(xs, NewPath("", "", true)), acc))
+
+record Publication(dest: Bytes, stage: Bytes, success: Bytes)
+
+def treeFailure(target: Bytes, reason: Bytes): Bytes =
+    cat3("cannot create ", target, cat3(" (", reason, ")"))
+
+// Only remove paths created in this operation. No recursive deletion or
+// traversal of a pre-existing tree, including after a failed rename.
+def discardTree(xs: List[NewPath], job: Publication, error: Bytes, clean: Bool): Process =
+    if empty(xs) then
+        askHost(9, job.stage, "", λ r: Reply =>
+            if clean && r.status == 0 then cliFail(73, error)
+            else cliFail(73, cat3(error, "\njihoop: could not remove ", job.stage)))
+    else
+        let item = headOr(xs, NewPath("", "", true)) in
+        let op = if item.directory then 9 else 10 in
+        askHost(op, cat3(job.stage, "/", item.name), "", λ r: Reply =>
+            discardTree(tail(xs), job, error, clean && r.status == 0))
+
+def writeTree(xs: List[NewPath], job: Publication, made: List[NewPath]): Process =
+    if empty(xs) then
+        askHost(8, job.stage, job.dest, λ r: Reply =>
+            if r.status == 0 then Done(0, job.success, "") else
+            let why = if r.status == 2 then "destination already exists" else "cannot publish the new directory" in
+            discardTree(made, job, treeFailure(job.dest, why), true))
+    else
+        let item = headOr(xs, NewPath("", "", true)) in
+        let op = if item.directory then 7 else 3 in
+        askHost(op, cat3(job.stage, "/", item.name), item.contents, λ r: Reply =>
+            if r.status != 0 then
+                discardTree(made, job, treeFailure(job.dest, cat("cannot write ", item.name)), true)
+            else writeTree(tail(xs), job, cons(item, made)))
+
+// Stage on the same filesystem. An exclusive mkdir reserves each candidate.
+// A collision never authorizes reuse or deletion of that directory.
+def reserveTree(n: U64, dest: Bytes, prefix: Bytes, paths: List[NewPath], success: Bytes): Process =
+    if n == 0 then cliFail(73, treeFailure(dest, "cannot reserve a staging directory")) else
+    let stage = cat(prefix, decimal(n)) in
+    if same(dest, stage) then reserveTree(n - 1, dest, prefix, paths, success) else
+    askHost(7, stage, "", λ r: Reply =>
+        if r.status == 2 then reserveTree(n - 1, dest, prefix, paths, success) else
+        if r.status == 1 then cliFail(73, treeFailure(dest, "parent directory does not exist")) else
+        if r.status != 0 then cliFail(73, treeFailure(dest, "cannot create a private staging directory"))
+        else writeTree(paths, Publication(dest, stage, success), nil[NewPath]()))
+
+def publishTree(dest: Bytes, files: List[Source], success: Bytes): Process =
+    let target = cliTrimSlash(len(dest), dest) in
+    let base = portDirectory(target) in
+    let leaf = slice(target, len(base), len(target)) in
+    if len(target) == 0 || same(leaf, ".") || same(leaf, "..") then
+        cliFail(73, treeFailure(dest, "expected a new directory")) else
+    let tree = treeFiles(files, Tree(pathSet(), nil[NewPath](), "")) in
+    if len(tree.issue) != 0 then cliFail(1, tree.issue) else
+    let prefix = cat3(base, ".jihoop-stage-", cat(decimal(moduleHash(len(target), target, 0)), "-")) in
+    reserveTree(32, target, prefix, treeReverse(tree.rev, nil[NewPath]()), success)
+
+def portEntries(n: U64, xs: List[Source], dest: Bytes, rev: List[Bytes]): Bytes =
+    if n == 0 || empty(xs) then finishBytes(rev) else
+    let name = headOr(xs, Source("", "")).name in
+    portEntries(n - 1, tail(xs), dest, cons(cat3(dest, "/", cat(name, "\n")), rev))
+
+def cliPort(inv: Invocation, group: Loaded): Process =
+    if len(inv.dest) == 0 then cliDone(portProject(group.files, inv.roots)) else
+    let result = portConversion(group.files, inv.roots) in
+    if result.issue.status != 0 then cliDone(result.issue) else
+    let dest = cliTrimSlash(len(inv.dest), inv.dest) in
+    let names = portEntries(group.entries, result.files, dest, nil[Bytes]()) in
+    publishTree(inv.dest, result.files, names)
