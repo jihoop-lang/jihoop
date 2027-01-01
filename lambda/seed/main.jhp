@@ -1,0 +1,429 @@
+// A one-way bridge from the subset used to write the Lambda compiler to
+// Jihoop 0.31. It reads trusted compiler sources only. Lambda checks the
+// original declarations again when that compiler builds its successor.
+import std.arena { Arena, Buffer, alloc_one, buffer, release }
+import std.bytes { ascii_digit, ascii_space }
+import std.io { exit, fatal, put, put_int }
+import std.string { append, to_c, view }
+import std.task { context, read, replace_file }
+
+struct Parser {
+    mem: *Arena
+    path: str
+    source: str
+    start: i64
+    end: i64
+    token: str
+}
+
+fn fail(p: *Parser, message: *u8) {
+    var line = 1
+    var col = 1
+    let source = p.source
+    for i in 0..source.len {
+        if i >= p.start { break }
+        if source[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+    }
+    put(2, to_c(p.mem, p.path))
+    put(2, ":")
+    put_int(2, line)
+    put(2, ":")
+    put_int(2, col)
+    put(2, ": Lambda seed: ")
+    put(2, message)
+    put(2, "\n")
+    exit(1)
+}
+
+fn letter(c: u8) -> bool =
+    c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+
+fn hex_digit(c: u8) -> bool =
+    ascii_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+
+fn current(s: str, i: i64) -> u8 {
+    if i < 0 || i >= s.len { return 0 }
+    s[i]
+}
+
+fn next_token(p: *Parser) {
+    let s = p.source
+    var i = p.end
+    while i >= 0 && i < s.len {
+        if ascii_space(s[i]) { i += 1; continue }
+        if s[i] != '/' || current(s, i + 1) != '/' { break }
+        while i < s.len && current(s, i) != '\n' { i += 1 }
+    }
+    p.start = i
+    if i == s.len { p.token = ""; return }
+    let c = current(s, i)
+    i += 1
+    if letter(c) {
+        while letter(current(s, i)) || ascii_digit(current(s, i)) { i += 1 }
+    } else if c == '0' && current(s, i) == 'x' {
+        i += 1
+        if !hex_digit(current(s, i)) { fail(p, "expected a hexadecimal digit") }
+        while hex_digit(current(s, i)) { i += 1 }
+    } else if ascii_digit(c) {
+        while ascii_digit(current(s, i)) { i += 1 }
+    } else if c == '"' {
+        while current(s, i) != '"' {
+            if i >= s.len || current(s, i) == '\n' { fail(p, "unterminated literal") }
+            if current(s, i) == '\\' { i += 1 }
+            i += 1
+        }
+        i += 1
+    } else {
+        let d = current(s, i)
+        if (d == '=' && (c == '=' || c == '!' || c == '<' || c == '>')) ||
+            (d == c && (c == '&' || c == '|' || c == '<' || c == '>')) { i += 1 }
+    }
+    let start = p.start
+    if start < 0 || i < start || i > s.len { fail(p, "invalid token") }
+    p.token = s[start..i]
+    p.end = i
+}
+
+fn take(p: *Parser, token: str) -> bool {
+    if p.token != token { return false }
+    next_token(p)
+    true
+}
+
+fn expect(p: *Parser, token: str) {
+    if !take(p, token) { fail(p, to_c(p.mem, format(p.mem, f"expected '{token}'"))) }
+}
+
+fn name(p: *Parser) -> str {
+    let word = p.token
+    if !letter(current(word, 0)) { fail(p, "expected a name") }
+    next_token(p)
+    word
+}
+
+fn parse_type(p: *Parser) -> str {
+    let word = name(p)
+    if word == "U64" { return "u64" }
+    if word == "Bool" { return "bool" }
+    if word == "Bytes" { return "str" }
+    if word == "List" {
+        expect(p, "[")
+        let item = parse_type(p)
+        expect(p, "]")
+        return format(p.mem, f"*Cell({item})")
+    }
+    format(p.mem, f"*R_{word}")
+}
+
+struct Param { word: str, ty: str, next: *Param }
+
+fn parameters(p: *Parser) -> *Param {
+    expect(p, "(")
+    var first: *Param = null
+    var slot = &first
+    if take(p, ")") { return first }
+    while true {
+        let param = alloc_one(Param, p.mem)
+        param.word = name(p)
+        expect(p, ":")
+        param.ty = parse_type(p)
+        *slot = param
+        slot = &param.next
+        if take(p, ")") { return first }
+        expect(p, ",")
+    }
+}
+
+const NUMBER = 1
+const TEXT = 2
+const BOOLEAN = 3
+const LOCAL = 4
+const CALL = 5
+const NIL = 6
+const FIELD = 7
+const BINARY = 8
+const LET = 9
+const BRANCH = 10
+
+struct Expr {
+    kind: i64
+    word: str
+    a: *Expr
+    b: *Expr
+    c: *Expr
+    next: *Expr
+}
+
+fn node(p: *Parser, kind: i64, word: str) -> *Expr {
+    let e = alloc_one(Expr, p.mem)
+    e.kind = kind
+    e.word = word
+    e
+}
+
+fn precedence(op: str) -> i64 {
+    match op {
+        "||" => 1
+        "&&" => 2
+        "|" => 3
+        "^" => 4
+        "&" => 5
+        "==" | "!=" => 6
+        "<" | "<=" | ">" | ">=" => 7
+        "<<" | ">>" => 8
+        "+" | "-" => 9
+        "*" | "/" | "%" => 10
+        _ => 0
+    }
+}
+
+fn atom(p: *Parser) -> *Expr {
+    let t = p.token
+    if take(p, "(") {
+        let e = expression(p, 1)
+        expect(p, ")")
+        return e
+    }
+    if take(p, "if") {
+        let e = node(p, BRANCH, t)
+        e.a = expression(p, 1)
+        expect(p, "then")
+        e.b = expression(p, 1)
+        expect(p, "else")
+        e.c = expression(p, 1)
+        return e
+    }
+    if take(p, "let") {
+        let e = node(p, LET, name(p))
+        expect(p, "=")
+        e.a = expression(p, 1)
+        expect(p, "in")
+        e.b = expression(p, 1)
+        return e
+    }
+    if ascii_digit(current(t, 0)) { next_token(p); return node(p, NUMBER, t) }
+    if current(t, 0) == '"' { next_token(p); return node(p, TEXT, t) }
+    if take(p, "true") || take(p, "false") { return node(p, BOOLEAN, t) }
+    let id = name(p)
+    if id == "nil" && take(p, "[") {
+        let e = node(p, NIL, parse_type(p))
+        expect(p, "]")
+        expect(p, "(")
+        expect(p, ")")
+        return e
+    }
+    if !take(p, "(") { return node(p, LOCAL, id) }
+    let e = node(p, CALL, id)
+    var slot = &e.a
+    if take(p, ")") { return e }
+    while true {
+        let value = expression(p, 1)
+        *slot = value
+        slot = &value.next
+        if take(p, ")") { return e }
+        expect(p, ",")
+    }
+}
+
+fn expression(p: *Parser, minimum: i64) -> *Expr {
+    var left = atom(p)
+    while take(p, ".") {
+        let field = node(p, FIELD, name(p))
+        field.a = left
+        left = field
+    }
+    while true {
+        let level = precedence(p.token)
+        if level < minimum { return left }
+        let op = node(p, BINARY, p.token)
+        next_token(p)
+        op.a = left
+        op.b = expression(p, level + 1)
+        left = op
+    }
+}
+
+fn emit(b: *Buffer, e: *Expr) {
+    let name = e.word
+    if e.kind == NUMBER { append(b, name); append(b, "u64") }
+    else if e.kind == BOOLEAN { append(b, name) }
+    else if e.kind == TEXT { append(b, "literal("); append(b, name); append(b, ")") }
+    else if e.kind == LOCAL { append(b, "v_"); append(b, name) }
+    else if e.kind == NIL { append(b, "f_nil("); append(b, name); append(b, ", mem)") }
+    else if e.kind == CALL {
+        append(b, "f_")
+        append(b, name)
+        append(b, "(mem")
+        var arg = e.a
+        while arg != null {
+            append(b, ", ")
+            emit(b, arg)
+            arg = arg.next
+        }
+        append(b, ")")
+    } else if e.kind == FIELD {
+        emit(b, e.a)
+        append(b, ".v_")
+        append(b, name)
+    } else if e.kind == BINARY {
+        let total = name == "/" || name == "%"
+        if total { append(b, if name == "/" { "quotient" } else { "remainder" }) }
+        append(b, "(")
+        emit(b, e.a)
+        if total { append(b, ", ") } else { append(b, " "); append(b, name); append(b, " ") }
+        emit(b, e.b)
+        append(b, ")")
+    } else if e.kind == LET {
+        append(b, "({ let v_")
+        append(b, name)
+        append(b, " = ")
+        emit(b, e.a)
+        append(b, "; ")
+        emit(b, e.b)
+        append(b, " })")
+    } else if e.kind == BRANCH {
+        append(b, "(if ")
+        emit(b, e.a)
+        append(b, " { ")
+        emit(b, e.b)
+        append(b, " } else { ")
+        emit(b, e.c)
+        append(b, " })")
+    } else { fatal("unknown expression in Lambda seed") }
+}
+
+fn tail_call(e: *Expr, id: str) -> bool {
+    if e.kind == LET { return tail_call(e.b, id) }
+    if e.kind == BRANCH { return tail_call(e.b, id) || tail_call(e.c, id) }
+    e.kind == CALL && e.word == id
+}
+
+// Every iteration snapshots its input values before evaluating any new
+// arguments, so one argument can safely depend on another's previous value.
+fn emit_return(b: *Buffer, e: *Expr, id: str, params: *Param) {
+    if e.kind == LET {
+        append(b, "let v_")
+        append(b, e.word)
+        append(b, " = ")
+        emit(b, e.a)
+        append(b, ";\n")
+        emit_return(b, e.b, id, params)
+    } else if e.kind == BRANCH {
+        append(b, "if ")
+        emit(b, e.a)
+        append(b, " {\n")
+        emit_return(b, e.b, id, params)
+        append(b, "} else {\n")
+        emit_return(b, e.c, id, params)
+        append(b, "}\n")
+    } else if e.kind == CALL && e.word == id {
+        var param = params
+        var arg = e.a
+        while param != null && arg != null {
+            append(b, "next_")
+            append(b, param.word)
+            append(b, " = ")
+            emit(b, arg)
+            append(b, ";\n")
+            param = param.next
+            arg = arg.next
+        }
+        if param != null || arg != null { fatal("Lambda seed: wrong argument count in tail call") }
+        append(b, "continue\n")
+    } else {
+        append(b, "return ")
+        emit(b, e)
+        append(b, ";\n")
+    }
+}
+
+fn signature(b: *Buffer, id: str, params: *Param, ty: str, looped: bool) {
+    append(b, "\nfn f_")
+    append(b, id)
+    append(b, "(mem: *Arena")
+    var param = params
+    while param != null {
+        append(b, if looped { ", arg_" } else { ", v_" })
+        append(b, param.word)
+        append(b, ": ")
+        append(b, param.ty)
+        param = param.next
+    }
+    append(b, ") -> ")
+    append(b, ty)
+    append(b, " {\n")
+}
+
+fn emit_record(p: *Parser, b: *Buffer, id: str, fields: *Param) {
+    append(b, "\nstruct R_")
+    append(b, id)
+    append(b, " {\n")
+    var f = fields
+    while f != null {
+        append(b, format(p.mem, f"v_{f.word}: {f.ty}\n"))
+        f = f.next
+    }
+    append(b, "}\n")
+    signature(b, id, fields, format(p.mem, f"*R_{id}"), false)
+    append(b, format(p.mem, f"let x = alloc_one(R_{id}, mem)\n"))
+    f = fields
+    while f != null {
+        append(b, format(p.mem, f"x.v_{f.word} = v_{f.word}\n"))
+        f = f.next
+    }
+    append(b, "x\n}\n")
+}
+
+fn emit_function(p: *Parser, b: *Buffer, id: str, params: *Param) {
+    expect(p, ":")
+    let ty = parse_type(p)
+    expect(p, "=")
+    let e = expression(p, 1)
+    let looped = tail_call(e, id)
+    signature(b, id, params, ty, looped)
+    if looped {
+        var arg = params
+        while arg != null {
+            append(b, format(p.mem, f"var next_{arg.word} = arg_{arg.word}\n"))
+            arg = arg.next
+        }
+        append(b, "while true {\n")
+        arg = params
+        while arg != null {
+            append(b, format(p.mem, f"let v_{arg.word} = next_{arg.word}\n"))
+            arg = arg.next
+        }
+    }
+    emit_return(b, e, id, params)
+    if looped { append(b, "}\n") }
+    append(b, "}\n")
+}
+
+fn translate(p: *Parser, b: *Buffer) {
+    next_token(p)
+    while p.token.len != 0 {
+        let record = take(p, "record")
+        if !record && !take(p, "def") { fail(p, "expected def or record") }
+        let id = name(p)
+        let params = parameters(p)
+        if record { emit_record(p, b, id, params) }
+        else { emit_function(p, b, id, params) }
+    }
+}
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    let args = ctx.args
+    if args.len != 3 || args[1] != "-o" {
+        fatal("usage: lambda-seed source.jhl -o generated.jhp (run at repository root)")
+    }
+    let p = alloc_one(Parser, ctx.mem)
+    p.mem = ctx.mem
+    p.path = args[0]
+    p.source = read(ctx, p.path)
+    let b = buffer(ctx.mem)
+    append(b, read(ctx, "lambda/seed/runtime.jhp"))
+    translate(p, b)
+    replace_file(ctx, args[2], str(view(b)))
+}
