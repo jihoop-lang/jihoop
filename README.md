@@ -1,6 +1,6 @@
 # Jihoop Lambda
 
-[Korean](README.ko.md) · [Language and kernel](lambda/README.md) · [Words and memory](lambda/lib/README.md) · [Compiler source](lambda/compiler/) · [Bootstrap](lambda/seed/)
+[Korean](README.ko.md) · [Language and kernel](lambda/README.md) · [Words and memory](lambda/lib/README.md) · [Compiler source](lambda/compiler/) · [Bootstrap](bootstrap/native/)
 
 The `Lambda` branch builds a purely functional systems language. Functions,
 types and proofs share a cubical kernel. The compiler is written in Lambda.
@@ -8,7 +8,7 @@ It emits static Linux executables for x86-64 and AArch64 directly.
 The build works offline without an assembler, linker, C compiler or LLVM.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
+./bootstrap/native/stage1
 out/jihoop-lambda check -- lambda/examples/cubical.jhl
 out/jihoop-lambda -o out/cubical -- lambda/examples/cubical.jhl
 out/cubical

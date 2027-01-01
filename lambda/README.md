@@ -1,6 +1,6 @@
 # Programming in Jihoop Lambda
 
-[한국어](README.ko.md) · [Original libmath sources](pure.md) · [Constructive algebra](lib/math/README.md) · [Word and memory library](lib/README.md) · [Compiler](compiler/) · [Bootstrap](seed/)
+[한국어](README.ko.md) · [Original libmath sources](pure.md) · [Constructive algebra](lib/math/README.md) · [Word and memory library](lib/README.md) · [Compiler](compiler/) · [Bootstrap](../bootstrap/native/)
 
 A Lambda declaration describes a value. A theorem is a checked, opaque
 definition. Every declaration goes through the same kernel, including
@@ -9,10 +9,10 @@ effect rows, IO actions, general fixed point or inline assembly.
 
 ## Build and run
 
-From the repository root on x86-64 or AArch64 Linux, use the pinned compiler once.
+From the repository root on x86-64 or AArch64 Linux, use the pinned native compiler once.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
+./bootstrap/native/stage1
 out/jihoop-lambda check -- lambda/examples/closure.jhl
 out/jihoop-lambda build -o out/answer -- lambda/examples/closure.jhl
 out/answer

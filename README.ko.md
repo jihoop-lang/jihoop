@@ -1,6 +1,6 @@
 # Jihoop Lambda
 
-[English](README.md) · [언어와 커널](lambda/README.ko.md) · [기계어 연산과 메모리](lambda/lib/README.md) · [컴파일러 소스](lambda/compiler/) · [부트스트랩](lambda/seed/)
+[English](README.md) · [언어와 커널](lambda/README.ko.md) · [기계어 연산과 메모리](lambda/lib/README.md) · [컴파일러 소스](lambda/compiler/) · [부트스트랩](bootstrap/native/)
 
 `Lambda` 브랜치의 Jihoop은 순수함수형 시스템 프로그래밍 언어입니다.
 함수, 타입, 증명을 하나의 큐비컬 타입 이론 커널에서 검사합니다.
@@ -8,7 +8,7 @@
 생성합니다. 빌드에 C 컴파일러, 어셈블러, 링커, LLVM, 네트워크가 필요 없습니다.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
+./bootstrap/native/stage1
 out/jihoop-lambda check -- lambda/examples/cubical.jhl
 out/jihoop-lambda -o out/cubical -- lambda/examples/cubical.jhl
 out/cubical

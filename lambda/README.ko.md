@@ -1,6 +1,6 @@
 # Jihoop Lambda로 프로그램 만들기
 
-[English](README.md) · [원본 libmath](pure.ko.md) · [구성적 대수](lib/math/README.ko.md) · [정수와 메모리](lib/README.md) · [컴파일러](compiler/) · [부트스트랩](seed/)
+[English](README.md) · [원본 libmath](pure.ko.md) · [구성적 대수](lib/math/README.ko.md) · [정수와 메모리](lib/README.md) · [컴파일러](compiler/) · [부트스트랩](../bootstrap/native/)
 
 Lambda에서는 프로그램을 값과 함수로 정의합니다. 컴파일러 자신을 포함해 모든
 선언을 같은 큐비컬 커널이 검사합니다. 대입, 가변 참조, 명령문, 이펙트 표기,
@@ -11,7 +11,7 @@ IO 모나드, 임의의 고정점, 인라인 어셈블리를 지원하지 않습
 Linux x86-64 또는 AArch64 환경에서 저장소 최상위 디렉터리로 이동해 실행하세요.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
+./bootstrap/native/stage1
 out/jihoop-lambda check -- lambda/examples/closure.jhl
 out/jihoop-lambda build -o out/answer -- lambda/examples/closure.jhl
 out/answer
