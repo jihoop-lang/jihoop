@@ -1,0 +1,108 @@
+// One token of lookahead. The immutable cursor borrows its whole source.
+// Neither quoted punctuation nor a byte zero is interpreted as syntax.
+record Cursor(source: Bytes, token: Term, next: U64)
+
+def asciiDigit(c: U64): Bool = c >= 48 && c <= 57
+
+def identStart(c: U64): Bool =
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+
+def spaceByte(c: U64): Bool = c == 32 || c == 9 || c == 10 || c == 13
+
+def skipSpace(fuel: U64, s: Bytes, i: U64, comment: Bool): U64 =
+    if fuel == 0 then i else
+    let c = at(s, i) in
+    if comment then skipSpace(fuel - 1, s, i + 1, c != 10 && c != 13) else
+    if spaceByte(c) then skipSpace(fuel - 1, s, i + 1, false) else
+    if c == 47 && at(s, i + 1) == 47 then skipSpace(fuel - 1, s, i + 1, true) else i
+
+def skipName(fuel: U64, s: Bytes, i: U64): U64 =
+    if fuel == 0 then i else
+    let c = at(s, i) in
+    if identStart(c) || asciiDigit(c) then skipName(fuel - 1, s, i + 1) else i
+
+def lexeme(s: Bytes, i: U64, end: U64, kind: Bytes, text: Bytes, n: U64): Cursor =
+    Cursor(s, Term(kind, text, n, i, nil[Term]()), end)
+
+def lexError(s: Bytes, pos: U64, message: Bytes): Cursor =
+    lexeme(s, pos, pos, "error", message, 0)
+
+def readNumber(fuel: U64, s: Bytes, start: U64, i: U64, radix: U64, n: U64): Cursor =
+    if fuel == 0 then lexError(s, start, "incomplete number") else
+    let c = at(s, i) in
+    let d = hexDigit(c) in
+    if d >= radix then
+        if identStart(c) || asciiDigit(c) then lexError(s, i, "invalid digit in word literal")
+        else lexeme(s, start, i, "num", "", n)
+    else if n > (0xffffffffffffffff - d) / radix then lexError(s, start, "literal exceeds U64")
+    else readNumber(fuel - 1, s, start, i + 1, radix, n * radix + d)
+
+def numberToken(s: Bytes, pos: U64): Cursor =
+    let prefix = if at(s, pos) == 48 then at(s, pos + 1) else 0 in
+    let radix = if prefix == 120 then 16 else if prefix == 98 then 2 else 10 in
+    let i = if radix == 10 then pos else pos + 2 in
+    if hexDigit(at(s, i)) >= radix then lexError(s, pos, "expected digits after base prefix")
+    else readNumber(len(s) + 1 - i, s, pos, i, radix, 0)
+
+def escapedByte(c: U64): U64 =
+    if c == 92 || c == 34 then c else
+    if c == 110 then 10 else if c == 114 then 13 else if c == 116 then 9 else 256
+
+// Accumulate whole unescaped runs so a long input literal takes linear space.
+def readString(fuel: U64, s: Bytes, start: U64, i: U64, run: U64, parts: List[Bytes]): Cursor =
+    if fuel == 0 then lexError(s, start, "unterminated byte string") else
+    let c = at(s, i) in
+    if i >= len(s) || c == 10 || c == 13 then lexError(s, start, "unterminated byte string") else
+    if c == 34 then
+        let last = slice(s, run, i - run) in
+        lexeme(s, start, i + 1, "bytes", if empty(parts) then last else finishBytes(cons(last, parts)), 0)
+    else if c != 92 then readString(fuel - 1, s, start, i + 1, run, parts)
+    else
+        let prefix = cons(slice(s, run, i - run), parts) in
+        let code = at(s, i + 1) in
+        if code == 120 then
+            let a = hexDigit(at(s, i + 2)) in
+            let b = hexDigit(at(s, i + 3)) in
+            if a == 16 || b == 16 then lexError(s, i, "expected two hex digits after \\x")
+            else readString(fuel - 1, s, start, i + 4, i + 4, cons(byte(a * 16 + b), prefix))
+        else
+            let value = escapedByte(code) in
+            if value == 256 then lexError(s, i, "invalid escape in byte string")
+            else readString(fuel - 1, s, start, i + 2, i + 2, cons(byte(value), prefix))
+
+def pairSymbol(c: U64, d: U64): Bool =
+    (c == d && (c == 38 || c == 124 || c == 60 || c == 62 || c == 61)) ||
+    (d == 61 && (c == 33 || c == 60 || c == 62)) || (d == 62 && (c == 45 || c == 61))
+
+def singleSymbol(c: U64): Bool =
+    c == 40 || c == 41 || c == 91 || c == 93 || c == 58 || c == 44 || c == 46 ||
+    c == 61 || c == 60 || c == 62 || c == 43 || c == 45 || c == 42 || c == 47 ||
+    c == 37 || c == 124 || c == 38 || c == 94 || c == 92
+
+def symbolToken(s: Bytes, i: U64, c: U64): Cursor =
+    if pairSymbol(c, at(s, i + 1)) then lexeme(s, i, i + 2, "sym", slice(s, i, 2), 0) else
+    if singleSymbol(c) then lexeme(s, i, i + 1, "sym", byte(c), 0) else
+    if c == 206 && at(s, i + 1) == 187 then lexeme(s, i, i + 2, "sym", "\\", 0) else
+    if c == 226 && at(s, i + 1) == 134 && at(s, i + 2) == 146 then lexeme(s, i, i + 3, "sym", "->", 0) else
+    if c == 33 then lexError(s, i, "effect annotations and mutation are not part of Lambda")
+    else lexError(s, i, "unexpected character")
+
+def scan(s: Bytes, offset: U64): Cursor =
+    let i = skipSpace(len(s) - offset, s, offset, false) in
+    if i >= len(s) then lexeme(s, i, i, "eof", "", 0) else
+    let c = at(s, i) in
+    if identStart(c) then
+        let end = skipName(len(s) - i, s, i) in
+        lexeme(s, i, end, "id", slice(s, i, end - i), 0)
+    else if asciiDigit(c) then numberToken(s, i)
+    else if c == 34 then readString(len(s) - i, s, i, i + 1, i + 1, nil[Bytes]())
+    else symbolToken(s, i, c)
+
+def errorAt(r: Cursor): Bool = is(r.token, "error")
+def sees(r: Cursor, text: Bytes): Bool =
+    (is(r.token, "id") || is(r.token, "sym")) && same(r.token.name, text)
+def advance(r: Cursor): Cursor = if errorAt(r) then r else scan(r.source, r.next)
+def parseError(r: Cursor, msg: Bytes): Cursor =
+    if errorAt(r) then r else lexError(r.source, r.token.pos, msg)
+def expect(r: Cursor, text: Bytes): Cursor =
+    if sees(r, text) then advance(r) else parseError(r, cat3("expected '", text, "'"))
