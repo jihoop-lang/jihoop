@@ -1,0 +1,115 @@
+// Resource assertions are separate from type conversion and theorem
+// checking. Check the whole project first, then extract each named root
+// as a freestanding operation, even when it is unused by the executable.
+record BudgetResult(typed: Verified, report: Bytes)
+record BudgetReport(problem: Checked, lines: List[Bytes])
+
+def budgetError(t: Term, reason: Bytes): BudgetReport =
+    BudgetReport(bad(t, reason), nil[Bytes]())
+
+def budgetItems(xs: List[Global], want: Bool, rev: List[Global]): List[Global] =
+    if empty(xs) then reverseGlobals(rev, nil[Global]()) else
+    let g = headOr(xs, missing()) in
+    let next = if (if same(g.gKind, "$budget") then want else not(want)) then cons(g, rev) else rev in
+    budgetItems(tail(xs), want, next)
+
+def budgetWords(ps: List[Term]): Bool =
+    if empty(ps) then true else pairField(first(first(ps).kids)) && budgetWords(tail(ps))
+
+def budgetInput(ps: List[Term]): Bool =
+    let n = arityOf(ps) in
+    let view = n > 0 && is(child(first(ps), 0), "Bytes") in
+    if view then n <= 5 && budgetWords(tail(ps)) else n <= 6 && budgetWords(ps)
+
+// Find a candidate for the diagnostic only. Acceptance always requires
+// the native emitters themselves to report no service dependencies.
+def budgetOp(n: U64, xs: List[Code]): Bytes =
+    if n == 0 || empty(xs) then "" else
+    let c = headOr(xs, literal(0)) in
+    if storageEffect(c) && not(same(c.op, "call")) then c.op else
+    let inside = budgetOp(n - 1, c.operands) in
+    if len(inside) != 0 then inside else budgetOp(n - 1, tail(xs))
+
+def budgetCause(fs: List[Fun]): Bytes =
+    if empty(fs) then "" else
+    let f = headOr(fs, Fun("", 0, 0, literal(0))) in
+    let op = budgetOp(8192, list1(f.body)) in
+    if len(op) == 0 then budgetCause(tail(fs)) else
+    cat3(" (", op, cat3(" in ", sourceDisplayName(f.symbol), ")"))
+
+def budgetLine(arch: Bytes, bound: StackBound, label: Bytes): Bytes =
+    let stack = if bound.known then cat("stack <= ", decimal(bound.bytes))
+                else cat3("stack unknown (", bound.reason, ")") in
+    cat3(cat3(label, "  ", arch), "  heap == 0  ", cat(stack, "\n"))
+
+def budgetStack(site: Term, limit: Term, label: Bytes, arch: Bytes, bound: StackBound,
+                show: Bool, lines: List[Bytes]): BudgetReport =
+    if has(limit) && not(bound.known) then
+        budgetError(site, cat3(cat3(label, " on ", arch), " has no known stack bound: ", bound.reason))
+    else if has(limit) && bound.bytes > limit.num then
+        let peak = cat3(" needs up to ", decimal(bound.bytes), " stack bytes") in
+        let allowed = cat(" but the limit is ", decimal(limit.num)) in
+        budgetError(limit, cat3(cat3(label, " on ", arch), peak, allowed))
+    else BudgetReport(ok(none(), none()), if show then cons(budgetLine(arch, bound, label), lines) else lines)
+
+def budgetOperation(env: Env, n: U64, g: Global, site: Term, limit: Term,
+                    display: Bool, arch: U64, lines: List[Bytes]): BudgetReport =
+    let name = sourceDisplayName(g.gName) in
+    let ty = whnf(1024, env, g.gResult) in
+    let pair = pairResult(env, ty) in
+    if not(budgetInput(g.gParams) && (pair || pairField(ty))) then
+        budgetError(site, cat(name, " needs a freestanding signature (words, optional leading Bytes, one or two word results)"))
+    else
+    let plan = programPlan(n, env, g) in
+    if stopped(plan) then budgetError(located(none(), plan.blame), plan.reason) else
+    let raw = nativeOrder(plan.fresh, plan.blocks, nil[Fun]()) in
+    let params = arityOf(g.gParams) in
+    let placed = freestandingFunctions(raw, params) in
+    let fs = xObjectFunctions(placed, 0, params, pair) in
+    if empty(fs) then budgetError(site, cat3("cannot establish heap == 0 for ", name,
+        cat(" (requires scalar or pair lowering and known captures)", budgetCause(placed)))) else
+    let x86 = xCollect(fs, nil[Bytes](), 0, 0, true, false) in
+    let arm = aCollect(fs, nil[Bytes](), 0, 0, true) in
+    if x86.xUses != 0 || arm.xUses != 0 || x86.xCount == 0 || arm.xCount == 0 then
+        budgetError(site, cat3("cannot establish heap == 0 for ", name, budgetCause(fs))) else
+    if not(display || has(limit)) then BudgetReport(ok(none(), none()), lines) else
+    let left = display && (arch == 0 || arch == 62 || arch == 0x8664) in
+    let right = display && (arch == 0 || arch == 183 || arch == 0x100000c) in
+    let firstBound = budgetStack(site, limit, name, "x86_64", stackBound(fs, 62), left, lines) in
+    if failed(firstBound.problem) then firstBound else
+    budgetStack(site, limit, name, "aarch64", stackBound(fs, 183), right, firstBound.lines)
+
+def budgetAll(xs: List[Global], env: Env, n: U64, display: Bool, arch: U64, lines: List[Bytes]): BudgetReport =
+    if empty(xs) then BudgetReport(ok(none(), none()), lines) else
+    let item = headOr(xs, missing()) in
+    let site = item.gBody in
+    let g = global(env, site.name) in
+    if not(is(site, "var") && same(g.gKind, "def")) then
+        budgetError(site, cat("verify expects a defined function: ", sourceDisplayName(site.name))) else
+    let result = budgetOperation(env, n, g, site, item.gResult, display, arch, lines) in
+    if failed(result.problem) then result else budgetAll(tail(xs), env, n, display, arch, result.lines)
+
+def budgetDefault(env: Env, n: U64, board: Bool, arch: U64): BudgetReport =
+    let named = entryDefinitions(env.globals.items, "main", nil[Global]()) in
+    let entries = if board || not(hasEntry(named)) then programEntry(env, "kernel") else named in
+    if failed(entries.problem) then BudgetReport(entries.problem, nil[Bytes]()) else
+    if empty(entries.checked) then budgetError(none(), "add a verify declaration or a freestanding main or kernel") else
+    let g = headOr(entries.checked, missing()) in
+    budgetOperation(env, n, g, located(none(), g.gPos), none(), true, arch, nil[Bytes]())
+
+def checkBudgets(file: SourceFile, display: Bool, board: Bool, arch: U64): BudgetResult =
+    if errorAt(file.stop) then BudgetResult(verify(file), "") else
+    let jobs = budgetItems(file.decls, true, nil[Global]()) in
+    let source = if empty(jobs) then file else
+                 SourceFile(budgetItems(file.decls, false, nil[Global]()), file.stop, file.total) in
+    let checked = verify(source) in
+    if failed(checked.problem) || (empty(jobs) && not(display)) then BudgetResult(checked, "") else
+    let env = Env(globalTable(checked.checked), nil[Term]()) in
+    let result = if empty(jobs) then budgetDefault(env, file.total, board, arch)
+                 else budgetAll(jobs, env, file.total, display, arch, nil[Bytes]()) in
+    if failed(result.problem) then BudgetResult(rejected(result.problem), "")
+    else BudgetResult(checked, finishBytes(result.lines))
+
+def verifyProgram(file: SourceFile): Verified = checkBudgets(file, false, false, 0).typed
+
+def budgetAction(action: Bytes): Bool = same(action, "verify") || same(action, "verify-board")
