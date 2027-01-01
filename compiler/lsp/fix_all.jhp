@@ -1,0 +1,82 @@
+// LSP kinds are dot-separated. Only this action and its two named
+// ancestors request work on the whole file.
+fn fix_all_kind(kind: *u8) -> bool {
+    equal(kind, "source") || equal(kind, "source.fixAll") || equal(kind, "source.fixAll.jihoop")
+}
+
+fn action_capabilities(b: *Buffer, w: *Server, client: *json.Value) {
+    let literal = json.field(client, "codeActionLiteralSupport")
+    let kinds = json.field(json.field(literal, "codeActionKind"), "valueSet")
+    if w.versioned_edits && kinds != null && kinds.kind == json.ARRAY {
+        var item = kinds.first
+        while item != null {
+            let kind = json.text(item)
+            if kind != null && fix_all_kind(kind) { w.fix_all = true; break }
+            item = item.next
+        }
+    }
+    if w.fix_all {
+        append_string(b, `,"codeActionProvider":{"codeActionKinds":["quickfix","source.fixAll.jihoop"]}`)
+    } else { append_string(b, `,"codeActionProvider":true`) }
+}
+
+// The compiler's next edit addresses the latest draft. Clients apply all
+// ranges to the original version. Map through the unchanged gaps, merging
+// touching edits (including repeated imports at the same insertion point).
+fn compose_fix(a: *Arena, prior: []TextEdit, edit: facts.Span, add: i64) -> *vec.Vec(TextEdit) {
+    let next = vec.new(TextEdit, a)
+    let start = edit.start
+    let end = start + edit.size
+    let delta = add - edit.size
+    var current = TextEdit { start, end, from: start, to: start + add }
+    var placed = false
+    for old in prior {
+        if old.to < start {
+            vec.push(next, old)
+            current.start = old.end + start - old.to
+            current.end = current.start + edit.size
+        } else if old.from > end {
+            if !placed { vec.push(next, current); placed = true }
+            vec.push(next, TextEdit { start: old.start, end: old.end, from: old.from + delta, to: old.to + delta })
+        } else {
+            if old.from <= start { current.start = old.start; current.from = old.from }
+            if old.to >= end { current.end = old.end; current.to = old.to + delta }
+            else { current.end = old.end + end - old.to }
+        }
+    }
+    if !placed { vec.push(next, current) }
+    next
+}
+
+// Use fresh, isolated checks even for the first suggestion. Reuse two
+// text buffers and discard the graph after each step. The entire request
+// shares the time budget of one normal check.
+fn fix_all_action(b: *Buffer, w: *Server, d: *Document, began: i64, comma: bool) {
+    let deadline = began + CHECK_TIMEOUT_MS
+    var draft = *d
+    var next = buffer(b.arena)
+    var previous = buffer(b.arena)
+    var edits = vec.new(TextEdit, b.arena)
+    for step in 0..(facts.FIX_LIMIT + 1) {
+        let now = time.millis()
+        if now < began || now >= deadline { return }
+        let g = analyze_with_timeout(w, &draft, d.fragment, deadline - now)
+        defer release(g.mem)
+        if g.complete {
+            let done = time.millis()
+            if step == 0 || done < began || done >= deadline { return }
+            if comma { push(b, 44) }
+            append_string(b, `{"title":"Fix all Jihoop errors","kind":"source.fixAll.jihoop"`)
+            action_edits(b, w, d, vec.view(edits), draft.text.data)
+            return
+        }
+        if step == facts.FIX_LIMIT { return }
+        draft.graph = g
+        let fix = suggestion(g.mem, &draft)
+        if fix == null || !apply_suggestion(w, d, &draft, fix, next) { return }
+        edits = compose_fix(b.arena, vec.view(edits), fix.edit, length(fix.name))
+        let old = previous
+        previous = next
+        next = old
+    }
+}

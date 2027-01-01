@@ -771,6 +771,32 @@ In a proof, hover over [`?`](tactics.md#ask-for-the-next-proof-step) to
 inspect the current goal. Open **Quick Fix** on the same token to see a
 tactic if replacing `?` makes the whole file pass a fresh check.
 
+### Fix All in the current file
+
+Try **Fix all Jihoop errors** on these three lines. The editor can
+offer one change that adds the import for `sum`, changes `let` to
+`var` and closes the call before the comment.
+
+```jihoop
+let total = sum([14, 27])
+total += 1
+println(total // answer
+```
+
+The server checks each suggestion offline with the current contents of
+open imports. It offers edits for the original document version only
+after the whole draft passes. An error in an import or a later error
+without a suggestion stops the process without offering a partial edit.
+The checks have a combined limit of 16 suggestions and 15 seconds.
+Review the changes, especially spelling corrections. The server never
+runs the program or saves the file.
+
+Editors that support literal code actions with a source kind and
+`workspace.workspaceEdit.documentChanges` can set `context.only` to
+`["source.fixAll.jihoop"]` in a `textDocument/codeAction` request.
+The parent kinds `source.fixAll` and `source` also match. Automatic
+and unfiltered requests keep the usual **Quick Fix** behavior.
+
 ### Signature help
 
 Type `println(` on the first line to see signature help. Hover over `print`

@@ -367,6 +367,216 @@ pub fn test_safe_actions(ctx: *Context) {
     for id in [4, 5] { expect_equal(l.error(c, id), -32602) }
 }
 
+fn fix_all(c: *l.Client, id: i64, file: str) {
+    l.filtered_actions(c, id, file, l.span(0, 0, 0), `["source.fixAll.jihoop"]`)
+}
+
+fn fix_all_edits(c: *l.Client, id: i64, file: str, version: i64) -> *json.Value {
+    let actions = l.result(c, id)
+    expect_equal(l.count(actions), 1)
+    let action = l.item(actions, 0)
+    expect_equal(l.text(action, "title"), "Fix all Jihoop errors")
+    expect_equal(l.text(action, "kind"), "source.fixAll.jihoop")
+    expect(json.field(action, "command") == null)
+    let edit = l.field(action, "edit")
+    expect_equal(l.count(l.field(edit, "documentChanges")), 1)
+    l.versioned_edits(edit, file, version)
+}
+
+// Offer one versioned script edit with both imports after the shebang, a binding and a closer.
+pub fn test_fix_all(ctx: *Context) {
+    let file = l.uri(ctx, "내 계산.jhp")
+    let header: str = "#!/usr/bin/env jihoop\r\n"
+    let imports: str = "import std.text { trim }\r\nimport std.slice { sum }\r\n"
+    let line: str = "println(\"🌱\", trim(\" 답 \"), 합"
+    let source = format(ctx.mem, f"{header}// 합계\r\nlet 합 = sum([14, 27])\r\n합 += 1\r\n{line} // 그대로")
+    let fixed = format(ctx.mem, f"{header}{imports}// 합계\r\nvar 합 = sum([14, 27])\r\n합 += 1\r\n{line}) // 그대로")
+    let c = l.with_actions(ctx, "utf-16", true, `["quickfix","source"]`)
+    l.open_at(c, file, source, 0)
+    fix_all(c, 1, file)
+    l.filtered_actions(c, 2, file, l.span(1, 0, 0), `["source"]`)
+    l.replace(c, file, 1, fixed)
+    fix_all(c, 3, file)
+    l.run(c)
+    let provider = l.field(l.capabilities(c), "codeActionProvider")
+    expect(l.same(l.field(provider, "codeActionKinds"), json.decode(ctx.mem, `["quickfix","source.fixAll.jihoop"]`)))
+    l.counts(c, file, [1, 0])
+    let edits = fix_all_edits(c, 1, file, 0)
+    expect_equal(l.count(edits), 3)
+    l.replacement(l.item(edits, 0), l.span(1, 0, 0), imports)
+    l.replacement(l.item(edits, 1), l.span(2, 0, 3), "var")
+    let column = l.scalars(line) + 1
+    l.replacement(l.item(edits, 2), l.span(4, column, column), ")")
+    expect_equal(l.apply_text_edits(c, edits, source), fixed)
+    expect(l.same(l.result(c, 1), l.result(c, 2)))
+    expect_equal(l.count(l.result(c, 3)), 0)
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/내 계산.jhp"))
+}
+
+// Only explicit source kinds start a repair pass. Keep ordinary and automatic quick fixes local.
+pub fn test_fix_all_filters(ctx: *Context) {
+    let file = l.uri(ctx, "typo.jhp")
+    let word = l.span(1, 8, 13)
+    let text: str = "let score = 42\nprintln(scroe)"
+    let c = l.with_actions(ctx, "utf-16", true, `["quickfix","source.fixAll"]`)
+    l.open_at(c, file, text, 7)
+    l.actions(c, 1, file, word)
+    l.filtered_actions(c, 2, file, word, `[""]`)
+    l.filtered_actions(c, 3, file, word, `["source","quickfix","source.fixAll","source.fixAll.jihoop"]`)
+    l.filtered_actions(c, 4, file, word, `["source.fixAll"]`)
+    l.filtered_actions(c, 5, file, word, `["source.fix","source.fixAll.other","source.fixAll.jihoop.more","quickfix.extra"]`)
+    l.filtered_actions(c, 6, file, word, "[]")
+    l.code_actions(c, 7, file, word, `,"only":["source.fixAll"],"triggerKind":2`, "")
+    l.code_actions(c, 8, file, word, `,"only":["source.fixAll"],"triggerKind":1`, `,"version":7`)
+    l.code_actions(c, 9, file, word, `,"only":["source.fixAll"]`, `,"version":null`)
+    l.code_actions(c, 10, file, word, `,"only":["source.fixAll"]`, `,"version":"7"`)
+    l.filtered_actions(c, 11, file, word, `["source.fixAll",null]`)
+    l.replace(c, file, 8, text)
+    l.code_actions(c, 12, file, word, `,"only":["source.fixAll","quickfix"]`, `,"version":7`)
+    fix_all(c, 13, file)
+    l.run(c)
+    l.counts(c, file, [1, 1])
+    expect_equal(l.count(l.result(c, 1)), 1)
+    let quick = l.item(l.result(c, 1), 0)
+    expect_equal(l.text(quick, "kind"), "quickfix")
+    expect(l.same(l.result(c, 1), l.result(c, 2)))
+    expect_equal(l.count(l.result(c, 3)), 2)
+    expect(l.same(l.item(l.result(c, 3), 0), quick))
+    expect(l.same(l.item(l.result(c, 3), 1), l.item(l.result(c, 4), 0)))
+    l.replacement(l.item(fix_all_edits(c, 4, file, 7), 0), word, "score")
+    expect(l.same(l.result(c, 4), l.result(c, 8)))
+    l.replacement(l.item(fix_all_edits(c, 13, file, 8), 0), word, "score")
+    for id in [5, 6, 7, 9, 10, 12] { expect_equal(l.count(l.result(c, id)), 0) }
+    expect_equal(l.error(c, 11), -32602)
+}
+
+// Keep the legacy capability and Quick Fix when literal source actions or version checks are unavailable.
+pub fn test_fix_all_clients(ctx: *Context) {
+    let file = l.uri(ctx, "main.jhp")
+    let clients = [l.start(ctx, "utf-16", true), l.with_actions(ctx, "utf-16", false, `["source"]`),
+        l.with_actions(ctx, "utf-16", true, `["quickfix","source.organizeImports"]`)]
+    for c in clients {
+        l.open(c, file, "println([1].length)")
+        fix_all(c, 1, file)
+        l.actions(c, 2, file, l.span(0, 12, 12))
+        l.run(c)
+        expect(json.enabled(l.capabilities(c), "codeActionProvider"))
+        expect_equal(l.count(l.result(c, 1)), 0)
+        expect_equal(l.text(l.item(l.result(c, 2), 0), "kind"), "quickfix")
+    }
+}
+
+// Apply adjacent and shrinking edits to the original Unicode positions in every negotiated encoding.
+pub fn test_fix_all_unicode(ctx: *Context) {
+    let file = l.uri(ctx, "끝.jhp")
+    let source: str = "type T = 끝() | 값(i64)\r\nlet t = T.끝() // 유지\r\nprintln(\"🐇\".length() // 끝"
+    let fixed: str = "type T = 끝 | 값(i64)\r\nlet t = T.끝 // 유지\r\nprintln(\"🐇\".len) // 끝"
+    let modes: [3]str = ["utf-8", "utf-16", "utf-32"]
+    for mode in modes {
+        let c = l.with_actions(ctx, mode, true, `["source.fixAll.jihoop"]`)
+        l.open(c, file, source)
+        fix_all(c, 1, file)
+        l.replace(c, file, 2, fixed)
+        l.run(c)
+        l.counts(c, file, [1, 0])
+        let edits = fix_all_edits(c, 1, file, 1)
+        expect_equal(l.count(edits), 3)
+        expect_equal(l.text(l.item(edits, 2), "newText"), "len)")
+        expect_equal(l.apply_text_edits(c, edits, source), fixed)
+    }
+}
+
+// Check all open imports, but repair only the requested file and never touch the saved dependency.
+pub fn test_fix_all_imports(ctx: *Context) {
+    let file = l.uri(ctx, "main.jhp")
+    let lib = l.uri(ctx, "lib.jhp")
+    let path = format(ctx.mem, f"{ctx.tmp}/lib.jhp")
+    let saved: str = "pub fn values() = [[1].length]"
+    write(ctx, path, saved)
+    let source: str = "import \"lib.jhp\" as lib\nprintln(lib.values().length())"
+    let c = l.with_actions(ctx, "utf-16", true, `["source"]`)
+    l.open(c, file, source)
+    fix_all(c, 1, file)
+    l.open(c, lib, "pub fn values() = [42]")
+    fix_all(c, 2, file)
+    l.replace(c, lib, 2, "pub fn values() = [[2].size()]")
+    fix_all(c, 3, file)
+    fix_all(c, 4, lib)
+    l.close(c, lib)
+    fix_all(c, 5, file)
+    l.run(c)
+    l.counts(c, file, [1, 1, 1, 1])
+    for id in [1, 3, 5] { expect_equal(l.count(l.result(c, id)), 0) }
+    expect_equal(l.apply_text_edits(c, fix_all_edits(c, 2, file, 1), source),
+        "import \"lib.jhp\" as lib\nprintln(lib.values().len)")
+    expect_equal(l.apply_text_edits(c, fix_all_edits(c, 4, lib, 2), "pub fn values() = [[2].size()]"),
+        "pub fn values() = [[2].len]")
+    expect_equal(read(ctx, path), saved)
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"))
+}
+
+// Recheck a private include through its entry and reject an error in the unsaved entry itself.
+pub fn test_fix_all_fragment(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "example", version: "1", entry: "main.jhp" }`)
+    let entry: str = "include \"part.jhp\"\nfn numbers() = [1, 2]\nfn main() { println(answer()) }"
+    write(ctx, "main.jhp", entry)
+    let file = l.uri(ctx, "part.jhp")
+    let main = l.uri(ctx, "main.jhp")
+    let c = l.with_actions(ctx, "utf-16", true, `["source"]`)
+    let source: str = "fn answer() = numbers().length()"
+    l.open(c, file, source)
+    fix_all(c, 1, file)
+    l.open(c, main, "include \"part.jhp\"\nfn numbers() = [1, 2]\nfn main() { println(missing) }")
+    fix_all(c, 2, file)
+    l.run(c)
+    expect_equal(l.apply_text_edits(c, fix_all_edits(c, 1, file, 1), source), "fn answer() = numbers().len")
+    expect_equal(l.count(l.result(c, 2)), 0)
+    expect_equal(read(ctx, "main.jhp"), entry)
+    absent(ctx, "part.jhp")
+    absent(ctx, "jihoop.lock")
+}
+
+// A late unfixable error leaves the original diagnostics and Quick Fix available.
+pub fn test_fix_all_rollback(ctx: *Context) {
+    let file = l.uri(ctx, "count.jhp")
+    let write_site = l.span(1, 6, 8)
+    let c = l.with_actions(ctx, "utf-16", true, `["quickfix","source"]`)
+    let draft: str = "let score = 0\nscore += 1\nif score = 1 { println(score) }"
+    l.open(c, file, "let score = 0\nscore += 1\nif score = 1 { println(missing) }")
+    l.actions(c, 1, file, write_site)
+    fix_all(c, 2, file)
+    l.actions(c, 3, file, write_site)
+    l.replace(c, file, 2, draft)
+    fix_all(c, 4, file)
+    l.run(c)
+    l.counts(c, file, [1, 1])
+    expect_equal(l.count(l.result(c, 2)), 0)
+    expect(l.same(l.result(c, 1), l.result(c, 3)))
+    l.versioned_fix(c, 3, file, 1, l.span(0, 0, 3), "var")
+    let edits = fix_all_edits(c, 4, file, 2)
+    expect_equal(l.count(edits), 2)
+    expect_equal(l.apply_text_edits(c, edits, draft), "var score = 0\nscore += 1\nif score == 1 { println(score) }")
+}
+
+// Allow a final successful check after sixteen replacements and discard all sixteen if another is needed.
+pub fn test_fix_all_limit(ctx: *Context) {
+    let file = l.uri(ctx, "many.jhp")
+    let c = l.with_actions(ctx, "utf-16", true, `["source.fixAll"]`)
+    let source = repeat(ctx.mem, "println([1].length)\n", 16)
+    l.open(c, file, repeat(ctx.mem, "println([1].length)\n", 17))
+    fix_all(c, 1, file)
+    l.replace(c, file, 2, source)
+    fix_all(c, 2, file)
+    l.run(c)
+    l.counts(c, file, [1, 1])
+    expect_equal(l.count(l.result(c, 1)), 0)
+    let edits = fix_all_edits(c, 2, file, 2)
+    expect_equal(l.count(edits), 16)
+    expect_equal(l.apply_text_edits(c, edits, source), repeat(ctx.mem, "println([1].len)\n", 16))
+}
+
 // Replace a misspelled proof term and recheck it in the current document version.
 pub fn test_proof_action(ctx: *Context) {
     let file = l.uri(ctx, "proof.jhp")

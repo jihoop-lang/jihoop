@@ -1,3 +1,19 @@
+// An edit replaces [start, end) in the original with [from, to) in
+// checked output. Convert ordered byte ranges to editor columns once.
+struct TextEdit { start: i64, end: i64, from: i64, to: i64 }
+
+fn text_edits(b: *Buffer, w: *Server, d: *Document, edits: []TextEdit, output: *u8) {
+    var cursor = zeroed(wire.PositionCursor)
+    for i, edit in edits {
+        if i != 0 { push(b, 44) }
+        append_string(b, `{"range":`)
+        wire.next_range(b, &d.text, edit.start, edit.end, w.encoding, &cursor)
+        append_string(b, `,"newText":`)
+        json.quote_bytes(b, output + edit.from, edit.to - edit.from)
+        push(b, 125)
+    }
+}
+
 include "formatting.jhp"
 
 fn tactic_candidate(name: *u8) -> bool {
@@ -104,6 +120,7 @@ fn apply_suggestion(w: *Server, original: *Document, draft: *Document, fix: *Sug
     if !facts.apply_fix(next, text.data, text.size, fix.edit.start, fix.edit.size, fix.name, limit) { return false }
     text.data = as_c_string(next)
     text.size = next.len
+    draft.graph = null
     true
 }
 
@@ -117,6 +134,16 @@ fn draft_passes(w: *Server, a: *Arena, d: *Document, fix: *Suggestion) -> bool {
     let ok = g.complete
     release(g.mem)
     ok
+}
+
+fn action_edits(b: *Buffer, w: *Server, d: *Document, edits: []TextEdit, output: *u8) {
+    append_string(b, `,"edit":`)
+    begin_workspace_edit(b, w)
+    begin_document_edits(b, w, d)
+    text_edits(b, w, d, edits, output)
+    end_document_edits(b, w)
+    end_workspace_edit(b, w)
+    push(b, 125)
 }
 
 fn quick_fix(b: *Buffer, w: *Server, d: *Document, start: i64, end: i64) {
@@ -150,26 +177,22 @@ fn quick_fix(b: *Buffer, w: *Server, d: *Document, start: i64, end: i64) {
     json.quote(b, as_c_string(title))
     append_string(b, `,"kind":"quickfix","diagnostics":[`)
     diagnostic(b, w, d, s.start, s.size, g.message)
-    append_string(b, `],"edit":`)
-    begin_workspace_edit(b, w)
-    begin_document_edits(b, w, d)
-    append_string(b, `{"range":`)
-    wire.range(b, &d.text, edit.start, edit.start + edit.size, w.encoding)
-    append_string(b, `,"newText":`)
-    json.quote(b, name)
-    push(b, 125)
-    end_document_edits(b, w)
-    end_workspace_edit(b, w)
-    push(b, 125)
+    push(b, 93)
+    let changes = [TextEdit { start: edit.start, end: edit.start + edit.size, from: 0, to: length(name) }]
+    action_edits(b, w, d, changes, name)
 }
+
+include "fix_all.jhp"
 
 fn code_actions(w: *Server, b: *Buffer, d: *Document, params: *json.Value) -> i64 {
     let range = json.field(params, "range")
     let start = wire.offset(&d.text, json.field(range, "start"), w.encoding)
     let end = wire.offset(&d.text, json.field(range, "end"), w.encoding)
     if start < 0 || end < start { return -32602 }
-    let only = json.field(json.field(params, "context"), "only")
+    let context = json.field(params, "context")
+    let only = json.field(context, "only")
     var include_fix = only == null
+    var include_all = false
     if only != null {
         if only.kind != json.ARRAY { return -32602 }
         var item = only.first
@@ -177,12 +200,22 @@ fn code_actions(w: *Server, b: *Buffer, d: *Document, params: *json.Value) -> i6
             let kind = json.text(item)
             if kind == null { return -32602 }
             if equal(kind, "quickfix") || kind[0] == 0 { include_fix = true }
+            if fix_all_kind(kind) { include_all = true }
             item = item.next
         }
     }
     let version = json.field(json.field(params, "textDocument"), "version")
     push(b, 91)
-    if include_fix && (version == null || json.integer(version) == d.version) { quick_fix(b, w, d, start, end) }
+    if version == null || json.integer(version) == d.version {
+        // An automatic lightbulb or an unfiltered request must never
+        // start a sequence of compiler checks.
+        let trigger = json.field(context, "triggerKind")
+        let explicit = trigger == null || json.integer(trigger) == 1
+        let began = if include_all && w.fix_all && explicit { time.millis() } else { -1 }
+        let first = b.len
+        if include_fix { quick_fix(b, w, d, start, end) }
+        if began >= 0 { fix_all_action(b, w, d, began, b.len != first) }
+    }
     push(b, 93)
     0
 }
