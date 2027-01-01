@@ -47,6 +47,9 @@ for every byte string and index.
 
 | Try | What it demonstrates |
 | --- | --- |
+| [File modules](lambda/modules.md) | Private helpers, selective imports and public re-exports |
+| [Dependent arguments](lambda/implicit.md) | Inferring types and both endpoints of paths |
+| [Universe polymorphism](lambda/examples/levels.jhl) | One identity function for values and types |
 | [Port exchange](lambda/examples/ports.jhl) | Length-indexed memory, checked addresses and [read-after-write laws](lambda/lib/bounded_laws.jhl) |
 | [Word arithmetic](lambda/lib/bits_laws.jhl) | Exact carry and borrow equations for every finite width |
 | [Univalence](lambda/lib/univalence.jhl) | A proof for small types using contractible fibers |

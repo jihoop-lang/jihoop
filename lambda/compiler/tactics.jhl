@@ -1,0 +1,117 @@
+// Proof search produces ordinary syntax, which goes through check with
+// its original goal. No solver verdict, tactic or hole survives in Core.
+def proofContext(fuel: U64, xs: List[Term]): Bytes =
+    if empty(xs) then "" else
+    if fuel == 0 then "\n  ..." else
+    let p = first(xs) in
+    let line = if is(p, "levelParam") then cat("\n  universe ", levelLabel(p.name))
+               else cat3(cat("\n  ", p.name), " : ", describe(child(p, 0))) in
+    cat(proofContext(fuel - 1, tail(xs)), line)
+
+def goalDiagnostic(env: Env, t: Term, expected: Term): Checked =
+    let goal = if has(expected) then describe(expected) else "an expected type is needed" in
+    bad(t, cat3("unsolved goal", proofContext(16, env.locals), cat("\n  ⊢ ", goal)))
+
+def proofInputs(xs: List[Term], goal: Term, used: List[Term]): Term =
+    if empty(xs) then none() else
+    let p = first(xs) in
+    if is(child(p, 0), "Bool") && not(termName(used, p.name, none())) && cMentions(4096, goal, p.name)
+    then p else proofInputs(tail(xs), goal, used)
+
+def proofValues(xs: List[Term]): Bytes =
+    if empty(xs) then "" else
+    let p = first(xs) in
+    let entry = cat3(p.name, " = ", if p.num == 0 then "false" else "true") in
+    if empty(tail(xs)) then entry else cat3(entry, ", ", proofValues(tail(xs)))
+
+def undecided(fuel: U64, env: Env, t: Term, goal: Term): Checked =
+    let left = whnf(fuel, env, child(goal, 1)) in
+    let right = whnf(fuel, env, child(goal, 2)) in
+    let concrete = (is(left, "bool") || is(left, "num") || is(left, "bytes")) && same(left.tag, right.tag) in
+    let prefix = if concrete && not(sameTerm(left, right)) then "decide: counterexample"
+                 else "decide: endpoints do not reduce to the same value" in
+    let state = if empty(t.kids) then prefix else cat3(prefix, " for ", proofValues(t.kids)) in
+    bad(t, cat3(state, "\n  left = ", cat3(describe(left), ", right = ", describe(right))))
+
+def proofBranch(t: Term, key: Bytes, bit: U64): Term =
+    if is(t, "cases") then first(t.kids) else
+    let choice = node("assignment", key, bit, t.pos, nil[Term]()) in
+    replaceKids(t, cons(choice, t.kids))
+
+// Work with an open goal. The checker must validate the generated motive,
+// both branches, and that the result type converts to the requested goal.
+def proofSplit(fuel: U64, env: Env, t: Term, goal: Term, key: Bytes): Checked =
+    if fuel == 0 then limit(t) else
+    if not(is(whnf(fuel - 1, env, local(env, key)), "Bool")) then
+        bad(t, cat("cases needs a local Bool, found ", key))
+    else
+        let binder = cFresh(512, cons(goal, env.locals), "$bit") in
+        let body = subst(goal, key, variable(binder)) in
+        if len(binder) == 0 || cBad(body) then limit(t) else
+        let source = implicitSurface(512, env, body, t.pos) in
+        let motive = node("lam", binder, 0, t.pos, terms2(atom("Bool"), source)) in
+        let arms = terms4(variable(key), motive, proofBranch(t, key, 1), proofBranch(t, key, 0)) in
+        check(fuel - 1, env, node("split", "", 0, t.pos, arms), goal)
+
+def proveFinite(fuel: U64, env: Env, t: Term, goal: Term): Checked =
+    if fuel == 0 then limit(t) else
+    if is(goal, "pi") && is(whnf(fuel - 1, env, child(goal, 0)), "Bool") then
+        let key = if len(goal.name) > 0 && not(has(local(env, goal.name))) then goal.name
+                  else cFresh(512, cons(goal, env.locals), "$arg") in
+        if len(key) == 0 then limit(t) else
+        check(fuel - 1, env, node("lam", key, 0, t.pos, terms2(none(), t)), goal)
+    else if not(is(goal, "Path")) then bad(t, "decide expects a Path or a function over Bool") else
+    let direct = cRefl(fuel - 1, env, located(atom("refl"), t.pos), goal) in
+    if not(failed(direct)) then direct else
+    let p = proofInputs(env.locals, goal, t.kids) in
+    if not(has(p)) then undecided(fuel - 1, env, t, goal) else
+    if arityOf(t.kids) >= 8 then bad(t, "decide needs more than eight Boolean splits") else
+    proofSplit(fuel - 1, env, t, goal, p.name)
+
+// Replace matching subterms only. The final transport is checked even
+// when a selected occurrence occurs inside a dependent family.
+def rewriteKids(fuel: U64, xs: List[Term], old: Term, replacement: Term): List[Term] =
+    if fuel == 0 then terms1(cPoison()) else
+    if empty(xs) then xs else
+    let a = rewriteTerm(fuel - 1, first(xs), old, replacement) in
+    let rest = rewriteKids(fuel - 1, tail(xs), old, replacement) in
+    if cBad(a) || cFailedList(rest) then terms1(cPoison()) else cons(a, rest)
+
+def rewriteTerm(fuel: U64, t: Term, old: Term, replacement: Term): Term =
+    if fuel == 0 then cPoison() else
+    if sameTerm(t, old) then replacement else
+    if empty(t.kids) then t else
+    if is(t, "point") then
+        let dim = cDimNormal(child(t, 1)) in
+        if is(dim, "i0") || is(dim, "i1") then
+            rewriteTerm(fuel - 1, child(t, if is(dim, "i0") then 2 else 3), old, replacement)
+        else t
+    else
+        let xs = rewriteKids(fuel - 1, t.kids, old, replacement) in
+        if cFailedList(xs) then cPoison() else replaceKids(t, xs)
+
+def proofRewrite(fuel: U64, env: Env, t: Term, goal: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let proof = check(fuel - 1, env, child(t, 0), none()) in
+    if failed(proof) then proof else
+    let ty = whnf(fuel - 1, env, proof.ty) in
+    if not(is(ty, "Path")) then bad(t, "rw expects a proof of a Path") else
+    let axis = cFresh(512, cons(goal, cons(t, env.locals)), "$rw") in
+    let old = child(ty, if t.num == 0 then 1 else 2) in
+    let i = variable(axis) in
+    let value = cPoint(proof.value, if t.num == 0 then one("rev", i) else i, child(ty, 1), child(ty, 2)) in
+    let target = rewriteTerm(2048, goal, old, value) in
+    if len(axis) == 0 || cBad(target) then limit(t) else
+    if not(cMentions(4096, target, axis)) then bad(t, cat("rw found no occurrence of ", describe(old))) else
+    let line = node("path", axis, 0, t.pos, terms1(implicitSurface(512, env, target, t.pos))) in
+    check(fuel - 1, env, located(two("transport", line, child(t, 1)), t.pos), goal)
+
+def proofStep(fuel: U64, env: Env, t: Term, expected: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let goal = whnf(fuel - 1, env, expected) in
+    if cBad(goal) then limit(t) else
+    if is(t, "hole") then goalDiagnostic(env, t, goal) else
+    if not(has(goal)) then bad(t, "proof tactic requires an expected type") else
+    if is(t, "auto") then proveFinite(fuel - 1, env, t, goal) else
+    if is(t, "cases") then proofSplit(fuel - 1, env, t, goal, t.name)
+    else proofRewrite(fuel - 1, env, t, goal)

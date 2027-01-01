@@ -1,0 +1,119 @@
+import "../lambda.jhp" { native_lambda, rejects }
+import std.task { Context, Output, feed, read }
+import std.testing { expect_equal }
+import std.text { replace }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
+
+fn accepts(ctx: *Context, compiler: str, source: str) {
+    expect_equal(feed(ctx, [compiler, "check"], source), Output { code: 0, stdout: "", stderr: "" })
+}
+
+// Recover the carrier and endpoints of dependent paths, including through aliases.
+pub fn test_paths(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def Equality(A: Type, x: A, y: A): Type = Path(A, x, y)
+def sym[A: Type, x: A, y: A](p: Equality(A, x, y)): Path(y, x) =
+    path i => papp(p, rev(i))
+def concat[A: Type, x: A, y: A](p: Path(x, y), z: A, q: Path(y, z)): Path(x, z) =
+    path i => hcomp(A, papp(p, i), rev(i), refl(x), i, q)
+theorem explicit[A: Type, x: A, y: A](p: Path(x, y)):
+    Path(sym[A, x, y](p), sym(p)) = refl
+theorem involution(A: Type, x: A, y: A, p: Path(x, y)):
+    Path(sym(sym(p)), p) = refl
+theorem concatSym(A: Type, x: A, y: A, p: Path(x, y)):
+    Path(concat(p, x, sym(p)), refl(x)) =
+    path t => path i => hcomp(A, papp(p, i),
+        rev(i), refl(x), i, path j => papp(p, rev(j)),
+        t, path j => papp(p, meet(i, rev(j))))
+theorem rightCarrier(): Path(refl, refl(true)) = refl
+def large(): Type(1) = Path(U64, Bool)`
+    accepts(ctx, compiler, source)
+    rejects(ctx, compiler, replace(ctx.mem, source, "papp(p, rev(i))", "papp(p, i)"),
+        "path boundary mismatch at i0")
+    rejects(ctx, compiler, "def small(): Type = Path(U64, Bool)", "expected Type(0), found Type(1)")
+    rejects(ctx, compiler, "theorem no(): Path(true, false) = refl", "refl endpoints differ")
+    rejects(ctx, compiler, "theorem no(): Path(refl, refl) = refl", "cannot infer Path carrier")
+    rejects(ctx, compiler, "theorem no(): Path(true, 1) = refl", "expected Bool, found U64")
+}
+
+// Recheck inferred data at each use and keep computed values live through proof erasure.
+pub fn test_runtime(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let program = format(ctx.mem, f"{ctx.tmp}/implicit")
+    let source = read(ctx, "lambda/examples/implicit.jhl")
+    expect_equal(feed(ctx, [compiler, "-o", program], source), Output { code: 0, stdout: "", stderr: "" })
+    expect_equal(feed(ctx, [program], "a\x00b"), Output { code: 0, stdout: "a\x00b!\n", stderr: "" })
+    let explicit = replace(ctx.mem, source, "origin(sym(refl(input)))",
+        "origin[Bytes, input, input](sym[Bytes, input, input](refl(input)))")
+    let image = feed(ctx, [compiler], explicit)
+    expect_equal(image.code, 0)
+    expect_equal(image.stdout, read(ctx, program))
+    accepts(ctx, compiler, `record Box(flag: Bool)
+data Option(A: Type) = Absent | Present(item: A)
+def id[A: Type](x: A): A = x
+def values[A: Type](): List[A] = nil[A]()
+def asName(): List[Bool] = values
+def asCall(): List[U64] = values()
+def explicit(): List[Bytes] = values[Bytes]()
+def apply[A: Type, B: Type](f: A -> B, x: A): B = f(x)
+def identity(): Bool -> Bool = id
+def keep[A: Type, B: Type](p: Sigma(x: A, B)): A = fst(p)
+def witness[A: Type, x: A](p: Path(x, x), q: Path(x, x)): A = x
+theorem nested(): Path(keep((id(42), true)), 42) = refl
+theorem fromData(): Path(id(Present(Bool, true)), Present(Bool, true)) = refl
+theorem fromRecord(): Path(id(Box(true)), Box(true)) = refl
+theorem higher(x: Bool): Path(apply(id, x), x) = refl
+theorem deferred(x: Bool): Path(witness(refl, refl(x)), x) = refl
+theorem fresh(x: U64): Path(id, λ y: Bool => y) = refl
+theorem decision(x: Bool): Path(witness(refl, refl(if x as h then true else false)),
+                                  if x as h then true else false) = refl
+def box(x: Bool): Bool = witness(refl, refl(hcomp(Bool, x, i1, refl(x))))
+def choice(x: Option(Bool)): Bool =
+    witness(refl, refl(match x with Absent => false, Present(b) => b end))`)
+}
+
+// Reject unsolved parameters, conflicting constraints and variables escaping a binder.
+pub fn test_rejected(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    rejects(ctx, compiler, `def pick[A: Type](x: A, y: A): A = x
+def no(): U64 = pick(1, false)`, "expected U64, found Bool")
+    rejects(ctx, compiler, `def id[A: Type](x: A): A = x
+def no(): U64 = id[U64](false)`, "expected U64, found Bool")
+    rejects(ctx, compiler, `def f[A: Type](x: A): A = x
+def no(): U64 = f[U64, Bool](1)`, "wrong number of implicit arguments to f")
+    rejects(ctx, compiler, `def hidden[A: Type](x: U64): U64 = x
+def no(): U64 = hidden(1)`, "lambda:2:17: error: cannot infer implicit argument A")
+    rejects(ctx, compiler, `def use[A: Type](f: Bool -> A): Bool = true
+def no(): Bool = use(λ b: Bool => refl(b))`, "cannot infer implicit argument A")
+    rejects(ctx, compiler, `def origin[A: Type, x: A](p: Path(x, x)): A = x
+def no(x: Bool, y: Bool, p: Path(x, y)): Bool = origin(p)`, "expected Path(Bool, x, x)")
+    rejects(ctx, compiler, "def no[A: Type](A: Bool): Bool = false", "duplicate local binding A")
+    rejects(ctx, compiler, "def no(): Bool = not[false]()", "implicit arguments require a named declaration")
+    rejects(ctx, compiler, "def no[](x: Bool): Bool = x", "expected an identifier")
+    rejects(ctx, compiler, "record Box[A: Type](x: A)", "implicit parameters require a function or theorem")
+}
+
+// The measure follows type parameters even when callers omit them.
+pub fn test_decrease(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    accepts(ctx, compiler, `def size[A: Type](xs: List[A]): U64 =
+    if empty(xs) then 0 else 1 + size(tail(xs))
+def again[A: Type](xs: List[A]): U64 =
+    if empty(xs) then 0 else 1 + again[A](tail(xs))
+def down[n: U64](x: U64): U64 =
+    if n == 0 then x else down[n - 1](x + 1)
+theorem count(): Path(size(cons(true, cons(false, nil[Bool]()))), 2) = refl
+theorem countAgain(): Path(again(cons(true, nil[Bool]())), 1) = refl
+theorem countdown(): Path(down[2](40), 42) = refl`)
+    rejects(ctx, compiler, `def bad[A: Type](n: U64, dummy: U64, x: A): U64 =
+    if n > 0 then bad(n, n - 1, x) else dummy`, "must decrease")
+    rejects(ctx, compiler, `def bad[A: Type](n: U64, dummy: U64, x: A): U64 =
+    if n > 0 then bad[A](n, n - 1, x) else dummy`, "must decrease")
+    rejects(ctx, compiler, `def bad[n: U64](x: U64, p: Path(n, n)): U64 =
+    if n > 0 then bad(n - 1, p) else x`, "must decrease")
+}

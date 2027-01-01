@@ -1,0 +1,73 @@
+// Resolve each file once. All public edges preserve the original key.
+// An import cycle is rejected even when no term happens to traverse it.
+record Interfaces(ready: List[SourceUnit], issue: Checked)
+
+def importedAs(item: ModuleName, label: Bytes, site: U64): ModuleName =
+    ModuleName(label, item.key, item.owner, item.members, site)
+
+def importAll(xs: List[ModuleName], use: FileImport, scope: ModuleScope): ModuleScope =
+    if empty(xs) || failed(scope.issue) then scope else
+    let item = headOr(xs, noModuleName()) in
+    let name = importedAs(item, item.label, use.site) in
+    importAll(tail(xs), use, bindName(scope, name, use.exported, false))
+
+def selectImports(xs: List[Selection], target: SourceUnit, exported: Bool, scope: ModuleScope): ModuleScope =
+    if empty(xs) || failed(scope.issue) then scope else
+    let pick = headOr(xs, Selection("", "", 0)) in
+    let item = moduleName(target.scope.exports, pick.original, noModuleName()) in
+    if len(item.label) == 0 then
+        let found = moduleName(target.scope.visible, pick.original, noModuleName()) in
+        let reason = if len(found.label) == 0 then "unknown export " else "private name " in
+        scopeIssue(pick.site, cat3(cat(reason, pick.original), " in ", target.file))
+    else
+        let name = importedAs(item, pick.alias, pick.site) in
+        selectImports(tail(xs), target, exported, bindName(scope, name, exported, false))
+
+def bindImport(use: FileImport, target: SourceUnit, scope: ModuleScope): ModuleScope =
+    if len(use.alias) != 0 then
+        let item = ModuleName(use.alias, "", target.file, target.scope.exports, use.site) in
+        bindName(scope, item, use.exported, false)
+    else if empty(use.items) then importAll(target.scope.exports, use, scope)
+    else selectImports(use.items, target, use.exported, scope)
+
+def importScope(xs: List[FileImport], ready: List[SourceUnit], scope: ModuleScope): ModuleScope =
+    if empty(xs) || failed(scope.issue) then scope else
+    let use = headOr(xs, noImport()) in
+    let target = sourceUnit(ready, use.target, freshUnit("", 0, 0)) in
+    importScope(tail(xs), ready, bindImport(use, target, scope))
+
+def interfaceError(site: U64, message: Bytes): Interfaces =
+    Interfaces(nil[SourceUnit](), bad(located(none(), site), message))
+
+def resolveImports(fuel: U64, group: InputSet, xs: List[FileImport],
+                   trail: List[Term], state: Interfaces): Interfaces =
+    if fuel == 0 then interfaceError(first(trail).pos, "import depth exceeded") else
+    if empty(xs) || failed(state.issue) then state else
+    let use = headOr(xs, noImport()) in
+    if termName(trail, use.target, none()) then
+        interfaceError(use.site, cat3(cat("cyclic import ", first(trail).name), " -> ", use.target))
+    else
+        let target = sourceUnit(group.units, use.target, freshUnit("", 0, 0)) in
+        if len(target.file) == 0 then
+            interfaceError(use.site, cat3("missing module ", use.target, " (supply the source after '--')"))
+        else
+            let ready = resolveUnit(fuel - 1, group, target, trail, state) in
+            resolveImports(fuel - 1, group, tail(xs), trail, ready)
+
+def resolveUnit(fuel: U64, group: InputSet, unit: SourceUnit, trail: List[Term], state: Interfaces): Interfaces =
+    if fuel == 0 then interfaceError(unit.base, "import depth exceeded") else
+    if len(sourceUnit(state.ready, unit.file, freshUnit("", 0, 0)).file) != 0 then state else
+    let here = located(variable(unit.file), unit.base) in
+    let built = resolveImports(fuel - 1, group, unit.uses, cons(here, trail), state) in
+    if failed(built.issue) then built else
+    // A plain file can see its plain peers, but only exports its own names.
+    let scope = if unit.legacy then ModuleScope(group.legacy.visible, unit.scope.visible, unit.scope.issue)
+                else importScope(unit.uses, built.ready, unit.scope) in
+    let ready = SourceUnit(unit.file, unit.base, unit.legacy, unit.uses, unit.decls, scope, unit.nextId) in
+    Interfaces(cons(ready, built.ready), scope.issue)
+
+def resolveUnits(xs: List[SourceUnit], group: InputSet, state: Interfaces): Interfaces =
+    if empty(xs) || failed(state.issue) then state else
+    let unit = headOr(xs, freshUnit("", 0, 0)) in
+    let built = resolveUnit(4096, group, unit, nil[Term](), state) in
+    resolveUnits(tail(xs), group, built)

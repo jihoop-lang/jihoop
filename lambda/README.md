@@ -18,9 +18,11 @@ out/jihoop-lambda build -o out/answer -- lambda/examples/closure.jhl
 out/answer
 ```
 
-The program prints `42`. Supply paths after `--` in the order you want
-them joined. A newline separates each pair of files in one module with
-a shared namespace. Declarations may refer to later definitions.
+The program prints `42`. Supply all source files after `--`. Use
+[file modules](modules.md) for imports, aliases, private definitions
+and public re-exports. Plain files without visibility markers or imports
+share a namespace and are joined in the order supplied. Declarations may
+refer to later definitions.
 Omit `--` to read stdin, as in `out/jihoop-lambda check < out/lambda.jhl`.
 The default action is `build`. A successful `check` is silent. A source
 error exits 1 and reports a filename, line and byte column on stderr.
@@ -66,6 +68,30 @@ Identifiers are ASCII. Comments begin with `//`.
 has projections `fst` and `snd`. `Path(A, x, y)` asks for a path from
 x to y. A reflexivity proof succeeds when the kernel can compute that
 the endpoints agree. Try changing 42 to 41.
+
+An [implicit parameter](implicit.md) can be a type or an endpoint.
+[Universe parameters](examples/levels.jhl) range over natural levels.
+For instance, `def id.{u}[A: Type(u)](x: A): A = x` works for both
+`id(true)` and `id(Bool)`. These calls use levels 0 and 1 respectively.
+`Type.{u+1}` contains `Type(u)`. The function type between types at
+levels `u` and `v` lives at `max(u,v)`. Supply `id.{1}[Type](Bool)`
+when inference needs help. Levels do not affect generated values.
+
+```jhl
+data Empty = {}
+def absurd[A: Type](e: Empty): A = match e with end
+opaque twice(x: U64): U64 = x + x
+theorem doubleNeg(b: Bool): Path(not(not(b)), b) by decide
+theorem sym[A: Type, x: A, y: A](p: Path(x, y)): Path(y, x) by { rw p; refl }
+```
+
+An empty match needs an expected type or a motive. An `opaque` body is
+checked and executable. Conversion keeps the name opaque. In a proof
+block, use `intro` for parameters, `cases b` for both Boolean cases,
+`rw p` or `rw <- p` to rewrite along a path, and `exact e` or `refl`
+to finish. `decide` tries reflexivity and at most eight Boolean splits
+along each branch. Every generated term is checked. Write `?` to see
+the local context and goal. A hole prevents compilation.
 
 A dimension variable in `path i => body` ranges over the interval.
 Use `papp(p, i)` for path application and `i0`, `i1`, `rev`, `meet`,

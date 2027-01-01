@@ -1,0 +1,113 @@
+// Structural matching proposes arguments. It never establishes an equality.
+// The resulting prefix is checked in telescope order and ordinary checking
+// compares every remaining argument and the result with its expected type.
+record Inference(solutions: List[Term], probes: List[Checked])
+record ImplicitPrefix(bound: List[Term], values: List[Term], issue: Checked)
+
+// Mark only occurrences belonging to the callee. A caller variable can
+// have exactly the same spelling as a parameter being solved.
+def implicitMarkers(ps: List[Term]): List[Term] =
+    if empty(ps) || not(is(first(ps), "implicit")) then nil[Term]() else
+    let p = first(ps) in
+    let hole = node("$implicit", p.name, 0, p.pos, nil[Term]()) in
+    cons(param(p.name, hole), implicitMarkers(tail(ps)))
+
+def implicitMatch(fuel: U64, env: Env, pattern: Term, actual: Term,
+                  scope: List[Term], solved: List[Term]): List[Term] =
+    if fuel == 0 || cBad(pattern) || cBad(actual) || not(has(actual)) then solved else
+    if is(pattern, "$implicit") then
+        if termName(solved, pattern.name, none()) || branchEscapes(scope, actual) then solved
+        else cons(param(pattern.name, actual), solved)
+    else if cBinder(pattern) && same(pattern.tag, actual.tag) then
+        let next = if is(pattern, "path") then solved else
+                   implicitMatch(fuel - 1, env, child(pattern, 0), child(actual, 0), scope, solved) in
+        let under = if len(actual.name) == 0 then scope else cons(actual, scope) in
+        implicitMatch(fuel - 1, env, cBody(pattern), cBody(actual), under, next)
+    else if same(pattern.tag, actual.tag) && same(pattern.name, actual.name) then
+        implicitChildren(fuel - 1, env, pattern.kids, actual.kids, scope, solved)
+    else
+        // Unfold transparent type aliases only when the heads differ.
+        let a = whnf(fuel - 1, env, pattern) in
+        let b = whnf(fuel - 1, env, actual) in
+        if sameTerm(a, pattern) && sameTerm(b, actual) then solved
+        else implicitMatch(fuel - 1, env, a, b, scope, solved)
+
+def implicitChildren(fuel: U64, env: Env, ps: List[Term], xs: List[Term],
+                     scope: List[Term], solved: List[Term]): List[Term] =
+    if fuel == 0 || empty(ps) || empty(xs) then solved else
+    let more = implicitMatch(fuel - 1, env, first(ps), first(xs), scope, solved) in
+    implicitChildren(fuel - 1, env, tail(ps), tail(xs), scope, more)
+
+def solveImplicit(env: Env, markers: List[Term], pattern: Term,
+                  actual: Term, solved: List[Term]): List[Term] =
+    if not(has(actual)) then solved else
+    let marked = cBounded(cReplace(4096, pattern, markers)) in
+    implicitMatch(512, env, marked, actual, nil[Term](), solved)
+
+// A bare polymorphic name initially synthesizes its full telescope. When
+// used as an argument, defer it until a monomorphic type is available.
+def implicitName(env: Env, t: Term): Bool =
+    if not(is(t, "var")) || termName(env.locals, t.name, none()) then false else
+    let p = first(global(env, t.name).gParams) in
+    is(p, "implicit") || is(p, "levelParam")
+
+// A probe may fail when the argument (for example refl) needs an expected
+// type. Later arguments can still solve its parameters. Reuse successful
+// syntheses after conversion to avoid duplicate work on nested calls.
+def probeArguments(fuel: U64, env: Env, markers: List[Term], solved: List[Term],
+                   ps: List[Term], xs: List[Term]): Inference =
+    if fuel == 0 || empty(xs) || arityOf(solved) == arityOf(markers) then
+        Inference(solved, nil[Checked]())
+    else
+        let probe = if implicitName(env, first(xs)) then ok(none(), none())
+                    else check(fuel - 1, env, first(xs), none()) in
+        let more = solveImplicit(env, markers, child(first(ps), 0), probe.ty, solved) in
+        let rest = probeArguments(fuel - 1, env, markers, more, tail(ps), tail(xs)) in
+        Inference(rest.solutions, cons(probe, rest.probes))
+
+def reuseProbe(fuel: U64, env: Env, site: Term, expected: Term, probe: Checked): Checked =
+    if fuel == 0 then limit(site) else
+    if not(failed(probe)) && has(probe.ty) && conv(fuel - 1, env, probe.ty, expected) then probe
+    else check(fuel - 1, env, site, expected)
+
+def missingImplicit(t: Term, p: Term): Checked =
+    bad(t, cat3(cat("cannot infer implicit argument ", p.name), " to ", cat(t.name, " (supply it in brackets)")))
+
+def fillImplicit(fuel: U64, env: Env, t: Term, ps: List[Term], solved: List[Term],
+                 bound: List[Term], values: List[Term]): ImplicitPrefix =
+    if fuel == 0 then ImplicitPrefix(bound, values, limit(t)) else
+    if empty(ps) || not(is(first(ps), "implicit")) then ImplicitPrefix(bound, values, ok(none(), none())) else
+    let p = first(ps) in
+    let candidate = cReplacement(solved, p.name) in
+    let expected = instantiate(child(p, 0), bound, values) in
+    if not(has(candidate)) || cBad(candidate) then ImplicitPrefix(bound, values, missingImplicit(t, p)) else
+    let raw = implicitSurface(512, env, candidate, t.pos) in
+    let value = check(fuel - 1, env, raw, expected) in
+    if failed(value) then ImplicitPrefix(bound, values, value) else
+    if not(conv(fuel - 1, env, value.value, candidate)) then ImplicitPrefix(bound, values, missingImplicit(t, p)) else
+    fillImplicit(fuel - 1, env, t, tail(ps), solved, cons(p, bound), cons(value.value, values))
+
+def implicitCall(fuel: U64, env: Env, t: Term, g: Global, expected: Term, hidden: U64,
+                 previous: Inference): Checked =
+    if fuel == 0 then limit(t) else
+    let ps = skipTerms(hidden, g.gParams) in
+    if arityOf(ps) != arityOf(t.kids) then wrongCount(t) else
+    let markers = implicitMarkers(g.gParams) in
+    let solved = solveImplicit(env, markers, g.gResult, expected, nil[Term]()) in
+    let hints = if empty(previous.solutions) then probeArguments(fuel - 1, env, markers, solved, ps, t.kids)
+                else previous in
+    let prefix = fillImplicit(fuel - 1, env, t, g.gParams, hints.solutions, nil[Term](), nil[Term]()) in
+    if failed(prefix.issue) then prefix.issue else
+    arguments(fuel - 1, env, t, g.gResult, ps, t.kids, prefix.bound, prefix.values, hints.probes)
+
+// Passing id as a function to a U64 -> U64 argument should infer U64.
+// Instantiate the entire eta expansion at once so capture is impossible.
+def implicitReference(fuel: U64, env: Env, t: Term, g: Global, call: Term, expected: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let markers = implicitMarkers(g.gParams) in
+    let ps = skipTerms(arityOf(markers), g.gParams) in
+    let f = etaBind(reversed(ps), call, g.gResult) in
+    let solved = solveImplicit(env, markers, f.ty, expected, nil[Term]()) in
+    let prefix = fillImplicit(fuel - 1, env, t, g.gParams, solved, nil[Term](), nil[Term]()) in
+    if failed(prefix.issue) then prefix.issue else
+    ok(instantiate(f.value, prefix.bound, prefix.values), instantiate(f.ty, prefix.bound, prefix.values))

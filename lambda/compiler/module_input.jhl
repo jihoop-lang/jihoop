@@ -1,0 +1,191 @@
+// Module paths are identifiers in the caller's finite set of Source values.
+// Normalization is lexical. Never look through a symlink, inspect a search
+// path or ask the process adapter to open an import.
+def pathSegment(parts: List[Bytes], name: Bytes, absolute: Bool): List[Bytes] =
+    if len(name) == 0 || same(name, ".") then parts else
+    if not(same(name, "..")) then cons(name, parts) else
+    if not(empty(parts)) && not(same(headOr(parts, ""), "..")) then tail(parts) else
+    if absolute then parts else cons(name, parts)
+
+def splitPath(fuel: U64, s: Bytes, start: U64, i: U64, parts: List[Bytes]): List[Bytes] =
+    if fuel == 0 then pathSegment(parts, slice(s, start, i - start), at(s, 0) == 47) else
+    if at(s, i) != 47 then splitPath(fuel - 1, s, start, i + 1, parts)
+    else splitPath(fuel - 1, s, i + 1, i + 1,
+                   pathSegment(parts, slice(s, start, i - start), at(s, 0) == 47))
+
+def joinPath(parts: List[Bytes], acc: List[Bytes]): Bytes =
+    if empty(parts) then joinBytes(acc) else
+    let suffix = if empty(acc) then acc else cons("/", acc) in
+    joinPath(tail(parts), cons(headOr(parts, ""), suffix))
+
+def modulePath(pathName: Bytes): Bytes =
+    let parts = splitPath(len(pathName), pathName, 0, 0, nil[Bytes]()) in
+    let name = joinPath(parts, nil[Bytes]()) in
+    if at(pathName, 0) == 47 then cat("/", name) else if len(name) == 0 then "." else name
+
+def prefixLength(i: U64, s: Bytes): U64 =
+    if i == 0 then 0 else if at(s, i - 1) == 47 then i else prefixLength(i - 1, s)
+
+def importPath(owner: Bytes, requested: Bytes): Bytes =
+    if at(requested, 0) == 47 || at(requested, 0) == 64 then modulePath(requested)
+    else modulePath(cat(slice(owner, 0, prefixLength(len(owner), owner)), requested))
+
+def containsZero(n: U64, s: Bytes): Bool =
+    if n == 0 then false else if at(s, n - 1) == 0 then true else containsZero(n - 1, s)
+
+// 'name@path' cannot be spelled by the source identifier grammar. Every
+// re-export keeps the same key, even through different aliases.
+def moduleBase(key: Bytes): Bytes =
+    let size = skipName(len(key), key, 0) in
+    if at(key, size) == 64 then slice(key, 0, size) else key
+
+record Selection(original: Bytes, alias: Bytes, site: U64)
+record FileImport(target: Bytes, site: U64, exported: Bool, alias: Bytes, items: List[Selection])
+record ReadImport(item: FileImport, rest: Cursor)
+
+def noImport(): FileImport = FileImport("", 0, false, "", nil[Selection]())
+
+def reverseImports(xs: List[FileImport], acc: List[FileImport]): List[FileImport] =
+    if empty(xs) then acc else reverseImports(tail(xs), cons(headOr(xs, noImport()), acc))
+
+def reversePicks(xs: List[Selection], acc: List[Selection]): List[Selection] =
+    if empty(xs) then acc else reversePicks(tail(xs), cons(headOr(xs, Selection("", "", 0)), acc))
+
+def finishSelection(use: FileImport, rest: Cursor): ReadImport =
+    let items = reversePicks(use.items, nil[Selection]()) in
+    ReadImport(FileImport(use.target, use.site, use.exported, "", items), rest)
+
+def readSelection(fuel: U64, r: Cursor, base: U64, use: FileImport): ReadImport =
+    if fuel == 0 then ReadImport(use, parseError(r, "too many imported names")) else
+    if errorAt(r) then ReadImport(use, r) else
+    if sees(r, "}") && not(empty(use.items)) then finishSelection(use, advance(r)) else
+    let after = identifier(r) in
+    let other = if sees(after, "as") then advance(after) else r in
+    let stop = if sees(after, "as") then identifier(other) else after in
+    let selected = Selection(r.token.name, other.token.name, base + r.token.pos) in
+    let next = FileImport(use.target, use.site, use.exported, "", cons(selected, use.items)) in
+    if sees(stop, ",") then readSelection(fuel - 1, advance(stop), base, next)
+    else finishSelection(next, expect(stop, "}"))
+
+def readImport(r: Cursor, owner: Bytes, base: U64, exported: Bool): ReadImport =
+    if not(is(r.token, "bytes")) then ReadImport(noImport(), parseError(r, "expected a quoted import path")) else
+    let raw = r.token.name in
+    if len(raw) == 0 || containsZero(len(raw), raw) then
+        ReadImport(noImport(), parseError(r, "invalid import path"))
+    else
+        let target = importPath(owner, raw) in
+        let next = advance(r) in
+        let site = r.token.pos + base in
+        if sees(next, "as") then
+            let name = advance(next) in
+            ReadImport(FileImport(target, site, exported, name.token.name, nil[Selection]()), identifier(name))
+        else
+            let use = FileImport(target, site, exported, "", nil[Selection]()) in
+            if sees(next, "*") then ReadImport(use, advance(next)) else
+            if sees(next, "{") then readSelection(len(r.source), advance(next), base, use)
+            else ReadImport(use, parseError(next, "expected '*', 'as' or '{' after import path"))
+
+// A namespace has members and no declaration key. Import aliases can
+// themselves be exported, so keep the tree shared rather than flattening
+// potentially many paths to the same definition.
+record ModuleName(label: Bytes, key: Bytes, owner: Bytes, members: List[ModuleName], site: U64)
+record ModuleScope(visible: List[ModuleName], exports: List[ModuleName], issue: Checked)
+record SourceUnit(file: Bytes, base: U64, legacy: Bool, uses: List[FileImport],
+                  decls: List[Global], scope: ModuleScope, nextId: U64)
+record InputSet(units: List[SourceUnit], legacy: ModuleScope, total: U64)
+
+def noModuleName(): ModuleName = ModuleName("", "", "", nil[ModuleName](), 0)
+
+def noScope(): ModuleScope =
+    ModuleScope(nil[ModuleName](), nil[ModuleName](), ok(none(), none()))
+
+def scopeIssue(pos: U64, message: Bytes): ModuleScope =
+    ModuleScope(nil[ModuleName](), nil[ModuleName](), bad(located(none(), pos), message))
+
+def moduleName(xs: List[ModuleName], name: Bytes, fallback: ModuleName): ModuleName =
+    if empty(xs) then fallback else
+    let item = headOr(xs, fallback) in
+    if same(item.label, name) then item else moduleName(tail(xs), name, fallback)
+
+def bindName(scope: ModuleScope, item: ModuleName, exported: Bool, declaration: Bool): ModuleScope =
+    if failed(scope.issue) then scope else
+    let name = item.label in
+    if primitive(name) || specialCall(name) then scopeIssue(item.site, cat("reserved name ", name)) else
+    let old = moduleName(scope.visible, name, noModuleName()) in
+    let present = len(old.label) != 0 in
+    if present && declaration then scopeIssue(item.site, cat("duplicate declaration ", name)) else
+    if present && not(same(old.key, item.key) && same(old.owner, item.owner)) then
+        scopeIssue(item.site, cat3(cat("ambiguous name ", name), " from ", cat3(old.owner, " and ", item.owner)))
+    else
+        let locals = if present then scope.visible else cons(item, scope.visible) in
+        let repeated = present && len(moduleName(scope.exports, name, noModuleName()).label) != 0 in
+        let sent = if exported && not(repeated) then cons(item, scope.exports) else scope.exports in
+        ModuleScope(locals, sent, scope.issue)
+
+def ownName(owner: Bytes, name: Bytes, pos: U64): ModuleName =
+    ModuleName(name, cat3(name, "@", owner), owner, nil[ModuleName](), pos)
+
+def bindConstructors(xs: List[Term], unit: SourceUnit, exported: Bool, scope: ModuleScope): ModuleScope =
+    if empty(xs) || failed(scope.issue) then scope else
+    let v = first(xs) in
+    let item = ownName(unit.file, v.name, unit.base + v.pos) in
+    bindConstructors(tail(xs), unit, exported, bindName(scope, item, exported, true))
+
+def freshUnit(file: Bytes, base: U64, id: U64): SourceUnit =
+    SourceUnit(file, base, true, nil[FileImport](), nil[Global](), noScope(), id)
+
+def unitError(unit: SourceUnit, r: Cursor): SourceUnit =
+    SourceUnit(unit.file, unit.base, false, unit.uses, unit.decls,
+               scopeIssue(unit.base + r.token.pos, r.token.name), unit.nextId)
+
+def readUnit(fuel: U64, r: Cursor, unit: SourceUnit): SourceUnit =
+    if fuel == 0 then unitError(unit, parseError(r, "too many declarations")) else
+    if errorAt(r) then unitError(unit, r) else
+    if is(r.token, "eof") || failed(unit.scope.issue) then
+        SourceUnit(unit.file, unit.base, unit.legacy, reverseImports(unit.uses, nil[FileImport]()),
+                   reverseGlobals(unit.decls, nil[Global]()), unit.scope, unit.nextId)
+    else
+        let exported = sees(r, "pub") in
+        let marked = exported || sees(r, "private") in
+        let start = if marked then advance(r) else r in
+        if sees(start, "import") then
+            if not(empty(unit.decls)) then unitError(unit, parseError(start, "imports must precede declarations"))
+            else
+                let use = readImport(advance(start), unit.file, unit.base, exported) in
+                let next = SourceUnit(unit.file, unit.base, false, cons(use.item, unit.uses),
+                                      unit.decls, unit.scope, unit.nextId) in
+                readUnit(fuel - 1, use.rest, next)
+        else
+            let parsed = readDecl(start, unit.nextId) in
+            if errorAt(parsed.rest) then unitError(unit, parsed.rest) else
+            let g = parsed.item in
+            let item = ownName(unit.file, g.gName, unit.base + g.gPos) in
+            let names = bindName(unit.scope, item, exported, true) in
+            let scope = if same(g.gKind, "data") then bindConstructors(g.gBody.kids, unit, exported, names)
+                        else names in
+            let next = SourceUnit(unit.file, unit.base, unit.legacy && not(marked), unit.uses,
+                                  cons(g, unit.decls), scope, unit.nextId + 1) in
+            readUnit(fuel - 1, parsed.rest, next)
+
+def sourceUnit(xs: List[SourceUnit], name: Bytes, fallback: SourceUnit): SourceUnit =
+    if empty(xs) then fallback else
+    let item = headOr(xs, fallback) in
+    if same(item.file, name) then item else sourceUnit(tail(xs), name, fallback)
+
+def legacyNames(xs: List[ModuleName], acc: ModuleScope): ModuleScope =
+    if empty(xs) || failed(acc.issue) then acc else
+    legacyNames(tail(xs), bindName(acc, headOr(xs, noModuleName()), false, true))
+
+def readUnits(files: List[Source], start: U64, acc: InputSet): InputSet =
+    if empty(files) || failed(acc.legacy.issue) then acc else
+    let src = headOr(files, Source("", "")) in
+    let file = modulePath(src.name) in
+    let blank = freshUnit("", 0, 0) in
+    if len(sourceUnit(acc.units, file, blank).file) != 0 then
+        InputSet(acc.units, scopeIssue(start, cat("duplicate module path ", file)), acc.total)
+    else
+        let unit = readUnit(len(src.contents) + 1, scan(src.contents, 0), freshUnit(file, start, acc.total)) in
+        if failed(unit.scope.issue) then InputSet(acc.units, unit.scope, acc.total) else
+        let legacy = if unit.legacy then legacyNames(unit.scope.visible, acc.legacy) else acc.legacy in
+        readUnits(tail(files), start + len(src.contents) + 1,
+                  InputSet(cons(unit, acc.units), legacy, unit.nextId))

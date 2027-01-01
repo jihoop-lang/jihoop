@@ -1,6 +1,7 @@
 // All parsers return their residual cursor. An error is sticky, including
 // through a later expect(), so the first invalid token owns the diagnostic.
 record Parsed(tree: Term, rest: Cursor)
+record ReadDecl(item: Global, rest: Cursor)
 record SourceFile(decls: List[Global], stop: Cursor, total: U64)
 
 def parseFail(r: Cursor, message: Bytes): Parsed = Parsed(none(), parseError(r, message))
@@ -53,7 +54,16 @@ def infix(fuel: U64, left: Parsed, minimum: U64): Parsed =
     if sees(r, ".") then
         let next = advance(r) in
         let field = node("field", next.token.name, 0, next.token.pos, terms1(left.tree)) in
-        infix(fuel - 1, Parsed(field, identifier(next)), minimum)
+        let member = parseNamedApplication(fuel - 1, field.name, field.pos, identifier(next)) in
+        let x = member.tree in
+        // Preserve the existing syntax tree for a record field applied to
+        // one argument. Module resolution distinguishes a namespace from
+        // a local at the use site, including when a binder shadows an alias.
+        let value = if not(is(x, "call")) then field else
+                    if x.num == 0 && arityOf(x.kids) == 1 && not(is(first(x.kids), "levelArg")) then
+                        node("app", "", 0, field.pos, terms2(field, first(x.kids)))
+                    else node("member", x.name, x.num, x.pos, cons(left.tree, x.kids)) in
+        infix(fuel - 1, Parsed(value, member.rest), minimum)
     else if sees(r, "(") then
         let arg = expression(fuel - 1, advance(r), 1) in
         let applied = node("app", "", 0, r.token.pos, terms2(left.tree, arg.tree)) in
@@ -67,14 +77,88 @@ def infix(fuel: U64, left: Parsed, minimum: U64): Parsed =
                         0, r.token.pos, terms2(left.tree, right.tree)) in
         infix(fuel - 1, Parsed(tree, right.rest), minimum)
 
-def parseArguments(fuel: U64, r: Cursor, acc: List[Term], base: Term): Parsed =
+def argumentList(fuel: U64, r: Cursor, acc: List[Term], base: Term, close: Bytes): Parsed =
     if fuel == 0 then tooDeep(r) else
     if errorAt(r) then Parsed(none(), r) else
-    if sees(r, ")") && empty(acc) then Parsed(base, advance(r)) else
+    if sees(r, ")") && same(close, ")") && empty(acc) then Parsed(base, advance(r)) else
     let arg = expression(fuel - 1, r, 1) in
     let args = cons(arg.tree, acc) in
-    if sees(arg.rest, ",") then parseArguments(fuel - 1, advance(arg.rest), args, base)
-    else Parsed(replaceKids(base, reversed(args)), expect(arg.rest, ")"))
+    if sees(arg.rest, ",") then argumentList(fuel - 1, advance(arg.rest), args, base, close)
+    else Parsed(replaceKids(base, reversed(args)), expect(arg.rest, close))
+
+def parseArguments(fuel: U64, r: Cursor, acc: List[Term], base: Term): Parsed =
+    if fuel == 0 then tooDeep(r) else argumentList(fuel - 1, r, acc, base, ")")
+
+// Universe names and term variables use disjoint scopes. Keep levels as
+// syntax until their declaring telescope is known. Only the checker can
+// construct a canonical symbolic universe.
+def levelStart(r: Cursor): Bool = sees(r, ".") && sees(advance(r), "{")
+
+def levelAtom(fuel: U64, r: Cursor): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    if is(r.token, "num") then Parsed(r.token, advance(r)) else
+    if sees(r, "max") && sees(advance(r), "(") then
+        let a = levelExpression(fuel - 1, advance(advance(r))) in
+        let b = levelExpression(fuel - 1, expect(a.rest, ",")) in
+        Parsed(located(two("levelMax", a.tree, b.tree), r.token.pos), expect(b.rest, ")"))
+    else if is(r.token, "id") then
+        Parsed(node("levelName", cat("^", r.token.name), 0, r.token.pos, nil[Term]()), identifier(r))
+    else parseFail(r, "expected universe level")
+
+def levelExpression(fuel: U64, r: Cursor): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let base = levelAtom(fuel - 1, r) in
+    if not(sees(base.rest, "+")) then base else
+    let n = advance(base.rest) in
+    if not(is(n.token, "num")) then parseFail(n, "expected numeric universe offset") else
+    Parsed(node("levelPlus", "", n.token.num, n.token.pos, terms1(base.tree)), advance(n))
+
+def levelList(fuel: U64, r: Cursor, binders: Bool, acc: List[Term]): Parsed =
+    if fuel == 0 then parseFail(r, "too many universe parameters") else
+    let item = if binders then Parsed(node("levelParam", cat("^", r.token.name), 0, r.token.pos,
+                                          terms1(atom("levelSort"))), identifier(r))
+               else levelExpression(128, r) in
+    let arg = if binders then item.tree else located(one("levelArg", item.tree), r.token.pos) in
+    let args = cons(arg, acc) in
+    if sees(item.rest, ",") then levelList(fuel - 1, advance(item.rest), binders, args)
+    else Parsed(replaceKids(atom("levels"), reversed(args)), expect(item.rest, "}"))
+
+def parseLevels(r: Cursor, binders: Bool): Parsed =
+    if levelStart(r) then levelList(64, advance(advance(r)), binders, nil[Term]())
+    else Parsed(atom("levels"), r)
+
+def universeSyntax(r: Cursor, pos: U64): Parsed =
+    let braces = levelStart(r) in
+    if not(braces || sees(r, "(")) then Parsed(located(universe(0), pos), r) else
+    let start = if braces then advance(advance(r)) else advance(r) in
+    let level = levelExpression(128, start) in
+    let ty = if is(level.tree, "num") then universe(level.tree.num)
+             else one("Type", one("rawLevel", level.tree)) in
+    Parsed(located(ty, pos), expect(level.rest, if braces then "}" else ")"))
+
+def parseNamedApplication(fuel: U64, s: Bytes, pos: U64, next: Cursor): Parsed =
+    if fuel == 0 then tooDeep(next) else
+    if not(levelStart(next)) then parseTermApplication(fuel - 1, s, pos, next) else
+    let levels = parseLevels(next, false) in
+    let result = parseTermApplication(fuel - 1, s, pos, levels.rest) in
+    let args = reverseTermsOnto(reversed(levels.tree.kids), result.tree.kids) in
+    Parsed(node("call", s, result.tree.num, pos, args), result.rest)
+
+// On a source call, num counts arguments supplied in square brackets.
+// Elaboration gives the kernel a saturated call with no surface marker.
+def parseTermApplication(fuel: U64, s: Bytes, pos: U64, next: Cursor): Parsed =
+    if fuel == 0 then tooDeep(next) else
+    if sees(next, "[") then
+        let hidden = argumentList(fuel - 1, advance(next), nil[Term](), atom("args"), "]") in
+        let args = hidden.tree.kids in
+        let base = node("call", s, arityOf(args), pos, args) in
+        if errorAt(hidden.rest) || not(sees(hidden.rest, "(")) then Parsed(base, hidden.rest) else
+        let start = advance(hidden.rest) in
+        if sees(start, ")") then Parsed(base, advance(start)) else
+        parseArguments(fuel - 1, start, reversed(args), base)
+    else if sees(next, "(") then
+        parseArguments(fuel - 1, advance(next), nil[Term](), node("call", s, 0, pos, nil[Term]()))
+    else Parsed(located(variable(s), pos), next)
 
 def parseBinder(fuel: U64, r: Cursor, kind: Bytes): Parsed =
     if fuel == 0 then tooDeep(r) else
@@ -85,6 +169,9 @@ def parseBinder(fuel: U64, r: Cursor, kind: Bytes): Parsed =
     if same(kind, "path") then
         let line = expression(fuel - 1, expect(afterName, "=>"), 1) in
         Parsed(node(kind, key, 0, r.token.pos, terms1(line.tree)), line.rest)
+    else if same(kind, "lam") && sees(afterName, "=>") then
+        let body = expression(fuel - 1, advance(afterName), 1) in
+        Parsed(node("lam", key, 0, r.token.pos, terms2(none(), body.tree)), body.rest)
     else
         let binding = same(kind, "let") in
         let begin = expect(afterName, if binding then "=" else ":") in
@@ -115,23 +202,18 @@ def parseName(fuel: U64, r: Cursor): Parsed =
     if same(s, "true") || same(s, "false") then Parsed(located(boolean(same(s, "true")), pos), next)
     else if same(s, "i0") || same(s, "i1") || same(s, "U64") || same(s, "Bool") ||
             same(s, "Bytes") || same(s, "I") || same(s, "Circle") then Parsed(located(atom(s), pos), next)
-    else if same(s, "Type") then
-        if sees(next, "(") then
-            let level = advance(next) in
-            if not(is(level.token, "num")) then parseFail(level, "expected universe level") else
-            Parsed(located(universe(level.token.num), pos), expect(advance(level), ")"))
-        else Parsed(located(universe(0), pos), next)
+    else if same(s, "Type") then universeSyntax(next, pos)
     else if same(s, "refl") && not(sees(next, "(")) then Parsed(located(atom("refl"), pos), next)
     else if specialCall(s) && sees(next, "(") then
         parseArguments(fuel - 1, expect(next, "("), nil[Term](), located(atom(s), pos))
     else if keyword(s) then parseFail(r, "unexpected keyword in expression")
-    else if sees(next, "(") then
-        parseArguments(fuel - 1, advance(next), nil[Term](), node("call", s, 0, pos, nil[Term]()))
-    else Parsed(located(variable(s), pos), next)
+    else parseNamedApplication(fuel - 1, s, pos, next)
 
 def primary(fuel: U64, r: Cursor): Parsed =
     if fuel == 0 then tooDeep(r) else
     if is(r.token, "num") || is(r.token, "bytes") then Parsed(r.token, advance(r))
+    else if sees(r, "?") then Parsed(located(atom("hole"), r.token.pos), advance(r))
+    else if sees(r, "by") then parseProof(fuel - 1, advance(r))
     else if sees(r, "match") then parseMatch(fuel - 1, r)
     else if sees(r, "let") then parseBinder(fuel - 1, r, "let")
     else if sees(r, "\\") then parseBinder(fuel - 1, r, "lam")
@@ -148,40 +230,61 @@ def primary(fuel: U64, r: Cursor): Parsed =
     else if is(r.token, "id") then parseName(fuel - 1, r)
     else parseFail(r, "expected an expression")
 
-def parameters(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
+def parameterList(fuel: U64, r: Cursor, acc: List[Term], hidden: Bool): Parsed =
     if fuel == 0 then parseFail(r, "too many parameters") else
-    if sees(r, ")") && empty(acc) then Parsed(atom("params"), advance(r)) else
+    if not(hidden) && sees(r, ")") && empty(acc) then Parsed(atom("params"), advance(r)) else
     let ty = expression(1024, expect(identifier(r), ":"), 1) in
-    let p = located(param(r.token.name, ty.tree), r.token.pos) in
+    let p = node(if hidden then "implicit" else "param", r.token.name, 0, r.token.pos, terms1(ty.tree)) in
     let args = cons(p, acc) in
-    if sees(ty.rest, ",") then parameters(fuel - 1, advance(ty.rest), args)
-    else Parsed(replaceKids(atom("params"), reversed(args)), expect(ty.rest, ")"))
+    if sees(ty.rest, ",") then parameterList(fuel - 1, advance(ty.rest), args, hidden)
+    else Parsed(replaceKids(atom("params"), reversed(args)), expect(ty.rest, if hidden then "]" else ")"))
+
+def parameters(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
+    parameterList(fuel, r, acc, false)
+
+def declarationParams(r: Cursor, fields: Bool, datatype: Bool): Parsed =
+    if sees(r, "[") && (fields || datatype) then
+        parseFail(r, "implicit parameters require a function or theorem")
+    else
+        let hidden = if sees(r, "[") then parameterList(256, advance(r), nil[Term](), true)
+                     else Parsed(atom("params"), r) in
+        if errorAt(hidden.rest) || not(fields || sees(hidden.rest, "(")) then hidden else
+        let ps = parameters(256, expect(hidden.rest, "("), nil[Term]()) in
+        let all = reverseTermsOnto(reversed(hidden.tree.kids), ps.tree.kids) in
+        Parsed(replaceKids(ps.tree, all), ps.rest)
 
 def reverseGlobals(xs: List[Global], acc: List[Global]): List[Global] =
     if empty(xs) then acc else reverseGlobals(tail(xs), cons(headOr(xs, missing()), acc))
 
-def declarations(fuel: U64, r: Cursor, all: List[Global], id: U64): SourceFile =
-    if fuel == 0 then SourceFile(all, parseError(r, "too many declarations"), id) else
-    if is(r.token, "eof") || errorAt(r) then SourceFile(reverseGlobals(all, nil[Global]()), r, id) else
-    if not(sees(r, "def") || sees(r, "theorem") || sees(r, "record") || sees(r, "data")) then
-        SourceFile(all, parseError(r, "expected def, theorem, record or data"), id)
+def readDecl(r: Cursor, id: U64): ReadDecl =
+    if not(sees(r, "def") || sees(r, "theorem") || sees(r, "opaque") || sees(r, "record") || sees(r, "data")) then
+        ReadDecl(missing(), parseError(r, "expected def, theorem, opaque, record or data"))
     else
         let key = advance(r) in
         let after = identifier(key) in
         let fields = sees(r, "record") in
-        let ps = if fields || sees(after, "(") then parameters(256, expect(after, "("), nil[Term]())
-                 else Parsed(atom("params"), after) in
         let datatype = sees(r, "data") in
+        let levels = if (fields || datatype) && levelStart(after) then
+                         parseFail(after, "universe parameters require a definition or theorem")
+                     else parseLevels(after, true) in
+        let ps = declarationParams(levels.rest, fields, datatype) in
         let result = if fields || datatype then Parsed(none(), ps.rest)
                      else expression(1024, expect(ps.rest, ":"), 1) in
         let body = if fields then Parsed(none(), result.rest)
                    else if datatype then variants(256, expect(ps.rest, "="), 0, nil[Term]())
-                   else if sees(r, "theorem") && sees(result.rest, "by") then
-                       expression(1024, advance(result.rest), 1)
+                   else if (sees(r, "theorem") || sees(r, "opaque")) && sees(result.rest, "by") then
+                       parseProof(1024, advance(result.rest))
                    else expression(1024, expect(result.rest, "="), 1) in
+        let params = reverseTermsOnto(reversed(levels.tree.kids), ps.tree.kids) in
         let decl = Global(r.token.name, key.token.name, id, key.token.pos,
-                          ps.tree.kids, result.tree, body.tree) in
-        declarations(fuel - 1, body.rest, cons(decl, all), id + 1)
+                          params, result.tree, body.tree) in
+        ReadDecl(decl, body.rest)
+
+def declarations(fuel: U64, r: Cursor, all: List[Global], id: U64): SourceFile =
+    if fuel == 0 then SourceFile(all, parseError(r, "too many declarations"), id) else
+    if is(r.token, "eof") || errorAt(r) then SourceFile(reverseGlobals(all, nil[Global]()), r, id) else
+    let item = readDecl(r, id) in
+    declarations(fuel - 1, item.rest, cons(item.item, all), id + 1)
 
 def parse(source: Bytes): SourceFile =
     declarations(len(source) + 1, scan(source, 0), nil[Global](), 0)
@@ -189,6 +292,7 @@ def parse(source: Bytes): SourceFile =
 // names, so projections from different alternatives cannot be confused.
 def variants(fuel: U64, r: Cursor, index: U64, acc: List[Term]): Parsed =
     if fuel == 0 then parseFail(r, "too many constructors") else
+    if index == 0 && sees(r, "{") then Parsed(atom("variants"), expect(advance(r), "}")) else
     let after = identifier(r) in
     let fields = if sees(after, "(") then parameters(256, advance(after), nil[Term]())
                  else Parsed(atom("params"), after) in
@@ -205,13 +309,25 @@ def patternNames(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
     if sees(after, ",") then patternNames(fuel - 1, advance(after), xs)
     else Parsed(replaceKids(atom("names"), reversed(xs)), expect(after, ")"))
 
+def patternHead(fuel: U64, r: Cursor, prefix: Bytes): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let key = cat(prefix, r.token.name) in
+    let after = identifier(r) in
+    if sees(after, ".") then patternHead(fuel - 1, advance(after), cat(key, "."))
+    else Parsed(variable(key), after)
+
 def parseArms(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
     if fuel == 0 then tooDeep(r) else
-    let after = identifier(r) in
+    if empty(acc) && sees(r, "end") &&
+       not(sees(advance(r), "=>") || sees(advance(r), "(") || sees(advance(r), ".")) then
+        Parsed(atom("branches"), advance(r))
+    else
+    let key = patternHead(fuel - 1, r, "") in
+    let after = key.rest in
     let names = if sees(after, "(") then patternNames(256, advance(after), nil[Term]())
                 else Parsed(atom("names"), after) in
     let body = expression(fuel - 1, expect(names.rest, "=>"), 1) in
-    let arm = node("branch", r.token.name, 0, r.token.pos, terms2(names.tree, body.tree)) in
+    let arm = node("branch", key.tree.name, 0, r.token.pos, terms2(names.tree, body.tree)) in
     let xs = cons(arm, acc) in
     if sees(body.rest, ",") then parseArms(fuel - 1, advance(body.rest), xs)
     else Parsed(replaceKids(atom("branches"), reversed(xs)), expect(body.rest, "end"))
@@ -243,3 +359,47 @@ def parseIf(fuel: U64, r: Cursor): Parsed =
         let key = if named then name.token.name else "" in
         let args = terms4(test.tree, family.tree, yes.tree, no.tree) in
         Parsed(node("split", key, 0, if named then name.token.pos else r.token.pos, args), no.rest)
+
+// Tactics are scoped expressions. Intro uses an ordinary lambda so the
+// module resolver and termination checker see all bindings and references.
+def tacticName(r: Cursor): Bool =
+    sees(r, "intro") || sees(r, "cases") || sees(r, "rw") || sees(r, "exact") ||
+    sees(r, "decide") || sees(r, "refl") || sees(r, "?")
+
+def nextTactic(r: Cursor): Cursor = if sees(r, ";") then advance(r) else r
+
+def tacticBinders(fuel: U64, r: Cursor, intro: Bool): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let name = identifier(r) in
+    if errorAt(name) then Parsed(none(), name) else
+    let more = is(name.token, "id") && not(tacticName(name)) in
+    let body = if more then tacticBinders(fuel - 1, name, intro)
+               else tacticBlock(fuel - 1, nextTactic(name)) in
+    let kids = if intro then terms2(none(), body.tree) else terms1(body.tree) in
+    Parsed(node(if intro then "lam" else "cases", r.token.name, 0, r.token.pos, kids), body.rest)
+
+def tacticBlock(fuel: U64, r: Cursor): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    if errorAt(r) then Parsed(none(), r) else
+    if sees(r, "intro") || sees(r, "cases") then tacticBinders(fuel - 1, advance(r), sees(r, "intro"))
+    else if sees(r, "rw") then
+        let after = advance(r) in
+        let back = sees(after, "<") in
+        let start = if back then expect(advance(after), "-") else after in
+        let proof = expression(fuel - 1, start, 1) in
+        let rest = tacticBlock(fuel - 1, nextTactic(proof.rest)) in
+        let args = terms2(proof.tree, rest.tree) in
+        Parsed(node("rewrite", "", if back then 1 else 0, r.token.pos, args), rest.rest)
+    else if sees(r, "exact") then expression(fuel - 1, advance(r), 1)
+    else if sees(r, "decide") then Parsed(located(atom("auto"), r.token.pos), advance(r))
+    else if sees(r, "refl") || sees(r, "?") then expression(fuel - 1, r, 1)
+    else parseFail(r, "expected intro, cases, rw, exact, decide, refl or ?")
+
+def parseProof(fuel: U64, r: Cursor): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    if sees(r, "{") then
+        let body = tacticBlock(fuel - 1, advance(r)) in
+        Parsed(body.tree, expect(nextTactic(body.rest), "}"))
+    else if sees(r, "decide") && not(sees(advance(r), "(")) then
+        Parsed(located(atom("auto"), r.token.pos), advance(r))
+    else expression(fuel - 1, r, 1)

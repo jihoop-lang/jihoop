@@ -1,0 +1,86 @@
+// Inference sees checked terms. Replay candidates as ordinary syntax,
+// without copying proof erasure hints, constructor tags or computed
+// endpoint witnesses into the core. Unsupported terms fail the recheck.
+def implicitSyntaxList(fuel: U64, env: Env, xs: List[Term], pos: U64): List[Term] =
+    if fuel == 0 then terms1(cPoison()) else
+    if empty(xs) then xs else
+    cons(implicitSurface(fuel - 1, env, first(xs), pos), implicitSyntaxList(fuel - 1, env, tail(xs), pos))
+
+// An eta-expanded global may reuse a name already in scope at the call
+// site. Freshen the binder before turning its body back into syntax.
+def implicitBinder(fuel: U64, env: Env, t: Term, pos: U64): Term =
+    if fuel == 0 then located(cPoison(), pos) else
+    let rename = len(t.name) != 0 && termName(env.locals, t.name, none()) in
+    let key = if rename then cFresh(512, cons(t, env.locals), "$arg") else t.name in
+    if rename && len(key) == 0 then located(cPoison(), pos) else
+    let opened = if rename then subst(cBody(t), t.name, variable(key)) else cBody(t) in
+    let inner = if len(key) == 0 then env else bind(env, key, none()) in
+    let body = implicitSurface(fuel - 1, inner, opened, pos) in
+    if is(t, "path") then node(if len(key) == 0 then "refl" else "path", key, 0, pos, terms1(body)) else
+    let domain = implicitSurface(fuel - 1, env, child(t, 0), pos) in
+    node(t.tag, key, 0, pos, terms2(domain, body))
+
+// Core boxes carry each side's upper endpoint. Recover only the face
+// and the line, so checking reconstructs all boundary information.
+def implicitSides(fuel: U64, xs: List[Term]): List[Term] =
+    if fuel == 0 then terms1(cPoison()) else
+    if empty(xs) then xs else
+    cons(first(xs), cons(first(tail(xs)), implicitSides(fuel - 1, tail(tail(tail(xs))))))
+
+def implicitBranch(n: U64, arm: Term, body: Term, vars: List[Term]): Term =
+    if n == 0 then
+        let names = replaceKids(atom("names"), reversed(vars)) in
+        node("branch", arm.name, 0, arm.pos, terms2(names, body))
+    else if not(is(body, "lam")) then located(cPoison(), arm.pos) else
+    let arg = located(variable(body.name), arm.pos) in
+    implicitBranch(n - 1, arm, cBody(body), cons(arg, vars))
+
+def implicitMotive(t: Term): Term =
+    if is(t, "lam") && len(t.name) == 0 then none() else t
+
+def implicitSurface(fuel: U64, env: Env, t: Term, pos: U64): Term =
+    if fuel == 0 then located(cPoison(), pos) else
+    if cBinder(t) then implicitBinder(fuel - 1, env, t, pos) else
+    if is(t, "record") then located(variable(t.name), pos) else
+    let kids = if is(t, "point") || is(t, "Equiv") then terms2(child(t, 0), child(t, 1))
+               else if is(t, "box") then cons(child(t, 0), cons(child(t, 1), implicitSides(512, cBoxSides(t))))
+               else t.kids in
+    let xs = implicitSyntaxList(fuel - 1, env, kids, pos) in
+    if is(t, "call") || is(t, "ctor") || is(t, "data") || is(t, "make") then
+        let ps = global(env, t.name).gParams in
+        let levels = levelCount(ps) in
+        node("call", t.name, implicitCount(skipTerms(levels, ps)), pos, explicitLevels(xs, levels))
+    else if is(t, "point") then node("papp", "", 0, pos, xs)
+    else if is(t, "box") then node("comp", "", 0, pos, xs)
+    else if is(t, "arm") then implicitBranch(t.num, t, first(xs), nil[Term]())
+    else if is(t, "case") then
+        let family = implicitMotive(termAt(xs, 1)) in
+        node("match", "", 0, pos, cons(first(xs), cons(family, tail(tail(xs)))))
+    else if is(t, "decide") then
+        let yes = termAt(xs, 2) in
+        let no = termAt(xs, 3) in
+        if not(same(yes.name, no.name)) then located(cPoison(), pos) else
+        let args = terms4(first(xs), implicitMotive(termAt(xs, 1)), cBody(yes), cBody(no)) in
+        node("split", yes.name, 0, pos, args)
+    else if is(t, "circleAt") then node("papp", "", 0, pos, cons(atom("circleLoop"), xs))
+    else if is(t, "circleElim") then node("circleInd", "", 0, pos, xs)
+    else node(t.tag, t.name, t.num, pos, xs)
+
+// Either endpoint may determine the carrier of Path(x, y). Reconstruct
+// its sort with the same predicative rules as a written Path(A, x, y).
+def shortPath(fuel: U64, env: Env, t: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let preferRight = implicitName(env, child(t, 0)) && not(implicitName(env, child(t, 1))) in
+    let a = check(fuel - 1, env, child(t, if preferRight then 1 else 0), none()) in
+    let second = if failed(a) then not(preferRight) else preferRight in
+    let chosen = if failed(a) then check(fuel - 1, env, child(t, if second then 1 else 0), none()) else a in
+    if failed(chosen) then bad(t, "cannot infer Path carrier (write Path(A, x, y))") else
+    let carrier = sortOf(fuel - 1, env, implicitSurface(512, env, chosen.ty, t.pos)) in
+    if failed(carrier) || not(conv(fuel - 1, env, carrier.value, chosen.ty)) then
+        bad(t, "cannot infer Path carrier (write Path(A, x, y))")
+    else
+        let other = check(fuel - 1, env, child(t, if second then 0 else 1), carrier.value) in
+        if failed(other) then other else
+        let x = if second then other.value else chosen.value in
+        let y = if second then chosen.value else other.value in
+        ok(replaceKids(t, terms3(carrier.value, x, y)), carrier.ty)

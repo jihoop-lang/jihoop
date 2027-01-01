@@ -1,0 +1,94 @@
+// Infer levels only where a telescope exposes them. A constraint
+// max(u,v) = w alone has no preferred solution. Recheck every proposed
+// instance with its original level parameters substituted simultaneously.
+def levelMatch(fuel: U64, pattern: Term, actual: Term, solved: List[Term]): List[Term] =
+    if fuel == 0 || not(has(actual)) || not(same(pattern.tag, actual.tag)) then solved else
+    if is(pattern, "Type") then
+        let offsets = pattern.kids in
+        if empty(offsets) || not(empty(tail(offsets))) || pattern.num != 0 then solved else
+        let key = first(offsets).name in
+        if termName(solved, key, none()) then solved else cons(param(key, actual), solved)
+    else if not(cBinder(pattern) || same(pattern.name, actual.name)) then solved
+    else levelMatches(fuel - 1, pattern.kids, actual.kids, solved)
+
+def levelMatches(fuel: U64, ps: List[Term], xs: List[Term], solved: List[Term]): List[Term] =
+    if fuel == 0 || empty(ps) || empty(xs) then solved else
+    let next = levelMatch(fuel - 1, first(ps), first(xs), solved) in
+    levelMatches(fuel - 1, tail(ps), tail(xs), next)
+
+def levelHints(fuel: U64, env: Env, markers: List[Term], ps: List[Term], xs: List[Term],
+               solved: List[Term]): Inference =
+    if fuel == 0 || empty(xs) || empty(ps) then Inference(solved, nil[Checked]()) else
+    let arg = if implicitName(env, first(xs)) then ok(none(), none())
+              else check(fuel - 1, env, first(xs), none()) in
+    let formal = child(first(ps), 0) in
+    let levels = levelMatch(512, formal, arg.ty, solved) in
+    let more = if empty(markers) then levels else solveImplicit(env, markers, formal, arg.ty, levels) in
+    let rest = levelHints(fuel - 1, env, markers, tail(ps), tail(xs), more) in
+    Inference(rest.solutions, cons(arg, rest.probes))
+
+// For sym.{u}[A: Type(u), x: A, y: A](p: Path(A,x,y)), the type of p
+// determines A. Its sort determines u, even when A is itself a variable.
+def hiddenLevels(fuel: U64, env: Env, ps: List[Term], solved: List[Term]): List[Term] =
+    if fuel == 0 || empty(ps) || not(is(first(ps), "implicit")) then solved else
+    let p = first(ps) in
+    let value = cReplacement(solved, p.name) in
+    let ty = child(p, 0) in
+    if not(is(ty, "Type") && not(empty(ty.kids)) && has(value)) then
+        hiddenLevels(fuel - 1, env, tail(ps), solved)
+    else
+        let raw = implicitSurface(512, env, value, p.pos) in
+        let a = sortOf(fuel - 1, env, raw) in
+        let next = if failed(a) then solved else levelMatch(512, ty, a.ty, solved) in
+        hiddenLevels(fuel - 1, env, tail(ps), next)
+
+def inferLevels(fuel: U64, env: Env, t: Term, g: Global, ps: List[Term], expected: Term): Inference =
+    if fuel == 0 then Inference(nil[Term](), nil[Checked]()) else
+    let markers = if t.num == 0 then implicitMarkers(ps) else nil[Term]() in
+    let explicit = skipTerms(arityOf(markers), ps) in
+    let pattern = if is(t, "var") then etaBind(reversed(explicit), none(), g.gResult).ty else g.gResult in
+    let firstLevels = levelMatch(512, pattern, expected, nil[Term]()) in
+    let initial = if empty(markers) then firstLevels else solveImplicit(env, markers, pattern, expected, firstLevels) in
+    let hints = levelHints(fuel - 1, env, markers, explicit, t.kids, initial) in
+    Inference(hiddenLevels(fuel - 1, env, ps, hints.solutions), hints.probes)
+
+def levelValues(ps: List[Term], env: Env, t: Term, given: List[Term], hints: List[Term],
+                acc: List[Term]): Checked =
+    if empty(ps) || not(is(first(ps), "levelParam")) then ok(replaceKids(atom("levels"), reversed(acc)), none()) else
+    let key = first(ps).name in
+    let raw = if empty(given) then cReplacement(hints, key) else child(first(given), 0) in
+    if not(has(raw)) then
+        bad(t, cat3(cat("cannot infer universe level ", levelLabel(key)), " for ", cat(t.name, " (supply .{...})")))
+    else
+        let u = readLevel(256, env, raw) in
+        if failed(u) then u else levelValues(tail(ps), env, t, tail(given), hints, cons(u.value, acc))
+
+def levelPrefix(ps: List[Term]): List[Term] =
+    if empty(ps) || not(is(first(ps), "levelParam")) then nil[Term]() else
+    cons(first(ps), levelPrefix(tail(ps)))
+
+// Keep the instance in the saturated Core call. Delta reduction will
+// substitute these levels into the body as well as the ordinary arguments.
+def levelApplication(fuel: U64, env: Env, t: Term, g: Global, expected: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let n = levelCount(g.gParams) in
+    let supplied = givenLevels(t.kids) in
+    if supplied != 0 && supplied != n then bad(t, cat("wrong number of universe levels for ", t.name)) else
+    let ps = skipTerms(n, g.gParams) in
+    let hints = if supplied != 0 then Inference(nil[Term](), nil[Checked]())
+                else inferLevels(fuel - 1, env, t, g, ps, expected) in
+    let given = if supplied == 0 then nil[Term]() else t.kids in
+    let values = levelValues(g.gParams, env, t, given, hints.solutions, nil[Term]()) in
+    if failed(values) then values else
+    let levels = values.value.kids in
+    let signature = two("signature", replaceKids(atom("params"), ps), g.gResult) in
+    let sig = substMany(signature, levelPrefix(g.gParams), levels) in
+    if cBad(sig) then limit(t) else
+    let specialized = Global(g.gKind, g.gName, g.gId, g.gPos, child(sig, 0).kids, child(sig, 1), none()) in
+    if is(t, "var") then
+        globalReference(fuel - 1, env, t, specialized, expected, levels)
+    else
+        let raw = replaceKids(t, skipTerms(supplied, t.kids)) in
+        let result = declaredCall(fuel - 1, env, raw, specialized, expected, hints) in
+        if failed(result) then result else
+        ok(replaceKids(result.value, appendTerms(levels, result.value.kids)), result.ty)

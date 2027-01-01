@@ -1,0 +1,155 @@
+import "../lambda.jhp" { native_lambda, rejects }
+import "../../testing/cli.jhp" { absent, scratch }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
+import std.build { mkdir }
+import std.task { Context, Output, feed, output, replace_file, write }
+import std.testing { expect, expect_equal }
+import std.text { contains, starts_with }
+
+fn accepts(ctx: *Context, command: []str) {
+    expect_equal(output(ctx, command), Output { code: 0, stdout: "", stderr: "" })
+}
+
+fn fails(ctx: *Context, command: []str, message: str) {
+    let result = output(ctx, command)
+    if !contains(result.stderr, message) { println(result.stderr) }
+    expect(result.code == 1 && result.stdout == "" && contains(result.stderr, message))
+}
+
+// A diamond through two re-exports keeps constructor identity. Resolve
+// qualified calls in any input order and run the imported implementations.
+pub fn test_imports(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    mkdir(ctx, "tools")
+    write(ctx, "base data.jhl", `def helper(x: U64): U64 = x + 1
+pub def total(x: U64, y: U64): U64 = helper(x) + y
+pub data Number = Zero | Next(n: Number)
+pub record Box(value: U64)
+pub theorem law(): Path(U64, total(1, 2), 4) = refl`)
+    write(ctx, "tools/api.jhl", `pub import "../base data.jhl" as values
+pub import "../base data.jhl" { Number, Zero, Next, total as plus, }
+def helper(): U64 = 19
+pub def answer(): U64 = plus(helper(), 22)`)
+    write(ctx, "math.jhl", `pub import "tools/./api.jhl" *
+pub import "base data.jhl" { Number, Next, Zero }`)
+    write(ctx, "entry.jhl", `import "math.jhl" as m
+import "math.jhl" { values as v, Next, Zero as Z, Number }
+def helper(x: U64): U64 = 2 * x
+def count(k: Number): U64 =
+    match k with m.values.Zero => 0, Next(z) => count(z) + 1 end
+def get(v: m.values.Box): U64 = v.value
+theorem sameLaw(): Path(U64, m.plus(1, 2), 4) = v.law()
+theorem consistent(): Path(m.Number, m.Next(m.Zero), Next(Z)) = refl
+def main(): U64 =
+    if get(v.Box(helper(count(m.values.Next(Z))))) == 2 then m.answer() else 1`)
+    accepts(ctx, [compiler, "check", "--", "math.jhl", "tools/api.jhl", "entry.jhl", "base data.jhl"])
+    accepts(ctx, [compiler, "-o", "example", "--", "entry.jhl", "./base data.jhl", "tools//api.jhl", "math.jhl"])
+    expect_equal(output(ctx, ["./example"]), Output { code: 42, stdout: "", stderr: "" })
+    replace_file(ctx, "entry.jhl", `import "base data.jhl" as v
+theorem falseClaim(): Path(U64, v.total(1, 2), 5) = v.law()`)
+    fails(ctx, [compiler, "check", "--", "base data.jhl", "entry.jhl"], "entry.jhl:2:")
+}
+
+// Distinct private names stay private. Imported nominal types with
+// identical field lists still cannot inhabit each other's signatures.
+pub fn test_visibility(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    write(ctx, "left.jhl", `private def secret(): U64 = 42
+pub record Box(x: U64)
+pub def read(): U64 = secret()`)
+    write(ctx, "right.jhl", `def secret(): U64 = 1
+pub record Box(x: U64)
+pub def read(): U64 = secret()`)
+    write(ctx, "api.jhl", `import "left.jhl" { read }
+pub def current(): U64 = read()`)
+    let command = [compiler, "check", "--", "left.jhl", "right.jhl", "api.jhl", "bad.jhl"]
+    replace_file(ctx, "bad.jhl", `import "left.jhl" { secret }`)
+    fails(ctx, command, "bad.jhl:1:21: error: private name secret")
+    replace_file(ctx, "bad.jhl", `import "left.jhl" as a
+def mistake(): U64 = a.secret()`)
+    fails(ctx, command, "unknown export secret")
+    replace_file(ctx, "bad.jhl", `import "left.jhl" { read }
+import "right.jhl" { read }`)
+    fails(ctx, command, "ambiguous name read from left.jhl and right.jhl")
+    replace_file(ctx, "bad.jhl", `import "left.jhl" *
+import "right.jhl" *`)
+    fails(ctx, command, "ambiguous name")
+    replace_file(ctx, "bad.jhl", `import "api.jhl" { read }`)
+    fails(ctx, command, "private name read")
+    replace_file(ctx, "bad.jhl", `import "left.jhl" { read as byte }`)
+    fails(ctx, command, "reserved name byte")
+    replace_file(ctx, "bad.jhl", `import "left.jhl" as a
+import "right.jhl" as b
+def mistake(): a.Box = b.Box(3)`)
+    fails(ctx, command, "bad.jhl:3:26: error: expected")
+    replace_file(ctx, "bad.jhl", `import "left.jhl" as a
+def leak(): U64 = read()`)
+    fails(ctx, command, "unknown definition read")
+    rejects(ctx, compiler, "pub def f(): U64 = 2 private def f(): U64 = 3", "duplicate declaration f")
+    rejects(ctx, compiler, "pub data Tree = Leaf pub def Leaf(): U64 = 0", "duplicate declaration Leaf")
+    rejects(ctx, compiler, "pub def self(n: U64): U64 = self(n)", "must decrease")
+}
+
+// A file on disk is invisible unless explicitly passed. Detect cycles
+// after normalization and use the original file coordinates on failure.
+pub fn test_paths(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    mkdir(ctx, "@pkg")
+    write(ctx, "@pkg/value.jhl", "pub def answer(): U64 = 42 // no newline")
+    write(ctx, "entry.jhl", `// hello
+import "@pkg/value.jhl" { answer }
+def main(): U64 = answer()`)
+    fails(ctx, [compiler, "-o", "missing", "--", "entry.jhl"],
+          "entry.jhl:2:8: error: missing module @pkg/value.jhl")
+    absent(ctx, "missing")
+    accepts(ctx, [compiler, "check", "--", "entry.jhl", "./@pkg//value.jhl"])
+    fails(ctx, [compiler, "check", "--", "@pkg/value.jhl", "@pkg/./value.jhl"], "duplicate module path")
+    write(ctx, "a.jhl", `pub import "b.jhl" *`)
+    write(ctx, "b.jhl", `import "@pkg/../a.jhl" as again`)
+    fails(ctx, [compiler, "check", "--", "a.jhl", "b.jhl"], "cyclic import")
+    replace_file(ctx, "a.jhl", "// first\r\npub def n(): Bool = 42")
+    let bad = output(ctx, [compiler, "check", "--", "@pkg/value.jhl", "a.jhl"])
+    expect(bad.code == 1 && starts_with(bad.stderr, "a.jhl:2:21: error: expected Bool, found U64\n"))
+    rejects(ctx, compiler, `import "foo.jhl" {}`, "expected an identifier")
+    rejects(ctx, compiler, `import "foo.jhl"`, "after import path")
+    rejects(ctx, compiler, `import "" *`, "invalid import path")
+    rejects(ctx, compiler, `import "a\x00b" *`, "invalid import path")
+    rejects(ctx, compiler, `def x(): Bool = true import "a.jhl" *`, "imports must precede declarations")
+}
+
+// A module may use plain sources without opening their whole shared
+// namespace. The entry adapter must still recognize imported record types.
+pub fn test_legacy(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    write(ctx, "plain.jhl", `def calculate(): U64 = helper(40)
+def text(): Bytes = "pub def import"`)
+    write(ctx, "peer.jhl", "def helper(n: U64): U64 = n + 2")
+    write(ctx, "io.jhl", "pub record Source(name: Bytes, contents: Bytes)\npub record Output(status: U64, stdout: Bytes, stderr: Bytes)")
+    write(ctx, "entry.jhl", `import "plain.jhl" { calculate }
+import "io.jhl" as io
+def helper(n: U64): U64 = n
+def main(files: List[io.Source], args: List[Bytes], machine: U64): io.Output =
+    io.Output(helper(calculate()), headOr(files, io.Source("", "")).contents, "")`)
+    accepts(ctx, [compiler, "-o", "test", "--", "entry.jhl", "peer.jhl", "plain.jhl", "io.jhl"])
+    expect_equal(feed(ctx, ["./test"], "alpha\x00beta"), Output { code: 42, stdout: "alpha\x00beta", stderr: "" })
+    replace_file(ctx, "entry.jhl", `import "plain.jhl" *
+def main(): U64 = helper(40)`)
+    fails(ctx, [compiler, "check", "--", "entry.jhl", "peer.jhl", "plain.jhl"], "unknown definition helper")
+    write(ctx, "other.jhl", "private def main(): U64 = 0")
+    replace_file(ctx, "entry.jhl", "pub def main(): U64 = 1")
+    accepts(ctx, [compiler, "check", "--", "entry.jhl", "other.jhl"])
+    fails(ctx, [compiler, "-o", "collision", "--", "entry.jhl", "other.jhl"], "ambiguous entry definition main")
+    absent(ctx, "collision")
+    write(ctx, "one.jhl", "def part(): Bytes = // pub import")
+    write(ctx, "two.jhl", `"pub def import"`)
+    accepts(ctx, [compiler, "check", "--", "one.jhl", "two.jhl"])
+}

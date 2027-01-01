@@ -18,13 +18,52 @@ def cEta(t: Term): Term =
         then f else none()
     else none()
 
-// Endpoint substitution can expose eta only after projecting a path.
-// Never expand arbitrary recursive bodies while looking for this rule.
+// Follow total faces only. A second box may appear at the endpoint
+// of the first. Do not compose an open box just to look for eta.
+def cEtaFace(fuel: U64, work: U64, t: Term): CReduction =
+    if fuel == 0 || work == 0 then cBlocked(work) else
+    if not(is(t, "box")) then cReuse(t, work) else
+    let face = cTrimBox(512, t, cBoxSides(t), nil[Term](), false) in
+    if not(has(face)) then cBlocked(work) else
+    let step = cReduct(face, work - 1) in
+    if step.cWork == 0 then cExhausted() else
+    cEtaFace(fuel - 1, step.cWork, face)
+
+// At an endpoint the projection is already stored on the point. Keep
+// ordinary pair elimination lazy, even for a costly unselected field.
+def cPairBoundary(t: Term): Term =
+    if not(is(t, "point")) then t else
+    if is(child(t, 1), "i0") then child(t, 2) else
+    if is(child(t, 1), "i1") then child(t, 3) else t
+
+def cPairEta(left: Term, right: Term, work: U64): CReduction =
+    if is(left, "fst") && is(right, "snd") && sameTerm(child(left, 0), child(right, 0))
+    then cReduct(child(left, 0), work) else cBlocked(work)
+
+// A square in a dependent pair restricts to a pair of pointwise
+// projections. Only inspect path applications to expose those heads.
+def cEtaPair(fuel: U64, work: U64, env: Env, pair: Term): CReduction =
+    if fuel == 0 || work == 0 then cBlocked(work) else
+    let a = child(pair, 0) in
+    let b = child(pair, 1) in
+    let left = if is(a, "point") then cPointStep(fuel - 1, work, env, a) else cReuse(a, work) in
+    if left.cWork == 0 || not(is(left.cResult, "fst")) then cBlocked(left.cWork) else
+    let right = if is(b, "point") then cPointStep(fuel - 1, left.cWork, env, b) else cReuse(b, left.cWork) in
+    cPairEta(left.cResult, right.cResult, right.cWork)
+
+// Endpoint substitution under nested binders can expose several eta
+// redexes in succession. Never unfold recursive calls to search for one.
 def cEtaStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
-    if fuel == 0 then cBlocked(work) else
+    if fuel == 0 || work == 0 then cBlocked(work) else
     let direct = cEta(t) in
-    if has(direct) || not(is(cBody(t), "point")) then cReduct(direct, work) else
-    let body = cRun(fuel - 1, work, env, cBody(t)) in
+    if has(direct) then cReduct(direct, work) else
+    let b = cBody(t) in
+    let body = if is(b, "point") then cRun(fuel - 1, work, env, b)
+               else if is(b, "box") then cEtaFace(fuel - 1, work, b)
+               else if is(t, "path") && is(b, "pair") then cEtaPair(fuel - 1, work, env, b)
+               else if is(b, "lam") || is(b, "path") then cEtaStep(fuel - 1, work - 1, env, b)
+               else cBlocked(work) in
+    if body.cWork == 0 || not(has(body.cResult)) then body else
     let xs = if is(t, "path") then terms1(body.cResult) else terms2(child(t, 0), body.cResult) in
     cReduct(cEta(replaceKids(t, xs)), body.cWork)
 
@@ -36,13 +75,27 @@ def cPointStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     let p = cRun(fuel - 1, work, env, child(t, 0)) in
     if is(p.cResult, "path") then cReduct(cAtLine(p.cResult, r), p.cWork) else cBlocked(p.cWork)
 
+// A neutral motive can still contain a projection of reflexivity in one
+// of its arguments. Compare the open family to its restriction at i0.
+// Comparing only its endpoints would wrongly collapse nontrivial loops.
+// Return the restricted term so that no bound dimension can escape.
+def cConstantFiber(fuel: U64, work: U64, env: Env, key: Bytes, family: Term): CReduction =
+    if fuel == 0 || work == 0 then cBlocked(work) else
+    if not(cMentions(4096, family, key)) then cReuse(family, work) else
+    if not(is(family, "app") || is(family, "call")) then cBlocked(work) else
+    let start = subst(family, key, atom("i0")) in
+    let sameFiber = cCompare(fuel - 1, cCharge(4096, work, start), env, family, start) in
+    if sameFiber.cRemaining == 0 then cExhausted() else
+    if sameFiber.cEqual then cReuse(start, sameFiber.cRemaining) else cBlocked(sameFiber.cRemaining)
+
 def cPathPStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     if fuel == 0 then cBlocked(work) else
     let p = cRun(fuel - 1, work, env, child(t, 0)) in
     if not(is(p.cResult, "path")) then cBlocked(p.cWork) else
     let base = cRun(fuel - 1, p.cWork, env, child(p.cResult, 0)) in
-    if cMentions(4096, base.cResult, p.cResult.name) then cBlocked(base.cWork) else
-    cReduct(three("Path", base.cResult, child(t, 1), child(t, 2)), base.cWork)
+    let fixed = cConstantFiber(fuel - 1, base.cWork, env, p.cResult.name, base.cResult) in
+    if fixed.cWork == 0 || not(has(fixed.cResult)) then fixed else
+    cReduct(three("Path", fixed.cResult, child(t, 1), child(t, 2)), fixed.cWork)
 
 // A line in the universe computes by its family, not by equality of its
 // endpoints. In particular a loop obtained from an equivalence of Bool can
@@ -66,12 +119,15 @@ def cTransportStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     if not(is(p.cResult, "path")) then cBlocked(p.cWork) else
     let family = cRun(fuel - 1, p.cWork, env, child(p.cResult, 0)) in
     let x = child(t, 1) in
-    if not(cMentions(4096, family.cResult, p.cResult.name)) then cReduct(x, family.cWork) else
+    let fixed = cConstantFiber(fuel - 1, family.cWork, env, p.cResult.name, family.cResult) in
+    let remaining = fixed.cWork in
+    if remaining == 0 then cExhausted() else
+    if has(fixed.cResult) then cReduct(x, remaining) else
     if is(family.cResult, "List") || is(family.cResult, "data") then
-        cDataKan(fuel - 1, family.cWork, env, p.cResult, family.cResult, x, nil[Term]())
-    else if is(family.cResult, "Glue") then cReduct(cAcrossGlue(p.cResult, family.cResult, x), family.cWork)
-    else if is(family.cResult, "box") then cReduct(cAcrossUniverse(p.cResult, family.cResult, x), family.cWork)
-    else cReduct(cStructured(p.cResult, family.cResult, x, nil[Term]()), family.cWork)
+        cDataKan(fuel - 1, remaining, env, p.cResult, family.cResult, x, nil[Term]())
+    else if is(family.cResult, "Glue") then cReduct(cAcrossGlue(p.cResult, family.cResult, x), remaining)
+    else if is(family.cResult, "box") then cReduct(cAcrossUniverse(p.cResult, family.cResult, x), remaining)
+    else cReduct(cStructured(p.cResult, family.cResult, x, nil[Term]()), remaining)
 
 def cGlueStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     if fuel == 0 then cBlocked(work) else
@@ -122,11 +178,7 @@ def cStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
         let result = cEliminate(t, x.cResult) in
         if is(t, "if") || is(t, "field") || is(t, "fst") || is(t, "snd")
         then cReuse(result, x.cWork) else cReduct(result, x.cWork)
-    else if is(t, "pair") then
-        let left = child(t, 0) in
-        let right = child(t, 1) in
-        if is(left, "fst") && is(right, "snd") && sameTerm(child(left, 0), child(right, 0))
-        then cReduct(child(left, 0), work) else cBlocked(work)
+    else if is(t, "pair") then cPairEta(cPairBoundary(child(t, 0)), cPairBoundary(child(t, 1)), work)
     else if is(t, "lam") || is(t, "path") then cEtaStep(fuel - 1, work, env, t) else
     if is(t, "point") then cPointStep(fuel - 1, work, env, t) else
     if is(t, "PathP") then cPathPStep(fuel - 1, work, env, t) else

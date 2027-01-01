@@ -17,9 +17,11 @@ out/jihoop-lambda build -o out/answer -- lambda/examples/closure.jhl
 out/answer
 ```
 
-마지막에 `42`가 출력됩니다. `--` 뒤에 파일을 나열하면 파일 사이에 줄바꿈을
-하나씩 넣어 한 모듈로 검사합니다. 모든 파일이 이름 공간을 공유하고 선언 순서는
-자유롭습니다. `--`를 생략하면 `out/jihoop-lambda check < out/lambda.jhl`처럼
+마지막에 `42`가 출력됩니다. `--` 뒤에 필요한 파일을 모두 나열하세요.
+[파일 모듈](modules.ko.md)을 쓰면 이름을 선택해 가져오거나 별칭을 붙이고
+공개할 선언을 지정할 수 있습니다. 가져오기와 공개 범위 표시가 모두 없는
+파일은 입력 순서대로 이어 붙여 이름 공간을 공유합니다. 선언 순서는 자유롭습니다.
+`--`를 생략하면 `out/jihoop-lambda check < out/lambda.jhl`처럼
 표준 입력을 사용할 수 있습니다. 기본 명령은 `build`입니다. `check`에 성공하면
 아무것도 출력하지 않습니다. 소스에 오류가 있으면 표준 오류에 파일 이름, 줄,
 바이트 기준 열 번호와 이유를 쓰고 1로 종료합니다.
@@ -68,6 +70,29 @@ theorem answerIs42(): Path(U64, answer(), 42) = refl
 두 번째 값의 타입이 첫 번째 값에 의존할 수 있는 쌍입니다.
 `Path(A, x, y)`는 A 안에서 x와 y를 잇는 경로입니다. 양 끝이 계산으로
 같아지면 `refl`로 증명할 수 있습니다.
+
+[암시적 인자](implicit.ko.md)로 타입과 경로의 끝점을 추론할 수 있습니다.
+[우주 매개변수](examples/levels.jhl)는 자연수 수준을 나타냅니다.
+`def id.{u}[A: Type(u)](x: A): A = x`를 정의하면 `id(true)`에는 수준 0을,
+`id(Bool)`에는 수준 1을 추론합니다. `Type(u)`의 타입은 `Type.{u+1}`입니다.
+입력과 출력 타입의 수준이 `u`, `v`이면 함수 타입의 수준은 `max(u,v)`입니다.
+필요하면 `id.{1}[Type](Bool)`처럼 명시할 수 있습니다. 수준은 실행 시 지워집니다.
+
+```jhl
+data Empty = {}
+def absurd[A: Type](e: Empty): A = match e with end
+opaque twice(x: U64): U64 = x + x
+theorem doubleNeg(b: Bool): Path(not(not(b)), b) by decide
+theorem sym[A: Type, x: A, y: A](p: Path(x, y)): Path(y, x) by { rw p; refl }
+```
+
+분기가 없는 패턴 매칭에는 기대 타입이나 반환 타입을 지정하는 `motive`가 필요합니다.
+`opaque`의 본문은 검사하고 실행할 수 있지만 타입 비교 시에는 펼치지 않습니다.
+증명 블록에서 `intro`로 인자를 도입하고 `cases b`로 불리언의 두 경우를 나눕니다.
+`rw p` 또는 `rw <- p`로 경로를 따라 식을 바꾼 뒤 `exact e`나 `refl`로 마칩니다.
+`decide`는 반사성을 시도하고 각 분기에서 불리언을 최대 여덟 번 나눕니다.
+생성한 증명 항도 커널이 검사합니다. `?`를 쓰면 현재 문맥과 목표를 볼 수 있으며
+구멍이 남아 있으면 컴파일에 실패합니다.
 
 `path i => 본문`은 구간의 차원 변수 i에 대한 경로입니다. `papp(p, i)`로
 경로를 적용합니다. `i0`, `i1`, `rev`, `meet`, `join`으로 차원식을 구성하면

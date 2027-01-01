@@ -48,6 +48,9 @@ def main(b: Bytes): Bytes = cat(change(b, 0), b)
 
 | 예제 | 보여 주는 내용 |
 | --- | --- |
+| [파일 모듈](lambda/modules.ko.md) | 비공개 함수, 선택적 가져오기와 다시 내보내기 |
+| [암시적 인자](lambda/implicit.ko.md) | 타입과 경로의 양 끝점 추론 |
+| [우주 다형성](lambda/examples/levels.jhl) | 값과 타입에 같은 항등 함수 적용 |
 | [포트 교환](lambda/examples/ports.jhl) | 길이에 의존하는 메모리, 검증된 주소, [쓰기 후 읽기 법칙](lambda/lib/bounded_laws.jhl) |
 | [워드 연산](lambda/lib/bits_laws.jhl) | 모든 유한 비트 폭에서 성립하는 올림과 빌림의 등식 |
 | [유니밸런스](lambda/lib/univalence.jhl) | 섬유의 수축 가능성으로 증명한 작은 타입의 유니밸런스 |
