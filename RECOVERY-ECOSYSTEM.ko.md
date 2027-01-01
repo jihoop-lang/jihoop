@@ -16,6 +16,8 @@
   원래 `.jhp` 정리와 Lambda `.jhl` 연구를 보존합니다. 전등 법칙 및 오프라인
   패키지 소비자 예제만 0.29의 문법으로 이식했습니다. 대상별 전체 검사 결과는
   [복구 CI](https://github.com/jihoop-lang/libmath/actions/workflows/recovery.yml)에서 확인합니다.
+  [3eb50069의 실제 CI 로그](https://github.com/jihoop-lang/libmath/actions/runs/53188071818/job/164706853663)는
+  639개 통과, 실패 0개를 기록했으며 공용 `.jhp` 파일 개별 검사도 통과했습니다.
 - Lambda는 [Lambda 브랜치](https://github.com/jihoop-lang/jihoop/tree/Lambda)와
   [v0.32.0 릴리스](https://github.com/jihoop-lang/jihoop/releases/tag/v0.32.0)에 보존합니다.
   복구 코드와 Lambda 코드를 섞지 않습니다.
@@ -47,6 +49,10 @@
 
 위 표에서 11개 저장소의 전체 CI 명령이 성공했습니다 (총 1,375회 테스트 실행, 실패 0). Jway/JWC의 로컬 소켓 사례 15개와 Jihoox 부팅은 따로 검증해야 합니다.
 
+같은 Jway의 [과거 CI](https://github.com/jihoop-lang/jway/actions/runs/52762796098/job/163307546496)와
+JWC의 [과거 CI](https://github.com/jihoop-lang/jwc/actions/runs/52762800273/job/163307559288) 로그에서는
+이 소켓 테스트들이 양쪽 최적화 수준에서 통과했습니다. 당시 컴파일러는 0.26.0이므로 0.29.0의 실행 성공을 대신하지 않습니다.
+
 Jihoox는 정확한 v0.29.0에서 좁은 x86-64 인라인 어셈블리 명령 `movzx`를
 지원하지 않아 실패합니다. 80f1d06의 소스에서 이를 지원하므로 이 기준을
 채택했습니다. `jihoop build --offline -O3`으로 생성한 EFI 애플리케이션은
@@ -72,3 +78,21 @@ jpm, jbuild, jihoop-script는 기존 통합 CLI와 중복되는 역사적 프로
 4. 새 릴리스나 기본 브랜치를 바꾸기 전 공개 버전·의존성·문서 경로를
    일관되게 정리하고 검증합니다. 호환성이 확인된 프로젝트부터 선별적으로
    아카이브 해제를 고려합니다.
+
+## 추가 검증: 독립 부트스트랩과 설치
+
+정확한 v0.29.0 소스 `1c7da88b01e88317ff0238e063b45fcc54102411`과 위 표의
+jihoop-boot `90d1ac4`를 사용하여 격리된 Linux 환경에서 `../jihoop-boot/verify .`를
+실행했습니다. C11 변환기와 호스트 C 컴파일러로 두 Linux 타깃의 시드를 새로 만들고
+과거 시드를 실행하지 않은 상태에서 모든 바이트가 일치함을 확인했습니다.
+
+- x86-64: `efad621cec9b7f281979121c77c631a4eaf8b7278ea06814ac6d5e4aad5085bd`
+- AArch64: `dc8fa1f10a05071a91e767b9b8ef031097170cb6c580b5d8351bfadf5c261c61`
+
+이것은 **v0.29.0 시드**의 독립적 재현 확인이지 컴파일러 의미론이나 복구 브랜치의
+새 바이너리 전체를 형식증명한 것이 아닙니다.
+
+Linux x86-64 복구 커밋 `e5dc246`에서 최적화된 jihoop과 jproof, 같은 버전의
+라이브러리와 문서를 별도 디렉터리에 설치하고 압축·추출·이동한 뒤, 원본 소스가
+없는 환경과 빈 PATH에서도 실행, 독립 증명 검사, 프로젝트 생성 및 CI를 확인했습니다.
+공개 릴리스나 기존 사용자 설치를 변경하지 않는 개발 패키지로 사용합니다.
