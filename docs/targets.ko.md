@@ -31,7 +31,7 @@ out/jihoop object --entry sample -o out/sample.o examples/kernel/lamp.jhl
 ```
 
 `--entry 이름`에는 모듈 접두사 없이 함수 이름을 씁니다. 전체 입력 파일에서
-정의가 하나여야 합니다. `build`, `run`, `object`, `verify`에서 실행하거나
+정의가 하나여야 합니다. `build`, `run`, `object`, `header`, `verify`에서 실행하거나
 내보내거나 측정할 함수를 선택합니다. 소스에 적힌 조건과 증명은 여전히 모두
 검사합니다. 일반 프로그램은 `main`을 사용하고 보드는 `kernel`을 먼저 찾은 뒤
 없으면 `main`을 사용합니다.
@@ -68,7 +68,8 @@ out/jihoop build selfhost --target x86_64-windows -o out/compiler-win.exe
 - [`main`](../examples/stream.jhl)이 `Transition`을 반환하면 한 바이트씩
   처리하며 `U64` 상태를 이어 갑니다. [`Process`](tool.ko.md)를 반환해 입력,
   파일 접근 등의 작업을 요청할 수도 있습니다.
-- `object`는 C에서 호출할 `jihoop_main`을 내보냅니다.
+- [`object`와 `header`](abi.ko.md)는 C에서 호출할 함수와 선언을 만듭니다.
+  기본 심볼은 `jihoop_main`입니다. `--entry sample`이면 `jihoop_sample`입니다.
   [링 버퍼 예제](../examples/object_pair.jhl)는 바이트 범위를 빌려 읽고
   두 워드를 반환합니다. 링크할 때는 선택한 타깃의 C ABI를 따르세요.
   컴파일러는 힙이 필요한 코드를 거부합니다.

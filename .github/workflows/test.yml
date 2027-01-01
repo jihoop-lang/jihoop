@@ -38,6 +38,16 @@ jobs:
           jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
           jihoop test
           jihoop verify examples/kernel/lamp.jhl
+          test "$(printf 101 | jihoop run --entry replay examples/kernel/lamp.jhl)" = '##.'
+          test "$(jihoop verify --entry sample --target aarch64-virt examples/kernel/lamp.jhl)" = \
+            'sample  aarch64  heap == 0  stack <= 112'
+          if jihoop verify --entry main tests/verify-heap.reject >out/check 2>out/diagnostic; then exit 1; fi
+          grep -F 'cannot establish heap' out/diagnostic
+          if jihoop run --entry missing examples/kernel/lamp.jhl >out/check 2>out/diagnostic; then exit 1; fi
+          grep -F 'missing entry definition missing' out/diagnostic
+          if jihoop run --entry main --entry replay examples/kernel/lamp.jhl >out/check 2>out/diagnostic; then exit 1; fi
+          grep -F 'duplicate --entry' out/diagnostic
+          jihoop build -- compiler/*.jhl | cmp out/jihoop -
           test "$(jihoop run examples/kernel/lamp.jhl)" = '..#####...##'
           jihoop run tests/storage-alias.jhl | grep -Fx 'bcd|abXdef|bX'
           jihoop build -o out/temporary tests/fixtures/temporary.jhl
@@ -73,6 +83,9 @@ jobs:
           jihoop object -o out/call.o tests/formats/windows_abi.jhl
           cc -std=c11 -O2 tests/formats/windows_abi.c out/call.o -o out/caller
           out/caller
+          sed -n '/^```sh$/,/^```$/p' tests/formats/README.md | sed '1d;$d' >out/exports.sh
+          test -s out/exports.sh
+          sh out/exports.sh
           jihoop build -o out/check-stack -- compiler/common.jhl compiler/x64code.jhl compiler/x64select.jhl \
               compiler/stack_budget.jhl tests/fixtures/stack_budget.jhl
           out/check-stack
@@ -126,7 +139,7 @@ jobs:
           try {
               & $compiler build -o 'child program.exe' 'child test.jhl'
               if ($LASTEXITCODE) { throw 'could not build child' }
-              & $compiler tool -o 'parent tool.exe' 'child test.jhl'
+              & $compiler build --entry driver -o 'parent tool.exe' 'child test.jhl'
               if ($LASTEXITCODE) { throw 'could not build parent' }
               $reply = @("HEAD`n1234tail" | & '.\parent tool.exe' 'child program.exe')
               if ($LASTEXITCODE -or $reply.Count -ne 1 -or $reply[0] -cne 'ok') {
@@ -135,6 +148,17 @@ jobs:
           } finally {
               Pop-Location
           }
+
+      - name: Link five named COFF exports from C and C++
+        shell: bash
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          set -eu
+          sed -n '/^```sh$/,/^```$/p' tests/formats/README.md | sed '1d;$d' >out/exports.sh
+          test -s out/exports.sh
+          sh out/exports.sh
 
   macos:
     uses: ./.github/workflows/macos.yml
@@ -154,24 +178,30 @@ jobs:
       - name: Compare native replay with two boots and exercise timer preemption
         run: |
           set -eu
-          for demo in lamp preempt round_robin; do
+          for demo in lamp preempt round_robin kernel_tasks; do
             entry="examples/kernel/$demo.jhl"
+            if [ "$demo" = kernel_tasks ]; then entry=tests/kernel_tasks.jhl; fi
             jihoop prove "$entry"
             case "$demo" in
               lamp) jihoop run "$entry" >out/expected ;;
               preempt) printf 'P\n' >out/expected ;;
               round_robin) printf 'Jihoop 0.32\n' >out/expected ;;
+              kernel_tasks) printf '12345678ABCDEFGH' >out/expected ;;
             esac
             jihoop build --target x86_64-multiboot -o "out/$demo.bin" "$entry"
             jihoop build --target aarch64-virt -o "out/$demo.elf" "$entry"
-            status=0
-            timeout 30 qemu-system-x86_64 -accel tcg -machine pc -m 32M -smp 1 \
-              -nodefaults -display none -nic none -no-reboot -debugcon stdio \
-              -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel "out/$demo.bin" >out/pc || status=$?
-            test "$status" = 33
-            cmp out/expected out/pc
-            timeout 30 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 1 \
-              -nographic -monitor none -nic none -semihosting-config enable=on,target=native \
-              -kernel "out/$demo.elf" </dev/null >out/arm
-            cmp out/expected out/arm
+            for timing in default counted; do
+              set --
+              if [ "$timing" = counted ]; then set -- -icount shift=8,align=off,sleep=off; fi
+              status=0
+              timeout 30 qemu-system-x86_64 "$@" -accel tcg -machine pc -m 32M -smp 1 \
+                -nodefaults -display none -nic none -no-reboot -debugcon stdio \
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel "out/$demo.bin" >out/pc || status=$?
+              test "$status" = 33
+              cmp out/expected out/pc
+              timeout 30 qemu-system-aarch64 "$@" -M virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 1 \
+                -nographic -monitor none -nic none -semihosting-config enable=on,target=native \
+                -kernel "out/$demo.elf" </dev/null >out/arm
+              cmp out/expected out/arm
+            done
           done

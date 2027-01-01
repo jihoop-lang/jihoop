@@ -74,6 +74,8 @@ checks above.
 
 ## Calling a COFF object from C
 
+See [named exports and headers](abi.md). The example below uses the default `main` entry.
+
 `object` exports one function named `jihoop_main`. The object contains
 position-independent code and a private table of function offsets in a
 single executable, read-only section. It has no undefined symbols or
@@ -82,9 +84,9 @@ process adapter or heap.
 
 | Jihoop entry | Microsoft x64 C interface |
 |---|---|
-| Zero to six `U64` arguments | One `uint64_t` per argument |
-| Leading `Bytes` and up to four `U64` arguments | `const unsigned char *`, `uint64_t` length, then the words |
-| `U64` result | `uint64_t` in RAX |
+| Zero to six `U64` or `Bool` arguments | One `uint64_t` per argument |
+| Leading `Bytes` and up to four `U64` or `Bool` arguments | `const unsigned char *`, `uint64_t` length, then the words |
+| `U64` or `Bool` result | `uint64_t` in RAX |
 | Two-field record of `U64` or `Bool` | A C struct of two `uint64_t` fields in source order. A Boolean occupies a full word with value 0 or 1 |
 
 Keep the input readable and unchanged until the call returns. A null

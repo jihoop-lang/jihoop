@@ -30,7 +30,7 @@ out/jihoop object --entry sample -o out/sample.o examples/kernel/lamp.jhl
 ```
 
 `--entry NAME` takes an unqualified function name with exactly one
-definition across the input files. It works with `build`, `run`, `object`
+definition across the input files. It works with `build`, `run`, `object`, `header`
 and `verify`. It selects what to execute, export or measure. All source
 assertions and proofs are still checked. The default for a regular
 program is `main`. A board looks for `kernel` first, then `main`.
@@ -67,7 +67,8 @@ out/jihoop build selfhost --target x86_64-windows -o out/compiler-win.exe
 - Return `Transition` from [`main`](../examples/stream.jhl) to handle
   one byte at a time with a `U64` state. Return [`Process`](tool.md) to
   request input, file access and other services.
-- `object` exports `jihoop_main` for a C caller. The [ring reader](../examples/object_pair.jhl)
+- [`object` and `header`](abi.md) export a C function and its declaration.
+  The default symbol is `jihoop_main`. Use `--entry sample` to export `jihoop_sample`. The [ring reader](../examples/object_pair.jhl)
   borrows a byte range and returns a pair of words. Use the selected
   target's C ABI when linking. The compiler rejects heap dependencies.
 

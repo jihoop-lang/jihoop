@@ -77,6 +77,8 @@ out/check-windows < out/abi-win.obj
 
 ## C에서 COFF 오브젝트 파일 호출하기
 
+[함수 선택과 헤더 생성](abi.ko.md)을 참고하세요. 아래는 기본 진입점 `main`의 예입니다.
+
 `object`는 `jihoop_main` 함수 하나를 외부에 공개합니다. 읽기와 실행이
 가능한 단일 섹션에 위치 독립 코드와 내부 함수 오프셋 표를 넣습니다.
 미정의 심볼과 런타임 초기화가 없습니다. 프로세스 어댑터나 힙이
@@ -84,9 +86,9 @@ out/check-windows < out/abi-win.obj
 
 | Jihoop 진입점 | Microsoft x64 C 인터페이스 |
 |---|---|
-| `U64` 인자 0개에서 6개 | 인자마다 `uint64_t` 하나 |
-| 첫 인자 `Bytes`와 뒤따르는 `U64` 최대 4개 | `const unsigned char *`, 길이 `uint64_t`, 나머지 워드 순서 |
-| `U64` 결과 | RAX의 `uint64_t` |
+| `U64` 또는 `Bool` 인자 0개에서 6개 | 인자마다 `uint64_t` 하나 |
+| 첫 인자 `Bytes`와 뒤따르는 `U64` 또는 `Bool` 최대 4개 | `const unsigned char *`, 길이 `uint64_t`, 나머지 워드 순서 |
+| `U64` 또는 `Bool` 결과 | RAX의 `uint64_t` |
 | 두 필드가 각각 `U64` 또는 `Bool`인 레코드 | 원래 필드 순서대로 `uint64_t` 두 개를 담는 C 구조체. 논릿값도 한 워드 전체를 차지하며 값은 0 또는 1 |
 
 호출이 끝날 때까지 입력 범위를 읽을 수 있도록 유지하고 내용을

@@ -62,6 +62,8 @@ out/jihoop object --target aarch64-macos -o out/ring.o examples/object_pair.jhl
 out/check-macos object < out/ring.o
 ```
 
+See [named exports and headers](abi.md). The example below uses the default `main` entry.
+
 The object exports the C symbol `jihoop_main` (`_jihoop_main` in Mach-O).
 It has no undefined symbols, loader, allocator or relocations. Its local
 call table, instructions and literals stay together in one section. Link a
@@ -85,10 +87,10 @@ out/read-ring
 ```
 
 The caller exits with status 0 on success. An entry takes up to six
-`U64` arguments or a leading `Bytes` followed by up to four `U64` values.
+`U64` or `Bool` arguments or a leading `Bytes` followed by up to four such words.
 Pass `Bytes` as a pointer and a `uint64_t` length. Keep the range readable
 and unchanged until the call returns. A null pointer is valid at length
-zero. Return a `U64` or a record of two `U64` or `Bool` fields. Each field
+zero. Return one word or a record of two `U64` or `Bool` fields. Each field
 occupies one `uint64_t`, with 0 or 1 for a Boolean. The wrapper preserves
 the frame record, stack alignment and callee-saved registers and leaves
 the platform register X18 untouched.
