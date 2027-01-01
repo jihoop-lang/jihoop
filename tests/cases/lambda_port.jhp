@@ -1,0 +1,232 @@
+import "lambda_driver.jhp" { setup, fails }
+import "../../lambda/driver/main.jhp" { source_project }
+import "../../lambda/driver/port.jhp" { publish_port }
+import "../../testing/cli.jhp" { absent, rename, scratch }
+import libjihoop.platform { HOST_TARGET, os_symlink }
+import libjihoop.target { linux_target }
+import std.build { mkdir }
+import std.result { Ok, Err }
+import std.task { Context, Output, arguments, entries, files, output, read, write }
+import std.testing { expect, expect_equal }
+import std.text { contains, join, repeat }
+
+fn rejects(ctx: *Context, destination: str, data: str, count: i64, expected: i64) {
+    match publish_port(ctx, destination, data, count) {
+        Ok(_) => expect(false)
+        Err(problem) => expect_equal(problem.code, expected)
+    }
+}
+
+fn malformed(ctx: *Context, data: str, count: i64) {
+    rejects(ctx, "out", data, count, 1)
+    absent(ctx, "out")
+}
+
+// Exercise the binary protocol independently of compiler correctness.
+// Even a malformed final pair must leave no files or staging directory.
+pub fn test_protocol(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    scratch(ctx)
+    mkdir(ctx, "work")
+    let before = entries(ctx, ".").len
+    malformed(ctx, "", 0)
+    malformed(ctx, "ok.jhl\0text", 1)
+    malformed(ctx, "ok.jhl\0", 1)
+    malformed(ctx, "ok.jhl\0text\0\0", 1)
+    malformed(ctx, "ok.jhl\0text\0", 2)
+    malformed(ctx, "ok.jhl\0text\0more.jhl\0text\0", 1)
+    malformed(ctx, "ok.jhl\0text\0\0text\0", 2)
+    malformed(ctx, "ok.jhl\0text\0bad.jhl\0\xff\0", 2)
+    malformed(ctx, "bad\xc0\x80.jhl\0text\0", 1)
+    malformed(ctx, "ok.jhl\0text\0ok.jhl\0text\0", 2)
+    malformed(ctx, "a.jhl\0one\0a.jhl/b.jhl\0two\0", 2)
+    malformed(ctx, "a.jhl/b.jhl\0one\0a.jhl\0two\0", 2)
+    for bad in ["/root.jhl", "../escape.jhl", "a/../escape.jhl", "a/./b.jhl", "a//b.jhl",
+                "./a.jhl", "a/..", "a/", "x.jhp", "x/.jhl", "a\\b.jhl", "C:/x.jhl", "a\nb.jhl"] {
+        let name = str(bad)
+        malformed(ctx, format(ctx.mem, f"ok.jhl\0one\0{name}\0two\0"), 2)
+    }
+    absent(ctx, "escape.jhl")
+    expect_equal(entries(ctx, ".").len, before)
+    let data = "a/공유/a.jhl\0// 한글\n\0a/b c.jhl\0\0"
+    match publish_port(ctx, "work/new tree/", data, 2) {
+        Ok(paths) => {
+            expect_equal(paths.len, 2)
+            if paths.len == 2 {
+                expect_equal(paths[0], "work/new tree/a/공유/a.jhl")
+                expect_equal(paths[1], "work/new tree/a/b c.jhl")
+                expect_equal(read(ctx, paths[0]), "// 한글\n")
+                expect_equal(read(ctx, paths[1]), "")
+            }
+        }
+        Err(_) => expect(false)
+    }
+}
+
+// No replacement, including dangling links. Force a failed write after
+// the first file using a legal relative name with no room for the stage.
+pub fn test_publication(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    scratch(ctx)
+    mkdir(ctx, "work")
+    mkdir(ctx, "work/existing")
+    write(ctx, "work/keep", "original")
+    expect_equal(os_symlink("missing", "work/link"), 0)
+    let data = "a.jhl\0text\0"
+    rejects(ctx, "work/existing", data, 1, 73)
+    rejects(ctx, "work/keep", data, 1, 73)
+    rejects(ctx, "work/link/", data, 1, 73)
+    rejects(ctx, "work/missing/child", data, 1, 73)
+    expect_equal(read(ctx, "work/keep"), "original")
+    expect_equal(entries(ctx, "work/existing").len, 0)
+    absent(ctx, "work/missing")
+    let part = repeat(ctx.mem, "x", 247)
+    let dirs = repeat(ctx.mem, format(ctx.mem, f"{part}/"), 16)
+    let leaf = repeat(ctx.mem, "a", 123)
+    let name = format(ctx.mem, f"{dirs}{leaf}.jhl")
+    expect_equal(name.len, 4095)
+    rejects(ctx, "work/out", format(ctx.mem, f"first.jhl\0written\0{name}\0too far\0"), 2, 73)
+    absent(ctx, "work/out")
+    expect_equal(entries(ctx, "work").len, 3)
+}
+
+// A NUL byte in a literal stays inside the program, never the host
+// framing. The import also requires an exported empty namespace.
+fn binary_project(ctx: *Context) {
+    mkdir(ctx, "한글 경로")
+    write(ctx, "한글 경로/한 점.jhp", `// 한글
+pub module Test {}
+pub def raw() -> Bytes { "수학\x00\x02\n" }`)
+    write(ctx, "한글 경로/실행.jhp", `import "한 점.jhp" { Test, raw }
+def main() -> Bytes { raw() }`)
+    expect_equal(output(ctx, ["./jhl", "port", "-o", "한글 대상/", "./한글 경로//실행.jhp"]),
+        Output { code: 0, stdout: "한글 대상/실행.jhl\n", stderr: "" })
+    expect(contains(read(ctx, "한글 대상/한 점.jhl"), "// 한글"))
+    expect_equal(output(ctx, ["./jhl", "run", "한글 대상/실행.jhl"]),
+        Output { code: 0, stdout: "수학\0\x02\n", stderr: "" })
+}
+
+// The first entry imports the second. The third is independent except
+// for their common package, and the first is also named twice.
+pub fn test_project(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    setup(ctx)
+    mkdir(ctx, "src/app")
+    mkdir(ctx, "api package")
+    mkdir(ctx, "bit package")
+    write(ctx, "bit package/base.jhp", `pub module Formula {
+    private def seed() -> U64 { 39 }
+    pub def value() -> U64 { seed() + 1 }
+    pub theorem sound() -> Path(U64, value(), 40) { refl }
+    pub def choose.{u}[A: Type.{u}](x: A) -> A { x }
+}`)
+    write(ctx, "api package/bridge.jhp", `import "@bits/base.jhp" { Formula as F }
+pub def readAnswer() -> U64 { F.choose(F.value()) }`)
+    write(ctx, "src/extra.jhp", "pub def extra() -> U64 { 1 }")
+    write(ctx, "src/app/part files.jhp", `import "@api/bridge.jhp" { readAnswer }
+import "../extra.jhp" { extra }
+pub def part() -> U64 { readAnswer() + extra() }`)
+    write(ctx, "src/start.jhp", `import "./app/part files.jhp" as app
+import "@bits/base.jhp" { Formula }
+def main() -> U64 { app.part() + (Formula.value() - 39) }`)
+    write(ctx, "src/agreement.jhp", `import "@bits/base.jhp" { Formula as F }
+pub theorem answer() -> Path(U64, F.value(), 40) { F.sound() }`)
+    write(ctx, "src/unrelated.jhp", "unrelated syntax error")
+    let roots = ["--package", "api", "api package", "--package", "bits", "bit package/"]
+    let requested = ["./src//start.jhp", "src/app/part files.jhp", "src/agreement.jhp", "src/start.jhp"]
+    let project = source_project(ctx, "./jihoop-lambda", roots, requested)
+    expect_equal(project.entry_count, 3)
+    expect_equal(join(ctx.mem, project.files, "|"),
+        "src/start.jhp|src/app/part files.jhp|src/agreement.jhp|bit package/base.jhp|api package/bridge.jhp|src/extra.jhp")
+    let prefix = arguments(ctx, ["./jhl", "port", "-o", "new target"], roots)
+    let result = output(ctx, arguments(ctx, prefix, requested))
+    expect_equal(result, Output { code: 0, stderr: "",
+        stdout: "new target/start.jhl\nnew target/app/part files.jhl\nnew target/agreement.jhl\n" })
+    expect_equal(files(ctx, "new target").len, 6)
+    expect(read(ctx, "new target/api/bridge.jhl") != "")
+    expect(read(ctx, "new target/bits/base.jhl") != "")
+    let entry = read(ctx, "new target/start.jhl")
+    fails(ctx, ["./jhl", "port", "-o", "new target", "src/extra.jhp"], 73, "destination already exists")
+    expect_equal(read(ctx, "new target/start.jhl"), entry)
+    rename(ctx, "src", "hidden")
+    rename(ctx, "api package", "hidden api")
+    rename(ctx, "bit package", "hidden bits")
+    write(ctx, "use.jhl", `import "new target/bits/base.jhl" { Formula as F }
+import "new target/agreement.jhl" { answer }
+theorem stable(): Path(U64, F.value(), 40) = answer()
+theorem chosen(): Path(U64, F.choose.{0}[U64](1), 1) = refl`)
+    expect_equal(output(ctx, ["./jhl", "check", "use.jhl"]), Output { code: 0, stdout: "", stderr: "" })
+    write(ctx, "leak.jhl", `import "new target/bits/base.jhl" { Formula as F }
+def leak(): U64 = F.seed()`)
+    fails(ctx, ["./jhl", "check", "leak.jhl"], 1, "unknown export seed")
+    expect_equal(output(ctx, ["./jhl", "check", "new target/app/part files.jhl"]),
+        Output { code: 0, stdout: "", stderr: "" })
+    expect_equal(output(ctx, ["./jhl", "run", "new target/start.jhl"]),
+        Output { code: 42, stdout: "", stderr: "" })
+    binary_project(ctx)
+}
+
+// Invalid options, unreadable entries and a later type error cannot
+// publish the successful first input.
+pub fn test_errors(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    setup(ctx)
+    let help = output(ctx, ["./jhl", "--help"])
+    expect(help.code == 0 && help.stderr == "" && contains(help.stdout, "jhl port") && contains(help.stdout, "distinct entry"))
+    write(ctx, "ok.jhp", "pub def value() -> U64 { 42 }")
+    write(ctx, "bad.jhp", "pub def wrong() -> U64 { false }")
+    write(ctx, "native.jhl", "pub def local(): U64 = 0")
+    write(ctx, "missing.jhp", `import "unknown.jhp" *`)
+    fails(ctx, ["./jhl", "port", "ok.jhp"], 2, "usage:")
+    fails(ctx, ["./jhl", "port", "-o", "out"], 2, "usage:")
+    fails(ctx, ["./jhl", "port", "-o", "out", "-o", "other", "ok.jhp"], 2, "usage:")
+    fails(ctx, ["./jhl", "port", "-o", "out", "--target", "x86_64", "ok.jhp"], 2, "usage:")
+    fails(ctx, ["./jhl", "port", "-o", "out", "ok.jhp", "--"], 2, "usage:")
+    fails(ctx, ["./jhl", "port", "-o", "out", "ok.jhp", "absent.jhp"], 66, "cannot read absent.jhp")
+    fails(ctx, ["./jhl", "port", "-o", "out", "native.jhl"], 2, "port expects named .jhp files")
+    fails(ctx, ["./jhl", "port", "-o", "out", "missing.jhp"], 1, "missing module unknown.jhp")
+    fails(ctx, ["./jhl", "port", "-o", "out/sub", "ok.jhp"], 73, "parent directory does not exist")
+    fails(ctx, ["./jhl", "port", "-o", "out", "ok.jhp", "bad.jhp"], 1, "expected U64")
+    absent(ctx, "out")
+    absent(ctx, "other")
+}
+
+// The native nil[U64]() shares a file with a user-defined nil constructor.
+// Check both programs so that a well-typed change in binding would be
+// caught as well as an invalid spelling in the emitted code.
+pub fn test_bindings(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    setup(ctx)
+    write(ctx, "bindings.jhp", `pub module Seq {
+    pub hit List(A: Type) { nil: List(A) cons(x: A, xs: List(A)): List(A) }
+    pub def first[A: Type](xs: List(A), x: A) -> A {
+        match xs { nil => x, cons(x, _) => x }
+    }
+}
+record Box(by: U64 -> U64, same: U64)
+def apply(x: Box, by: U64 -> U64, _: Bool, _: Bool) -> U64 {
+    let n: U64 = x.by(x.same)
+    let n = by(n)
+    let by = fn (n: U64) => n + 1
+    let _: U64 = by(99)
+    by(n)
+}
+def not(x: Bool) -> Bool { x }
+def emptyWords() -> List[U64] { nil[U64]() }
+theorem caseBy(by: Bool) -> Path(Bool, by, by) by { cases by refl }
+theorem dep(x: U64) -> Path(U64, x, x) {
+    let x: U64 = x
+    refl(x)
+}
+def main() -> U64 {
+    let x = Seq.first(Seq.cons(U64, 38, Seq.nil(U64)), 0)
+    let y = apply(Box(fn n => n + 1, x), fn n => n + 1, false, true)
+    if not(true) && !false { headOr(emptyWords(), y) + 1 } else { 0 }
+}`)
+    let expected = Output { code: 42, stdout: "", stderr: "" }
+    expect_equal(output(ctx, ["./jhl", "run", "bindings.jhp"]), expected)
+    expect_equal(output(ctx, ["./jhl", "port", "-o", "new", "bindings.jhp"]),
+        Output { code: 0, stdout: "new/bindings.jhl\n", stderr: "" })
+    expect(contains(read(ctx, "new/bindings.jhl"), "nil[U64]()"))
+    expect_equal(output(ctx, ["./jhl", "run", "new/bindings.jhl"]), expected)
+}

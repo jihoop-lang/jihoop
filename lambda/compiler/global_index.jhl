@@ -1,0 +1,63 @@
+// An environment contains a persistent name index as well as declaration
+// order. The index owns no visibility decisions. Whole names are compared
+// in each bucket, including the defining module, even on a collision.
+def emptyIndex(): NameIndex = NameIndex(nil[Global](), nil[NameIndex](), nil[NameIndex]())
+def indexBits(): U64 = 11
+
+// Use both ends of long qualified names and bound work per lookup.
+def indexPrefix(n: U64, s: Bytes, value: U64): U64 =
+    if n == 0 then value else indexPrefix(n - 1, s, (value * 33) ^ at(s, n - 1))
+
+def indexKey(s: Bytes): U64 =
+    let n = len(s) in
+    let start = if n <= 8 then n else (n * 251) ^ at(s, n - 5) ^ (at(s, n - 6) << 3) in
+    let h = indexPrefix(if n < 12 then n else 12, s, start) in
+    h ^ (h >> 11) ^ (h >> 22)
+
+def indexInsert(n: U64, root: NameIndex, key: U64, value: Global, blank: NameIndex): NameIndex =
+    if n == 0 then NameIndex(cons(value, root.bucket), root.lo, root.hi) else
+    let left = (key & 1) == 0 in
+    let branch = if left then root.lo else root.hi in
+    let child = indexInsert(n - 1, headOr(branch, blank), key >> 1, value, blank) in
+    let link = cons(child, nil[NameIndex]()) in
+    if left then NameIndex(root.bucket, link, root.hi) else NameIndex(root.bucket, root.lo, link)
+
+def indexLookup(n: U64, root: NameIndex, key: U64, name: Bytes, absent: Global): Global =
+    if n == 0 then findGlobal(root.bucket, name, absent) else
+    let branch = if (key & 1) == 0 then root.lo else root.hi in
+    if empty(branch) then absent else
+    indexLookup(n - 1, headOr(branch, root), key >> 1, name, absent)
+
+def tableLookup(table: GlobalTable, name: Bytes): Global =
+    if not(table.indexed) then findGlobal(table.items, name, table.absent) else
+    indexLookup(indexBits(), table.root, indexKey(name), name, table.absent)
+
+def global(env: Env, name: Bytes): Global = tableLookup(env.globals, name)
+
+def plainTable(items: List[Global]): GlobalTable =
+    GlobalTable(items, emptyIndex(), missing(), false)
+
+def emptyTable(): GlobalTable =
+    GlobalTable(nil[Global](), emptyIndex(), missing(), true)
+
+def tablePush(g: Global, next: GlobalTable): GlobalTable =
+    let root = if next.indexed then indexInsert(indexBits(), next.root, indexKey(g.gName), g, emptyIndex())
+               else next.root in
+    GlobalTable(cons(g, next.items), root, next.absent, next.indexed)
+
+def tableBuild(reverse: List[Global], acc: GlobalTable): GlobalTable =
+    if empty(reverse) then acc else
+    tableBuild(tail(reverse), tablePush(headOr(reverse, acc.absent), acc))
+
+def globalTable(items: List[Global]): GlobalTable =
+    tableBuild(reverseGlobals(items, nil[Global]()), emptyTable())
+
+// A checked component prepends its signatures or bodies to the completed
+// prefix. Names are unique at this point. Stop at the first previously
+// installed declaration, sharing the rest of the tree. In particular,
+// never carry the signature-only index over into the completed bodies.
+def tableExtend(items: List[Global], earlier: GlobalTable): GlobalTable =
+    if empty(items) then emptyTable() else
+    let firstItem = headOr(items, earlier.absent) in
+    if same(firstItem.gName, headOr(earlier.items, earlier.absent).gName) then earlier
+    else tablePush(firstItem, tableExtend(tail(items), earlier))

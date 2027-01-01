@@ -1,0 +1,85 @@
+// Carry comments with their declarations. The lexer skips strings for
+// us, so a // inside a quoted byte string never becomes a source comment.
+record PortNotes(edge: U64, text: Bytes)
+
+def portTrivia(fuel: U64, n: U64, s: Bytes, i: U64, pad: Bytes, rev: List[Bytes]): List[Bytes] =
+    if fuel == 0 || n == 0 then rev else
+    if at(s, i) != 47 || at(s, i + 1) != 47 then portTrivia(fuel - 1, n - 1, s, i + 1, pad, rev) else
+    let width = lineLength(n, s, i, 0) in
+    let text = cat3(pad, slice(s, i, width), "\n") in
+    if width >= n then cons(text, rev) else portTrivia(fuel - 1, n - width, s, i + width, pad, cons(text, rev))
+
+def portNotes(fuel: U64, s: Bytes, i: U64, stop: U64, pad: Bytes, rev: List[Bytes]): PortNotes =
+    if fuel == 0 then PortNotes(stop, portUnsupported()) else
+    let next = scan(s, i) in
+    if next.token.pos >= stop || is(next.token, "eof") then PortNotes(i, finishBytes(rev)) else
+    let notes = portTrivia(next.token.pos - i, next.token.pos - i, s, i, pad, rev) in
+    portNotes(fuel - 1, s, next.next, stop, pad, notes)
+
+def portSelections(xs: List[Selection]): List[Bytes] =
+    if empty(xs) then nil[Bytes]() else
+    let item = headOr(xs, Selection("", "", 0)) in
+    let name = portIdentifier(item.original) in
+    let label = if same(item.original, item.alias) then name else cat3(name, " as ", portIdentifier(item.alias)) in
+    cons(label, portSelections(tail(xs)))
+
+def portImport(file: PortFile, use: FileImport): Bytes =
+    let target = portNameOf(file.layout, use.target) in
+    if len(target) == 0 then portUnsupported() else
+    let quoted = portQuote(portRelative(file.output, target)) in
+    let clause = if len(use.alias) != 0 then cat(" as ", portIdentifier(use.alias)) else
+                 if empty(use.items) then " *" else portDelimited(" { ", portSelections(use.items), " }", "") in
+    cat3(if use.exported then "pub import " else "import ", quoted, clause)
+
+record PortItem(code: Bytes, rest: Cursor, nextId: U64, pad: Bytes)
+
+def portRead(file: PortFile, r: Cursor, id: U64, pad: Bytes): PortItem =
+    let exported = sees(r, "pub") in
+    let start = if exported || sees(r, "private") then advance(r) else r in
+    let label = if exported then "pub " else "private " in
+    if sees(start, "import") then
+        let read = readImport(advance(start), file.unit.file, 0, exported, file.layout.roots) in
+        PortItem(portImport(file, read.item), read.rest, id, pad)
+    else if sees(start, "module") then
+        let key = advance(start) in
+        let title = cat3(label, "module ", portIdentifier(key.token.name)) in
+        PortItem(cat(title, " {"), expect(identifier(key), "{"), id, portPad(pad))
+    else if sees(r, "}") then PortItem("}", advance(r), id, slice(pad, 0, len(pad) - 4))
+    else if sees(start, "mutual") then
+        let header = expect(advance(start), "{") in
+        let blank = freshUnit(file.unit.file, file.unit.base, id) in
+        let group = readMutual(256, header, blank, exported, "") in
+        let members = reverseGlobals(group.unit.decls, nil[Global]()) in
+        let body = portFamilies(members, file.unit, portPad(pad), nil[Bytes]()) in
+        let text = cat3(cat(label, "mutual {"), body, cat(portBreak(pad), "}")) in
+        PortItem(text, group.rest, group.unit.nextId, pad)
+    else
+        let read = readDecl(start, id) in
+        let text = portDeclaration(file.unit, read.item, pad) in
+        PortItem(cat(label, text), read.rest, id + 1, pad)
+
+// The scope was resolved before printing. Traverse the checked input's
+// declaration boundaries once more for the original namespace structure,
+// visibility, import spelling and order, including empty namespaces.
+def portItems(fuel: U64, file: PortFile, r: Cursor, id: U64, pad: Bytes,
+              edge: U64, space: Bool, rev: List[Bytes]): Bytes =
+    if fuel == 0 || errorAt(r) then portUnsupported() else
+    if is(r.token, "eof") then
+        let notes = portTrivia(len(r.source) - edge, len(r.source) - edge, r.source, edge, pad, rev) in
+        finishBytes(notes)
+    else
+        let item = portRead(file, r, id, pad) in
+        if errorAt(item.rest) || item.rest.token.pos <= r.token.pos then portUnsupported() else
+        let start = if sees(r, "pub") || sees(r, "private") then advance(r) else r in
+        let closing = sees(r, "}") in
+        let prefix = if closing then item.pad else pad in
+        let notes = portNotes(len(r.source) + 1, r.source, edge, item.rest.token.pos, prefix, nil[Bytes]()) in
+        let gap = if closing || sees(start, "import") || not(space) then "" else "\n" in
+        let line = cat3(cat(gap, notes.text), prefix, cat(item.code, "\n")) in
+        portItems(fuel - 1, file, item.rest, item.nextId, item.pad, notes.edge, not(sees(start, "module")), cons(line, rev))
+
+def portContents(file: PortFile, src: Source): Bytes =
+    let start = moduleCursor(src, file.unit.file) in
+    let firstId = headOr(file.unit.decls, missing()).gId in
+    let notice = "// Converted to Jihoop Lambda by jhl port.\n" in
+    portItems(len(src.contents) + 1, file, start, firstId, "", 0, true, cons(notice, nil[Bytes]()))

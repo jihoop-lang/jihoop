@@ -78,6 +78,25 @@ def cLineEta(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     if body.cWork == 0 || not(has(body.cResult)) then body else
     cReuse(cEta(replaceKids(t, terms1(body.cResult))), body.cWork)
 
+// A round trip through two structure maps may return the input only
+// after comparing all its fields. Look for the checked application of
+// the neutral path to this axis. Never invent endpoints or cross a
+// binder. A literal line applied to the axis can be opened by beta.
+def cFindPoint(fuel: U64, work: U64, key: Bytes, other: Term, xs: List[Term]): CReduction =
+    if fuel == 0 || work == 0 || empty(xs) then cBlocked(work) else
+    let t = first(xs) in
+    let rest = tail(xs) in
+    if is(t, "point") && is(child(t, 1), "var") && same(child(t, 1).name, key) then
+        let p = child(t, 0) in
+        if sameTerm(p, other) then cReuse(t, work - 1) else
+        if not(is(p, "path")) then cFindPoint(fuel - 1, work - 1, key, other, rest) else
+        let opened = cReduct(cAtLine(p, child(t, 1)), work - 1) in
+        cFindPoint(fuel - 1, opened.cWork, key, other, cons(opened.cResult, rest))
+    else
+        let descend = is(t, "call") || is(t, "app") || is(t, "fst") || is(t, "snd") || is(t, "pair") in
+        let next = if descend then appendTerms(t.kids, rest) else rest in
+        cFindPoint(fuel - 1, work - 1, key, other, next)
+
 def cConvEta(fuel: U64, work: U64, env: Env, t: Term, other: Term): CDecision =
     if fuel == 0 || work == 0 then CDecision(false, 0) else
     if is(t, "pair") then
@@ -91,8 +110,11 @@ def cConvEta(fuel: U64, work: U64, env: Env, t: Term, other: Term): CDecision =
         // beta reduction. Demand it here so a line compared to another
         // line keeps the ordinary lazy binder comparison.
         let value = cLineEta(fuel - 1, work, env, t) in
-        if not(has(value.cResult)) then CDecision(false, value.cWork)
-        else cCompare(fuel - 1, value.cWork, env, value.cResult, other)
+        if has(value.cResult) then cCompare(fuel - 1, value.cWork, env, value.cResult, other) else
+        if value.cWork == 0 || cMentions(4096, other, t.name) then CDecision(false, value.cWork) else
+        let point = cFindPoint(fuel - 1, value.cWork, t.name, other, terms1(cBody(t))) in
+        if not(has(point.cResult)) then CDecision(false, point.cWork) else
+        cCompare(fuel - 1, point.cWork, env, cBody(t), point.cResult)
     else if is(t, "lam") then
         // The neutral function may already mention the lambda's binder
         // name. Open the body with a fresh name before comparing it.
@@ -104,9 +126,21 @@ def cConvEta(fuel: U64, work: U64, env: Env, t: Term, other: Term): CDecision =
         cCompare(fuel - 1, cCharge(4096, cCharge(4096, work, left), right), env, left, right)
     else CDecision(false, work)
 
-// A single beta step can expose the same call on both sides. A transparent
-// definition of transport can likewise expose a matching family and base.
-// Compare these before forcing a recursive call or constructing a box.
+// Two aliases can build the same structure from convertible arguments.
+// Compare the common constructor before expanding all of its fields.
+def cMatchingHead(env: Env, t: Term, other: Term): Bool =
+    if not(is(t, "call")) || primitive(t.name) then false else
+    if not(is(other, "transport") || (is(other, "call") && not(same(t.name, other.name)))) then false else
+    let g = global(env, t.name) in
+    if not(cTransparent(g)) then false else
+    if is(other, "transport") then is(g.gBody, "transport") else
+    if not(is(g.gBody, "call")) then false else
+    if same(g.gBody.name, other.name) then true else
+    let h = global(env, other.name) in
+    cTransparent(h) && is(h.gBody, "call") && same(g.gBody.name, h.gBody.name)
+
+// A single beta or delta step can expose the same call or transport on
+// both sides. Use congruence before forcing a call or constructing a box.
 def cExposeHead(fuel: U64, work: U64, env: Env, t: Term, other: Term): CReduction =
     if fuel == 0 || work == 0 then cBlocked(work) else
     if is(t, "app") && is(child(t, 0), "lam") then
@@ -114,11 +148,7 @@ def cExposeHead(fuel: U64, work: U64, env: Env, t: Term, other: Term): CReductio
     else if is(t, "app") && is(other, "call") then
         // The lambda may be the result of a projection or a partial call.
         cStep(fuel - 1, work, env, t)
-    else if is(other, "transport") && is(t, "call") && not(primitive(t.name)) then
-        let g = global(env, t.name) in
-        if cTransparent(g) && is(g.gBody, "transport") then
-            cGlobalStep(fuel - 1, work, env, t, nil[Term]())
-        else cBlocked(work)
+    else if cMatchingHead(env, t, other) then cGlobalStep(fuel - 1, work, env, t, nil[Term]())
     else cBlocked(work)
 
 def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =

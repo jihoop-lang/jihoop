@@ -1,0 +1,73 @@
+// Render source syntax only. A failed rendering contains a NUL marker,
+// which is never legal in the output record. Raw bytes are escaped.
+def portUnsupported(): Bytes = "\x00"
+
+def portEscape(c: U64): Bytes =
+    if c == 10 then "\\n" else if c == 13 then "\\r" else if c == 9 then "\\t" else
+    if c == 34 || c == 92 then cat("\\", byte(c)) else
+    let digits = "0123456789abcdef" in
+    cat3("\\x", byte(at(digits, c / 16)), byte(at(digits, c % 16)))
+
+def portString(n: U64, s: Bytes, i: U64, start: U64, rev: List[Bytes]): Bytes =
+    if n == 0 then finishBytes(cons("\"", cons(slice(s, start, i - start), rev))) else
+    let c = at(s, i) in
+    if c >= 32 && c < 127 && c != 34 && c != 92 then portString(n - 1, s, i + 1, start, rev) else
+    let run = cons(slice(s, start, i - start), rev) in
+    portString(n - 1, s, i + 1, i + 1, cons(portEscape(c), run))
+
+def portQuote(s: Bytes): Bytes = portString(len(s), s, 0, 0, cons("\"", nil[Bytes]()))
+
+// Reserve the jhl_ prefix for fresh binders. A trailing underscore
+// escapes a library or primitive name. Escape existing suffixes too, so
+// that e.g. List and List_ cannot accidentally become the same export.
+def portIdentifier(s: Bytes): Bytes =
+    if len(s) == 0 then s else
+    if same(slice(s, 0, 4), "jhl_") then cat("jhl_", s) else
+    if at(s, len(s) - 1) == 95 || keyword(s) || primitive(s) || specialCall(s) ||
+       nativeLibraryName(s) then cat(s, "_") else s
+
+def portMember(fuel: U64, s: Bytes, start: U64): Bytes =
+    if fuel == 0 then portUnsupported() else
+    let end = skipName(len(s) - start, s, start) in
+    let item = portIdentifier(slice(s, start, end - start)) in
+    if end == len(s) then item else cat3(item, ".", portMember(fuel - 1, s, end + 1))
+
+// Reuse the linker's freshening decisions. A user-written name never
+// contains a dollar sign or a trailing @.
+def portLocal(s: Bytes): Bytes =
+    if same(slice(s, 0, 7), "$ignore") then cat("jhl_unused", slice(s, 7, len(s))) else
+    let n = skipName(len(s), s, 0) in
+    if at(s, n) == 36 then cat3("jhl_", slice(s, n + 1, len(s)), cat("_", slice(s, 0, n)))
+    else portIdentifier(slice(s, 0, n))
+
+def portBinder(ctx: NameContext, t: Term): Bytes =
+    portLocal(finishNode(ctx, t, t.kids).name)
+
+def portReference(ctx: NameContext, t: Term): Bytes =
+    if localSource(ctx.locals, t.name) then portLocal(localReference(ctx, t.name)) else
+    if len(moduleName(ctx.visible, t.name, noModuleName()).label) > 0 then portIdentifier(t.name)
+    else if same(t.name, "$not") then "not" else t.name
+
+def portPattern(ctx: NameContext, key: Bytes): Bytes =
+    if same(slice(key, 0, 7), "$ignore") then "_" else portLocal(localReference(ctx, key))
+
+def portPad(pad: Bytes): Bytes = cat(pad, "    ")
+def portBreak(pad: Bytes): Bytes = cat("\n", pad)
+def portParens(value: Bytes): Bytes = cat3("(", value, ")")
+
+def portJoin(xs: List[Bytes], sep: Bytes, acc: List[Bytes]): Bytes =
+    if empty(xs) then finishBytes(acc) else
+    let more = if empty(acc) then acc else cons(sep, acc) in
+    portJoin(tail(xs), sep, cons(headOr(xs, ""), more))
+
+def portJoined(xs: List[Bytes], sep: Bytes): Bytes = portJoin(xs, sep, nil[Bytes]())
+
+def portDelimited(open: Bytes, parts: List[Bytes], close: Bytes, pad: Bytes): Bytes =
+    let flat = portJoined(parts, ", ") in
+    if len(flat) + len(pad) <= 86 || empty(tail(parts)) then cat3(open, flat, close) else
+    let more = portBreak(portPad(pad)) in
+    cat3(cat(open, more), portJoined(parts, cat(",", more)), cat(portBreak(pad), close))
+
+def portMaybe(t: Term, v: Bytes): Bytes =
+    if cBinder(t) || is(t, "if") || is(t, "split") || is(t, "op") || is(t, "match")
+    then portParens(v) else v

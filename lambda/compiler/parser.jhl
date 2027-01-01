@@ -15,6 +15,20 @@ def specialCall(s: Bytes): Bool =
     same(s, "glue") || same(s, "unglue") || same(s, "forward") || same(s, "backward") ||
     same(s, "Glue") || same(s, "ua") || same(s, "fst") || same(s, "snd")
 
+// A native program can keep both kinds of equivalence in scope. The
+// structural variant has independently supplied left and right inverses.
+// renderLine is a pure Bytes expression, including its final newline.
+def nativeLibraryName(s: Bytes): Bool =
+    same(s, "BiEquiv") || same(s, "BiGlue") || same(s, "biGlue") ||
+    same(s, "biUnglue") || same(s, "renderLine")
+
+def nativeLibraryTerm(s: Bytes, pos: U64): Term =
+    let tag = if same(s, "BiEquiv") then "biEquivalence" else
+              if same(s, "renderLine") then "line" else
+              if same(s, "BiGlue") then "Glue" else if same(s, "biGlue") then "glue" else "unglue" in
+    let structural = same(tag, "Glue") || same(tag, "glue") || same(tag, "unglue") in
+    node(tag, "", if structural then 1 else 0, pos, nil[Term]())
+
 def keyword(s: Bytes): Bool =
     same(s, "def") || same(s, "record") || same(s, "theorem") || same(s, "by") ||
     same(s, "match") || same(s, "with") || same(s, "let") || same(s, "in") || same(s, "if") || same(s, "then") ||
@@ -136,11 +150,18 @@ def levelExpression(fuel: U64, r: Cursor): Parsed =
 
 def levelList(fuel: U64, r: Cursor, binders: Bool, acc: List[Term]): Parsed =
     if fuel == 0 then parseFail(r, "too many universe parameters") else
-    // A braced declaration follows Jihoop's level-zero default. Native
-    // declarations still require every missing level to be inferred.
-    let defaultZero = if r.braces then 1 else 0 in
-    let item = if binders then Parsed(node("levelParam", cat("^", r.token.name), defaultZero, r.token.pos,
-                                          terms1(atom("levelSort"))), identifier(r))
+    // A missing native level must be solved unless its declaration
+    // explicitly supplies the fallback .{u = 0}.
+    let name = if binders then identifier(r) else r in
+    let fallback = binders && not(r.braces) && sees(name, "=") in
+    let value = if fallback then advance(name) else name in
+    let after = if not(fallback) then name else
+                if is(value.token, "num") && value.token.num == 0 then advance(value)
+                else parseError(value, "the only universe fallback is zero") in
+    let item = if binders then
+                   let defaultZero = if r.braces || fallback then 1 else 0 in
+                   Parsed(node("levelParam", cat("^", r.token.name), defaultZero, r.token.pos,
+                               terms1(atom("levelSort"))), after)
                else levelExpression(128, r) in
     let arg = if binders then item.tree else located(one("levelArg", item.tree), r.token.pos) in
     let args = cons(arg, acc) in
@@ -230,6 +251,8 @@ def parseName(fuel: U64, r: Cursor): Parsed =
     else if r.braces && (same(s, "Type1") || same(s, "Type2")) then
         Parsed(located(universe(if same(s, "Type1") then 1 else 2), pos), next)
     else if same(s, "refl") && (not(sees(next, "(")) || startOfLine(next)) then Parsed(located(atom("refl"), pos), next)
+    else if not(r.braces) && nativeLibraryName(s) && sees(next, "(") then
+        parseArguments(fuel - 1, advance(next), nil[Term](), nativeLibraryTerm(s, pos))
     else if specialCall(s) && sees(next, "(") then
         let structural = r.braces && (same(s, "Glue") || same(s, "glue") || same(s, "unglue")) in
         let tag = if r.braces && same(s, "Equiv") then "biEquivalence" else s in
@@ -284,7 +307,10 @@ def parameterList(fuel: U64, r: Cursor, acc: List[Term], hidden: Bool, infer: Bo
     if fuel == 0 then parseFail(r, "too many parameters") else
     if not(hidden) && sees(r, ")") && empty(acc) then Parsed(atom("params"), advance(r)) else
     let after = identifier(r) in
-    let ty = if infer && (sees(after, ",") || sees(after, ")")) then
+    let annotation = if sees(after, ":") then advance(after) else after in
+    let omitted = not(r.braces || hidden) && sees(after, ":") && sees(annotation, "_") in
+    let ty = if omitted then Parsed(located(atom("inferParam"), r.token.pos), advance(annotation)) else
+             if infer && (sees(after, ",") || sees(after, ")")) then
                  Parsed(located(atom("inferParam"), r.token.pos), after)
              else expression(1024, expect(after, ":"), 1) in
     let p = node(if hidden then "implicit" else "param", bindingName(r), 0, r.token.pos, terms1(ty.tree)) in
@@ -313,7 +339,8 @@ def reverseGlobals(xs: List[Global], acc: List[Global]): List[Global] =
 def readDecl(r: Cursor, id: U64): ReadDecl =
     if r.braces && (sees(r, "let") || sees(r, "println")) then readScript(r, id) else
     let datatype = sees(r, "data") || sees(r, "hit") || (r.braces && sees(r, "type")) in
-    if not(sees(r, "def") || sees(r, "theorem") || sees(r, "opaque") || sees(r, "record") || datatype) then
+    let lemma = not(r.braces) && sees(r, "lemma") in
+    if not(lemma || sees(r, "def") || sees(r, "theorem") || sees(r, "opaque") || sees(r, "record") || datatype) then
         ReadDecl(missing(), parseError(r, "expected def, theorem, opaque, record or data"))
     else
         let key = advance(r) in
@@ -324,13 +351,13 @@ def readDecl(r: Cursor, id: U64): ReadDecl =
                      else parseLevels(after, true) in
         let ps = declarationParams(levels.rest, fields, datatype) in
         let result = if fields || datatype then Parsed(none(), ps.rest)
-                     else if r.braces && sees(r, "def") && sees(ps.rest, "=") then
+                     else if sees(r, "def") && sees(ps.rest, "=") then
                          Parsed(located(atom("synthesize"), key.token.pos), ps.rest)
                      else expression(1024, if sees(ps.rest, "->") then advance(ps.rest) else expect(ps.rest, ":"), 1) in
         let body = if fields then Parsed(none(), result.rest)
                    else if sees(r, "hit") then parsePoints(key, ps)
                    else if datatype then variants(256, expect(ps.rest, "="), 0, nil[Term]())
-                   else if (sees(r, "theorem") || sees(r, "opaque") || r.braces) && sees(result.rest, "by") then
+                   else if (lemma || sees(r, "theorem") || sees(r, "opaque") || r.braces) && sees(result.rest, "by") then
                        parseProof(1024, advance(result.rest))
                    else if sees(result.rest, "{") then parseBlock(1024, result.rest)
                    else if sees(result.rest, "!") then

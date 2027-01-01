@@ -1,0 +1,127 @@
+import "../lambda.jhp" { native_lambda }
+import "../../lambda/seed/sources.jhp" { lambda_files }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
+import std.json { encode_string }
+import std.task { Context, Output, arguments, feed, output, replace_file }
+import std.testing { expect, expect_equal }
+import std.text { contains }
+
+fn sources(ctx: *Context) -> []str {
+    lambda_files(ctx, format(ctx.mem, f"{ctx.root}/lambda/lib/data"))
+}
+
+fn client(ctx: *Context, source: str) -> str {
+    let file = format(ctx.mem, f"{ctx.tmp}/client.jhl")
+    let entry = encode_string(ctx.mem, format(ctx.mem, f"{ctx.root}/lambda/lib/data/mod.jhl"))
+    replace_file(ctx, file, format(ctx.mem, f"import {entry} *\n{source}"))
+    file
+}
+
+fn program(ctx: *Context, file: str) -> str {
+    let binary = format(ctx.mem, f"{ctx.tmp}/program")
+    let result = output(ctx, arguments(ctx, [native_lambda(ctx), "-o", binary, "--", file], sources(ctx)))
+    if result.code != 0 { println(result.stderr) }
+    expect_equal(result, Output { code: 0, stdout: "", stderr: "" })
+    binary
+}
+
+fn rejects(ctx: *Context, compiler: str, source: str, message: str) {
+    let file = client(ctx, source)
+    let result = output(ctx, arguments(ctx, [compiler, "check", "--", file], sources(ctx)))
+    if !contains(result.stderr, message) { println(result.stderr) }
+    expect(result.code == 1 && result.stdout == "" && contains(result.stderr, "client.jhl:") &&
+        contains(result.stderr, message))
+}
+
+pub fn test_lines(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let file = format(ctx.mem, f"{ctx.root}/lambda/examples/collections.jhl")
+    let exe = program(ctx, file)
+    let input = "red\n\nblue\r\nred\r\n\nblack"
+    expect_equal(feed(ctx, [exe], input), Output { code: 0, stdout: "2\tred\n2\t\n1\tblue\n1\tblack\n", stderr: "" })
+    expect_equal(feed(ctx, [exe, "--once"], input), Output { code: 0, stdout: "1\tblue\n1\tblack\n", stderr: "" })
+    expect_equal(feed(ctx, [exe, "--repeated"], input), Output { code: 0, stdout: "2\tred\n2\t\n", stderr: "" })
+    expect_equal(feed(ctx, [exe], "a\0b\nc d\na\0b\n"),
+        Output { code: 0, stdout: "2\ta\0b\n1\tc d\n", stderr: "" })
+    expect_equal(feed(ctx, [exe], "\n\n\n\n\n\n\n\n\n\n\n\n"), Output { code: 0, stdout: "12\t\n", stderr: "" })
+    expect_equal(feed(ctx, [exe], ""), Output { code: 0, stdout: "", stderr: "" })
+    let help = "usage: collections [--once|--repeated]\n"
+    expect_equal(feed(ctx, [exe, "--help"], ""), Output { code: 0, stdout: help, stderr: "" })
+    expect_equal(feed(ctx, [exe, ""], ""), Output { code: 2, stdout: "", stderr: help })
+    expect_equal(feed(ctx, [exe, "--once", "--repeated"], ""), Output { code: 2, stdout: "", stderr: help })
+}
+
+pub fn test_sequences(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let exe = program(ctx, client(ctx, `theorem twice(A: Type, t: Seq(A)): Path(Seq(A), reverse(reverse(t)), t) =
+    reverseTwice(t)
+theorem batches(A: Type, xs: Seq(A), ys: Seq(A), test: A -> Bool):
+    Path(Seq(A), filter(append(xs, ys), test), append(filter(xs, test), filter(ys, test))) =
+    filterAppend(xs, ys, test)
+def main(input: Bytes): Bytes =
+    let xs = Cons(Bytes, "a", Cons(Bytes, input, single("z"))) in
+    let left = foldLeft(xs, "!", λ acc: Bytes => λ x: Bytes => cat(acc, x)) in
+    let right = foldRight(xs, "!", λ x: Bytes => λ acc: Bytes => cat(x, acc)) in
+    let pick = find(xs, λ x: Bytes => len(x) > 1) in
+    let part = andThen(pick, λ x: Bytes => first(single(cat("[", cat(x, "]"))))) in
+    if size(xs) == 3 then cat(left, cat(getOr(part, "_"), right)) else "wrong"`))
+    expect_equal(feed(ctx, [exe], "bb"), Output { code: 0, stdout: "!abbz[bb]abbz!", stderr: "" })
+    expect_equal(feed(ctx, [exe], ""), Output { code: 0, stdout: "!az_az!", stderr: "" })
+}
+
+pub fn test_fifo(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let exe = program(ctx, client(ctx, `theorem batch(A: Type, q: Queue(A), xs: Seq(A)):
+    Path(Seq(A), contents(enqueueAll(q, xs)), append(contents(q), xs)) = batchOrder(xs, q)
+theorem pop(A: Type, q: Queue(A)):
+    Path(Seq(A), restore(dequeue(q)), contents(q)) = dequeueOrder(q)
+theorem order(A: Type, B: Type, q: Queue(A), seed: B, step: A -> B -> B):
+    Path(B, foldRight(contents(q), seed, step), foldQueueRight(q, seed, step)) =
+    foldQueueOrder(q, seed, step)
+def show(q: Queue(Bytes)): Bytes =
+    foldQueueRight(q, "", λ key: Bytes => λ rows: Bytes => cat(key, rows))
+def take(q: Queue(Bytes)): Bytes =
+    match dequeue(q) with
+        None => "none",
+        Some(item) =>
+            let pending = enqueue(snd(item), "c") in
+            cat(fst(item), cat(getOr(peek(pending), "?"), show(pending)))
+    end
+def main(input: Bytes): Bytes =
+    let xs = Cons(Bytes, input, single("b")) in
+    let q = enqueueAll(queue(Bytes), xs) in
+    let both = enqueue(enqueue(fromSeq(xs), "c"), "d") in
+    cat(take(queue(Bytes)), cat(take(q), cat(show(q), show(both))))`))
+    expect_equal(feed(ctx, [exe], "a"), Output { code: 0, stdout: "noneabbcababcd", stderr: "" })
+    expect_equal(feed(ctx, [exe], "xy"), Output { code: 0, stdout: "nonexybbcxybxybcd", stderr: "" })
+}
+
+pub fn test_edits(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let exe = program(ctx, client(ctx, `theorem other(t: Table(Bool)):
+    Path(Option(Bool), lookup(remove(t, "x"), "y"), lookup(t, "y")) =
+    lookupOther(t, "x", None(Bool), "y", refl)
+def main(input: Bytes): U64 =
+    let start = put(Blank(U64), input, 41) in
+    let next = alter(start, input, λ old: Option(U64) => mapOption(old, λ n: U64 => n + 1)) in
+    let deleted = remove(next, input) in
+    if isSome(lookup(deleted, input)) || getOr(lookup(start, input), 0) != 41 then 1
+    else getOr(lookup(undo(deleted), input), 0)`))
+    expect_equal(feed(ctx, [exe], "a\0b"), Output { code: 42, stdout: "", stderr: "" })
+    expect_equal(feed(ctx, [exe], ""), Output { code: 42, stdout: "", stderr: "" })
+}
+
+pub fn test_rejected(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    rejects(ctx, compiler, `def wrong[A: Type](q: Queue(A)): Queue(A) = enqueue[A](q, false)`,
+        "expected A, found Bool")
+    rejects(ctx, compiler, `theorem stack(): Path(Option(Bool),
+    peek(enqueue(enqueue(queue(Bool), true), false)), Some(Bool, false)) = refl`, "refl endpoints differ")
+    rejects(ctx, compiler, `theorem gone(): Path(Option(Bool),
+    lookup(undo(put(Blank(Bool), "x", true)), "x"), Some(Bool, true)) = refl`, "refl endpoints differ")
+    rejects(ctx, compiler, `theorem duplicate(): Path(Option(Bool),
+    lookup(put(Blank(Bool), "x", true), "x"), None(Bool)) =
+    lookupOther(Blank(Bool), "x", Some(Bool, true), "x", refl)`, "refl endpoints differ")
+}
