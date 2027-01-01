@@ -1,5 +1,5 @@
 // Freestanding System V AMD64 objects. A caller supplies up to six U64
-// arguments and receives one U64 from jihoop_main. A leading Bytes
+// arguments and receives one or two words from jihoop_main. A leading Bytes
 // argument consumes two registers for a pointer and a length. The entry
 // wrapper establishes the same stack convention as the executable target.
 // It preserves R13, the one callee-saved register used as a table base.
@@ -16,7 +16,7 @@ def xRelativeCall(target: U64, last: Bool): Bytes =
 // Push RDI and RSI as a temporary descriptor [length, pointer]. The
 // second field of Bytes is relative to the descriptor, so subtract RSP
 // in the stack slot. PUSH RSP then passes its pre-push value as arg 0.
-// No pointer into this stack frame escapes the scalar return boundary.
+// No pointer into this stack frame escapes in either return register.
 def xViewArgument(): Bytes =
     cat3("\x57\x56", xMemory(0x29, 4, 4, 8), "\x54")
 
@@ -95,11 +95,9 @@ def xRelocatable(ident: Bytes, text: Bytes, symbols: Bytes, names: Bytes, firstG
     let sections = xSections(len(text), symPos, len(symbols), firstGlobal, len(names), len(shstr)) in
     cat3(cat(xObjectHeader(ident, sectionPos), aligned), cat(symbols, strings), sections)
 
-// A recognized two-word equation returns its fields in RAX and RDX only
-// when every call projects one field immediately. Check the whole closed
-// program before emitting a single register projection. Let-bound pairs,
-// calls passed as values and aggregate or closure escapes all fall outside
-// the freestanding ABI. The regular executable target uses ordinary records.
+// Check all register-pair calls in the closed program. Each must project
+// one field immediately or forward both results at a pair-valued return.
+// Executables keep the usual heap representation for all records.
 def xProducers(fs: List[Fun], index: U64, acc: List[U64]): List[U64] =
     if empty(fs) then acc else
     let f = headOr(fs, Fun("", 0, 0, literal(0))) in
@@ -108,7 +106,7 @@ def xProducers(fs: List[Fun], index: U64, acc: List[U64]): List[U64] =
 
 def xProjected(fuel: U64, c: Code, pairs: List[U64]): Bool =
     if fuel == 0 then false else
-    if same(c.op, "field") then
+    if same(c.op, "field") || (same(c.op, "returnPair") && empty(tail(c.operands))) then
         let producer = operand(c, 0) in
         c.imm < 2 && same(producer.op, "call") && xOwnedSlot(pairs, producer.imm) &&
         xProjectedArgs(fuel - 1, producer.operands, pairs)
@@ -125,14 +123,25 @@ def xProjectedArgs(fuel: U64, xs: List[Code], pairs: List[U64]): Bool =
 def xObjectCalls(fs: List[Fun], id: U64, entry: U64, params: U64, pairs: List[U64]): Bool =
     if empty(fs) then true else
     let f = headOr(fs, Fun("", 0, 0, literal(0))) in
-    if id == entry && (f.arity != params || xOwnedSlot(pairs, id)) then false else
+    if id == entry && f.arity != params then false else
     xProjected(8192, f.body, pairs) && xObjectCalls(tail(fs), id + 1, entry, params, pairs)
 
-def xObjectABI(original: List[Fun], entry: U64, params: U64, view: Bool): Bytes =
+// The caller has checked that both fields of a pair-valued entry are
+// U64 or Bool. Include that entry in the producer set before rewriting
+// any function, including recursive references to the entry itself.
+def xObjectFunctions(original: List[Fun], entry: U64, params: U64, pair: Bool): List[Fun] =
+    let leaves = xProducers(original, 0, nil[U64]()) in
+    if not(pair) && xOwnedSlot(leaves, entry) then nil[Fun]() else
+    let pairs = if pair then cons(entry, leaves) else leaves in
+    let fs = xScalarFunctions(original, pairs, 0) in
+    if xObjectCalls(fs, 0, entry, params, pairs) then fs else nil[Fun]()
+
+// params includes a possible leading Bytes value. The caller keeps
+// its entire range readable and unchanged until the call returns.
+// A null pointer is valid at length zero. No byte copy is required.
+def xObjectABI(original: List[Fun], entry: U64, params: U64, view: Bool, pair: Bool): Bytes =
     if params > 6 || (view && (params == 0 || params > 5)) then "" else
-    let pairs = xProducers(original, 0, nil[U64]()) in
-    let functions = xScalarFunctions(original, pairs, 0) in
-    if not(xObjectCalls(functions, 0, entry, params, pairs)) then "" else
+    let functions = xObjectFunctions(original, entry, params, pair) in
     let program = xCollect(functions, nil[Bytes](), 0, 0, true) in
     if entry >= program.xCount || program.xUses != 0 then "" else
     let wrapper = xEntry(entry, params, view) in
@@ -150,12 +159,3 @@ def xBuildObject(ident: Bytes, functions: List[Fun], program: XProgram, wrapper:
     let start = xSymbol(1, 0x12, 1, 0, len(wrapper)) in
     let symbols = cat3(xSymbol(0, 0, 0, 0, 0), tables.xSymbols, start) in
     xRelocatable(ident, text, symbols, cat(names, tables.xNames), program.xCount + 1)
-
-def xObject(functions: List[Fun], entry: U64, params: U64): Bytes =
-    xObjectABI(functions, entry, params, false)
-
-// params includes the leading Bytes value. The caller keeps the whole
-// input range readable and unchanged until return. NULL is valid at
-// length zero. No copy of the caller's bytes is made.
-def xObjectView(functions: List[Fun], entry: U64, params: U64): Bytes =
-    xObjectABI(functions, entry, params, true)

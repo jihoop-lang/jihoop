@@ -1,12 +1,12 @@
-// Both freestanding targets have a closed call graph and a scalar
-// boundary. A product with only zero-valued trailing fields has the
+// Both freestanding targets have a closed call graph and pass scalar
+// words in registers. A product with only zero-valued trailing fields has the
 // representation of its first field. Apply this convention uniformly,
 // including through polymorphic functions. If any producer needs a
 // different representation, reject the whole rewrite.
 //
-// Register-pair arithmetic leaves have a separate ABI. They must still
-// be projected immediately. Validate their calls even in a subtree
-// discarded by a subsequent projection.
+// Pair results are either projected immediately or forwarded from a
+// pair-returning entry. Validate their calls even in a subtree discarded
+// by a later projection.
 def xNotScalar(): Code = Code("", 0, "", noCode())
 def xScalarFailure(c: Code): Bool = len(c.op) == 0
 def xFailedArgs(xs: List[Code]): Bool = not(empty(xs)) && xScalarFailure(headOr(xs, literal(0)))
@@ -47,10 +47,35 @@ def xScalar(fuel: U64, c: Code, pairs: List[U64]): Code =
         if xAllZero(tail(args)) then headOr(args, literal(0)) else xNotScalar()
     else Code(c.op, c.imm, c.data, args)
 
+// Only a pair-valued entry may introduce returnPair. Its two operands
+// are independently checked scalar fields. A single operand forwards
+// both results of one known pair call. Keep the let/if spine intact so
+// shared computations and tests run once, in source order.
+def xReturnPair(fuel: U64, c: Code, pairs: List[U64]): Code =
+    if fuel == 0 then xNotScalar() else
+    if same(c.op, "let") || same(c.op, "if") then
+        let value = xScalar(fuel - 1, operand(c, 0), pairs) in
+        let body = xReturnPair(fuel - 1, operand(c, 1), pairs) in
+        if xScalarFailure(value) || xScalarFailure(body) then xNotScalar() else
+        if same(c.op, "let") then xLet(c.imm, value, body) else
+        let other = xReturnPair(fuel - 1, operand(c, 2), pairs) in
+        if xScalarFailure(other) then xNotScalar() else xIf(value, body, other)
+    else
+        let args = xScalarArgs(fuel - 1, c.operands, pairs) in
+        if xFailedArgs(args) then xNotScalar() else
+        if same(c.op, "call") && xOwnedSlot(pairs, c.imm) then
+            Code("returnPair", 0, "", list1(Code("call", c.imm, "", args)))
+        else if same(c.op, "pack") && not(empty(tail(args))) && empty(tail(tail(args))) then
+            Code("returnPair", 0, "", args)
+        else xNotScalar()
+
 def xScalarFunctions(xs: List[Fun], pairs: List[U64], index: U64): List[Fun] =
     if empty(xs) then xs else
     let f = headOr(xs, Fun("", 0, 0, xNotScalar())) in
-    let body = if xOwnedSlot(pairs, index) then f.body else xScalar(8192, f.body, pairs) in
+    let body =
+        if not(xOwnedSlot(pairs, index)) then xScalar(8192, f.body, pairs) else
+        if xPairOpcode(f) != 0 then f.body else xReturnPair(8192, f.body, pairs)
+    in
     if xScalarFailure(body) then nil[Fun]() else
     let rest = xScalarFunctions(tail(xs), pairs, index + 1) in
     if not(empty(tail(xs))) && empty(rest) then nil[Fun]() else
