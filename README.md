@@ -28,6 +28,16 @@ Choose fresh output paths for each run. Diagnostics go to stderr. See
 [the native tests](tests/lambda.jhp) for negative proofs, termination,
 closures, byte ownership and a modified compiler that rebuilds itself.
 
+The [constructive algebra library](lambda/lib/math/README.md) adapts
+parts of `libmath` from basic path laws through the field F₂. The
+`jhl` driver follows imports starting at a single entry file.
+
+```sh
+./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
+out/jhl check lambda/lib/math/mod.jhl
+printf 1 | out/jhl run lambda/examples/field.jhl
+```
+
 ## A program and a proof
 
 ```jhl

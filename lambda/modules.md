@@ -7,13 +7,36 @@ Try the [compass](examples/modules/compass.jhl), [route](examples/modules/route.
 and [program](examples/modules/main.jhl) from the repository root.
 
 ```sh
-out/jihoop-lambda check -- lambda/examples/modules/*.jhl
-out/jihoop-lambda -o out/direction -- lambda/examples/modules/*.jhl
-out/direction
+out/jihoop build jhl --offline -O3
+out/jhl check lambda/examples/modules/main.jhl
+out/jhl run lambda/examples/modules/main.jhl
 ```
 
 The program prints `south`. The compiler checks the destination proof in
 the client using the theorem exported by the compass.
+
+## Start from a single file
+
+On x86-64 or AArch64 Linux the `jhl` build target bootstraps the Lambda
+compiler, compares two successive builds and installs `out/jhl` beside
+`out/jihoop-lambda`. You can also invoke the target from a fresh checkout
+with `./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3`.
+Keep the two executables together if you move them.
+
+```sh
+out/jhl build -o out/direction lambda/examples/modules/main.jhl
+out/direction
+out/jhl run lambda/examples/modules/main.jhl -- "two words" ""
+```
+
+The driver follows explicit imports to local regular files. A dependency
+reached by two paths with the same normalized name is checked once.
+Other files in the directory are ignored. `run` executes the checked
+program from memory, passes each argument after `--` literally, leaves
+stdin available and returns the program's exit status.
+
+`build`, `object` and `stream` accept `--target x86_64` or `--target aarch64`.
+They write to stdout unless given `-o NEW`. The destination must be new.
 
 ## Visibility
 
@@ -51,6 +74,13 @@ the dot projects a field of the parameter.
 
 ## Source inputs
 
+To supply sources yourself, use the underlying compiler directly.
+
+```sh
+out/jihoop-lambda check -- lambda/examples/modules/*.jhl
+out/jihoop-lambda build -o out/compass-app -- lambda/examples/modules/*.jhl
+```
+
 The native compiler receives an immutable list of named sources after
 `--`. Supply every needed file once, in any order. The compiler checks
 every supplied declaration, including private definitions and unrelated
@@ -60,10 +90,17 @@ theorems. An executable needs a single `def main`, or `def step` for
 A relative import is resolved from the importing file's directory.
 Absolute paths and names beginning with `@` refer directly to the supplied
 names. For instance, `import "@math/field.jhl" as field` needs a file named
-`@math/field.jhl` in the supplied set. No package registry or network
+`@math/field.jhl` in the supplied set. With `jhl` this means a local
+`@math` directory under the working directory. No package registry or network
 lookup takes place. The compiler normalizes repeated slashes, `.` and `..`
 lexically. It does not follow symlinks to compare two paths. Missing files,
 duplicate normalized paths and cycles are rejected.
+
+To discover dependencies without checking bodies, `jihoop-lambda imports
+-- FILE...` reuses the same import parser. It emits one record per input
+in order. Each record contains the normalized source name, its normalized
+direct imports in declaration order and one empty field. Every field
+ends with a NUL byte. Even a source with no imports ends in two NULs.
 
 ## Existing programs
 
@@ -74,3 +111,5 @@ file must contain complete declarations. It can see the other plain files,
 and modules may import its own declarations by name. To keep *all* names
 in a file private, mark at least one declaration `private`. Adding `pub`
 to the first exported declaration also opts into file scope.
+If a plain file depends on another without an import, supply both with
+`jihoop-lambda ... --` or import both from the entry file.

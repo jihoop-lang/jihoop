@@ -1,0 +1,160 @@
+// The Linux host owns file discovery and process creation. The adjacent
+// Lambda compiler owns every source-language decision, including how to
+// parse imports, normalize paths and diagnose a missing dependency.
+import std.arena { release }
+import std.hashmap as map
+import std.io { exit, fatal, put, write_all }
+import std.path
+import std.process
+import std.slice { clone }
+import std.string { from_c, hash, to_c }
+import std.task { Context, arguments, command, context, environment, output, status }
+import std.text { split }
+import std.vec
+import libjihoop.platform { OS_REGULAR, os_close, os_exec, os_executable_file, os_file_info }
+
+fn usage(fd: i64) {
+    put(fd, "usage: jhl check ENTRY.jhl\n")
+    put(fd, "       jhl [build|object|stream] [--target x86_64|aarch64] [-o NEW] ENTRY.jhl\n")
+    put(fd, "       jhl run ENTRY.jhl [-- ARG...]\n")
+    put(fd, "Follow local imports. Without -o, build, object and stream write to stdout.\n")
+}
+
+fn invalid() -> i64 { usage(2); 2 }
+
+fn compiler_path(ctx: *Context) -> str {
+    let exe = path.executable(ctx.mem)
+    if exe == null { fatal("jhl: cannot locate the driver executable") }
+    let tool = path.join(ctx.mem, path.dir(ctx.mem, exe), "jihoop-lambda")
+    if !os_executable_file(tool) { fatal("jhl: expected jihoop-lambda next to the driver") }
+    str(from_c(tool))
+}
+
+fn regular(ctx: *Context, name: str) -> bool {
+    let info = os_file_info(to_c(ctx.mem, name), true)
+    info.status == 0 && info.kind == OS_REGULAR
+}
+
+// Each record contains a normalized source name, direct dependencies,
+// then an empty field. Skip non-regular or absent imports here so the
+// final check can point at the original import in its parent module.
+fn add_imports(ctx: *Context, seen: *map.Map(str, bool), files: *vec.Vec(str),
+    data: str, expected: i64) {
+    if data.len == 0 || data[data.len - 1] != 0 { fatal("jhl: truncated import record") }
+    var first = true
+    var count = 0
+    for name in split(data[..data.len - 1], "\0") {
+        if first {
+            if name == "" { fatal("jhl: missing source name") }
+            map.put(seen, name, true)
+            first = false
+        } else if name == "" {
+            count += 1
+            first = true
+        } else if map.put(seen, name, true) && regular(ctx, name) { vec.push(files, name) }
+    }
+    if !first || count != expected { fatal("jhl: malformed import records") }
+}
+
+fn imports(ctx: *Context, tool: str, files: []str) -> str {
+    let result = output(ctx, arguments(ctx, [tool, "imports", "--"], files))
+    if result.stderr.len > 0 {
+        let message = clone(u8, ctx.mem, result.stderr)
+        write_all(2, message.data, message.len);
+    }
+    if result.code != 0 { exit(result.code) }
+    result.stdout
+}
+
+// Query each frontier once. This bounds discovery to one compiler call
+// per graph level, and a diamond or a cycle never duplicates a source.
+fn closure(ctx: *Context, tool: str, entry: str) -> []str {
+    let files = vec.new(str, ctx.mem)
+    vec.push(files, entry)
+    let seen = map.new(str, bool, ctx.mem, fn name => hash(name), fn(a, b) => a == b)
+    var start = 0
+    while start < files.len {
+        let inputs = vec.view(files)
+        if start < 0 || start > inputs.len { fatal("jhl: invalid dependency index") }
+        let batch = inputs[start..]
+        let data = imports(ctx, tool, batch)
+        add_imports(ctx, seen, files, data, batch.len)
+        start = inputs.len
+    }
+    vec.view(files)
+}
+
+fn close_image(fd: i64) { os_close(fd); }
+
+// The compiler reads only named files. Its stdout goes directly to a
+// private anonymous Linux descriptor, leaving stdin and both user output
+// streams for the program. Never execute a partial image on failure.
+fn execute(ctx: *Context, build: []str, entry: str, args: []str) -> i64 {
+    let image = process.scratch(ctx.mem, environment(ctx))
+    if image < 0 { fatal("jhl: cannot create an in-memory executable") }
+    defer close_image(image)
+    var compile = command(ctx, build)
+    compile.stdout = image
+    let result = process.run(ctx.mem, &compile)
+    if result.timed_out { return 124 }
+    if !result.started || result.error != 0 { fatal("jhl: cannot start jihoop-lambda") }
+    if result.signal != 0 { return 128 + result.signal }
+    if result.code != 0 { return result.code }
+    let program = command(ctx, arguments(ctx, [entry], args))
+    os_exec(image, "", program.argv, program.env)
+    fatal("jhl: cannot run in-memory image, use jhl build -o NEW ENTRY.jhl")
+}
+
+struct Options { source: str, destination: str, target: str, tail: []str }
+
+fn option(opts: *Options, key: str, value: str) -> bool {
+    if value == "" || value == "--" || value == "-o" || value == "--target" { return false }
+    if key == "-o" && opts.destination == "" { opts.destination = value; return true }
+    if key == "--target" && opts.target == "" { opts.target = value; return true }
+    false
+}
+
+fn parse(opts: *Options, args: []str, emit: bool, run: bool) -> bool {
+    var i = 1
+    while i >= 0 && i < args.len {
+        let arg = args[i]
+        i += 1
+        if i < 0 || i > args.len { return false }
+        if arg == "--" && run { opts.tail = args[i..]; break }
+        if emit && (arg == "-o" || arg == "--target") {
+            if i >= args.len || !option(opts, arg, args[i]) { return false }
+            i += 1
+        } else if opts.source == "" && arg.len > 0 && arg[0] != '-' { opts.source = arg }
+        else { return false }
+    }
+    opts.source != ""
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    let args = ctx.args
+    if args.len <= 0 { return invalid() }
+    let action = args[0]
+    if args.len == 1 && (action == "--help" || action == "-h") { usage(1); return 0 }
+    if args.len == 1 && action == "--version" { return status(ctx, [compiler_path(ctx), "--version"]) }
+    let emit = action == "build" || action == "stream" || action == "object"
+    if !emit && action != "check" && action != "run" { return invalid() }
+    var opts = zeroed(Options)
+    if !parse(&opts, args, emit, action == "run") { return invalid() }
+    let compiler = compiler_path(ctx)
+    if !regular(ctx, opts.source) {
+        put(2, to_c(ctx.mem, format(ctx.mem, f"jhl: cannot read {opts.source}\n")))
+        return 66
+    }
+    let inputs = closure(ctx, compiler, opts.source)
+    let operation = if action == "run" { "build" } else { action }
+    let words = vec.new(str, ctx.mem)
+    vec.append(words, [compiler, operation])
+    if opts.target != "" { vec.append(words, ["--target", opts.target]) }
+    if opts.destination != "" { vec.append(words, ["-o", opts.destination]) }
+    vec.push(words, "--")
+    vec.append(words, inputs)
+    if action == "run" { return execute(ctx, vec.view(words), opts.source, opts.tail) }
+    status(ctx, vec.view(words))
+}

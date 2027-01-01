@@ -695,6 +695,77 @@ def main(b: Bytes): U64 = if apply(if len(b) == 0 then hidden() else refl(Bool),
     expect(blocked.code == 1 && blocked.stdout == "" && contains(blocked.stderr, "no runtime definition for hidden"))
 }
 
+// A polymorphic consumer may actually call both closures before a
+// proof is discarded. A constructorless result needs no transport code.
+pub fn test_proof_closures(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `data Void = {}
+def Not(P: Type): Type = P -> Void
+theorem distinct(): Not(Path(Bool, true, false)) =
+    λ p => transport(path i => if papp(p, i) then Bool else Void, true)
+def Law(): Type = Bool -> Bool -> Path(Bool, true, true)
+theorem stable(): Law() = λ x => λ y => refl
+def package(): Sigma(law: Law(), Not(Path(Bool, true, false))) =
+    (stable(), distinct())
+def applyTwice(A: Type, f: Bool -> Bool -> A, x: Bool): Sigma(bit: Bool, A) =
+    (x, f(true)(x))
+def main(input: Bytes): U64 =
+    if fst(applyTwice(Path(Bool, true, true), fst(package()), len(input) == 0))
+    then 42 else 53`
+    let file = compile_program(ctx, compiler, "proof closures", source)
+    expect_equal(feed(ctx, [file], ""), Output { code: 42, stdout: "", stderr: "" })
+    expect_equal(feed(ctx, [file], "1"), Output { code: 53, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, source, "then Bool else Void", "then Void else Bool"), "expected")
+    for hidden in [
+        `theorem hidden(): Bool -> U64 = λ x => 42
+def main(): U64 = hidden()(true)`,
+        `data Unit = Star
+theorem hidden(): Bool -> Unit = λ x => Star
+def main(): U64 = match hidden()(false) with Star => 42 end`,
+        `def Line(): Type(1) = Path(Type, Bool, Bool)
+theorem hidden(): Bool -> Line() = λ x => refl
+def main(): U64 = if transport(hidden()(true), true) then 42 else 0`
+    ] {
+        expect_equal(feed(ctx, [compiler, "check"], hidden), Output { code: 0, stdout: "", stderr: "" })
+        let blocked = feed(ctx, [compiler], hidden)
+        expect(blocked.code == 1 && blocked.stdout == "" && contains(blocked.stderr, "no runtime definition for hidden"))
+    }
+}
+
+// An impossible result can also occur in an opaque or recursive function.
+// Keep inhabited and neutral target types on the ordinary extraction path.
+pub fn test_empty_results(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `data Void(A: Type) = {}
+data Choice(P: Type, Q: Type) = Good(w: P) | Bad(n: Q)
+def Not(P: Type): Type = P -> Void(Bool)
+def Claim(): Type = Path(Bool, true, false)
+opaque distinct(): Not(Claim()) =
+    λ p => transport(path i => if papp(p, i) then Bool else Void(Bool), true)
+def again(n: U64): Not(Claim()) =
+    if n == 0 then distinct() else again(n - 1)
+def answer(x: Bool): Choice(Bool, Not(Claim())) =
+    if x then Good(Bool, Not(Claim()), true) else Bad(Bool, Not(Claim()), again(3))
+def main(input: Bytes): U64 =
+    match answer(len(input) == 0) with Good(w) => 42, Bad(n) => 53 end`
+    let file = compile_program(ctx, compiler, "empty results", source)
+    expect_equal(feed(ctx, [file], ""), Output { code: 42, stdout: "", stderr: "" })
+    expect_equal(feed(ctx, [file], "1"), Output { code: 53, stdout: "", stderr: "" })
+    let inhabited = replace(ctx.mem, source, "Void(A: Type) = {}", "Void(A: Type) = Member(value: A)")
+    let neutral = `opaque mystery(A: Type): Path(Bool, true, false) -> A =
+    λ p => transport(path i => if papp(p, i) then Bool else A, true)
+def keep(f: Path(Bool, true, false) -> Bool): U64 = 42
+def main(): U64 = keep(mystery(Bool))`
+    for program in [inhabited, neutral] {
+        expect_equal(feed(ctx, [compiler, "check"], program), Output { code: 0, stdout: "", stderr: "" })
+        let blocked = feed(ctx, [compiler], program)
+        expect(blocked.code == 1 && blocked.stdout == "" &&
+               contains(blocked.stderr, "unresolved cubical computation: transport"))
+    }
+}
+
 fn expect_elf(image: Output, kind: i64, machine: i64) {
     expect_equal(image.code, 0)
     expect_equal(image.stderr, str(""))

@@ -1,6 +1,6 @@
 # Programming in Jihoop Lambda
 
-[한국어](README.ko.md) · [Word and memory library](lib/README.md) · [Compiler](compiler/) · [Bootstrap](seed/)
+[한국어](README.ko.md) · [Constructive algebra](lib/math/README.md) · [Word and memory library](lib/README.md) · [Compiler](compiler/) · [Bootstrap](seed/)
 
 A Lambda declaration describes a value. A theorem is a checked, opaque
 definition. Every declaration goes through the same kernel, including

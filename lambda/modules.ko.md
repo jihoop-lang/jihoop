@@ -8,13 +8,39 @@
 함께 검사하고 실행해 보세요.
 
 ```sh
-out/jihoop-lambda check -- lambda/examples/modules/*.jhl
-out/jihoop-lambda -o out/direction -- lambda/examples/modules/*.jhl
-out/direction
+out/jihoop build jhl --offline -O3
+out/jhl check lambda/examples/modules/main.jhl
+out/jhl run lambda/examples/modules/main.jhl
 ```
 
 출력은 `south`입니다. 나침반 모듈에서 공개한 정리를 써서 프로그램의
 목적지가 남쪽이라는 사실까지 검사합니다.
+
+## 파일 하나로 시작하기
+
+x86-64 또는 AArch64 Linux에서 `jhl`을 빌드하면 먼저 Lambda 컴파일러를
+만들고 연속한 두 빌드의 결과가 같은지 확인합니다. 그런 다음
+`out/jihoop-lambda`와 같은 위치에 `out/jhl`을 설치합니다.
+저장소를 처음 내려받았다면
+`./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3`로
+시작해도 됩니다. 다른 경로에 설치할 때는 두 실행 파일을 함께 옮기세요.
+
+```sh
+out/jhl build -o out/direction lambda/examples/modules/main.jhl
+out/direction
+out/jhl run lambda/examples/modules/main.jhl -- "두 단어" ""
+```
+
+`jhl`은 import를 따라가며 필요한 로컬 일반 파일을 찾습니다.
+여러 경로로 가져와도 정규화한 이름이 같으면 한 번만 검사합니다.
+같은 디렉터리에 있어도 import하지 않은 파일은 읽지 않습니다.
+`run`은 검사를 통과한 프로그램을 메모리에서 바로 실행합니다.
+`--` 뒤의 인자는 공백과 빈 문자열까지 그대로 전달합니다.
+표준 입력은 실행할 프로그램이 읽고 종료 코드도 그 프로그램이 결정합니다.
+
+`build`, `object`, `stream`에서는 `--target x86_64`나
+`--target aarch64`로 대상을 선택할 수 있습니다. 기본 출력은 표준 출력입니다.
+`-o NEW`를 쓸 때는 새 파일 이름을 지정하세요.
 
 ## 공개 범위
 
@@ -53,6 +79,13 @@ pub def reverse(d: Direction): Direction = right(right(d))
 
 ## 소스 입력
 
+파일을 직접 지정하려면 컴파일러를 바로 호출하세요.
+
+```sh
+out/jihoop-lambda check -- lambda/examples/modules/*.jhl
+out/jihoop-lambda build -o out/compass-app -- lambda/examples/modules/*.jhl
+```
+
 네이티브 컴파일러는 `--` 뒤에 나열한 파일을 이름과 내용이 담긴 불변
 목록으로 받습니다. 필요한 파일을 한 번씩만 지정하세요. 순서는 자유롭습니다.
 컴파일러는 비공개 정의와 프로그램에서 직접 쓰지 않는 정리를 포함해 모든
@@ -62,10 +95,18 @@ pub def reverse(d: Direction): Direction = right(right(d))
 상대 경로의 기준은 import를 쓴 파일의 디렉터리입니다. 절대 경로와
 `@`로 시작하는 이름은 입력 목록에서 직접 찾습니다.
 `import "@math/field.jhl" as field`를 쓰려면 `@math/field.jhl`이라는
-입력을 함께 지정하세요. 패키지 저장소나 네트워크를 조회하지 않습니다.
+입력을 함께 지정하세요. `jhl`은 이때 현재 작업 디렉터리 아래의
+`@math` 디렉터리에서 파일을 찾습니다. 패키지 저장소나 네트워크는 조회하지 않습니다.
 연속된 슬래시와 `.`, `..`는 경로 문자열에서 정리하며, 두 경로가 같은지 비교할 때
 심볼릭 링크를 따라가지 않습니다. 입력 누락, 정규화한 경로의 중복,
 순환 import를 오류로 처리합니다.
+
+선언의 본문을 검사하지 않고 의존성만 읽으려면
+`jihoop-lambda imports -- FILE...`을 사용하세요. 컴파일러와 같은 구문 분석기로
+import를 읽고 입력 순서대로 파일마다 레코드 하나를 출력합니다. 레코드에는
+정규화한 소스 이름, 직접 가져오는 파일의 정규화한 이름들, 마지막에 빈 필드
+하나가 들어갑니다. 파일 이름은 import한 순서이고 모든 필드는 NUL 바이트로
+끝납니다. 따라서 import가 없어도 파일 이름 뒤에 NUL이 두 번 나옵니다.
 
 ## 기존 프로그램
 
@@ -76,3 +117,5 @@ import나 공개 범위 표시가 없는 기존 파일들은 이름 공간을 �
 모듈에서는 각 파일이 직접 선언한 이름을 가져올 수 있습니다. 한 파일의 모든
 이름을 비공개로 두려면 한 선언에 `private`를 붙이세요. 처음 공개할 선언에
 `pub`을 붙여도 파일 범위가 적용됩니다.
+기존 파일이 import 없이 다른 파일을 참조한다면 `jihoop-lambda ... --`로
+두 파일을 함께 지정하거나 시작 파일에서 둘 다 가져오세요.

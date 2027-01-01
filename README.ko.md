@@ -29,6 +29,16 @@ cmp out/jihoop-lambda out/next
 [테스트](tests/lambda.jhp)에서는 잘못된 증명, 재귀의 종료 여부, 클로저,
 메모리 공유, 컴파일러를 수정한 뒤의 셀프호스팅을 검사합니다.
 
+[구성적 대수 라이브러리](lambda/lib/math/README.ko.md)는 `libmath`에서
+옮긴 기초 정리부터 두 원소 체 F₂까지 제공합니다. `jhl`은 진입 파일에서
+가져온 모듈을 따라가며 필요한 파일을 찾습니다.
+
+```sh
+./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
+out/jhl check lambda/lib/math/mod.jhl
+printf 1 | out/jhl run lambda/examples/field.jhl
+```
+
 ## 프로그램과 증명
 
 ```jhl

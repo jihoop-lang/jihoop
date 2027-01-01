@@ -138,12 +138,14 @@ def unitError(unit: SourceUnit, r: Cursor): SourceUnit =
     SourceUnit(unit.file, unit.base, false, unit.uses, unit.decls,
                scopeIssue(unit.base + r.token.pos, r.token.name), unit.nextId)
 
-def readUnit(fuel: U64, r: Cursor, unit: SourceUnit): SourceUnit =
+def finishUnit(unit: SourceUnit): SourceUnit =
+    SourceUnit(unit.file, unit.base, unit.legacy, reverseImports(unit.uses, nil[FileImport]()),
+               reverseGlobals(unit.decls, nil[Global]()), unit.scope, unit.nextId)
+
+def readUnit(fuel: U64, r: Cursor, unit: SourceUnit, headerOnly: Bool): SourceUnit =
     if fuel == 0 then unitError(unit, parseError(r, "too many declarations")) else
     if errorAt(r) then unitError(unit, r) else
-    if is(r.token, "eof") || failed(unit.scope.issue) then
-        SourceUnit(unit.file, unit.base, unit.legacy, reverseImports(unit.uses, nil[FileImport]()),
-                   reverseGlobals(unit.decls, nil[Global]()), unit.scope, unit.nextId)
+    if is(r.token, "eof") || failed(unit.scope.issue) then finishUnit(unit)
     else
         let exported = sees(r, "pub") in
         let marked = exported || sees(r, "private") in
@@ -154,7 +156,8 @@ def readUnit(fuel: U64, r: Cursor, unit: SourceUnit): SourceUnit =
                 let use = readImport(advance(start), unit.file, unit.base, exported) in
                 let next = SourceUnit(unit.file, unit.base, false, cons(use.item, unit.uses),
                                       unit.decls, unit.scope, unit.nextId) in
-                readUnit(fuel - 1, use.rest, next)
+                readUnit(fuel - 1, use.rest, next, headerOnly)
+        else if headerOnly then finishUnit(unit)
         else
             let parsed = readDecl(start, unit.nextId) in
             if errorAt(parsed.rest) then unitError(unit, parsed.rest) else
@@ -165,7 +168,7 @@ def readUnit(fuel: U64, r: Cursor, unit: SourceUnit): SourceUnit =
                         else names in
             let next = SourceUnit(unit.file, unit.base, unit.legacy && not(marked), unit.uses,
                                   cons(g, unit.decls), scope, unit.nextId + 1) in
-            readUnit(fuel - 1, parsed.rest, next)
+            readUnit(fuel - 1, parsed.rest, next, false)
 
 def sourceUnit(xs: List[SourceUnit], name: Bytes, fallback: SourceUnit): SourceUnit =
     if empty(xs) then fallback else
@@ -184,8 +187,25 @@ def readUnits(files: List[Source], start: U64, acc: InputSet): InputSet =
     if len(sourceUnit(acc.units, file, blank).file) != 0 then
         InputSet(acc.units, scopeIssue(start, cat("duplicate module path ", file)), acc.total)
     else
-        let unit = readUnit(len(src.contents) + 1, scan(src.contents, 0), freshUnit(file, start, acc.total)) in
+        let unit = readUnit(len(src.contents) + 1, scan(src.contents, 0), freshUnit(file, start, acc.total), false) in
         if failed(unit.scope.issue) then InputSet(acc.units, unit.scope, acc.total) else
         let legacy = if unit.legacy then legacyNames(unit.scope.visible, acc.legacy) else acc.legacy in
         readUnits(tail(files), start + len(src.contents) + 1,
                   InputSet(cons(unit, acc.units), legacy, unit.nextId))
+
+// An optional host adapter can discover the source closure without
+// sharing a second parser. One record per supplied file: its normalized
+// name, each direct import, and an empty field, all NUL-terminated.
+def importRecord(xs: List[FileImport], parts: List[Bytes]): List[Bytes] =
+    if empty(xs) then cons("\x00", parts) else
+    let target = headOr(xs, noImport()).target in
+    importRecord(tail(xs), cons("\x00", cons(target, parts)))
+
+def sourceImports(files: List[Source], parts: List[Bytes]): Output =
+    if empty(files) then Output(0, finishBytes(parts), "") else
+    let src = headOr(files, Source("", "")) in
+    let name = modulePath(src.name) in
+    let unit = readUnit(len(src.contents) + 1, scan(src.contents, 0), freshUnit(name, 0, 0), true) in
+    let issue = unit.scope.issue in
+    if failed(issue) then namedDiagnostic(src.name, src.contents, issue.where, issue.error)
+    else sourceImports(tail(files), importRecord(unit.uses, cons("\x00", cons(name, parts))))

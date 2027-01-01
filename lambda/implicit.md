@@ -56,6 +56,20 @@ parameters. A recursive call must show a smaller first value argument.
 If that value is an implicit parameter, give it in brackets on the
 recursive call.
 
+## Local definitions in types
+
+```jhl
+def witness(x: Bool): Sigma(y: Bool, Path(y, x)) = (x, refl)
+theorem projected(x: Bool): Path(x, x) = let p = witness(x) in snd(p)
+theorem answer(): Path(42, 42) = let n = 40 + 2 in refl(n)
+```
+
+The type of `snd(p)` is `Path(fst(p), x)`. The checker unfolds the
+local definition of `p` and computes `fst(witness(x))` to `x`. This also
+works for local types, functions and values used in path boundaries.
+Each `let` remains scoped to its body. The generated program can still
+share the computed value across uses.
+
 ## Running the example
 
 ```sh

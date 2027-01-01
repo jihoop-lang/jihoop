@@ -1,6 +1,6 @@
 # Jihoop Lambda로 프로그램 만들기
 
-[English](README.md) · [정수와 메모리](lib/README.md) · [컴파일러](compiler/) · [부트스트랩](seed/)
+[English](README.md) · [구성적 대수](lib/math/README.ko.md) · [정수와 메모리](lib/README.md) · [컴파일러](compiler/) · [부트스트랩](seed/)
 
 Lambda에서는 프로그램을 값과 함수로 정의합니다. 컴파일러 자신을 포함해 모든
 선언을 같은 큐비컬 커널이 검사합니다. 대입, 가변 참조, 명령문, 이펙트 표기,

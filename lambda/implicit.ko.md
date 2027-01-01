@@ -56,6 +56,20 @@ Lambda는 먼저 선언에 적힌 결과 타입을 기대 타입과 맞춰 보�
 재귀 호출에서는 첫 번째 값 인자가 작아짐을 보여야 합니다. 그 값이
 암시적 매개변수라면 재귀 호출의 대괄호 안에 직접 적으세요.
 
+## 타입에 쓰이는 지역 정의
+
+```jhl
+def witness(x: Bool): Sigma(y: Bool, Path(y, x)) = (x, refl)
+theorem projected(x: Bool): Path(x, x) = let p = witness(x) in snd(p)
+theorem answer(): Path(42, 42) = let n = 40 + 2 in refl(n)
+```
+
+`snd(p)`의 타입은 `Path(fst(p), x)`입니다. 타입 검사기는 지역 변수
+`p`의 정의를 펼쳐 `fst(witness(x))`를 `x`로 계산합니다. 지역에서
+정의한 타입과 함수, 경로의 경계에 쓰인 값에도 같은 규칙이 적용됩니다.
+`let`으로 묶은 이름은 본문에서만 유효하고, 실행할 때는 계산한 값을
+여러 곳에서 공유할 수 있습니다.
+
 ## 예제 실행하기
 
 ```sh
