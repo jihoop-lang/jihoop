@@ -1,99 +1,145 @@
-# Checking the x86-64 and AArch64 word encoders
+# Native compiler proofs
 
-From the repository root on x86-64 or AArch64 Linux, check the word
-model on its own and then check both backends against it. Each host can
-check both instruction sets. A successful check is silent.
+[한국어](README.ko.md)
+
+Jihoop checks the source-to-function result for **16 concrete source
+programs on x86-64 and AArch64**. Their proofs quantify over every pair
+of `U64` inputs. A separate induction theorem composes these functions
+into arbitrary binary expressions in a stack model.
+
+From the repository root, build the checker and submit the real compiler
+sources together with the word library and proofs.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline
-out/jihoop-lambda check -- lambda/proof/x86.jhl lambda/proof/laws.jhl
-
-cat lambda/compiler/*.jhl lambda/lib/word.jhl lambda/proof/*.jhl \
-    > out/word-proofs.jhl
-out/jihoop-lambda check < out/word-proofs.jhl
+./bootstrap/stage1
+out/jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
 ```
 
-## x86-64
+Either host can check both instruction sets. The proof boundary is one
+collected native function body under the calling convention described
+below. A full compiler correctness theorem remains open.
 
-[The model](x86.jhl) describes eight complete register-returning functions.
-The decoder checks stack offsets, register choices, instruction widths,
-flag handling and the final `RET`. It rejects extra or missing bytes.
-`Registers` describes the operands after the argument loads. RAX holds
-the first word, RCX the second and RDX the optional third. CF is the
-only flag in the model.
+## From source text to a result
 
-| Instruction | Result |
+The [arithmetic family](scalar_source.jhl) varies the operator in
+`def main(x:U64,y:U64):U64=x+y`. It covers `+`, `-`, `*`, `/`, `%`, `<<`,
+`>>`, `&`, `|` and `^`. The [branch family](scalar_branch.jhl) varies the
+comparison in `def main(x:U64,y:U64)=if x<y then 1 else 0`. It covers
+`==`, `!=`, `<`, `>=`, `<=` and `>`. The second family also checks that the
+compiler infers a `U64` result.
+
+| Stage | What the paths establish |
 | --- | --- |
-| ADD, ADC | RAX holds the sum and RDX holds the outgoing carry |
-| SUB, SBB | RAX holds the difference and RDX holds the outgoing borrow |
-| MUL | RDX and RAX hold the high and low words of the unsigned product |
-| ROL, ROR | RAX holds the rotation by the low six bits of RCX |
-| BSWAP | RAX holds the reversed bytes |
+| [Parsing](single.jhl) | The compiler's `parse` produces the specified declaration and reaches the exact end of the input. The proof unfolds one step of `declarations` and checks the scanner and `readDecl` separately. |
+| [Type checking](scalar_source.jhl) | `verify` accepts the parsed file with the expected parameters, result type and expression. |
+| [Lowering](scalar_lowering.jhl) | The proof driver calls `entryDefinitions`, `boundary`, `lowerProgram`, `nativeOrder`, `objectProgram` and `xObjectFunctions`. The list contains exactly one binary function with the expected operand slots. |
+| [Arithmetic emission](scalar_machine.jhl) | `scalarXCorrect` and `scalarACorrect` connect the source text to the modeled return value of the collected x86-64 or AArch64 function. |
+| [Branch emission](scalar_branch_machine.jhl) | `testXCorrect` and `testACorrect` include the comparison, condition direction, branch displacements and both return values. |
 
-[The laws](laws.jhl) check decoding, malformed encodings and equations
-on register values. For ADC and SBB, `BT RDX,0` loads the incoming bit.
-A separate `SETB DL` and `MOVZX EDX,DL` pair captures the outgoing flag.
+The target models check that `xCollect` or `aCollect` produced one body
+and a zero runtime service mask. They compare the entire body with
+independently specified bytes, including the frame setup, ordered argument
+loads, instructions, frame teardown and return. Unrecognized images give
+`InvalidScalar`. A valid function returning zero gives `ReturnedScalar(0)`.
 
-[The binding proofs](emission.jhl) compare the actual
-[backend encoders](../compiler/x64select.jhl) with the model byte for
-byte. `emittedAction` composes that equality with the decoder round trip
-using a cubical square. Applying the transition to the resulting path
-connects each encoded function to [word arithmetic](../lib/word.jhl)
-for arbitrary input registers.
+The source and target interpretations use unsigned 64-bit operations.
+Addition, subtraction and multiplication wrap, shift counts use their
+low six bits, and division and remainder yield zero at divisor zero.
+The recognizers assume the corresponding semantics of each complete
+instruction sequence, including the x86-64 division guard and the
+AArch64 remainder selection. The models start with valid arguments in
+the expected stack slots.
 
-Try reversing the operands of the backend's register encoder. The
-following check must fail with `refl endpoints differ`.
+## Composing functions
+
+[The composition proof](scalar_composition.jhl) uses `ReadX`, `ReadY`,
+`ConstantWord` and binary applications of any of the 16 operations.
+`emitSchedule` emits a stack schedule. Each `Invoke` contains the
+collected machine image for one separately compiled source program.
+Execution identifies the operation from its bytes alone.
+
+`scheduleCorrect` proves by structural induction that evaluating a tree
+leaves its result above the original stack before running any supplied
+continuation. `scalarComposition` specializes this to an empty stack and
+a single result. The schedule is a proof model. Production compilation
+of a whole nested expression into one function is outside this theorem.
+
+## Register-returning fast paths
+
+The [instruction selection proofs](selection.jhl) start from eight
+specified IR trees, with arbitrary symbol names and function indices.
+They check `xFunction` and `aFunction` in freestanding mode, including
+the service mask. A near miss with `sum <= x` instead of `sum < x` must
+decline the fast path, even when named `addCarry`. At two zero inputs
+the former condition would signal an incorrect carry.
+
+| Operation | Modeled outputs |
+| --- | --- |
+| ADD, ADC, SUB, SBB | Sum or difference and outgoing carry or borrow |
+| MUL | Low and high words of the unsigned product |
+| ROL, ROR | Rotation by the low six bits of the second operand |
+| BSWAP | Reversed bytes |
+
+The [x86-64 model](x86.jhl), [laws](laws.jhl) and
+[encoder proofs](emission.jhl) use RAX, RCX and optionally RDX for
+operands. RAX and RDX carry results. `BT RDX,0` supplies the incoming
+bit for ADC and SBB. `SETB DL` and `MOVZX EDX,DL` capture the outgoing
+flag. The [AArch64 model](aarch64.jhl) uses X0, X1 and optionally X2,
+returning values in X0 and X1. For subtraction C means no borrow.
+`CMP XZR,X2` supplies the complement of the incoming bit to SBCS,
+and `CSET LO` recovers the borrow.
+
+The [x86-64](../compiler/x64select.jhl) and
+[AArch64](../compiler/a64select.jhl) encoders must match the expected
+bytes exactly. For example, `emittedAction` combines the x86-64 encoding
+path with the decoder round trip by filling a cubical square. Applying
+the register transition to this path connects the emitted functions to
+[word arithmetic](../lib/word.jhl) for arbitrary input registers.
+
+Check the standalone x86-64 model and its laws with this command.
 
 ```sh
-sed 's/xRegister(opcode, 0, 1)/xRegister(opcode, 1, 0)/' out/word-proofs.jhl |
-  out/jihoop-lambda check
+out/jihoop prove -- proof/x86.jhl proof/laws.jhl
 ```
 
-## AArch64
+## Checking that a change is caught
 
-[The AArch64 paths](aarch64.jhl) decode each complete
-[register-returning leaf](../compiler/a64select.jhl) and lift its
-decoder path through the same arithmetic equations. The three input
-slots now denote X0, X1 and X2. X0 returns the first word. X1 returns
-the carry, borrow or high product word when a second result is needed.
-
-After subtraction, C means *no borrow*. `CMP XZR,X2` supplies the
-complement of the incoming Boolean to `SBCS`. `CSET LO` then converts
-the outgoing C to a borrow. Exchanging the conditions used by `CSET`
-breaks the decoder proof.
+Try a mutation in a scratch copy. Shifting the allocation of every
+parameter by one slot makes `scalarLowering` fail with
+`refl endpoints differ`.
 
 ```sh
-sed 's/aBool(1, if sub then aLo() else aHs())/aBool(1, if sub then aHs() else aLo())/' \
-    out/word-proofs.jhl | out/jihoop-lambda check
+cat compiler/*.jhl lib/word.jhl proof/*.jhl > out/word-proofs.jhl
+sed 's/Binding(first(ps).name, slot(i))/Binding(first(ps).name, slot(i + 1))/' \
+    out/word-proofs.jhl > out/word-mutant.jhl
+out/jihoop prove -- out/word-mutant.jhl
 ```
 
-## Instruction selection
+These independent changes to the original copy should also fail.
 
-The [selection theorems](selection.jhl) give the real `xFunction` and
-`aFunction` emitters eight specified IR trees, in freestanding mode.
-Each path quantifies over the function name and function index. It
-checks the entire returned `XText`, which includes the instruction bytes
-and the mask of required runtime services. These bytes are the inputs to
-the decoder proofs above. The expected service mask is zero.
+| Replace | With | Failure |
+| --- | --- | --- |
+| `xRegister(0x29, 0, 1)` | `xRegister(0x29, 1, 0)` | Reversed subtraction operands |
+| `aChooseReg(0, 0, 31, aNe())` | `aChooseReg(0, 0, 31, aEq())` | Inverted remainder guard |
+| `if same(op, "<") then xBelow()` | `if same(op, "<") then xAtMost()` | Non-strict comparison |
+| `xRegister(opcode, 0, 1)` | `xRegister(opcode, 1, 0)` | Reversed register operands on the x86-64 fast path |
+| `aBool(1, if sub then aLo() else aHs())` | `aBool(1, if sub then aHs() else aLo())` | Inverted carry and borrow flags on AArch64 |
+| `runGate(image, arm, left, right)` | `runGate(image, arm, right, left)` | Stack order breaks the path boundary at `i0` |
 
-Two further theorems check that the fast path declines a near miss.
-Using `sum <= x` for the outgoing carry sets it incorrectly when both
-inputs are zero. Naming this function `addCarry` cannot force a match.
+## What remains outside the proofs
 
-## Scope
+The kernel, primitive word and byte semantics, stack convention and
+instruction models are trusted. The proofs exercise actual compiler
+functions through an explicit driver. They do not verify the CLI, module
+loader, object wrapper, file headers, linker, operating system or CPU.
+Other source programs, general instruction selection, memory allocation
+and the correctness of the compiler on its own source remain open.
 
-The checks assume the modeled instruction semantics, valid stack
-arguments and the specified calling convention. They cover the listed
-IR shapes. Parsing, lowering, the general correctness of the matcher on
-other trees, hardware behavior, allocation and linking remain outside
-the proofs. The model and machine library use
-the same base-2³² identity for the high product word.
+### The arithmetic behind the high product word
 
-## The arithmetic behind the high word
-
-The [natural number proof](../lib/product.jhl) independently derives
-the identity for any positive radix b. Let `split(v)` give the remainder
-and quotient of v divided by b. The proof uses four partial products.
+The [natural number proof](../lib/product.jhl) independently derives the
+identity for any positive radix b. Let `split(v)` give the remainder
+and quotient of v divided by b.
 
 ```text
 (pl, ph) = split(xl × yl)
@@ -109,11 +155,12 @@ proof and a reconstruction proof. In `exactProduct` the first parameter
 is b − 1, so division by zero is excluded by construction.
 
 ```sh
-out/jihoop-lambda check -- lambda/lib/bits.jhl lambda/lib/bits_laws.jhl lambda/lib/product.jhl
+out/jihoop prove -- lib/bits.jhl lib/bits_laws.jhl lib/product.jhl
 ```
 
-For b = 2³² the inputs to each split fit in a 64-bit register when the
-input digits are below b. For example, each cross product plus a carried
-digit is at most (b − 1)² + (b − 1). The conversion between machine
-bit operations and natural-number splits, including these bounds on
-intermediate registers, has no formal refinement proof here.
+At b = 2³² the machine library and instruction models use the same
+high-word identity. For digits below b, each cross product with its
+incoming carry is at most (b − 1)² + (b − 1), which fits in a 64-bit
+register. The bridge between bit operations and these natural
+number splits, including the intermediate register bounds, still needs
+a formal refinement proof.
