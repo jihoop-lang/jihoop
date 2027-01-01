@@ -284,6 +284,12 @@ release(mem)
 `str(item.key)`로 이름을 읽을 수 있습니다. 값이 없거나 스칼라이면
 반복하지 않습니다. [도시별 평균 예제](../../examples/script/averages.jhp)를 참고하세요.
 
+인덱스로 여러 번 찾을 때는 `let rows = json.collect(mem, json.children(items))`로
+한 번만 모아 두세요. `0 <= i < rows.len`이면 `rows[i]`를 상수 시간에 읽을 수
+있습니다. 모으는 시간은 커서에 남은 자식 수에 비례하고, `mem`에 자식마다
+포인터 하나를 저장합니다. 커서 위치는 그대로이며 슬라이스 순서를 바꿔도
+트리의 순서는 유지됩니다. 포인터를 쓰는 동안 디코딩한 트리를 해제하지 마세요.
+
 ### JSON 값 선택하고 출력하기
 
 `json.pointer(root, path)`는 메모리를 새로 할당하지 않고 JSON 포인터

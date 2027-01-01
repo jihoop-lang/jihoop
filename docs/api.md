@@ -279,6 +279,13 @@ array or object. Object members keep their input order and any repeated
 keys. Read the name with `str(item.key)`. Missing values and scalars
 yield no children. See the [city averages](../examples/script/averages.jhp).
 
+For repeated lookups, use `let rows = json.collect(mem, json.children(items))`
+once. The resulting slice gives constant-time access to `rows[i]` when
+`0 <= i < rows.len`. Collection takes linear time and stores one pointer
+per remaining child in `mem`. It leaves the cursor in place. Reordering the
+slice leaves the tree unchanged. Keep the decoded tree alive while using
+the pointers.
+
 ### Select and print a JSON value
 
 `json.pointer(root, path)` follows a JSON Pointer (RFC 6901) without
