@@ -22,9 +22,16 @@ theorem kept(): Path(Bytes, main(), "bc abXdef") = refl
 
 The closure still sees `bc` after the edit. `slice` can share storage.
 `store` returns a new value. When there is a single private owner, the
-compiler can reuse the old buffer. A small slice can keep a large
-payload alive. Use `joinBytes(cons(view, nil[Bytes]()))` if you want
-an independent flat copy in this implementation.
+compiler can reuse the old buffer.
+
+A tiny field should not keep an entire file alive. An escaping slice
+of up to 8 bytes fits in the space used by a view. For a source of
+at least 4 KiB, the native runtime also copies slices of up to 256 bytes.
+It uses the length after clipping to the source. Larger views can still
+retain their original payload. For an independent copy of an arbitrary
+range, use `joinBytes(cons(view, nil[Bytes]()))`. These thresholds are
+implementation details. The [fragment test](../tests/fixtures/fragments.jhl)
+keeps a field from each of 96 different MiB-sized records.
 
 ## What runs
 
@@ -46,7 +53,9 @@ an independent flat copy in this implementation.
   bytes, an allocation's size fits in that same table. Larger allocations
   use an extra word. [Boundary cases](../tests/fixtures/spans.jhl) exercise
   both layouts. Reclamation frees whole dead mappings and never moves
-  live values.
+  live values. A new allocation of at least one MiB gets a separate
+  mapping. With a previous block available, small allocations continue
+  in that block so they cannot pin the new mapping.
 - Collection can pause execution. A word that happens to look like an
   address can keep storage alive. One live object can also hold a whole
   mapping. Large live data, deep calls and long computations can still
