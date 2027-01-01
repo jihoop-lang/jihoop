@@ -1,0 +1,158 @@
+// Demand-driven extraction. A global has exactly one address in the
+// emitted program, even when it recurs. Reserve its index before visiting
+// its body. Closures share this index space and use the same call ABI.
+record Binding(key: Bytes, access: Code)
+record Lexical(world: Env, bindings: List[Binding])
+record Block(index: U64, function: Fun)
+record Plan(fresh: U64, live: List[Global], pending: List[Global], blocks: List[Block],
+            width: U64, reason: Bytes, blame: U64)
+record Piece(code: Code, plan: Plan)
+record Operands(parts: List[Code], after: Plan)
+
+def stopped(plan: Plan): Bool = len(plan.reason) != 0
+def stopLower(plan: Plan, t: Term, message: Bytes): Piece =
+    Piece(literal(0), Plan(0, nil[Global](), nil[Global](), nil[Block](), 0, message, t.pos))
+
+def newWidth(plan: Plan, width: U64): Plan =
+    Plan(plan.fresh, plan.live, plan.pending, plan.blocks, width, "", 0)
+
+def addBlock(plan: Plan, index: U64, f: Fun, width: U64): Plan =
+    Plan(plan.fresh, plan.live, plan.pending, cons(Block(index, f), plan.blocks), width, "", 0)
+
+def slot(i: U64): Code = Code("local", i, "", noCode())
+def fieldOf(base: Code, i: U64): Code = Code("field", i, "", list1(base))
+def noBinding(): Binding = Binding("", literal(0))
+def unknownAccess(): Code = Code("", 0, "", noCode())
+
+def locateBinding(xs: List[Binding], key: Bytes, fallback: Binding): Code =
+    if empty(xs) then unknownAccess() else
+    let entry = headOr(xs, fallback) in
+    if same(key, entry.key) then entry.access else locateBinding(tail(xs), key, fallback)
+
+def paramBindings(ps: List[Term], i: U64, acc: List[Binding]): List[Binding] =
+    if empty(ps) then acc else
+    let b = Binding(first(ps).name, slot(i)) in
+    paramBindings(tail(ps), i + 1, cons(b, acc))
+
+// A lifted lambda takes the closure at slot 0 and the user argument at
+// slot 1. Field zero is its entry point. Captures follow, in scope order.
+def captures(xs: List[Binding]): List[Code] =
+    if empty(xs) then noCode() else
+    cons(headOr(xs, noBinding()).access, captures(tail(xs)))
+
+def captureBindings(xs: List[Binding], i: U64): List[Binding] =
+    if empty(xs) then nil[Binding]() else
+    let b = Binding(headOr(xs, noBinding()).key, fieldOf(slot(0), i)) in
+    cons(b, captureBindings(tail(xs), i + 1))
+
+def lowerClosure(fuel: U64, ctx: Lexical, t: Term, plan: Plan): Piece =
+    if fuel == 0 then stopLower(plan, t, "closure depth exceeded") else
+    let capturesInBody = captureBindings(ctx.bindings, 1) in
+    let inner = Lexical(ctx.world, cons(Binding(t.name, slot(1)), capturesInBody)) in
+    let reserved = Plan(plan.fresh + 1, plan.live, plan.pending, plan.blocks, 2, "", 0) in
+    let body = lower(fuel - 1, inner, child(t, 1), reserved) in
+    if stopped(body.plan) then body else
+    let f = Fun(cat("$lambda", decimal(plan.fresh)), 2, body.plan.width, body.code) in
+    let next = addBlock(body.plan, plan.fresh, f, plan.width) in
+    Piece(Code("closure", plan.fresh, "", captures(ctx.bindings)), next)
+
+def lowerLet(fuel: U64, ctx: Lexical, t: Term, plan: Plan): Piece =
+    if fuel == 0 then stopLower(plan, t, "binding depth exceeded") else
+    let value = lower(fuel - 1, ctx, child(t, 0), plan) in
+    if stopped(value.plan) then value else
+    let i = value.plan.width in
+    let inner = Lexical(ctx.world, cons(Binding(t.name, slot(i)), ctx.bindings)) in
+    let rest = lower(fuel - 1, inner, child(t, 1), newWidth(value.plan, i + 1)) in
+    Piece(Code("let", i, "", list2(value.code, rest.code)), rest.plan)
+
+def lowerArgs(fuel: U64, ctx: Lexical, xs: List[Term], plan: Plan): Operands =
+    if fuel == 0 then Operands(noCode(), stopLower(plan, first(xs), "argument depth exceeded").plan) else
+    if empty(xs) then Operands(noCode(), plan) else
+    let item = lower(fuel - 1, ctx, first(xs), plan) in
+    if stopped(item.plan) then Operands(noCode(), item.plan) else
+    let rest = lowerArgs(fuel - 1, ctx, tail(xs), item.plan) in
+    Operands(cons(item.code, rest.parts), rest.after)
+
+def markGlobal(plan: Plan, g: Global): Plan =
+    let index = plan.fresh in
+    let f = Global(g.gKind, g.gName, index, g.gPos, g.gParams, g.gResult, g.gBody) in
+    Plan(index + 1, cons(f, plan.live), cons(f, plan.pending), plan.blocks, plan.width, "", 0)
+
+def erased(t: Term): Bool =
+    is(t, "Type") || is(t, "pi") || is(t, "sigma") || is(t, "record") ||
+    is(t, "Bool") || is(t, "U64") || is(t, "Bytes") || is(t, "List") ||
+    is(t, "Path") || is(t, "PathP") || is(t, "path") || is(t, "Glue") || is(t, "Equiv")
+
+def lowerCall(ctx: Lexical, t: Term, xs: List[Code], plan: Plan): Piece =
+    if primitive(t.name) then Piece(Code(t.name, 0, "", xs), plan) else
+    let known = findGlobal(plan.live, t.name, missing()) in
+    if len(known.gKind) != 0 then Piece(Code("call", known.gId, "", xs), plan) else
+    let g = global(ctx.world, t.name) in
+    if same(g.gKind, "record") then Piece(Code("pack", 0, "", xs), plan) else
+    if is(g.gResult, "Type") || is(g.gResult, "Path") || is(g.gResult, "PathP") then
+        Piece(literal(0), plan)
+    else if not(same(g.gKind, "def")) then
+        stopLower(plan, t, cat("no runtime definition for ", t.name))
+    else Piece(Code("call", plan.fresh, "", xs), markGlobal(plan, g))
+
+def lowerNode(ctx: Lexical, t: Term, xs: List[Code], plan: Plan): Piece =
+    if is(t, "call") then lowerCall(ctx, t, xs, plan) else
+    if is(t, "pair") || is(t, "equiv") then Piece(Code("pack", 0, "", xs), plan) else
+    if is(t, "app") then Piece(Code("apply", 0, "", xs), plan) else
+    if is(t, "if") then Piece(Code("if", 0, "", xs), plan) else
+    if is(t, "field") then Piece(Code("field", t.num, "", xs), plan) else
+    if is(t, "fst") || is(t, "snd") then Piece(Code("field", if is(t, "fst") then 0 else 1, "", xs), plan)
+    else if is(t, "op") then
+        if same(t.name, "&&") then Piece(Code("if", 0, "", list3(codeAt(xs, 0), codeAt(xs, 1), literal(0))), plan)
+        else if same(t.name, "||") then Piece(Code("if", 0, "", list3(codeAt(xs, 0), literal(1), codeAt(xs, 1))), plan)
+        else Piece(Code(t.name, 0, "", xs), plan)
+    else if is(t, "forward") || is(t, "backward") then
+        let map = fieldOf(codeAt(xs, 0), if is(t, "forward") then 0 else 1) in
+        Piece(Code("apply", 0, "", list2(map, codeAt(xs, 1))), plan)
+    else stopLower(plan, t, cat("cannot extract ", t.tag))
+
+def lower(fuel: U64, ctx: Lexical, t: Term, plan: Plan): Piece =
+    if fuel == 0 then stopLower(plan, t, "extraction depth exceeded") else
+    if is(t, "num") || is(t, "bool") then Piece(literal(t.num), plan) else
+    if is(t, "bytes") then Piece(Code("bytes", 0, t.name, noCode()), plan) else
+    if is(t, "nil") || erased(t) then Piece(literal(0), plan) else
+    if is(t, "var") then
+        let access = locateBinding(ctx.bindings, t.name, noBinding()) in
+        if len(access.op) == 0 then stopLower(plan, t, cat("unresolved local ", t.name))
+        else Piece(access, plan)
+    else if is(t, "lam") then lowerClosure(fuel - 1, ctx, t, plan)
+    else if is(t, "let") then lowerLet(fuel - 1, ctx, t, plan)
+    else if is(t, "point") || is(t, "transport") || is(t, "box") || is(t, "glue") || is(t, "unglue") then
+        // A path in a universe may compute a non-identity map. Reducing
+        // eliminators before erasing their proofs preserves this action.
+        let computed = whnf(2048, ctx.world, t) in
+        if sameTerm(t, computed) then stopLower(plan, t, cat("unresolved cubical computation: ", t.tag))
+        else lower(fuel - 1, ctx, computed, plan)
+    else
+        let args = if is(t, "equiv") then terms2(child(t, 0), child(t, 1)) else t.kids in
+        let operands = lowerArgs(fuel - 1, ctx, args, plan) in
+        if stopped(operands.after) then Piece(literal(0), operands.after)
+        else lowerNode(ctx, t, operands.parts, operands.after)
+
+def lowerProgram(fuel: U64, env: Env, plan: Plan): Plan =
+    if fuel == 0 then stopLower(plan, none(), "function count exceeded").plan else
+    if empty(plan.pending) then plan else
+    let g = headOr(plan.pending, missing()) in
+    let n = arityOf(g.gParams) in
+    let start = Plan(plan.fresh, plan.live, tail(plan.pending), plan.blocks, n, "", 0) in
+    let ctx = Lexical(env, paramBindings(g.gParams, 0, nil[Binding]())) in
+    let body = lower(8192, ctx, g.gBody, start) in
+    if stopped(body.plan) then body.plan else
+    let f = Fun(g.gName, n, body.plan.width, body.code) in
+    lowerProgram(fuel - 1, env, addBlock(body.plan, g.gId, f, 0))
+
+def byIndex(xs: List[Block], index: U64, fallback: Block): Fun =
+    if empty(xs) then fallback.function else
+    let b = headOr(xs, fallback) in
+    if b.index == index then b.function else byIndex(tail(xs), index, fallback)
+
+def nativeOrder(n: U64, blocks: List[Block], acc: List[Fun]): List[Fun] =
+    if n == 0 then acc else
+    let absent = Block(0, Fun("", 1, 0, unknownAccess())) in
+    let f = byIndex(blocks, n - 1, absent) in
+    nativeOrder(n - 1, blocks, cons(f, acc))

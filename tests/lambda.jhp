@@ -1,6 +1,6 @@
-import std.task { Context, Output, feed, files, jihoop, read, run, write }
+import std.task { Context, Output, clear_env, feed, files, jihoop, read, run, write }
 import std.testing { expect, expect_equal }
-import std.text { contains, ends_with, repeat, starts_with }
+import std.text { contains, ends_with, repeat, replace, starts_with }
 
 fn seed_program(ctx: *Context, source: str) -> str {
     let seed = format(ctx.mem, f"{ctx.tmp}/lambda seed")
@@ -178,4 +178,72 @@ theorem parity(): Path(Bool, even(12), true) = refl`
     rejects(ctx, exe, "record Bad(f: Bad -> U64)", "strictly positive")
     rejects(ctx, exe, "def f(): Bool = true def f(): Bool = false", "duplicate declaration")
     rejects(ctx, exe, "theorem bad(): Path(U64, 1, 2) = bad()", "must decrease")
+}
+
+fn compiler_source(ctx: *Context) -> str {
+    let b = buffer(ctx.mem)
+    for file in files(ctx, "lambda/compiler") {
+        if ends_with(file, ".jhl") {
+            append(b, read(ctx, file))
+            append(b, "\n")
+        }
+    }
+    str(view(b))
+}
+
+fn bootstrap_lambda(ctx: *Context, source: str) -> str {
+    let path = format(ctx.mem, f"{ctx.tmp}/compiler.jhl")
+    write(ctx, path, source)
+    let first = seed_program(ctx, path)
+    let second = format(ctx.mem, f"{ctx.tmp}/new compiler")
+    clear_env(ctx)
+    save_image(ctx, second, feed(ctx, [first], source))
+    second
+}
+
+fn compile_program(ctx: *Context, compiler: str, name: str, source: str) -> str {
+    let file = format(ctx.mem, f"{ctx.tmp}/{name}")
+    save_image(ctx, file, feed(ctx, [compiler], source))
+    file
+}
+
+// Recompile with an empty environment. A source change must produce a
+// different working compiler that can build its own changed source too.
+pub fn test_selfhost(ctx: *Context) {
+    if HOST_TARGET != X86_64 { return }
+    let source = compiler_source(ctx)
+    let second = bootstrap_lambda(ctx, source)
+    let third = compile_program(ctx, second, "third", source)
+    expect(read(ctx, third) == read(ctx, second))
+    let edited = replace(ctx.mem, source, "Jihoop Lambda ", "Rebuilt Lambda ")
+    let changed = compile_program(ctx, third, "variant", edited)
+    expect(read(ctx, changed) != read(ctx, third))
+    expect(starts_with(feed(ctx, [changed, "--version"], "").stdout, "Rebuilt Lambda "))
+    expect_equal(feed(ctx, [changed], edited), Output { code: 0, stdout: read(ctx, changed), stderr: "" })
+    rejects(ctx, third, "def main(): U64 = false", "expected U64")
+    rejects(ctx, third, "def f(n: U64): U64 = f(n)", "must decrease")
+    rejects(ctx, third, "theorem bad(): Path(U64, 2, 3) = refl", "refl endpoints differ")
+    rejects(ctx, third, "def x(): U64 ! IO = 42", "effect")
+    rejects(ctx, third, "fn main() = 42", "expected def")
+}
+
+// Closures survive their creating frame. A transport around a universe
+// loop acts on runtime data, and a recursive byte store preserves aliases.
+pub fn test_native(ctx: *Context) {
+    if HOST_TARGET != X86_64 { return }
+    let compiler = bootstrap_lambda(ctx, compiler_source(ctx))
+    let closure = `def plus(x: U64): U64 -> U64 = \y: U64 => x + y
+def twice(f: U64 -> U64, n: U64): U64 = f(f(n))
+def id(A: Type, x: A): A = x
+def pair(n: U64): Sigma(x: U64, Path(U64, x, n)) = (n, refl)
+def main(): U64 = fst(pair(twice(plus(20), id(U64, 2))))`
+    let call = compile_program(ctx, compiler, "closure", closure)
+    expect_equal(feed(ctx, [call], ""), Output { code: 42, stdout: "", stderr: "" })
+    let path = compile_program(ctx, compiler, "cubical", read(ctx, "lambda/examples/cubical.jhl"))
+    expect_equal(feed(ctx, [path], ""), Output { code: 0, stdout: "transport(false) = true\n", stderr: "" })
+    let fill = `def fill(n: U64, b: Bytes): Bytes =
+    if n == 0 then b else fill(n - 1, store(b, n - 1, n + 64))
+def main(input: Bytes): Bytes = cat(fill(len(input), input), input)`
+    let edit = compile_program(ctx, compiler, "fill", fill)
+    expect_equal(feed(ctx, [edit], "abc"), Output { code: 0, stdout: "ABCabc", stderr: "" })
 }
