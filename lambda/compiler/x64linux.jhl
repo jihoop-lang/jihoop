@@ -1,0 +1,92 @@
+// Linux process boundary. Entry functions map values to values. File
+// descriptors and syscalls are confined to the generated ABI adapter.
+// Input grows geometrically. A short read is not EOF. Both read and write
+// resume after EINTR and fail with EX_IOERR on other errors.
+
+// R8 points to the active buffer, R9 is its length and R10 is capacity.
+def xInputAlloc(): Bytes =
+    cat(xLea(7, 10, 16), xCall(xAllocate()))
+
+def xInputGrow(): Bytes =
+    let alloc = cat(xRegister(1, 10, 10), xInputAlloc()) in
+    let cursors = cat3(xLea(6, 8, 16), xMov(8, 7), xLea(7, 7, 16)) in
+    cat3(alloc, cursors, cat(xMov(1, 9), "\xf3\xa4"))
+
+def xInputRead(): Bytes =
+    // read(0, R8 + 16 + R9, R10 - R9)
+    let pointer = "\x4b\x8d\x74\x08\x10" in
+    let count = cat(xMov(2, 10), xRegister(0x29, 2, 9)) in
+    let invoke = cat3(xImm(0, 0), xImm(7, 0), "\x0f\x05\x48\x83\xf8\xfc") in
+    let retry = xRepeat(xEqual(), cat3(pointer, count, invoke)) in
+    cat3(retry, "\x48\x85\xc0", xWhen(xNegative(), xExit(74)))
+
+def xReadInput(): Bytes =
+    let init = cat3(xImm(10, 4096), xImm(9, 0), cat(xInputAlloc(), xMov(8, 7))) in
+    let filled = cat(xRegister(1, 9, 0), xRegister(0x39, 9, 10)) in
+    let read = xInputRead() in
+    let more = cat(filled, xWhen(xEqual(), xInputGrow())) in
+    // Keep a fixed-width back edge. The zero-result arm jumps over it.
+    let back = cat("\xe9", le32(0 - len(read) - 6 - len(more) - 5)) in
+    let eof = cat("\x0f\x84", le32(len(more) + 5)) in
+    let loop = cat3(cat(read, eof), more, back) in
+    let finish = cat3(xSave(8, 0, 9), xMov(7, 8), xInlineOffset()) in
+    cat3(init, loop, cat(finish, xMov(0, 8)))
+
+// R13 holds the original process stack. Visit argv in reverse so the
+// immutable list has the original order. An empty argument stays present.
+def xArguments(): Bytes =
+    let bounds = cat3(xLoad(6, 13, 0), "\x49\x8d\x74\xf5\x00", xLea(2, 13, 8)) in
+    let alloc = cat3(xImm(7, 32), xCall(xAllocate()), xLea(8, 7, 16)) in
+    let cell = cat3(xSave(7, 0, 8), xSave(7, 8, 0), xMov(0, 7)) in
+    let arg = cat(xLoad(1, 6, 0), xImm(9, 0 - 1)) in
+    let scan = xRepeat(xUnequal(), "\x49\xff\xc1\x42\x80\x3c\x09\x00") in
+    let bytes = cat3(xSave(7, 16, 9), xRegister(0x29, 1, 8), xSave(7, 24, 1)) in
+    let next = cat(xLea(6, 6, 0 - 8), xRegister(0x39, 6, 2)) in
+    let loop = xRepeat(xAbove(), cat3(cat(alloc, cell), cat(arg, scan), cat(bytes, next))) in
+    let guard = cat(xRegister(0x39, 6, 2), xWhen(xAbove(), loop)) in
+    cat3(bounds, xImm(0, 0), guard)
+
+// Write the descriptor in RAX. A zero-length output needs no syscall.
+def xWrite(fd: U64): Bytes =
+    let init = cat3(xLoad(2, 0, 0), xMov(6, 0), xPayload(6)) in
+    let invoke = cat(xImm(0, 1), "\x0f\x05\x48\x83\xf8\xfc") in
+    let retry = xRepeat(xEqual(), invoke) in
+    let check = cat("\x48\x85\xc0", xWhen(14, xExit(74))) in
+    let advance = cat(xRegister(1, 6, 0), xRegister(0x29, 2, 0)) in
+    let loop = xRepeat(xUnequal(), cat3(retry, check, advance)) in
+    cat3(init, xImm(7, fd), cat("\x48\x85\xd2", xWhen(xUnequal(), loop)))
+
+def xResult(mode: Bytes): Bytes =
+    if same(mode, "Bytes") then cat(xWrite(1), xExit(0))
+    else if same(mode, "U64") then cat3(xMov(7, 0), xImm(0, 60), "\x0f\x05")
+    else
+        let recordPtr = xMov(3, 0) in
+        let out = cat(xLoad(0, 3, 8), xWrite(1)) in
+        let err = cat(xLoad(0, 3, 16), xWrite(2)) in
+        let quit = cat3(xLoad(7, 3, 0), xImm(0, 60), "\x0f\x05") in
+        cat3(recordPtr, cat(out, err), quit)
+
+def xStartup(entry: U64, params: U64, mode: Bytes): Bytes =
+    let init = cat(xImm(14, 0), xImm(15, 0)) in
+    let stack = if params == 2 then xMov(13, 4) else "" in
+    let input = if params == 0 then "" else cat(xReadInput(), "\x50") in
+    let args = if params == 2 then cat(xArguments(), "\x50") else "" in
+    let invoke = xCall(xServices() + entry) in
+    cat3(cat(init, stack), cat(input, args), cat(invoke, xResult(mode)))
+
+// A static ELF64 image with a read/execute load segment and an explicit
+// non-executable GNU stack. Anonymous heap pages are read/write only.
+def xProgramHeader(kind: U64, flags: U64, base: U64, size: U64, align: U64): Bytes =
+    let tag = cat(le32(kind), le32(flags)) in
+    let whereAt = cat3(le64(0), le64(base), le64(base)) in
+    cat3(tag, whereAt, cat3(le64(size), le64(size), le64(align)))
+
+def xElfHeader(entry: U64, size: U64): Bytes =
+    let ident = cat("\x7fELF\x02\x01\x01\x00", le64(0)) in
+    let format = "\x02\x00\x3e\x00\x01\x00\x00\x00" in
+    let offsets = cat3(le64(entry), le64(64), le64(0)) in
+    let sizes = cat3(le32(0), "\x40\x00\x38\x00", le64(2)) in
+    let file = cat3(cat(ident, format), offsets, sizes) in
+    let load = xProgramHeader(1, 5, xBase(), size, 4096) in
+    let stack = xProgramHeader(0x6474e551, 6, 0, 0, 16) in
+    cat3(file, load, stack)

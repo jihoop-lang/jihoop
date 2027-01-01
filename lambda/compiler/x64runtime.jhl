@@ -1,0 +1,100 @@
+// The generated program sees only immutable values. R14/R15 delimit an
+// arena owned by this process. RBP/RSP name the current call frame. All
+// other registers are temporary. The kernel reclaims the arena at exit.
+//
+// RAX=0 RCX=1 RDX=2 RBX=3 RSP=4 RBP=5 RSI=6 RDI=7. R8 through R15
+// have their register number. The Linux syscall instruction spoils RCX
+// and R11. The allocator spoils only R11 in addition to its result in RDI.
+
+def xExit(status: U64): Bytes = cat3(xImm(7, status), xImm(0, 60), "\x0f\x05")
+
+// Allocate a new read/write mapping, rounded up to a MiB. Mappings are never
+// executable. Keep the caller's registers live on this uncommon path.
+def xMap(): Bytes =
+    let save = "\x50\x51\x52\x56\x41\x50\x41\x51\x41\x52\x57" in
+    let restore = "\x5f\x41\x5a\x41\x59\x41\x58\x5e\x5a\x59\x58" in
+    let size = cat(xLea(6, 7, 0xfffff), "\x48\x81\xe6\x00\x00\xf0\xff") in
+    let flags = cat3(xImm(2, 3), xImm(10, 0x22), xImm(8, 0 - 1)) in
+    let request = cat3(xImm(7, 0), flags, xImm(9, 0)) in
+    let invoke = cat3(xImm(0, 9), "\x0f\x05\x48\x85\xc0", xWhen(xNegative(), xExit(71))) in
+    let mapped = cat(xMov(15, 0), "\x4c\x8d\x34\x30") in
+    cat3(save, cat3(size, request, invoke), cat(mapped, restore))
+
+// RDI receives the old cursor and R15 advances by the aligned size.
+// The high-bit check also rejects an overlarge length in joinBytes.
+def xArena(): Bytes =
+    let align = cat3(xLea(7, 7, 7), "\x48\x83\xe7\xf8", xWhen(xNegative(), xExit(71))) in
+    let fits = cat3(xMov(11, 14), xRegister(0x29, 11, 15), xRegister(0x39, 11, 7)) in
+    let bump = cat3(xMov(11, 15), xRegister(0x01, 15, 7), xMov(7, 11)) in
+    cat3(align, cat(fits, xWhen(xBelow(), xMap())), cat(bump, "\xc3"))
+
+// Bytes stores a length and the offset from the descriptor to its payload.
+// This lets literals stay in the image and lets slices share their input,
+// including a slice of a slice. Only freshly allocated objects are written.
+// A runtime primitive takes its arguments in RAX, RCX, RDX, in that order.
+def xPayload(reg: U64): Bytes = xMemory(3, reg, reg, 8)
+def xInlineOffset(): Bytes = "\x48\xc7\x47\x08\x10\x00\x00\x00"
+
+// Reserve a flat result of length R8 in RDI.
+def xBuffer(): Bytes =
+    let alloc = cat(xLea(7, 8, 16), xCall(xAllocate())) in
+    cat3(alloc, xSave(7, 0, 8), xInlineOffset())
+
+// Copy from the descriptor in RSI to the cursor in RDI. REP MOVSB
+// consumes RCX and leaves RDI at the next output byte.
+def xCopy(): Bytes = cat3(xLoad(1, 6, 0), xPayload(6), "\xf3\xa4")
+
+def xConcatBody(): Bytes =
+    let first = cat3(xLoad(8, 0, 0), "\x4d\x85\xc0", xWhen(xEqual(), cat(xMov(0, 1), "\xc3"))) in
+    let second = cat("\x48\x83\x39\x00", xWhen(xEqual(), "\xc3")) in
+    let alloc = cat3(xMemory(3, 8, 1, 0), xBuffer(), xMov(2, 1)) in
+    let begin = cat3(xMov(6, 0), xMov(0, 7), xLea(7, 7, 16)) in
+    let copy = cat3(xCopy(), xMov(6, 2), xCopy()) in
+    cat3(cat(first, second), cat(alloc, begin), cat(copy, "\xc3"))
+
+def xViewBody(): Bytes =
+    // Clamp start to len and then count to len - start without overflow.
+    let alloc = cat(xImm(7, 16), xCall(xAllocate())) in
+    let start = cat3(xLoad(11, 0, 0), xRegister(0x39, 1, 11), "\x49\x0f\x47\xcb") in
+    let count = cat3(xRegister(0x29, 11, 1), xRegister(0x39, 2, 11), "\x49\x0f\x47\xd3") in
+    let offset = cat3(xPayload(0), xRegister(0x01, 0, 1), xRegister(0x29, 0, 7)) in
+    let result = cat3(xSave(7, 0, 2), xSave(7, 8, 0), xMov(0, 7)) in
+    cat3(cat(alloc, start), cat(count, offset), cat(result, "\xc3"))
+
+def xStoreBody(): Bytes =
+    // An out-of-range store is the identity. Preserve aliases of the old
+    // value by copying its payload before replacing the selected byte.
+    let check = cat3(xLoad(8, 0, 0), xRegister(0x39, 1, 8), xWhen(xBelow() ^ 1, "\xc3")) in
+    let alloc = cat(xBuffer(), xMov(9, 1)) in
+    let begin = cat3(xMov(6, 0), xMov(0, 7), xLea(7, 7, 16)) in
+    let patch = "\x42\x88\x54\x08\x10" in
+    cat3(check, cat(alloc, begin), cat3(xCopy(), patch, "\xc3"))
+
+def xGatherBody(): Bytes =
+    // Accumulate the total size first, then copy once. A list cell is
+    // [head, tail], with zero as the empty list.
+    let add = cat3(xLoad(6, 2, 0), xMemory(3, 8, 6, 0), xWhen(0, xExit(71))) in
+    let advance = cat(xLoad(2, 2, 8), "\x48\x85\xd2") in
+    let sum = xWhen(xUnequal(), xRepeat(xUnequal(), cat(add, advance))) in
+    let begin = cat3(xImm(8, 0), xMov(2, 0), "\x48\x85\xd2") in
+    let target = cat3(xMov(2, 0), xMov(0, 7), xLea(7, 7, 16)) in
+    let body = cat3(xLoad(6, 2, 0), xCopy(), advance) in
+    let copy = cat("\x48\x85\xd2", xWhen(xUnequal(), xRepeat(xUnequal(), body))) in
+    cat3(cat(begin, sum), cat(xBuffer(), target), cat(copy, "\xc3"))
+
+def xCompareBody(): Bytes =
+    let size = cat3(xLoad(2, 0, 0), xMemory(0x3b, 2, 1, 0), xWhen(xUnequal(), "\x31\xc0\xc3")) in
+    let left = cat(xMov(6, 0), xPayload(6)) in
+    let right = cat(xMov(7, 1), xPayload(7)) in
+    // XOR supplies ZF=1 even when the count is zero.
+    let equal = cat(xMov(1, 2), "\x31\xc0\xf3\xa6\x0f\x94\xc0\xc3") in
+    cat3(size, cat(left, right), equal)
+
+def xRuntime(index: U64, needs: U64): Bytes =
+    if (needs & (1 << index)) == 0 then ""
+    else if index == xAllocate() then xArena()
+    else if index == xConcat() then xConcatBody()
+    else if index == xView() then xViewBody()
+    else if index == xStore() then xStoreBody()
+    else if index == xGather() then xGatherBody()
+    else xCompareBody()
