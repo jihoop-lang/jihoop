@@ -132,10 +132,17 @@ path fixes red. With nonempty input its forward action gives green and
 its reverse gives blue. The [Kan example](examples/kan.jhl) checks the
 order of three actions across a universe box.
 
-Ordinary path witnesses are erased after checking. The extractor
-rejects unresolved higher eliminations, such as transporting through a
-circle loop chosen at runtime, and cannot use an opaque theorem as an
-executable universe path. Use a checked `def` for an action.
+In the circle example an input starting with `0` selects the constant
+path. Empty input selects the generating loop. The [extractor](compiler/lower_choice.jhl)
+computes both actions before erasing the path witness, then emits a
+branch on the input Boolean. This also works for visible choices of
+[paths through functions or pairs](tests/choices.jhl).
+
+Specialization handles a direct `transport` over a local choice or a
+transparent definition that transports along its first value parameter.
+Each alternative must reduce to executable code. Unresolved higher
+eliminations and opaque theorems used as executable universe paths
+fail at build time. Use a checked `def` for an action.
 
 ## Branch evidence
 
