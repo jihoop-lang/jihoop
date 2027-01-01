@@ -40,7 +40,8 @@ This program ignores them. See [targets](targets.md) for the execution
 method on each system.
 
 Use `--target TARGET` with `build`, `object`, `stream` or `tool` to generate
-code for a different platform. `out/jihoop targets` lists the choices.
+code for a different platform. `out/jihoop targets` lists the hosts.
+Use `out/jihoop targets kernel` for bootable targets.
 With an explicit entry, output goes to stdout unless you specify `-o NEW`.
 Choose a new filename. On Windows use `-o out/direction.exe` for the first
 example.
@@ -60,10 +61,11 @@ tests "tests/regression"
 package libmath "../libmath"
 ```
 
-With no file argument, `check`, `prove`, `run`, `build` and `lock` use the
-project entry. Only `build` using that default entry also uses the
-project's output name. An explicit `-o` takes precedence. With no project
-entry or file argument, `check`, `prove` and `build` read `.jhl` from stdin.
+With no file argument, `check`, `prove`, `run`, `lock` and the code
+generation commands use the project entry. Only a host `build` using
+that default entry also uses the project's output name. An explicit
+`-o` takes precedence. With no project entry or file argument, `check`,
+`prove` and `build` read `.jhl` from stdin.
 `run` needs an entry file so the program can read stdin.
 
 `out/jihoop lock` checks the selected sources and records their paths
@@ -160,15 +162,33 @@ For file modules the order is arbitrary. Jihoop checks every supplied
 declaration, including private definitions and unrelated theorems.
 In `run` the separator instead introduces program arguments.
 
-Code generation requires exactly one file-level `def` with the relevant
-name. Private definitions count. The required type depends on the command.
+## Choosing the program entry
+
+Jihoop selects a file-level `def` by name, then checks its type. Private
+definitions count. Two definitions with the chosen name are ambiguous.
 
 | Command | Entry |
 | --- | --- |
-| `build`, `run`, `object` | `main` |
+| `build` for a host, `run` | `main` if present. Otherwise exactly one of `step` and `driver`. |
+| `build --target x86_64-multiboot`, `build --target aarch64-virt` or `kernel` | `kernel` if present, otherwise `main` |
+| `object` | `main` |
 | `stream` | `step` |
 | [`tool`](tool.md) | `driver` |
-| `kernel` | `kernel` |
+
+A host `main` can return `Process` for interactive I/O or
+`Transition` for a byte stream. For example, the [line reader](../examples/tool.jhl)
+defines `driver` and the [newline converter](../examples/stream.jhl)
+defines `step`. Both work with `run` directly.
+
+```sh
+printf 'one\ntwo\n' | out/jihoop run examples/tool.jhl
+printf 'left\r\nright\r' | out/jihoop run examples/stream.jhl
+```
+
+The first command prints `one`. The second prints `left` and `right`
+on separate lines with LF endings.
+
+## Resolving import paths
 
 A relative import starts at the importing file's directory. Write `/` in
 import paths on all platforms. An import beginning with `/` or an unmapped
@@ -225,9 +245,9 @@ An importing file may select the namespace using
 `import "offset.jhl" { Offset as O }`, then call `O.Example.read(2)`.
 A public import can re-export it under the same name or an alias.
 Sibling namespaces can each declare their own type with the same
-spelling. The types retain distinct identities. Only a file-level
-`main` can be an entry point. Private members and unused proofs go
-through the usual checker.
+spelling. The types retain distinct identities. A `main` inside a
+namespace cannot serve as the program entry. Private members and unused
+proofs go through the usual checker.
 
 The [store](../examples/namespaces/store.jhl) puts a `pub mutual` group
 inside a namespace. The [client](../examples/namespaces/main.jhl) matches

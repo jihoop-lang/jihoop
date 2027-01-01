@@ -40,8 +40,9 @@ out/jihoop run examples/modules/main.jhl -- "두 단어" ""
 [빌드 대상 안내](targets.ko.md)에서 확인하세요.
 
 다른 플랫폼용 코드를 생성하려면 `build`, `object`, `stream`, `tool`에
-`--target TARGET`을 지정하세요. `out/jihoop targets`로 대상을 확인할 수
-있습니다. 진입 파일을 명시하면 기본 출력은 표준 출력입니다. 파일로
+`--target TARGET`을 지정하세요. `out/jihoop targets`로 지원하는 호스트를,
+`out/jihoop targets kernel`로 부팅 가능한 대상을 확인할 수 있습니다.
+진입 파일을 명시하면 기본 출력은 표준 출력입니다. 파일로
 저장할 때는 `-o NEW`에 새 경로를 지정하세요. Windows에서는 첫 번째 예제에
 `-o out/direction.exe`를 쓰세요.
 
@@ -59,10 +60,10 @@ tests "tests/regression"
 package libmath "../libmath"
 ```
 
-파일 인자 없이 `check`, `prove`, `run`, `build`, `lock`을 실행하면 기본 진입
-파일을 사용합니다. `output` 설정은 기본 진입 파일로 `build`를 실행할 때만
-적용되고, `-o`를 직접 지정하면 그 경로가 우선합니다. 기본 진입 파일과
-파일 인자가 모두 없으면 `check`, `prove`, `build`는 표준 입력에서 `.jhl`을
+파일 인자 없이 `check`, `prove`, `run`, `lock`이나 코드 생성 명령을 실행하면
+기본 진입 파일을 사용합니다. `output` 설정은 기본 진입 파일로 호스트용
+`build`를 실행할 때만 적용되고, `-o`를 직접 지정하면 그 경로가 우선합니다.
+기본 진입 파일과 파일 인자가 모두 없으면 `check`, `prove`, `build`는 표준 입력에서 `.jhl`을
 읽습니다. `run`은 프로그램에 표준 입력을 넘기기 위해 진입 파일이 필요합니다.
 
 `out/jihoop lock`은 선택한 소스를 검사하고 각 파일의 경로와 SHA-256
@@ -161,16 +162,35 @@ out/jihoop build -o out/compass-app -- examples/modules/*.jhl
 자유롭습니다. 비공개 정의와 프로그램에서 직접 쓰지 않는 정리도 모두
 검사합니다. `run`에서는 `--` 뒤에 실행할 프로그램의 인자를 씁니다.
 
-코드를 생성할 때는 명령에 맞는 이름의 `def`가 파일 최상위에 정확히
-하나 있어야 합니다. 비공개 정의도 후보에 포함합니다. 필요한 함수 타입은
-명령에 따라 다릅니다.
+## 프로그램 진입점 선택
+
+Jihoop은 파일 최상위의 `def`를 이름으로 선택하고 그 함수의 타입을
+검사합니다. 비공개 정의도 후보에 포함합니다. 선택한 이름으로 정의한
+함수가 둘 이상이면 오류입니다.
 
 | 명령 | 진입점 |
 | --- | --- |
-| `build`, `run`, `object` | `main` |
+| 호스트용 `build`, `run` | `main`을 우선합니다. 없으면 `step`과 `driver` 중 하나만 있어야 합니다. |
+| `build --target x86_64-multiboot`, `build --target aarch64-virt` 또는 `kernel` | `kernel`이 있으면 `kernel`, 없으면 `main` |
+| `object` | `main` |
 | `stream` | `step` |
 | [`tool`](tool.ko.md) | `driver` |
-| `kernel` | `kernel` |
+
+호스트에서 실행하는 프로그램의 `main`은 대화형 입출력을 위해 `Process`를,
+바이트 스트림을 위해 `Transition`을 반환할 수 있습니다.
+[한 줄 읽기 예제](../examples/tool.jhl)는 `driver`를,
+[줄바꿈 변환 예제](../examples/stream.jhl)는 `step`을 정의합니다.
+두 예제 모두 `run`으로 바로 실행할 수 있습니다.
+
+```sh
+printf 'one\ntwo\n' | out/jihoop run examples/tool.jhl
+printf 'left\r\nright\r' | out/jihoop run examples/stream.jhl
+```
+
+첫 번째 명령은 `one`을 출력합니다. 두 번째 명령은 `left`와 `right`를
+한 줄씩 출력하고, 각 줄은 LF로 끝납니다.
+
+## 가져오기 경로 해석
 
 상대 경로의 기준은 `import`를 쓴 파일의 디렉터리입니다. 모든 플랫폼에서
 가져오기 경로를 쓸 때는 `/`로 구분하세요. `/`로 시작하는 경로나 패키지를
@@ -227,8 +247,8 @@ theorem answer(): Path(U64, Offset.Example.read(2), 42) = refl
 가져오면 `O.Example.read(2)`를 쓸 수 있습니다. `pub import`는 이름을
 그대로 유지하거나 별칭을 붙여 다시 공개합니다. 서로 다른 이름
 공간에서 같은 이름으로 선언한 자료형은 각각 독립된 타입입니다.
-파일 최상위의 `main`만 진입점이 됩니다. 비공개 멤버와 사용하지
-않는 증명도 모두 검사합니다.
+이름 공간 안에서 정의한 `main`은 진입점이 될 수 없습니다. 비공개 멤버와
+사용하지 않는 증명도 모두 검사합니다.
 
 [저장소 예제](../examples/namespaces/store.jhl)는 이름 공간 안에
 `pub mutual` 블록을 선언합니다. [사용 예제](../examples/namespaces/main.jhl)는
