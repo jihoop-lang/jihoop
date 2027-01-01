@@ -894,6 +894,8 @@ release(mem)
 The result is `[10, 8]` and the input still holds `[2, 5, 1, 4]`.
 Try changing `alarm` to `5`. With no matches, `high.len` is zero and
 `transform` never calls its function. Write `.len` without parentheses.
+If you write `high.length()`, the `JH1039` suggestion replaces the
+whole `length()` with `len`. It leaves arguments and comments alone.
 
 Each step creates a writable slice in the [arena](#records-and-memory)
 `mem`. It reserves room for the input length, even when fewer items
@@ -1483,6 +1485,12 @@ get `46`. Each arm can give a value, make one assignment or leave with
 `return`, `break` or `continue`. Use braces for several statements.
 An assignment has type `()`. Only arms that reach the end of the match
 have to agree on a result type.
+
+`End` carries no value. Write its name alone in the type declaration,
+in expressions and in patterns. Try changing the last pattern to
+`End() => break`. The compiler points to the declaration and suggests
+`End() → End` with `JH1045`. Keep the parentheses in `Number(19)` to
+give it a value and in `Number(n)` to bind that value.
 
 A constructor creates an ordinary value with a tag and enough inline space
 for the largest payload. No allocation is implicit. Use explicit pointers

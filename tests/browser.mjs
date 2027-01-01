@@ -333,6 +333,8 @@ try {
     ['#!/usr/bin/env jihoop\n\nprintln(sum([14,28]))',
       '#!/usr/bin/env jihoop\nimport std.slice { sum }\n\nprintln(sum([14,28]))'],
     ['println("🐇", [4, 2].length)', 'println("🐇", [4, 2].len)'],
+    ['println("🐇".length())', 'println("🐇".len)'],
+    ['type T = 끝 | 값(i64)\nprintln("🐇", T.끝())', 'type T = 끝 | 값(i64)\nprintln("🐇", T.끝)'],
     ['println([4, 2][..].size)', 'println([4, 2][..].len)'],
     ['fn tail(xs) = xs[1..]\nprintln(tail([1,2]))', 'fn tail(xs: []i64) = xs[1..]\nprintln(tail([1,2]))'],
     ['import std.option as opt\nprintln(Some(2))','import std.option as opt\nprintln(opt.Some(2))']
@@ -364,6 +366,7 @@ try {
   assert.equal(await exercise.inputValue(), pipeline)
   for (const bad of [pipeline + '\nprintln(missing)', 'theorem bad(b: bool) -> b == !b by ?',
     'println([1,2)]', 'println(unknown]', 'println(42 +',
+    'println([1].size(/*keep*/))', 'type T = End\nprintln(End(1))',
     'fn tail(xs) = xs[1..]\nprintln(tail([1,2]), tail(["a","b"]))']) {
     await exercise.fill(bad)
     await find('#run').click()

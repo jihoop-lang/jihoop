@@ -55,7 +55,8 @@ function suggestedEdit(source, output, code, row, column) {
     JH1018: closer(before) && closer(after[0]) && before !== after[0] &&
       (after.length === 1 || after.slice(1) === before),
     JH1035: name(before) && after.startsWith(before + ': []') && name(after.slice(before.length + 4)),
-    JH1039: (before === 'length' || before === 'size') && after === 'len'
+    JH1039: ['length', 'size', 'length()', 'size()', 'len()'].includes(before) && after === 'len',
+    JH1045: name(after) && before === after + '()'
   }
   if (valid[code] === true) return {raw, line, label, start, before, after}
 }
