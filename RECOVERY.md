@@ -31,7 +31,7 @@ memory control, and integrated cubical proof checker.
 ## Reproduce the recovery candidate on Linux
 
 ```sh
-git clone --branch dot/recovery-v0.33.0 --single-branch https://github.com/jihoop-lang/jihoop.git
+git clone --branch v0.33.0 --single-branch https://github.com/jihoop-lang/jihoop.git
 cd jihoop
 ./bootstrap/stage1
 out/jihoop --version
@@ -41,8 +41,7 @@ out/jihoop test verified_argmax --offline
 out/jihoop test system_asm --offline
 ```
 
-The compiler reports `0.33.0`. The release tag `v0.33.0`, when published,
-points to the official release. The bundled seed is sufficient for the
+The compiler reports `0.33.0`. The release tag `v0.33.0` points to the published official release. The bundled seed is sufficient for the
 bootstrap; use the library in
 this checkout with its compiler rather than mixing it with Lambda's `.jhl`
 library. See [the original bootstrap guide](docs/bootstrap.md) for other
