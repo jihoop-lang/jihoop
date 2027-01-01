@@ -1,0 +1,107 @@
+// Independent byte recognizers for complete two-argument functions.
+// The model takes a single transition for each recognized instruction
+// sequence. Unknown bytes are distinct from a successful result of zero.
+data ScalarRun = InvalidScalar | ReturnedScalar(value: U64)
+
+// Collection must have produced exactly one body without runtime services.
+def scalarImage(p: XProgram): Bytes =
+    if p.xCount != 1 || p.xUses != 0 || empty(p.xReverse) || not(empty(tail(p.xReverse))) then ""
+    else headOr(p.xReverse, "")
+
+// PUSH RBP, MOV RBP,RSP, MOV RAX,[RBP+24], MOV RCX,[RBP+16].
+// Each operation must be followed by LEAVE and RET, with no extra bytes.
+def xScalarFrame(body: Bytes): Bytes =
+    cat3("\x55\x48\x89\xe5\x48\x8b\x45\x18\x48\x8b\x4d\x10", body, "\xc9\xc3")
+
+def runXScalar(text: Bytes, x: U64, y: U64): ScalarRun =
+    if same(text, xScalarFrame("\x48\x01\xc8")) then ReturnedScalar(x + y) else
+    if same(text, xScalarFrame("\x48\x29\xc8")) then ReturnedScalar(x - y) else
+    if same(text, xScalarFrame("\x48\x0f\xaf\xc1")) then ReturnedScalar(x * y) else
+    if same(text, xScalarFrame("\x48\xd3\xe0")) then ReturnedScalar(x << y) else
+    if same(text, xScalarFrame("\x48\xd3\xe8")) then ReturnedScalar(x >> y) else
+    if same(text, xScalarFrame("\x48\x21\xc8")) then ReturnedScalar(x & y) else
+    if same(text, xScalarFrame("\x48\x09\xc8")) then ReturnedScalar(x | y) else
+    if same(text, xScalarFrame("\x48\x31\xc8")) then ReturnedScalar(x ^ y) else
+    // TEST RCX,RCX and JE guard DIV RCX. The second sequence moves
+    // the remainder from RDX. At zero both jump to XOR EAX,EAX.
+    if same(text, xScalarFrame("\x48\x85\xc9\x74\x07\x31\xd2\x48\xf7\xf1\xeb\x02\x31\xc0"))
+    then ReturnedScalar(x / y) else
+    if same(text, xScalarFrame("\x48\x85\xc9\x74\x0a\x31\xd2\x48\xf7\xf1\x48\x89\xd0\xeb\x02\x31\xc0"))
+    then ReturnedScalar(x % y) else InvalidScalar
+
+// STP X29,X30,[SP,#-16]!, MOV X29,SP and loads into X0 and X1 from
+// offsets 32 and 16. Restore SP, FP and LR before the final RET.
+def aScalarFrame(body: Bytes): Bytes =
+    let prologue = "\xfd\x7b\xbf\xa9\xfd\x03\x00\x91\xa0\x13\x40\xf9\xa1\x0b\x40\xf9" in
+    let epilogue = "\xbf\x03\x00\x91\xfd\x7b\xc1\xa8\xc0\x03\x5f\xd6" in
+    cat3(prologue, body, epilogue)
+
+def runAScalar(text: Bytes, x: U64, y: U64): ScalarRun =
+    if same(text, aScalarFrame("\x00\x00\x01\x8b")) then ReturnedScalar(x + y) else
+    if same(text, aScalarFrame("\x00\x00\x01\xcb")) then ReturnedScalar(x - y) else
+    if same(text, aScalarFrame("\x00\x7c\x01\x9b")) then ReturnedScalar(x * y) else
+    if same(text, aScalarFrame("\x00\x20\xc1\x9a")) then ReturnedScalar(x << y) else
+    if same(text, aScalarFrame("\x00\x24\xc1\x9a")) then ReturnedScalar(x >> y) else
+    if same(text, aScalarFrame("\x00\x00\x01\x8a")) then ReturnedScalar(x & y) else
+    if same(text, aScalarFrame("\x00\x00\x01\xaa")) then ReturnedScalar(x | y) else
+    if same(text, aScalarFrame("\x00\x00\x01\xca")) then ReturnedScalar(x ^ y) else
+    if same(text, aScalarFrame("\x00\x08\xc1\x9a")) then ReturnedScalar(x / y) else
+    // UDIV X2,X0,X1 and MSUB X0,X2,X1,X0. CMP X1,#0 and CSEL NE
+    // select XZR instead of the dividend when the divisor is zero.
+    if same(text, aScalarFrame("\x02\x08\xc1\x9a\x40\x80\x01\x9b\x3f\x00\x00\xf1\x00\x10\x9f\x9a"))
+    then ReturnedScalar(x % y) else InvalidScalar
+
+def scalarXCollect(fs: List[Fun]): XProgram = xCollect(fs, nil[Bytes](), 0, 0, true, false)
+def scalarACollect(fs: List[Fun]): XProgram = aCollect(fs, nil[Bytes](), 0, 0, true)
+
+def scalarXResult(fs: List[Fun], x: U64, y: U64): ScalarRun =
+    runXScalar(scalarImage(scalarXCollect(fs)), x, y)
+
+def scalarAResult(fs: List[Fun], x: U64, y: U64): ScalarRun =
+    runAScalar(scalarImage(scalarACollect(fs)), x, y)
+
+theorem scalarXEmits(op: ScalarOp, x: U64, y: U64):
+    Path(ScalarRun, scalarXResult(scalarIR(op), x, y), ReturnedScalar(scalarMeaning(op, x, y))) by {
+    induction op
+    refl
+}
+
+theorem scalarAEmits(op: ScalarOp, x: U64, y: U64):
+    Path(ScalarRun, scalarAResult(scalarIR(op), x, y), ReturnedScalar(scalarMeaning(op, x, y))) by {
+    induction op
+    refl
+}
+
+// End-to-end paths. The input to scalarProgram is Jihoop source text.
+// The observations include acceptance by the exact byte recognizer.
+theorem scalarXCorrect(op: ScalarOp, x: U64, y: U64):
+    Path(ScalarRun, scalarXResult(scalarProgram(scalarSource(op)), x, y),
+         ReturnedScalar(scalarMeaning(op, x, y))) by {
+    rw scalarProgramIR(op)
+    exact scalarXEmits(op, x, y)
+}
+
+theorem scalarACorrect(op: ScalarOp, x: U64, y: U64):
+    Path(ScalarRun, scalarAResult(scalarProgram(scalarSource(op)), x, y),
+         ReturnedScalar(scalarMeaning(op, x, y))) by {
+    rw scalarProgramIR(op)
+    exact scalarAEmits(op, x, y)
+}
+
+// Reject a reversed SUB, a missing zero-divisor guard, extra bytes,
+// a nonzero service mask, and an unexpected second function.
+theorem scalarRejectsReversedSub(x: U64, y: U64):
+    Path(ScalarRun, runXScalar(xScalarFrame("\x48\x29\xc1"), x, y), InvalidScalar) = refl
+
+theorem scalarRejectsUnguardedRem(x: U64, y: U64):
+    Path(ScalarRun, runAScalar(aScalarFrame("\x02\x08\xc1\x9a\x40\x80\x01\x9b"), x, y),
+         InvalidScalar) = refl
+
+theorem scalarRejectsExtraByte(x: U64, y: U64):
+    Path(ScalarRun, runXScalar(cat(xScalarFrame("\x48\x01\xc8"), "\x00"), x, y), InvalidScalar) = refl
+
+theorem scalarRejectsService(body: Bytes):
+    Path(Bytes, scalarImage(XProgram(cons(body, nil[Bytes]()), 1, 1)), "") = refl
+
+theorem scalarRejectsExtraBody(firstBody: Bytes, extra: Bytes):
+    Path(Bytes, scalarImage(XProgram(cons(firstBody, cons(extra, nil[Bytes]())), 1, 0)), "") = refl
