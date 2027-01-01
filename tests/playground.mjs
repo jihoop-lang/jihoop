@@ -153,6 +153,12 @@ for (const name of checkOnly) {
   // The increment lesson edits a contract and also has a runnable main.
   if (name !== 'examples/verified_increment.jhp') assert.doesNotMatch(examples[name], /\bfn main\s*\(/, name)
 }
+// The recovery examples must be discoverable, runnable, and unmodified.
+for (const name of ['examples/recovery.jhp', 'examples/verified_argmax.jhp']) {
+  assert(menu.has(name), name)
+  assert(!checkOnly.has(name), name)
+  assert.equal(examples[name], readFileSync(name, 'utf8'), name)
+}
 const firstPrograms = {
   first: '[1, 4, 9]',
   moves: '42',
@@ -209,6 +215,8 @@ for (const [name, source] of Object.entries(examples)) {
   if (name === 'examples/closures.jhp') assert.equal(result.output, '[41, 42, 43]\n')
   if (name === 'examples/borrowed_closures.jhp') assert.equal(result.output, '[40, 42]\n')
   if (name === 'examples/verified_count.jhp') assert.equal(result.output, '3 3 0\n0 6 0\n')
+  if (name === 'examples/recovery.jhp') assert.equal(result.output, 'false 42\n')
+  if (name === 'examples/verified_argmax.jhp') assert.equal(result.output, '[0, 7]\n[2, -1]\n[1, 9223372036854775807]\n[0, -9223372036854775808]\n')
   if (name === 'examples/dependent_results.jhp') assert.equal(result.output, '7 42 42\n')
   if (name === 'examples/cubical_runtime.jhp') assert.equal(result.output, '[1, 2]\n')
   if (name === 'examples/dependent_sort.jhp') assert.equal(result.output, '[-3, 42, 42] 42\n')
@@ -292,6 +300,8 @@ for (const [file, before, after, diagnostic] of [
   ['dependent_results', 'else { n - 1 }', 'else { n }', 'counterexample: clamp(n = 1, x = 1)'],
   ['cubical_runtime', '[xs[1], xs[0]]', 'xs', 'no linear refutation'],
   ['dependent_sort', 'a[1] = x }', 'a[1] = a[0] }', 'could not prove permutation of input elements'],
+  ['recovery', 'flip(flip(on)) == on', 'flip(on) == on', 'decide could not close this case'],
+  ['verified_argmax', 'if a[2] > best', 'if a[2] >= best', 'counterexample: argmax4(a = [0, 0, 0, 0])'],
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
   ['glue_transport', 'fst(snd(snd(e)))', 'fst(fst(snd(e)))', 'refl endpoints differ'],
