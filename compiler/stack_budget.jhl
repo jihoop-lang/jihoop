@@ -1,0 +1,241 @@
+// Upper bound for a freestanding program after xObjectFunctions, starting
+// immediately before the adapter calls function 0. Count the x64 return
+// address. The adapter's own frame and argument area are outside the bound.
+record StackBound(known: Bool, bytes: U64, reason: Bytes)
+
+def stackUnknown(reason: Bytes): StackBound = StackBound(false, 0, reason)
+def stackMax(a: U64, b: U64): U64 = if a > b then a else b
+def stackMin(a: U64, b: U64): U64 = if a < b then a else b
+
+// Bound work on shared IR as well as source trees. The code generators
+// allow at most 2^20 - 1 slots. Even charging every frame 2^20 locals
+// and the whole expression budget in 16-byte spills, a simple path uses
+// less than 2^37 bytes. Every positive-weight cycle is rejected below.
+def stackFunctionLimit(): U64 = 8192
+def stackWorkLimit(): U64 = 262144
+
+// Each call contributes the stack retained when its destination starts.
+// A tail jump retains zero. Preparing the arguments still consumes space.
+record StackCall(target: U64, count: U64, retained: U64)
+record StackSummary(peak: U64, calls: List[StackCall], left: U64, reason: Bytes)
+record StackTerm(code: Code, held: U64, last: Bool)
+record StackArgs(jobs: List[StackTerm], count: U64, left: U64)
+record StackLayout(arity: U64, slots: U64, step: U64)
+
+def stackBad(reason: Bytes): StackSummary =
+    StackSummary(0, nil[StackCall](), 0, reason)
+
+def stackShape(xs: List[Code], n: U64): Bool =
+    if empty(xs) then n == 0 else n > 0 && stackShape(tail(xs), n - 1)
+
+def stackUnary(op: Bytes): Bool =
+    same(op, "not") || same(op, "len") || same(op, "empty") || same(op, "tail") ||
+    same(op, "stackByte") || same(op, "scope")
+
+def stackBinary(op: Bytes): Bool =
+    same(op, "+") || same(op, "-") || same(op, "*") || same(op, "/") || same(op, "%") ||
+    same(op, "<<") || same(op, ">>") || same(op, "&") || same(op, "|") || same(op, "^") ||
+    same(op, "==") || same(op, "!=") || same(op, "<") || same(op, "<=") ||
+    same(op, ">") || same(op, ">=") || same(op, "same") || same(op, "at")
+
+// xArgs and aArgs evaluate left to right and push each result. Attach
+// the corresponding depth to each job before reversing their visit order.
+// Charge the argument list itself so nested calls cannot queue unbounded
+// work before the expression walk consumes its next step.
+def stackArgs(xs: List[Code], held: U64, step: U64, n: U64, jobs: List[StackTerm], left: U64): StackArgs =
+    if empty(xs) || left == 0 then StackArgs(jobs, n, left) else
+    let job = StackTerm(headOr(xs, literal(0)), held, false) in
+    stackArgs(tail(xs), held + step, step, n + 1, cons(job, jobs), left - 1)
+
+// Explicit jobs keep deep expressions off the analyzer's native stack.
+// Only the final body, branches, fallback and forwarded pair inherit a
+// tail position. Every call operand is evaluated before a possible jump.
+def stackScan(fuel: U64, n: U64, layout: StackLayout, jobs: List[StackTerm],
+              peak: U64, calls: List[StackCall]): StackSummary =
+    if empty(jobs) then StackSummary(peak, calls, n, "") else
+    if fuel == 0 || n == 0 then stackBad("stack analysis work limit exceeded") else
+    let job = headOr(jobs, StackTerm(literal(0), 0, false)) in
+    let c = job.code in
+    let op = c.op in
+    let base = job.held in
+    let high = stackMax(peak, base) in
+    let rest = tail(jobs) in
+    if same(op, "call") then
+        let args = stackArgs(c.operands, base, layout.step, 0, rest, n - 1) in
+        if args.left == 0 then stackBad("stack analysis work limit exceeded") else
+        let pushed = base + layout.step * args.count in
+        let reuse = job.last && args.count <= layout.arity in
+        let edge = StackCall(c.imm, args.count, if reuse then 0 else pushed) in
+        stackScan(fuel - 1, args.left, layout, args.jobs, stackMax(high, pushed), cons(edge, calls))
+    else if same(op, "lit") || same(op, "bytes") || same(op, "local") || same(op, "pack") then
+        if not(empty(c.operands)) || (same(op, "local") && c.imm >= layout.slots) then
+            stackBad("invalid scalar or local slot")
+        else stackScan(fuel - 1, n - 1, layout, rest, high, calls)
+    else if same(op, "if") then
+        if not(stackShape(c.operands, 3)) then stackBad("invalid conditional") else
+        let no = StackTerm(operand(c, 2), base, job.last) in
+        let yes = StackTerm(operand(c, 1), base, job.last) in
+        let test = StackTerm(operand(c, 0), base, false) in
+        stackScan(fuel - 1, n - 1, layout, cons(test, cons(yes, cons(no, rest))), high, calls)
+    else if same(op, "let") || same(op, "headOr") then
+        if not(stackShape(c.operands, 2)) then stackBad("invalid binding or fallback") else
+        if same(op, "let") && (c.imm < layout.arity || c.imm >= layout.slots) then
+            stackBad("invalid local binding")
+        else
+            let first = StackTerm(operand(c, 0), base, false) in
+            let next = StackTerm(operand(c, 1), base, job.last) in
+            stackScan(fuel - 1, n - 1, layout, cons(first, cons(next, rest)), high, calls)
+    else if same(op, "returnPair") && not(job.last) then stackBad("pair outside return position")
+    else if same(op, "field") || (same(op, "returnPair") && stackShape(c.operands, 1)) then
+        let call = operand(c, 0) in
+        if not(stackShape(c.operands, 1)) || c.imm >= 2 || not(same(call.op, "call")) then
+            stackBad("invalid register-pair call")
+        else
+            let forward = StackTerm(call, base, same(op, "returnPair")) in
+            stackScan(fuel - 1, n - 1, layout, cons(forward, rest), high, calls)
+    else if stackUnary(op) then
+        if not(stackShape(c.operands, 1)) then stackBad("invalid unary operation") else
+        if same(op, "stackByte") && (c.imm < layout.arity + 2 || c.imm >= layout.slots) then
+            stackBad("invalid byte storage")
+        else stackScan(fuel - 1, n - 1, layout, cons(StackTerm(operand(c, 0), base, false), rest), high, calls)
+    else if stackBinary(op) || same(op, "returnPair") || same(op, "stackView") then
+        let view = same(op, "stackView") in
+        if not(stackShape(c.operands, if view then 3 else 2)) then stackBad("invalid operand count") else
+        if view && (c.imm < layout.arity + 1 || c.imm >= layout.slots) then stackBad("invalid view storage") else
+        // xPair and aPair spill the first word unless the second can
+        // load directly into RCX or X1. A bytes literal needs a spill.
+        let rhs = operand(c, 1) in
+        let direct = same(rhs.op, "lit") || same(rhs.op, "local") in
+        let right = StackTerm(rhs, if direct then base else base + layout.step, false) in
+        let left = StackTerm(operand(c, 0), base, false) in
+        // xUpdate pushes two words and aUpdate pushes a register pair.
+        // The descriptor itself already occupies local slots.
+        let next = if view then cons(StackTerm(operand(c, 2), base + 16, false), rest) else rest in
+        stackScan(fuel - 1, n - 1, layout, cons(left, cons(right, next)), high, calls)
+    else stackBad(cat("unsupported freestanding operation ", op))
+
+def stackSummary(f: Fun, step: U64, left: U64): StackSummary =
+    if f.slots < f.arity || f.slots > 1048575 then stackBad("invalid frame size") else
+    let local = f.slots - f.arity in
+    // x64 saves RIP and RBP. AArch64 saves FP and LR together and
+    // rounds the local area to 16 bytes. Windows probes stay in-frame.
+    let frame = 16 + (if step == 8 then local * 8 else ((local + 1) / 2) * 16) in
+    // A recognized pair leaf keeps its original pack in scalar IR.
+    // Both selectors return in registers. Charging a frame is safe.
+    if xPairOpcode(f) != 0 then StackSummary(frame, nil[StackCall](), left, "") else
+    let first = StackTerm(f.body, frame, true) in
+    stackScan(left, left, StackLayout(f.arity, f.slots, step), cons(first, nil[StackTerm]()), frame, nil[StackCall]())
+
+// Immutable index keyed by the final table ID. State zero is unseen,
+// 1..count are discovery numbers, and count + 1 means a solved peak.
+record StackRow(fn: Fun, state: U64, peak: U64)
+record StackIndex(row: StackRow, low: List[StackIndex], high: List[StackIndex])
+record StackGraph(count: U64, bits: U64, step: U64, blank: StackIndex)
+
+def stackCount(xs: List[Fun], n: U64): U64 =
+    if empty(xs) || n > stackFunctionLimit() then n else stackCount(tail(xs), n + 1)
+
+def stackBits(n: U64): U64 =
+    if n == 0 then 0 else 1 + stackBits(n >> 1)
+
+def stackGet(bits: U64, root: StackIndex, id: U64): StackRow =
+    if bits == 0 then root.row else
+    // Every ID below graph.count was installed before the first walk.
+    let side = if (id & 1) == 0 then root.low else root.high in
+    stackGet(bits - 1, headOr(side, root), id >> 1)
+
+def stackSet(bits: U64, root: StackIndex, id: U64, row: StackRow, blank: StackIndex): StackIndex =
+    if bits == 0 then StackIndex(row, root.low, root.high) else
+    let low = (id & 1) == 0 in
+    let side = if low then root.low else root.high in
+    let child = stackSet(bits - 1, headOr(side, blank), id >> 1, row, blank) in
+    let next = cons(child, nil[StackIndex]()) in
+    if low then StackIndex(root.row, next, root.high) else StackIndex(root.row, root.low, next)
+
+def stackIndex(xs: List[Fun], id: U64, graph: StackGraph, root: StackIndex): StackIndex =
+    if empty(xs) then root else
+    let row = StackRow(headOr(xs, graph.blank.row.fn), 0, 0) in
+    let next = stackSet(graph.bits, root, id, row, graph.blank) in
+    stackIndex(tail(xs), id + 1, graph, next)
+
+// Tarjan's active stack contains exactly the discoveries not yet assigned
+// to a component. The explicit DFS stack holds each unfinished visit's
+// low link, peak and remaining edges. Solve a component when its root
+// finishes. Its internal edges must all be tail jumps, so every member
+// gets the same maximum over local peaks and calls leaving the component.
+record StackVisit(id: U64, order: U64, low: U64, peak: U64, calls: List[StackCall])
+record StackActive(index: StackIndex, ids: List[U64], ok: Bool)
+
+def stackClose(xs: List[U64], visit: StackVisit, graph: StackGraph, root: StackIndex): StackActive =
+    if empty(xs) then StackActive(root, xs, false) else
+    let id = headOr(xs, 0) in
+    let fn = stackGet(graph.bits, root, id).fn in
+    let row = StackRow(fn, graph.count + 1, visit.peak) in
+    let next = stackSet(graph.bits, root, id, row, graph.blank) in
+    if id == visit.id then StackActive(next, tail(xs), true)
+    else stackClose(tail(xs), visit, graph, next)
+
+def stackContinue(v: StackVisit, low: U64, demand: U64, rest: List[StackVisit]): List[StackVisit] =
+    let next = StackVisit(v.id, v.order, stackMin(v.low, low), stackMax(v.peak, demand), tail(v.calls)) in
+    cons(next, rest)
+
+def stackCycle(): StackBound = stackUnknown("non-tail call cycle")
+
+// Only the first edge to a function scans its IR. A newly solved child
+// contributes its peak plus the caller's live bytes. An unresolved child
+// reaches an ancestor, so its incoming edge is itself on a cycle. The
+// same test applies to an edge to any still-active discovery.
+def stackWalk(n: U64, graph: StackGraph, active: StackActive, next: U64, work: U64,
+              todo: List[StackVisit]): StackBound =
+    if n == 0 || empty(todo) || not(active.ok) then stackUnknown("incomplete stack analysis") else
+    let v = headOr(todo, StackVisit(0, 0, 0, 0, nil[StackCall]())) in
+    let rest = tail(todo) in
+    let none = StackCall(0, 0, 0) in
+    if empty(v.calls) then
+        if empty(rest) then
+            if v.order == 0 && empty(active.ids) then StackBound(true, v.peak, "")
+            else stackUnknown("incomplete stack component")
+        else
+            let parent = headOr(rest, v) in
+            let call = headOr(parent.calls, none) in
+            let root = v.low == v.order in
+            if not(root) && call.retained != 0 then stackCycle() else
+            let solved = if root then stackClose(active.ids, v, graph, active.index) else active in
+            let low = if root then parent.low else v.low in
+            let jobs = stackContinue(parent, low, call.retained + v.peak, tail(rest)) in
+            stackWalk(n - 1, graph, solved, next, work, jobs)
+    else
+        let call = headOr(v.calls, none) in
+        let id = call.target in
+        if id >= graph.count then stackUnknown("missing freestanding call target") else
+        let row = stackGet(graph.bits, active.index, id) in
+        if row.fn.arity != call.count then stackUnknown("freestanding call arity mismatch") else
+        if row.state == 0 then
+            let summary = stackSummary(row.fn, graph.step, work) in
+            if len(summary.reason) != 0 then stackUnknown(summary.reason) else
+            let visit = StackVisit(id, next, next, summary.peak, summary.calls) in
+            let table = stackSet(graph.bits, active.index, id, StackRow(row.fn, next, 0), graph.blank) in
+            let marked = StackActive(table, cons(id, active.ids), true) in
+            stackWalk(n - 1, graph, marked, next + 1, summary.left, cons(visit, todo))
+        else
+            let solved = row.state > graph.count in
+            if not(solved) && call.retained != 0 then stackCycle() else
+            let low = if solved then v.low else row.state in
+            let jobs = stackContinue(v, low, call.retained + row.peak, rest) in
+            stackWalk(n - 1, graph, active, next, work, jobs)
+
+def stackBound(fs: List[Fun], arch: U64): StackBound =
+    let arm = arch == 183 || arch == 0x100000c in
+    if not(arm || arch == 62 || arch == 0x8664) then stackUnknown("unsupported stack target") else
+    if empty(fs) then stackUnknown("no freestanding entry") else
+    let count = stackCount(fs, 0) in
+    if count > stackFunctionLimit() then stackUnknown("stack analysis function limit exceeded") else
+    let entry = headOr(fs, Fun("", 0, 0, literal(0))) in
+    let blank = StackIndex(StackRow(entry, 0, 0), nil[StackIndex](), nil[StackIndex]()) in
+    let graph = StackGraph(count, stackBits(count - 1), if arm then 16 else 8, blank) in
+    let active = StackActive(stackIndex(fs, 0, graph, blank), nil[U64](), true) in
+    // A synthetic caller has one free edge to entry 0. Each step examines
+    // one call or completes one visit, including this synthetic visit.
+    let call = StackCall(0, entry.arity, 0) in
+    let start = StackVisit(count, 0, 0, 0, cons(call, nil[StackCall]())) in
+    stackWalk(stackWorkLimit() + count + 2, graph, active, 1, stackWorkLimit(), cons(start, nil[StackVisit]()))

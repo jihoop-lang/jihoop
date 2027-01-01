@@ -1,0 +1,116 @@
+// Build with common.jhl, x64code.jhl, x64select.jhl and stack_budget.jhl.
+// These are the final freestanding functions, starting at index zero.
+def budgetOne(f: Fun): List[Fun] = cons(f, nil[Fun]())
+def budgetCall(id: U64, args: List[Code]): Code = Code("call", id, "", args)
+def budgetZero(id: U64): Code = budgetCall(id, noCode())
+def budgetWrap(op: Bytes, slot: U64, c: Code): Code = Code(op, slot, "", list1(c))
+
+def budgetIs(fs: List[Fun], arch: U64, size: U64): Bool =
+    let b = stackBound(fs, arch) in
+    b.known && b.bytes == size && len(b.reason) == 0
+
+def budgetBoth(fs: List[Fun], x64: U64, arm64: U64): Bool =
+    budgetIs(fs, 62, x64) && budgetIs(fs, 183, arm64) &&
+    budgetIs(fs, 0x8664, x64) && budgetIs(fs, 0x100000c, arm64)
+
+def budgetUnknown(fs: List[Fun], arch: U64): Bool =
+    let b = stackBound(fs, arch) in
+    not(b.known) && b.bytes == 0 && len(b.reason) != 0
+
+def budgetFrames(): Bool =
+    let leaf = Fun("leaf", 0, 0, literal(0)) in
+    let locals = Fun("locals", 1, 4, xLet(3, literal(5), xOp("+", xVar(0), xVar(3)))) in
+    let large = Fun("large", 0, 520, xLet(519, literal(1), xVar(519))) in
+    let bytes = Code("bytes", 0, "x", noCode()) in
+    let compare = Fun("compare", 1, 1, xOp("same", xVar(0), bytes)) in
+    budgetBoth(budgetOne(leaf), 16, 16) && budgetBoth(budgetOne(locals), 40, 48) &&
+    budgetBoth(budgetOne(large), 4176, 4176) && budgetBoth(budgetOne(compare), 24, 32)
+
+// The RHS spill and first argument are both live during the call to
+// inner. Charging just the final outgoing argument area is insufficient.
+def budgetOperands(): Bool =
+    let inner = Fun("inner", 0, 6, literal(4)) in
+    let outer = Fun("outer", 3, 3, xVar(2)) in
+    let args = list3(literal(0), budgetZero(2), literal(1)) in
+    let entry = Fun("entry", 0, 0, xOp("+", literal(1), budgetCall(1, args))) in
+    budgetBoth(cons(entry, cons(outer, budgetOne(inner))), 96, 112)
+
+def budgetStorage(): Bool =
+    let source = Fun("source", 0, 0, literal(1)) in
+    let view = Code("stackView", 2, "", list3(xVar(0), literal(0), budgetZero(1))) in
+    let count = Fun("count", 1, 3, budgetWrap("len", 0, view)) in
+    let one = budgetWrap("stackByte", 3, budgetZero(1)) in
+    let read = Fun("read", 1, 4, budgetWrap("len", 0, one)) in
+    budgetBoth(cons(count, budgetOne(source)), 64, 64) &&
+    budgetBoth(cons(read, budgetOne(source)), 56, 64)
+
+def budgetPairs(): Bool =
+    let pair = Code("returnPair", 0, "", list2(xVar(0), xOp("+", xVar(0), literal(1)))) in
+    let target = Fun("pair", 1, 1, pair) in
+    let call = budgetCall(1, list1(xVar(0))) in
+    let forward = Fun("forward", 1, 1, budgetWrap("returnPair", 0, call)) in
+    let project = Fun("project", 1, 1, budgetWrap("field", 1, call)) in
+    let carry = Fun("carry", 2, 3, xFlagModel(false, false)) in
+    budgetBoth(cons(forward, budgetOne(target)), 24, 32) &&
+    budgetBoth(cons(project, budgetOne(target)), 48, 64) &&
+    budgetBoth(budgetOne(carry), 24, 32)
+
+def budgetTail(): Bool =
+    let args = list2(xOp("-", xVar(0), literal(1)), xVar(1)) in
+    let loop = xIf(xOp("==", xVar(0), literal(0)), xVar(1), budgetCall(1, args)) in
+    let worker = Fun("worker", 2, 2, loop) in
+    let start = Fun("start", 1, 1, budgetCall(1, list2(xVar(0), literal(0)))) in
+    budgetBoth(cons(start, budgetOne(worker)), 64, 96)
+
+// A and B are one tail component. An ordinary call to C is outside it.
+// Both names must reuse the solved peak when entered from other callers.
+def budgetComponent(): Bool =
+    let entry = Fun("entry", 0, 0, xIf(literal(1), budgetWrap("scope", 0, budgetZero(2)), budgetZero(1))) in
+    let a = Fun("a", 0, 0, xIf(literal(1), budgetWrap("scope", 0, budgetZero(3)), budgetZero(2))) in
+    let b = Fun("b", 0, 0, budgetZero(1)) in
+    let c = Fun("c", 0, 8, literal(1)) in
+    budgetBoth(cons(entry, cons(a, cons(b, budgetOne(c)))), 112, 112)
+
+// This graph has exponentially many paths and just n + 1 functions.
+def budgetDiamond(n: U64, acc: List[Fun]): List[Fun] =
+    if n == 0 then acc else
+    let code = xOp("+", budgetZero(n), budgetZero(n)) in
+    budgetDiamond(n - 1, cons(Fun("branch", 0, 0, code), acc))
+
+def budgetCycles(): Bool =
+    let recursive = Fun("recursive", 0, 0, xOp("+", literal(1), budgetZero(0))) in
+    let scoped = Fun("scoped", 0, 0, budgetWrap("scope", 0, budgetZero(0))) in
+    let a = Fun("a", 0, 0, budgetCall(1, list1(literal(1)))) in
+    let b = Fun("b", 1, 1, budgetZero(0)) in
+    let dead = Fun("dead", 0, 0, xOp("+", literal(1), budgetZero(1))) in
+    let entry = Fun("entry", 0, 0, literal(1)) in
+    budgetUnknown(budgetOne(recursive), 62) && budgetUnknown(budgetOne(scoped), 183) &&
+    budgetUnknown(cons(a, budgetOne(b)), 0x8664) && budgetUnknown(cons(a, budgetOne(b)), 0x100000c) &&
+    budgetBoth(cons(entry, budgetOne(dead)), 16, 16)
+
+def budgetRejects(c: Code): Bool = budgetUnknown(budgetOne(Fun("bad", 0, 0, c)), 62)
+
+def budgetInvalid(): Bool =
+    let call = Fun("call", 1, 1, budgetCall(0, list1(xVar(0)))) in
+    let tooSmall = stackSummary(call, 8, 2) in
+    let exact = stackSummary(call, 8, 3) in
+    len(tooSmall.reason) > 0 && len(exact.reason) == 0 && exact.peak == 24 &&
+    budgetUnknown(nil[Fun](), 183) && budgetUnknown(budgetOne(Fun("bad", 1, 0, literal(0))), 62) &&
+    budgetUnknown(budgetOne(Fun("bad", 0, 1048576, literal(0))), 183) &&
+    budgetUnknown(budgetOne(Fun("ok", 0, 0, literal(0))), 0) &&
+    budgetRejects(budgetZero(1)) && budgetRejects(budgetCall(0, list1(literal(0)))) &&
+    budgetRejects(xVar(0)) && budgetRejects(budgetWrap("stackByte", 0, literal(0))) &&
+    budgetRejects(budgetWrap("apply", 0, literal(0))) && budgetRejects(budgetWrap("byte", 0, literal(0))) &&
+    budgetRejects(budgetWrap("+", 0, literal(0)))
+
+def main(): Output =
+    if not(budgetFrames()) then Output(1, "", "stack frames\n") else
+    if not(budgetOperands()) then Output(1, "", "argument and spill depth\n") else
+    if not(budgetStorage()) then Output(1, "", "stack byte storage\n") else
+    if not(budgetPairs()) then Output(1, "", "pair returns\n") else
+    if not(budgetTail()) then Output(1, "", "tail loop\n") else
+    if not(budgetComponent()) then Output(1, "", "tail component\n") else
+    if not(budgetCycles()) then Output(1, "", "recursive call cycle\n") else
+    if not(budgetInvalid()) then Output(1, "", "malformed stack input\n") else
+    let tree = budgetDiamond(100, budgetOne(Fun("leaf", 0, 0, literal(0)))) in
+    if not(budgetBoth(tree, 2416, 3216)) then Output(1, "", "shared call graph\n") else Output(0, "", "")
