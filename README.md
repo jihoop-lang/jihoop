@@ -1,6 +1,6 @@
 # jihoop 0.33.0
 
-> Recovery release line: [design, compatibility and verification guide](RECOVERY.md). The established `.jhp` language is the supported source language.
+> Recovery release line: [design, compatibility and verification guide](RECOVERY.md). The established `.jhp` language is the supported source language. The preserved pure-functional Lambda edition lives in [jihoop-lambda](https://github.com/jihoop-lang/jihoop-lambda).
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
