@@ -41,23 +41,28 @@
 | [jterm](https://github.com/jihoop-lang/jterm/tree/5e0669d54b1707a5c4483fb2d66f44f6cd671d74) | `5e0669d54b1707a5c4483fb2d66f44f6cd671d74` | CI 명령 성공 |
 | [jsh](https://github.com/jihoop-lang/jsh/tree/e49f5b67a76bb346fff3cf87e2a8b06123579a0d) | `e49f5b67a76bb346fff3cf87e2a8b06123579a0d` | CI 명령 성공 |
 | [jem](https://github.com/jihoop-lang/jem/tree/8827b68e18681dbf9291247ea46c82534a25cef0) | `8827b68e18681dbf9291247ea46c82534a25cef0` | CI 명령 성공 |
-| [jway](https://github.com/jihoop-lang/jway/tree/62ee0a8cb101bc9678e1090f4ec460572caf3ae1) | `62ee0a8cb101bc9678e1090f4ec460572caf3ae1` | 83 통과; Unix 소켓 제한으로 8개 미검증 |
-| [jwc](https://github.com/jihoop-lang/jwc/tree/46d14a2e67f5a9142d2b50b740adba926966b7a5) | `46d14a2e67f5a9142d2b50b740adba926966b7a5` | 51 통과; Unix 소켓 제한으로 7개 미검증 |
+| [jway](https://github.com/jihoop-lang/jway/tree/62ee0a8cb101bc9678e1090f4ec460572caf3ae1) | `62ee0a8cb101bc9678e1090f4ec460572caf3ae1` | 91+91 통과 (0.29 복구 CI) |
+| [jwc](https://github.com/jihoop-lang/jwc/tree/46d14a2e67f5a9142d2b50b740adba926966b7a5) | `46d14a2e67f5a9142d2b50b740adba926966b7a5` | 58+58 통과 (0.29 복구 CI) |
 | [folio](https://github.com/jihoop-lang/folio/tree/06b2b2470bbf158bc404407bdb7259babbb81c96) | `06b2b2470bbf158bc404407bdb7259babbb81c96` | CI 명령 성공 (197회) |
 | [jihoop-boot](https://github.com/jihoop-lang/jihoop-boot/tree/90d1ac4783b7846571222249b5f7aea375f5d2be) | `90d1ac4783b7846571222249b5f7aea375f5d2be` | 41/41 통과; 0.29 소스의 C 번역 구문 검사 포함 |
-| [jihoox](https://github.com/jihoop-lang/jihoox/tree/51ae20d9313c5349352f3994cf9a9107111fbd5e) | `51ae20d9313c5349352f3994cf9a9107111fbd5e` | 80f1d06으로 UEFI 이미지 빌드 성공; QEMU·실기 부팅 미검증 |
+| [jihoox](https://github.com/jihoop-lang/jihoox/tree/51ae20d9313c5349352f3994cf9a9107111fbd5e) | `51ae20d9313c5349352f3994cf9a9107111fbd5e` | 80f1d06으로 UEFI 이미지 빌드 성공; 0.29 복구 CI에서 QEMU headless 통과 |
 
-위 표에서 11개 저장소의 전체 CI 명령이 성공했습니다 (총 1,375회 테스트 실행, 실패 0). Jway/JWC의 로컬 소켓 사례 15개와 Jihoox 부팅은 따로 검증해야 합니다.
+위 표에서 11개 저장소의 전체 CI 명령이 성공했습니다 (총 1,375회 테스트 실행, 실패 0). 로컬 환경의 소켓 제한으로 확인하지 못했던 Jway/JWC 15개 테스트는 별도의 GitHub CI에서 모두 통과했습니다.
 
 같은 Jway의 [과거 CI](https://github.com/jihoop-lang/jway/actions/runs/52762796098/job/163307546496)와
 JWC의 [과거 CI](https://github.com/jihoop-lang/jwc/actions/runs/52762800273/job/163307559288) 로그에서는
-이 소켓 테스트들이 양쪽 최적화 수준에서 통과했습니다. 당시 컴파일러는 0.26.0이므로 0.29.0의 실행 성공을 대신하지 않습니다.
+이 소켓 테스트들이 양쪽 최적화 수준에서 통과했습니다. 당시 컴파일러는 0.26.0이었습니다. 이후 복구 브랜치의 0.29 컴파일러로
+[Jway 91+91개](https://github.com/jihoop-lang/jihoop/actions/runs/53190485442/job/164714474359)와
+[JWC 58+58개](https://github.com/jihoop-lang/jihoop/actions/runs/53190485442/job/164714474687)를
+다시 실행해 모두 통과했습니다.
 
 Jihoox는 정확한 v0.29.0에서 좁은 x86-64 인라인 어셈블리 명령 `movzx`를
 지원하지 않아 실패합니다. 80f1d06의 소스에서 이를 지원하므로 이 기준을
 채택했습니다. `jihoop build --offline -O3`으로 생성한 EFI 애플리케이션은
-322,048바이트, 파일 시스템 이미지는 3,738,760바이트입니다. 이미지 생성은
-부팅 검증이 아닙니다.
+322,048바이트, 파일 시스템 이미지는 3,738,760바이트입니다. 이미지 생성은 부팅 검증이 아닙니다. 이후
+[별도 QEMU CI](https://github.com/jihoop-lang/jihoop/actions/runs/53190485442/job/164714474775)에서
+한 CPU의 headless 부팅, 태스크 선점 및 게스트 안에서 커널 이미지 재빌드를 확인하는
+원래 `guest/headless` 테스트가 성공했습니다. 실제 하드웨어에서의 부팅은 확인하지 않았습니다.
 
 jihoop-boot도 무조건 더 오래된 버전으로 돌아가지 않습니다. 예전
 `d4dbce44edcfe01e7b9489bc5849b8b904784409`는 0.29 표준 라이브러리의
