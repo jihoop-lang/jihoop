@@ -1,12 +1,12 @@
-# Jihoop 복구 개발 브랜치
+# Jihoop 복구 릴리스 계열
 
 [English](RECOVERY.md)
 
-이 브랜치는 `v0.29.0` (`1c7da88b01e88317ff0238e063b45fcc54102411`)과
+Jihoop 0.33.0은 기존 언어로 복구하는 릴리스 계열입니다. `v0.29.0` (`1c7da88b01e88317ff0238e063b45fcc54102411`)과
 이후 `80f1d06c6e946b5f9a994e2e12bbf9b096c556ab`까지 호환 가능한 네 커밋을
 기준으로 합니다. Aleph 이전의 정적 분석 개선과 Jihoox에 필요한 x86-64
-좁은 폭 메모리 접근 명령을 보존합니다. 새 릴리스나 `main` 롤백이 아니며,
-기존 릴리스와 Lambda 연구는 별도로 보존합니다. 기존 `.jhp` 문법과 자체 호스팅
+좁은 폭 메모리 접근 명령과 이후 복구 검사를 보존합니다.
+기존 릴리스와 Lambda 연구는 이력에 남습니다. 기존 `.jhp` 문법과 자체 호스팅
 네이티브 컴파일러, C에 가까운 메모리 제어, 내장 큐비컬 증명 검사기를 유지합니다.
 
 ## 설계 원칙
@@ -24,19 +24,21 @@
 - 과거 연구는 비교 자료로 보존합니다. Lambda의 기능을 가져올 때 실제 호환성
   측면의 이점, 좁은 구현 범위, 통과 및 거부 테스트를 먼저 확보합니다.
 
-## Linux에서 재현하기
+## Linux에서 복구 후보 재현하기
 
 ```sh
-git clone --branch dot/recovery-compiler --single-branch https://github.com/jihoop-lang/jihoop.git
+git clone --branch dot/recovery-v0.33.0 --single-branch https://github.com/jihoop-lang/jihoop.git
 cd jihoop
 ./bootstrap/stage1
 out/jihoop --version
 out/jihoop check compiler/main.jhp
 out/jihoop test recovery --offline
+out/jihoop test verified_argmax --offline
 out/jihoop test system_asm --offline
 ```
 
-버전은 `0.29.0` 그대로입니다. 태그 릴리스가 아닌 개발 브랜치이기 때문입니다.
+컴파일러 버전은 `0.33.0`입니다. 공식 릴리스가 게시되면 `v0.33.0`
+태그를 사용하세요.
 저장소 안의 시드를 사용해 부트스트랩할 수 있습니다. Lambda의 `.jhl` 라이브러리와
 섞지 말고 같은 체크아웃의 컴파일러와 라이브러리를 사용하세요. 다른 플랫폼과
 시드 재현, 추가 테스트는 [기존 부트스트랩 안내](docs/ko/bootstrap.md)를 참고하세요.

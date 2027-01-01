@@ -1,13 +1,13 @@
-# Jihoop recovery development branch
+# Jihoop recovery release line
 
 [한국어](RECOVERY.ko.md)
 
-This is an independent development alternative based on `v0.29.0`
+Jihoop 0.33.0 restores the established language, starting from `v0.29.0`
 (`1c7da88b01e88317ff0238e063b45fcc54102411`) plus four compatible maintenance
 commits through `80f1d06c6e946b5f9a994e2e12bbf9b096c556ab`. This preserves the
 pre-Aleph static-analysis fixes and narrow x86-64 memory access instructions
-needed by Jihoox. It is not a new release or a rollback of `main`. The released
-versions and Lambda research remain separate. The branch
+needed by Jihoox, alongside the subsequent recovery tests. Earlier releases
+and Lambda research remain in history. The recovery line
 keeps the established `.jhp` source language, self-hosted native compiler, C-like
 memory control, and integrated cubical proof checker.
 
@@ -28,20 +28,22 @@ memory control, and integrated cubical proof checker.
   concrete compatibility benefit, a narrowly scoped implementation, and positive
   and negative tests before it becomes a required language feature.
 
-## Reproduce this branch on Linux
+## Reproduce the recovery candidate on Linux
 
 ```sh
-git clone --branch dot/recovery-compiler --single-branch https://github.com/jihoop-lang/jihoop.git
+git clone --branch dot/recovery-v0.33.0 --single-branch https://github.com/jihoop-lang/jihoop.git
 cd jihoop
 ./bootstrap/stage1
 out/jihoop --version
 out/jihoop check compiler/main.jhp
 out/jihoop test recovery --offline
+out/jihoop test verified_argmax --offline
 out/jihoop test system_asm --offline
 ```
 
-The version remains `0.29.0`: this is a development branch, not a tagged
-release. The bundled seed is sufficient for the bootstrap; use the library in
+The compiler reports `0.33.0`. The release tag `v0.33.0`, when published,
+points to the official release. The bundled seed is sufficient for the
+bootstrap; use the library in
 this checkout with its compiler rather than mixing it with Lambda's `.jhl`
 library. See [the original bootstrap guide](docs/bootstrap.md) for other
 platforms, independent seed reproduction and optional larger suites.

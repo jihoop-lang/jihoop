@@ -1,6 +1,6 @@
-# Jihoop 0.29.0
+# Jihoop 0.33.0
 
-> 독립 개발 후보: [복구 브랜치 안내](RECOVERY.ko.md). 이 브랜치는 새 릴리스가 아닙니다.
+> 복구 릴리스 계열: [설계·호환성·검증 안내](RECOVERY.ko.md). 기존 `.jhp` 언어를 지원합니다.
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
@@ -41,7 +41,7 @@ out/jihoop learn --ko
 
 Jihoox용 사용자 프로그램은
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`로 빌드하세요.
-Jihoop 0.29.0은 JX64 실행 파일을 만듭니다. 기존 `v0.28.0` 태그의 소스는
+Jihoop 0.33.0은 0.29.0에서 도입한 JX64 실행 파일 형식을 유지합니다. 기존 `v0.28.0` 태그의 소스는
 Jihoox용 ELF를 만듭니다. `./bootstrap/stage1`으로 컴파일러를 빌드하고
 같은 소스 버전의 라이브러리를 쓰세요. `fn main(args: []str)`은 프로그램
 이름 뒤에 오는 인수를 받습니다.

@@ -1,5 +1,26 @@
 # Release notes
 
+## 0.33.0 — recovery line
+
+Jihoop resumes the established `.jhp` systems and proof language from
+`v0.29.0` and its four compatible maintenance commits. The `.jhl` language
+and the designs in versions [0.30](https://github.com/jihoop-lang/jihoop/releases/tag/v0.30.0),
+[0.31](https://github.com/jihoop-lang/jihoop/releases/tag/v0.31.0), and
+[0.32](https://github.com/jihoop-lang/jihoop/releases/tag/v0.32.0) remain
+historical releases; their incompatible source syntax is not silently accepted.
+Use the libraries shipped with this compiler. There is no new GC or required
+effect annotation.
+
+- Keep the self-hosted compiler, manual memory, native targets (including
+  Jihoox JX64 and UEFI), and integrated cubical and integer verification.
+- Retain pre-Aleph static-analysis improvements and narrow x86-64 byte and
+  word memory instructions required by Jihoox.
+- Add [recovery acceptance](../RECOVERY.md) and [verified first-maximum selection](../examples/verified_argmax.jhp)
+  examples: execute the programs, replay supported proofs, and reject deliberately wrong
+  contracts and theorems. Tests do not prove the whole compiler or arbitrary binaries.
+- Reproduce the new Linux seeds and all five compiler downloads with the
+  existing offline release procedure.
+
 ## 0.29.0
 
 ### Run a Jihoop program on Jihoox
