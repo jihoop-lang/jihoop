@@ -51,6 +51,42 @@ the original right identity theorem.
 out/jhl run --package libmath ../libmath lambda/examples/libmath-fold.jhp
 ```
 
+## Indices and higher constructors
+
+The [vector example](examples/indexed.jhp) checks a family indexed by a
+natural number. The induction hypothesis for its tail carries the tail's
+length. The [tree example](examples/nested.jhp) uses one motive for a
+tree and another for its list of subtrees.
+
+A higher inductive type can also have paths and squares. In the
+[panel example](examples/higher.jhp), each point has a label and two
+loops. A square has one loop along its bottom and top and the other
+on its left and right. Try swapping the dimensions in the result of
+the `tile` branch. The four corners still agree, but the checker reports
+the first incorrect edge.
+
+```sh
+out/jhl run lambda/examples/higher.jhp
+out/jhl check ../libmath/foundations/quotient.jhp
+out/jhl check ../libmath/topology/torus.jhp
+out/jhl run --package libmath ../libmath lambda/examples/libmath-circle.jhp
+```
+
+The [circle example](examples/libmath-circle.jhp) constructs a family
+over the original library's circle. Both endpoint types are `Bool`.
+Transport around the loop flips a bit. The example checks this action
+against `coverBeta` and proves that two turns restore the input. Running
+it prints `false true false`.
+
+For an unindexed `hit`, declare points before cells. Write the field
+patterns first, followed by a dimension for each path layer. A cell
+method must agree on every face with the earlier methods and recursive
+hypotheses. In `with (x, y, p, q)`, a recursive path field between two
+recursive points contributes a dependent path between their images.
+The checker accepts direct uniform recursion and such path fields.
+Fields that hide a recursive occurrence behind a function are rejected.
+A neutral computation may still fail native extraction with a diagnostic.
+
 ## How braced sources work
 
 ```jhp
@@ -68,6 +104,10 @@ a single `println` of Boolean values or byte strings elaborates to a
 `main` that returns bytes. The process adapter writes the result.
 The checker still verifies every declaration following the script.
 
+* Braced declarations use level zero for an unconstrained universe
+  parameter. Native `.jhl` declarations require a level argument in that
+  situation. An explicit `.{...}` works in both. Nested braced binders
+  may shadow outer variables. Duplicate parameters are rejected.
 * A `.jhp` file has its own scope. Use `pub` for exports and explicit
   imports for dependencies. Stdin uses ordinary Lambda syntax.
 * `def` may infer a nonrecursive result. See [parameter inference](implicit.md)

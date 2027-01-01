@@ -1,0 +1,113 @@
+import "../lambda.jhp" { native_lambda }
+import "../../testing/cli.jhp" { scratch }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
+import std.task { Context, Output, output, read, replace_file, write }
+import std.testing { expect, expect_equal }
+import std.text { contains, replace }
+
+fn ok(ctx: *Context, command: []str) {
+    let result = output(ctx, command)
+    if result.code != 0 { println(result.stderr) }
+    expect_equal(result, Output { code: 0, stdout: "", stderr: "" })
+}
+
+fn fails(ctx: *Context, compiler: str, source: str, message: str) {
+    replace_file(ctx, "bad.jhp", source)
+    let result = output(ctx, [compiler, "check", "--", "bad.jhp"])
+    if !contains(result.stderr, message) { println(result.stderr) }
+    expect(result.code == 1 && result.stdout == "" && contains(result.stderr, message))
+}
+
+// Index computation and payload selection must agree in conversion and
+// at runtime. The first constructor field is the tail length, not a type.
+pub fn test_vectors(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let sample = read(ctx, "lambda/examples/indexed.jhp")
+    scratch(ctx)
+    write(ctx, "vector.jhp", sample)
+    ok(ctx, [compiler, "-o", "example", "--", "vector.jhp"])
+    expect_equal(output(ctx, ["./example"]), Output { code: 0, stdout: "42\n", stderr: "" })
+    write(ctx, "use.jhp", `import "vector.jhp" as v
+theorem emptyLength[A: Type](xs: v.Vec(A, v.zero)) -> Path(v.Nat, v.size(xs), v.zero) {
+    match xs { v.nil => refl, v.cons(_, _, _) with (p) => path i => v.suc(p(i)) }
+}
+theorem successor[A: Type, n: v.Nat](xs: v.Vec(A, v.suc(n))) -> Path(v.Nat, v.size(xs), v.suc(n)) {
+    match xs { v.nil => refl, v.cons(_, _, _) with (p) => path i => v.suc(p(i)) }
+}
+theorem beta(A: Type, n: v.Nat, x: A, xs: v.Vec(A, n))
+    -> Path(A, v.head(v.cons(A, n, x, xs)), x) { refl }`)
+    ok(ctx, [compiler, "check", "--", "use.jhp", "vector.jhp"])
+    fails(ctx, compiler, replace(ctx.mem, sample, "path i => suc(ih(i))", "ih"), "expected Path")
+    fails(ctx, compiler, replace(ctx.mem, sample, "cons(B, k, f(x), ys)", "ys"), "expected Vec")
+    fails(ctx, compiler, replace(ctx.mem, sample, "Vec(k, v) =>", "Vec(v) =>"), "index and a value binder")
+    fails(ctx, compiler, replace(ctx.mem, sample, "head(map(pair, U64, fn x => x + 1))", "head(nil(U64))"),
+        "cannot infer implicit argument")
+}
+
+// The uniform endpoint x and the varying endpoint y are different
+// arguments. Transport along reflexivity computes. An arbitrary identity
+// witness at x does not become the reflexive constructor by induction.
+pub fn test_identity(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let source = `hit Id(A: Type, x: A): A -> Type { same: Id(A, x, x) }
+def ind(A: Type, x: A, P: (y: A) -> Id(A, x, y) -> Type, d: P(x, same(A, x)),
+    y: A, e: Id(A, x, y)) -> P(y, e) {
+    match e return { Id(z, v) => P(z, v) } { same => d }
+}
+def toPath[A: Type, x: A, y: A](e: Id(A, x, y)) -> Path(A, x, y) { match e { same => refl } }
+def fromPath[A: Type, x: A, y: A](p: Path(A, x, y)) -> Id(A, x, y) {
+    transport(path i => Id(A, x, p(i)), same(A, x))
+}
+theorem roundTrip[A: Type, x: A, y: A](e: Id(A, x, y))
+    -> Path(Id(A, x, y), fromPath(toPath(e)), e) {
+    match e { same => path j => transp(path _ => Id(A, x, x), j, same(A, x)) }
+}
+def main() -> U64 { ind(Bool, false, fn y => fn e => U64, 42, false, same(Bool, false)) }`
+    write(ctx, "identity.jhp", source)
+    ok(ctx, [compiler, "-o", "demo", "--", "identity.jhp"])
+    expect_equal(output(ctx, ["./demo"]), Output { code: 42, stdout: "", stderr: "" })
+    fails(ctx, compiler, `hit Id(A: Type, x: A): A -> Type { same: Id(A, x, x) }
+def wrong(p: Id(Bool, true, true)) -> Path(Id(Bool, true, true), p, same(Bool, true)) {
+    match p { same => refl }
+}`, "refl endpoints differ")
+}
+
+pub fn test_signature(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    fails(ctx, compiler, "hit T : Bool -> Bool {}", "expected a single index")
+    fails(ctx, compiler, "hit T : Type -> Type {}", "index type must be in Type")
+    fails(ctx, compiler, "hit T : Bool -> Type { p: T(Bool) }", "expected Bool, found Type(0)")
+    fails(ctx, compiler, "hit T(A: Type) : Bool -> Type { p: T(Bool, true) }", "unchanged parameters")
+    fails(ctx, compiler, "hit T(A: Type) : Bool -> Type { p(xs: T(Bool, false)): T(A, true) }", "uniform parameters")
+    fails(ctx, compiler, "hit T : Bool -> Type { p(f: T(false) -> Bool): T(true) }", "strictly positive")
+    fails(ctx, compiler, "hit T : Bool -> Type { p(v: List[T(false)]): T(true) }", "direct recursion")
+    fails(ctx, compiler, "hit T : Bool -> Type { p(x: T(true)): T(match x {}) }", "cannot eliminate")
+    fails(ctx, compiler, "hit T : Bool -> Type { p(k: Bool, k: Bool): T(k) }", "duplicate local binding")
+}
+
+pub fn test_methods(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let source = `hit T : Bool -> Type { p: T(true), q(i: Bool, x: T(i)): T(!i) }
+def copy[b: Bool](z: T(b)) -> T(b) {
+    match z return { T(i, v) => T(i) } { p => p, q(i, _) with (h) => q(i, h) }
+}`
+    write(ctx, "good.jhp", source)
+    ok(ctx, [compiler, "check", "--", "good.jhp"])
+    fails(ctx, compiler, replace(ctx.mem, source, "q(i, h)", "h"), "expected T(not(i)), found T(i)")
+    fails(ctx, compiler, replace(ctx.mem, source, "p => p,", ""), "exactly one branch per constructor")
+    fails(ctx, compiler, replace(ctx.mem, source, "p => p", "p with (h) => p"), "no direct recursive field")
+    fails(ctx, compiler, replace(ctx.mem, source, "with (h)", "with (h, u)"), "one induction hypothesis")
+    fails(ctx, compiler, replace(ctx.mem, source, "T(i, v)", "T(i, i)"), "duplicate local binding i")
+    fails(ctx, compiler, replace(ctx.mem, source, "T(i, v)", "X(i, v)"), "return family must match")
+    fails(ctx, compiler, replace(ctx.mem, source, "T(i, v) => T(i)", "T(i, v) => i"), "expected a type")
+    fails(ctx, compiler, `hit T(A: Type): Bool -> Type { p(a: A): T(A, true) }
+def bad(z: T(T(Bool, true), true)) -> Bool { match z { p(_) with (h) => h } }`, "no direct recursive field")
+}

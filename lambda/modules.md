@@ -47,8 +47,12 @@ out next to Jihoop, the [Lambda client](examples/libmath.jhl) can import
 
 ```sh
 out/jhl check --package libmath ../libmath lambda/examples/libmath.jhl
-out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
+printf '1\n' | out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
+out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
 ```
+
+The Lambda client prints `0 1`. The original libmath example prints
+`false true false`.
 
 Repeat `--package` for additional names. Each name starts with an ASCII
 letter or `_` and can also contain digits and `-`. Names must be unique.
@@ -73,8 +77,9 @@ def right(d: Direction): Direction =
 pub def reverse(d: Direction): Direction = right(right(d))
 ```
 
-A file with an import, `pub` or `private` has its own scope. Its declarations
-are private unless marked `pub`. A public `data` declaration exports its
+A `.jhl` file with an import, `pub` or `private` has its own scope. Every
+braced `.jhp` file has its own scope. Declarations in these files are
+private unless marked `pub`. A public `data` declaration exports its
 constructors, and a public record exposes its fields. The helper `right`
 above is visible only in the compass. A client can still compute with
 `reverse`. Use `pub opaque` to export a checked definition whose body must
@@ -95,6 +100,13 @@ declaration preserves its identity. Two different declarations sharing
 one local name cause an error. Use separate aliases to disambiguate.
 A local parameter can shadow a namespace. In `def read(c: Box): U64 = c.x`,
 the dot projects a field of the parameter.
+
+In braced `.jhp` files, declarations, imports and local binders can take
+precedence over built-in names such as `List`, `nil`, `cons` and `same`.
+For example, `List(A)` can refer to a user-defined family. In a `.jhl` client,
+qualify those names as `l.List(A)` and `l.nil(A)` or give them aliases
+with `import "list.jhp" { List as Seq, nil as Nil, cons as Cons }`.
+This leaves `List[A]` and `nil[A]()` available for native lists.
 
 ## Source inputs
 
@@ -128,7 +140,7 @@ ends with a NUL byte. Even a source with no imports ends in two NULs.
 
 ## Existing programs
 
-Plain files without imports or visibility markers retain a shared scope.
+Plain `.jhl` files without imports or visibility markers retain a shared scope.
 If every file is plain, they are joined with one newline between them,
 just as when building the compiler itself. In a mixed build, each plain
 file must contain complete declarations. It can see the other plain files,

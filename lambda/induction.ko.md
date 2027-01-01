@@ -44,3 +44,35 @@ out/jhl run lambda/examples/induction.jhp
 ```
 
 예제는 `plusZero`를 검증하고 `four`를 출력합니다.
+
+## 컨테이너를 통한 귀납법
+
+[트리 예제](examples/nested.jhp)에서 각 노드는 값과 자식들의 연결
+목록을 담습니다. `Tree(A)`는 재귀 자료형입니다. `Chain`은 타입
+매개변수가 하나인 일반 자료형입니다.
+
+```jhp
+hit Chain(A: Type) {
+    end: Chain(A)
+    link(x: A, xs: Chain(A)): Chain(A)
+}
+hit Tree(A: Type) { node(x: A, xs: Chain(Tree(A))): Tree(A) }
+
+def map[A: Type](t: Tree(A), B: Type, f: A -> B) -> Tree(B) {
+    match t { node(x, _) with (ys) => node(B, f(x), ys) }
+}
+```
+
+결과 타입 `Tree(B)`는 입력 트리에 의존하지 않습니다. 따라서 검사기는
+각 자식의 결과를 원래 순서대로 모아 `ys: Chain(Tree(B))`를 만드는
+순회 함수를 생성할 수 있습니다. 컨테이너는 엄격한 양성 조건을
+만족해야 하며, 검사기는 생성자 호출을 하나씩 검증합니다. 연결
+목록에서 시작하려면 `match ts return { Tree(_) => Tree(B) }` 뒤에
+위와 같은 `node` 분기를 씁니다.
+
+결과 타입이 입력에 의존하면 두 자료형의 `return` 절과 모든 생성자의
+분기를 작성합니다. 예제에서는 항등 함수를 적용해도 트리 목록이
+그대로임을 증명합니다. `link` 분기는 첫 트리에 대한 증명과 나머지
+목록에 대한 증명을 받습니다. 예제에는 모든 트리의 합을 구하는
+계산도 있습니다. `out/jhl run lambda/examples/nested.jhp`로 실행하면
+종료 코드는 42입니다.

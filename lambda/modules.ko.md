@@ -52,8 +52,12 @@ out/jhl run lambda/examples/modules/main.jhl -- "두 단어" ""
 
 ```sh
 out/jhl check --package libmath ../libmath lambda/examples/libmath.jhl
-out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
+printf '1\n' | out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
+out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
 ```
+
+Lambda 예제는 `0 1`을 출력하고, libmath의 원본 예제는
+`false true false`를 출력합니다.
 
 패키지가 여러 개면 `--package`를 반복해서 쓰세요. 이름은 영문자나
 `_`로 시작하고, 그 뒤에는 숫자와 `-`도 쓸 수 있습니다. 같은 이름을
@@ -78,8 +82,9 @@ def right(d: Direction): Direction =
 pub def reverse(d: Direction): Direction = right(right(d))
 ```
 
-`import`, `pub`, `private` 중 하나라도 쓰면 그 파일에 독립된 이름 공간이
-생깁니다. 이때 `pub`을 붙인 선언만 다른 파일에서 가져올 수 있습니다.
+`.jhl` 파일에서 `import`, `pub`, `private` 중 하나라도 쓰면 그 파일에 독립된
+이름 공간이 생깁니다. 중괄호 문법의 `.jhp` 파일에는 항상 독립된 이름 공간이
+있습니다. 이때 `pub`을 붙인 선언만 다른 파일에서 가져올 수 있습니다.
 공개한 `data`의 생성자와 레코드의 필드도 함께 공개됩니다.
 위의 `right`는 나침반 안에서만 보이지만, 다른 모듈도 `reverse`를 사용해
 계산할 수 있습니다. 타입 검사 중에 정의를 펼치지 않도록 하려면
@@ -101,6 +106,13 @@ pub def reverse(d: Direction): Direction = right(right(d))
 같은 이름으로 가져오면 거부합니다. 이때는 별칭으로 구분하세요.
 함수의 인자가 이름 공간과 같은 이름이면 인자가 우선합니다.
 `def read(c: Box): U64 = c.x`의 점은 레코드 인자의 필드를 선택합니다.
+
+중괄호 문법의 `.jhp` 파일에서는 `List`, `nil`, `cons`, `same` 같은 내장 이름보다
+해당 파일에서 선언하거나 가져온 이름, 지역 변수가 우선합니다.
+예를 들어 `List(A)`는 사용자가 정의한 타입 족을 가리킬 수 있습니다.
+`.jhl`에서 이 이름들을 가져오려면 `l.List(A)`, `l.nil(A)`처럼 이름 공간을
+앞에 붙이거나 `import "list.jhp" { List as Seq, nil as Nil, cons as Cons }`처럼
+별칭을 쓰세요. 내장 리스트는 그대로 `List[A]`와 `nil[A]()`로 씁니다.
 
 ## 소스 입력
 
@@ -136,7 +148,7 @@ import를 읽고 입력 순서대로 파일마다 레코드 하나를 출력합�
 
 ## 기존 프로그램
 
-import나 공개 범위 표시가 없는 기존 파일들은 이름 공간을 공유합니다.
+import나 공개 범위 표시가 없는 기존 `.jhl` 파일들은 이름 공간을 공유합니다.
 입력 전체가 이런 파일이면 컴파일러를 빌드할 때와 마찬가지로 파일
 사이에 줄바꿈을 하나씩 넣고 합칩니다. 모듈과 함께 사용할 때는 각 파일의
 선언이 파일 안에서 끝나야 합니다. 기존 파일끼리는 서로의 이름을 볼 수 있고,

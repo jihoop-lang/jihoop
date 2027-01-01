@@ -1,0 +1,116 @@
+// Unlike ordinary variants a cell has a telescope. Substitute the
+// family's actual parameters and all earlier field names simultaneously.
+def cellFields(fields: List[Term], names: List[Term], env: Env, formals: List[Term],
+               args: List[Term], acc: List[Term]): Checked =
+    if empty(fields) then ok(replaceKids(atom("params"), acc), none()) else
+    let key = first(names) in
+    if primitive(key.name) || has(local(env, key.name)) || termName(acc, key.name, none()) then duplicate(key) else
+    let f = first(fields) in
+    let ty = instantiate(child(f, 0), formals, args) in
+    if cBad(ty) then limit(key) else
+    let p = located(param(key.name, ty), key.pos) in
+    cellFields(tail(fields), tail(names), env, cons(f, formals), cons(key, args), cons(p, acc))
+
+def cellAxes(xs: List[Term], env: Env, acc: List[Term]): Checked =
+    if empty(xs) then ok(replaceKids(atom("params"), acc), none()) else
+    let key = first(xs) in
+    if primitive(key.name) || has(local(env, key.name)) || termName(acc, key.name, none()) then duplicate(key) else
+    cellAxes(tail(xs), env, cons(located(param(key.name, atom("I")), key.pos), acc))
+
+def cellGoal(ctx: MatchContext, goal: Term, x: Term): Term =
+    if has(ctx.motive) then two("app", ctx.motive, x) else goal
+
+// For p : Path(H, x, y), its image is a dependent path over p between
+// the previously bound images of x and y. The endpoints come from the
+// checked declaration, never from the pattern or its body.
+def cellHypothesis(ctx: MatchContext, goal: Term, fields: List[Term], slot: Term,
+                   images: List[Term], key: Term): Checked =
+    let x = termAt(fields, slot.num) in
+    if not(is(slot, "pathSlot")) then ok(key, cellGoal(ctx, goal, x)) else
+    let a = termAt(fields, child(slot, 0).num) in
+    let b = termAt(fields, child(slot, 1).num) in
+    let u = cReplacement(images, a.name) in
+    let v = cReplacement(images, b.name) in
+    let axis = cFresh(512, cons(ctx.motive, cons(goal, appendTerms(fields, images))), "$over") in
+    if len(axis) == 0 || not(is(u, "var") && is(v, "var")) then limit(key) else
+    let point = cPoint(x, variable(axis), a, b) in
+    let ty = if has(ctx.motive) then three("PathP", cLine(axis, cellGoal(ctx, goal, point)), u, v)
+             else three("Path", goal, u, v) in
+    ok(cLine(axis, cPoint(key, variable(axis), u, v)), ty)
+
+def cellBindings(slots: List[Term], names: List[Term], ctx: MatchContext, goal: Term,
+                 fields: List[Term], acc: List[Term], images: List[Term]): Checked =
+    if empty(slots) then ok(replaceKids(atom("params"), acc), replaceKids(atom("images"), images)) else
+    let key = first(names) in
+    if primitive(key.name) || has(local(ctx.context, key.name)) || termName(acc, key.name, none()) then duplicate(key) else
+    let slot = first(slots) in
+    let ih = cellHypothesis(ctx, goal, fields, slot, images, key) in
+    if failed(ih) then ih else
+    let p = located(param(key.name, ih.ty), key.pos) in
+    let image = param(termAt(fields, slot.num).name, ih.value) in
+    cellBindings(tail(slots), tail(names), ctx, goal, fields, cons(p, acc), cons(image, images))
+
+def openCell(axes: List[Term], env: Env, x: Term, ty: Term): Term =
+    if empty(axes) then x else
+    let head = whnf(1024, env, ty) in
+    if not(cIsPath(head)) then cPoison() else
+    let r = first(axes) in
+    let next = cPoint(x, r, child(head, 1), child(head, 2)) in
+    openCell(tail(axes), env, next, cUnder(head, r))
+
+def cellFace(axis: Term, end: Term, env: Env, action: CellAction, body: Term): Bytes =
+    let source = subst(child(action.elim, 0), axis.name, end) in
+    let actual = subst(body, axis.name, end) in
+    let expected = cellArgument(1024, cAllowance(), env, action, source) in
+    if expected.cWork == 0 || cBad(actual) then "path constructor boundary exceeds the reduction limit" else
+    if not(has(expected.cResult)) then "path constructor boundary must use earlier methods or recursive fields" else
+    let message = cat3("path constructor boundary mismatch at ", sourceDisplayName(axis.name), cat(" = ", end.tag)) in
+    cDisagreement(1024, env, actual, expected.cResult, message)
+
+def cellFaces(axes: List[Term], env: Env, action: CellAction, body: Term): Bytes =
+    if empty(axes) then "" else
+    let low = cellFace(first(axes), atom("i0"), env, action, body) in
+    if len(low) != 0 then low else
+    let high = cellFace(first(axes), atom("i1"), env, action, body) in
+    if len(high) != 0 then high else
+    cellFaces(tail(axes), env, action, body)
+
+def cellLines(xs: List[Term], body: Term): Term =
+    if empty(xs) then body else cellLines(tail(xs), cLine(first(xs).name, body))
+
+def checkCell(fuel: U64, ctx: MatchContext, g: Global, branch: Term, goal: Term,
+              prior: List[Term]): Checked =
+    if fuel == 0 then limit(branch) else
+    let n = arityOf(g.gBody.kids) in
+    let d = if is(g.gBody, "square") then 2 else 1 in
+    let vars = child(branch, 0).kids in
+    if n + d != arityOf(vars) then bad(branch, "expected one pattern per field and one binder per dimension") else
+    if not(has(goal)) then bad(branch, "path elimination requires a motive or an expected type") else
+    let fields = takeTerms(n, vars) in
+    let axes = skipTerms(n, vars) in
+    let ps = cellFields(g.gBody.kids, fields, ctx.context, ctx.typeParams, ctx.carrier.kids, nil[Term]()) in
+    if failed(ps) then ps else
+    let self = replaceKids(ctx.carrier, etaArguments(ctx.typeParams, nil[Term]())) in
+    let slots = higherSlots(g.gBody.kids, self, nil[Term](), 0) in
+    let clause = child(branch, 2) in
+    if arityOf(clause.kids) != arityOf(slots) || (has(clause) && empty(slots)) then
+        bad(branch, "expected one induction hypothesis per recursive cell field")
+    else
+        let ih = cellBindings(slots, clause.kids, ctx, goal, fields, ps.value.kids, nil[Term]()) in
+        if failed(ih) then ih else
+        let all = cellAxes(axes, ctx.context, ih.value.kids) in
+        if failed(all) then all else
+        let inner = Env(ctx.context.globals, appendTerms(all.value.kids, ctx.context.locals)) in
+        let args = appendTerms(ctx.carrier.kids, fields) in
+        let f = node("call", g.gName, 0, branch.pos, args) in
+        let source = openCell(axes, inner, f, instantiate(g.gResult, g.gParams, args)) in
+        if cBad(source) then limit(branch) else
+        let body = check(fuel - 1, inner, child(branch, 1), cellGoal(ctx, goal, source)) in
+        if failed(body) then body else
+        let family = if has(ctx.motive) then ctx.motive else two("lam", ctx.carrier, goal) in
+        let elim = node("case", ctx.carrier.name, arityOf(ctx.typeParams), branch.pos, cons(source, cons(family, reversed(prior)))) in
+        let err = cellFaces(axes, inner, CellAction(elim, ih.ty.kids, true), body.value) in
+        if len(err) != 0 then bad(branch, err) else
+        let method = branchLambdas(ih.value.kids, cellLines(reversed(axes), body.value)) in
+        let info = node("cellSlots", "", d, branch.pos, slots) in
+        ok(node("cellArm", g.gName, n, branch.pos, terms2(method, info)), goal)

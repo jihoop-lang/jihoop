@@ -86,7 +86,14 @@ import "right.jhl" *`)
     replace_file(ctx, "bad.jhl", `import "left.jhl" as a
 import "right.jhl" as b
 def mistake(): a.Box = b.Box(3)`)
-    fails(ctx, command, "bad.jhl:3:26: error: expected")
+    fails(ctx, command, "bad.jhl:3:26: error: expected Box (from left.jhl), found Box (from right.jhl)")
+    replace_file(ctx, "bad.jhl", `import "left.jhl" as a
+import "right.jhl" as b
+def mistake(): List[a.Box] = nil[b.Box]()`)
+    fails(ctx, command, "expected List[Box (from left.jhl)], found List[Box (from right.jhl)]")
+    replace_file(ctx, "bad.jhl", `import "left.jhl" as a
+def mistake(): a.Box = true`)
+    fails(ctx, command, "expected Box, found Bool\n")
     replace_file(ctx, "bad.jhl", `import "left.jhl" as a
 def leak(): U64 = read()`)
     fails(ctx, command, "unknown definition read")
@@ -107,7 +114,7 @@ pub fn test_paths(ctx: *Context) {
 import "@pkg/value.jhl" { answer }
 def main(): U64 = answer()`)
     fails(ctx, [compiler, "-o", "missing", "--", "entry.jhl"],
-          "entry.jhl:2:8: error: missing module @pkg/value.jhl")
+        "entry.jhl:2:8: error: missing module @pkg/value.jhl")
     absent(ctx, "missing")
     accepts(ctx, [compiler, "check", "--", "entry.jhl", "./@pkg//value.jhl"])
     fails(ctx, [compiler, "check", "--", "@pkg/value.jhl", "@pkg/./value.jhl"], "duplicate module path")
@@ -152,4 +159,88 @@ def main(): U64 = helper(40)`)
     write(ctx, "one.jhl", "def part(): Bytes = // pub import")
     write(ctx, "two.jhl", `"pub def import"`)
     accepts(ctx, [compiler, "check", "--", "one.jhl", "two.jhl"])
+}
+
+// Braced files may define ordinary names that are primitives in .jhl.
+// Every occurrence, including a constructor pattern, must use its scope.
+pub fn test_braced_names(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    write(ctx, "base.jhp", `pub hit List(A: Type) {
+    nil: List(A)
+    cons(x: A, xs: List(A)): List(A)
+}
+pub hit Circle { base: Circle }
+pub def circleRec(x: Circle) -> Bool { match x { base => true } }
+pub def circleInd(x: Circle) -> Bool { circleRec(x) }
+pub def I : Bool { true }
+pub def same(x: Bool) -> Bool { !x }
+pub def join(x: Bool, y: Bool) -> Bool { x && y }
+pub def not(x: Bool) -> Bool { x }
+pub def forward(x: Bool) -> Bool { not(x) }
+pub def backward(x: Bool) -> Bool { same(x) }`)
+    write(ctx, "main.jhp", `import "base.jhp" { List, nil, cons, Circle, base, circleInd, same, not, join, forward, I }
+import "base.jhp" as l
+record Box(same: Bool)
+theorem intro(same: Bool) -> Path(Bool, same, same) by { cases same refl }
+theorem abstract : Bool -> Path(Bool, true, true) by { intro same refl }
+def atPath(x: Bool, p: Path(Bool, x, x)) -> Path(Bool, x, x) { path same => p(same) }
+def read(x: Box) -> Bool { x.same }
+def head(xs: List(Bool)) -> Bool {
+    match xs { nil => false, cons(same, tail) => same }
+}
+def pick(I: Bool, same: Bool -> Bool) -> Bool { same(I) }
+def local() -> Bool {
+    let I = true
+    let same = fn (x: Bool) => x
+    let not = fn (x: Bool) => x
+    same(not(I)) && !false
+}
+def main(): Bytes {
+    if read(Box(head(cons(Bool, I, nil(Bool))))) && pick(false, same) && local() &&
+       circleInd(base) && join(not(true), forward(true)) && l.backward(false) { "ok" } else { "failed" }
+}`)
+    accepts(ctx, [compiler, "-o", "example", "--", "base.jhp", "main.jhp"])
+    expect_equal(output(ctx, ["./example"]), Output { code: 0, stdout: "ok", stderr: "" })
+    write(ctx, "client.jhl", `import "base.jhp" as l
+import "base.jhp" { List as Seq, nil as Nil, cons as Cons, Circle as Ring, base as Zero, circleRec as visit, I as yes }
+def head(xs: Seq(Bool)): Bool = match xs with l.nil => false, l.cons(x, ys) => x end
+def main(): U64 = if visit(Zero) && head(l.cons(Bool, yes, Nil(Bool))) then 42 else 1`)
+    accepts(ctx, [compiler, "-o", "client", "--", "client.jhl", "base.jhp"])
+    expect_equal(output(ctx, ["./client"]), Output { code: 42, stdout: "", stderr: "" })
+    replace_file(ctx, "client.jhl", `import "base.jhp" { same }`)
+    fails(ctx, [compiler, "check", "--", "client.jhl", "base.jhp"], "reserved name same")
+    rejects(ctx, compiler, "def same(x: Bool): Bool = x", "reserved name same")
+    replace_file(ctx, "main.jhp", `import "base.jhp" *
+def todo(same: Circle, _: Bool) -> Circle { ? }`)
+    let goal = output(ctx, [compiler, "check", "--", "main.jhp", "base.jhp"])
+    expect(goal.code == 1 && contains(goal.stderr, "  same : Circle\n") && contains(goal.stderr, "  _ : Bool\n"))
+    expect(contains(goal.stderr, "⊢ Circle\n") && !contains(goal.stderr, "@"))
+}
+
+// A same-spelled user function must not count as a decreasing primitive.
+pub fn test_braced_locals(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let cmd = [compiler, "check", "--", "src.jhp"]
+    write(ctx, "src.jhp", `def fallback(xs: List[Bool]) -> Bool { empty(xs) }
+def main(): U64 { if fallback(nil[Bool]()) { 42 } else { 1 } }`)
+    accepts(ctx, cmd)
+    for source in [`def bad(xs: List[Bool], tail: List[Bool] -> List[Bool]) -> Bool {
+    if empty(xs) { true } else { bad(tail(xs), tail) }
+}`, `def bad(xs: List[Bool], empty: List[Bool] -> Bool) -> Bool {
+    if empty(xs) { true } else { bad(tail(xs), empty) }
+}`, `def tail(xs: List[Bool]) -> List[Bool] { xs }
+def bad(xs: List[Bool]) -> Bool {
+    if empty(xs) { true } else { bad(tail(xs)) }
+}`] {
+        replace_file(ctx, "src.jhp", str(source))
+        fails(ctx, cmd, "must decrease")
+    }
+    replace_file(ctx, "src.jhp", "def bad(same: Bool, same: Bool) -> Bool { same }")
+    fails(ctx, cmd, "duplicate local binding same\n")
+    replace_file(ctx, "src.jhp", "def bad(Path: Bool) -> Bool { Path }")
+    fails(ctx, cmd, "expected an identifier")
 }

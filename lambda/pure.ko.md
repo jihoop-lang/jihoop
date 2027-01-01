@@ -52,6 +52,42 @@ out/jihoop run --offline scripts/lambda-libmath.jhp -- ../libmath --survey
 out/jhl run --package libmath ../libmath lambda/examples/libmath-fold.jhp
 ```
 
+## 인덱스와 고차 생성자
+
+[벡터 예제](examples/indexed.jhp)는 자연수를 인덱스로 쓰는 타입을
+검사합니다. 꼬리에 대한 귀납 가정은 그 꼬리의 길이를 담습니다.
+[트리 예제](examples/nested.jhp)에서는 트리와 자식 목록 각각에
+결과 타입을 지정합니다.
+
+고차 귀납 타입에는 경로나 정사각형도 선언할 수 있습니다.
+[패널 예제](examples/higher.jhp)의 각 점에는 숫자 하나와 루프 두
+개가 있습니다. 정사각형의 위아래 변은 첫 번째 루프이고 좌우 변은
+두 번째 루프입니다. `tile` 분기의 결과에서 두 차원 변수의 순서를
+바꿔 보세요. 꼭짓점은 모두 같지만 검사기가 첫 번째로 어긋난 변을
+알려 줍니다.
+
+```sh
+out/jhl run lambda/examples/higher.jhp
+out/jhl check ../libmath/foundations/quotient.jhp
+out/jhl check ../libmath/topology/torus.jhp
+out/jhl run --package libmath ../libmath lambda/examples/libmath-circle.jhp
+```
+
+[원 예제](examples/libmath-circle.jhp)는 원본 라이브러리의 원 위에
+타입족을 만듭니다. 경로의 양 끝 타입은 모두 `Bool`이지만 루프를 한
+바퀴 돌며 값을 전송하면 비트가 뒤집힙니다. `coverBeta`로 이 동작을
+확인하고 두 바퀴 돌면 입력이 복원된다는 사실도 증명합니다. 실행하면
+`false true false`가 출력됩니다.
+
+인덱스가 없는 `hit`에서는 점 생성자를 먼저 선언합니다. 경로 생성자의
+패턴에는 필드 뒤에 경로의 각 층에 대응하는 차원 변수를 적습니다.
+모든 변에서 분기 결과가 앞선 분기와 귀납 가정이 주는 값과 일치해야
+합니다. `with (x, y, p, q)`에서 재귀적으로 주어진 두 점을 잇는 경로는
+두 점의 계산 결과 사이의 의존 경로를 귀납 가정으로 받습니다. 같은
+매개변수를 가진 직접 재귀와 이 형태의 경로 필드를 지원합니다.
+함수 안에 재귀를 숨긴 필드는 거부합니다. 계산이 미결정 상태로 남으면
+기계어 생성 단계에서 진단을 표시할 수 있습니다.
+
 ## 중괄호 문법
 
 ```jhp
@@ -69,6 +105,10 @@ println(before, flip(before), flip(flip(before)))
 바이트열을 돌려주는 `main`을 만듭니다. 프로세스 어댑터가 그 결과를
 출력합니다. 스크립트 뒤에 오는 선언도 빠짐없이 검사합니다.
 
+* 중괄호 선언에서 결정되지 않은 우주 준위는 0으로 둡니다. `.jhl`
+  선언에는 이 경우 준위를 직접 지정해야 합니다. 두 문법 모두 `.{...}`를
+  쓸 수 있습니다. 중괄호 문법 안쪽의 바인더는 바깥 이름을 가릴 수
+  있습니다. 같은 매개변수 목록 안에서 이름이 중복되면 거부합니다.
 * `.jhp` 파일마다 별도 이름 공간이 있습니다. `pub`으로 공개 범위를
   지정하고 외부에서 쓸 이름을 명시적으로 가져옵니다. 표준 입력은
   기본 Lambda 문법으로 처리합니다.

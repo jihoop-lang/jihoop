@@ -136,7 +136,10 @@ def levelExpression(fuel: U64, r: Cursor): Parsed =
 
 def levelList(fuel: U64, r: Cursor, binders: Bool, acc: List[Term]): Parsed =
     if fuel == 0 then parseFail(r, "too many universe parameters") else
-    let item = if binders then Parsed(node("levelParam", cat("^", r.token.name), 0, r.token.pos,
+    // A braced declaration follows Jihoop's level-zero default. Native
+    // declarations still require every missing level to be inferred.
+    let defaultZero = if r.braces then 1 else 0 in
+    let item = if binders then Parsed(node("levelParam", cat("^", r.token.name), defaultZero, r.token.pos,
                                           terms1(atom("levelSort"))), identifier(r))
                else levelExpression(128, r) in
     let arg = if binders then item.tree else located(one("levelArg", item.tree), r.token.pos) in
@@ -292,13 +295,13 @@ def reverseGlobals(xs: List[Global], acc: List[Global]): List[Global] =
 
 def readDecl(r: Cursor, id: U64): ReadDecl =
     if r.braces && (sees(r, "let") || sees(r, "println")) then readScript(r, id) else
-    if not(sees(r, "def") || sees(r, "theorem") || sees(r, "opaque") || sees(r, "record") || sees(r, "data") || sees(r, "hit")) then
+    let datatype = sees(r, "data") || sees(r, "hit") || (r.braces && sees(r, "type")) in
+    if not(sees(r, "def") || sees(r, "theorem") || sees(r, "opaque") || sees(r, "record") || datatype) then
         ReadDecl(missing(), parseError(r, "expected def, theorem, opaque, record or data"))
     else
         let key = advance(r) in
         let after = identifier(key) in
         let fields = sees(r, "record") in
-        let datatype = sees(r, "data") || sees(r, "hit") in
         let levels = if (fields || datatype) && levelStart(after) then
                          parseFail(after, "universe parameters require a definition or theorem")
                      else parseLevels(after, true) in
@@ -321,7 +324,10 @@ def readDecl(r: Cursor, id: U64): ReadDecl =
                    else if r.braces && sees(r, "theorem") then "lemma" else r.token.name in
         let inputs = if same(kind, "lemma") then statementParams(params) else params in
         let ty = if same(kind, "lemma") then statement(1024, result.tree) else result.tree in
-        let decl = Global(kind, key.token.name, id, key.token.pos, inputs, ty, body.tree) in
+        let decl = if is(body.tree, "indexed") then
+                       Global(kind, key.token.name, id, key.token.pos, inputs, first(body.tree.kids),
+                              replaceKids(body.tree, tail(body.tree.kids)))
+                   else Global(kind, key.token.name, id, key.token.pos, inputs, ty, body.tree) in
         ReadDecl(decl, body.rest)
 
 def declarations(fuel: U64, r: Cursor, all: List[Global], id: U64): SourceFile =
@@ -383,22 +389,36 @@ def parseArms(fuel: U64, r: Cursor, acc: List[Term], braced: Bool): Parsed =
     else if braced && not(errorAt(body.rest)) then parseArms(fuel - 1, body.rest, xs, true)
     else Parsed(replaceKids(atom("branches"), reversed(xs)), expect(body.rest, "end"))
 
-// The family name selects the carrier. Its parameters come from the
-// checked scrutinee, so the motive binder needs no duplicate annotation.
-def parseReturnFamily(fuel: U64, r: Cursor): Parsed =
+// An indexed family binds the indices first and the value last. Retain
+// ordinary lambda scopes so linking cannot mistake a binder for a global.
+def returnBinders(xs: List[Term], body: Term): Term =
+    if empty(xs) then body else
+    let key = first(xs) in
+    node("lam", key.name, 0, key.pos, terms2(none(), returnBinders(tail(xs), body)))
+
+def parseReturnFamilies(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
     if fuel == 0 then tooDeep(r) else
-    let head = patternHead(fuel - 1, expect(r, "{"), "") in
-    let key = expect(head.rest, "(") in
-    let start = expect(expect(identifier(key), ")"), "=>") in
+    if errorAt(r) then Parsed(none(), r) else
+    if sees(r, "}") && not(empty(acc)) then
+        let families = if empty(tail(acc)) then first(acc)
+                       else replaceKids(atom("returnFamilies"), reversed(acc)) in
+        Parsed(located(families, first(acc).pos), advance(r))
+    else
+    let head = patternHead(fuel - 1, r, "") in
+    let names = patternNames(256, expect(head.rest, "("), nil[Term]()) in
+    if empty(names.tree.kids) then parseFail(names.rest, "expected a return family binder") else
+    let start = expect(names.rest, "=>") in
     let result = expression(fuel - 1, start, 1) in
-    let family = node("lam", bindingName(key), 0, key.token.pos, terms2(none(), result.tree)) in
-    let value = node("returnFamily", head.tree.name, 0, r.token.pos, terms1(family)) in
-    Parsed(value, expect(result.rest, "}"))
+    let family = returnBinders(names.tree.kids, result.tree) in
+    let value = node("returnFamily", head.tree.name, arityOf(names.tree.kids), r.token.pos, terms1(family)) in
+    let next = if sees(result.rest, ",") then advance(result.rest) else result.rest in
+    parseReturnFamilies(fuel - 1, next, cons(value, acc))
 
 def parseMatch(fuel: U64, r: Cursor): Parsed =
     if fuel == 0 then tooDeep(r) else
     let subject = expression(fuel - 1, advance(r), 1) in
-    let family = if r.braces && sees(subject.rest, "return") then parseReturnFamily(fuel - 1, advance(subject.rest))
+    let family = if r.braces && sees(subject.rest, "return") then
+                     parseReturnFamilies(fuel - 1, expect(advance(subject.rest), "{"), nil[Term]())
                  else if sees(subject.rest, "motive") then expression(fuel - 1, advance(subject.rest), 1)
                  else Parsed(none(), subject.rest) in
     let braced = sees(family.rest, "{") in
