@@ -79,8 +79,21 @@ Generic bodies are checked when you call them with concrete inputs.
 
 These inputs run as standalone files with the installed libraries and
 relative imports from the working directory. They skip project discovery
-and dependency downloads. Use a file for `--watch`, `--incremental`, project
-dependencies or additional C inputs.
+and dependency downloads.
+
+To check unsaved changes in a project, give standard input a filename.
+
+```sh
+out/jihoop check --stdin-file examples/packages/src/main.jhp < examples/packages/src/main.jhp
+```
+
+`--stdin-file` uses that path for diagnostics, relative imports, package
+resolution and the project's verification rules. The directory must exist,
+but the file may be new. Use `--lib` for a module without an entry point and
+`--diagnostics-json` for byte ranges and suggested edits. Each check reads
+the whole draft, stays offline and leaves the source and lock file alone.
+Fetch missing dependencies first. Use saved files for `--watch`,
+`--incremental`, proof output or additional C inputs.
 
 For [projects and packages](packages.md), omit the source argument to use
 the entry declared in [project.jhp](project.md). The [package resolver](../compiler/pkg/resolve.jhp)

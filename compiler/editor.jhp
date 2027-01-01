@@ -7,6 +7,43 @@ import "lsp/host.jhp" as editor_host
 import "../lib/std/env.jhp" as editor_env
 include "editor_lex.jhp"
 
+// A named stdin buffer shares the editor's read-only file overlay. Only
+// the language server needs symbol facts or checks in an editor context.
+fn editor_index(pr: *Project) -> bool {
+    pr != null && pr.overlay != null && pr.overlay.index != null
+}
+
+fn overlay_path(a: *Arena, path: *u8) -> *u8 {
+    if HOST_TARGET == WASM32 {
+        let normalized = path_below(a, ".", ".", path)
+        if normalized != null { return normalized }
+    }
+    editor_host.canonical(a, path)
+}
+
+fn prepare_draft(a: *Arena, opt: *Options, env: **u8) {
+    opt.offline = true
+    let path = opt.path
+    let dir = project_directory(a, dir_name(a, path))
+    if dir == null || (HOST_TARGET == WASM32 && os_file_info(dir, true).kind != DIRECTORY) {
+        fatal(join(a, "cannot open source directory for ", path))
+    }
+    let kind = stat_kind(a, path, true)
+    if kind != 0 && kind != REGULAR_FILE { fatal(join(a, "expected a regular file at ", path)) }
+    let draft = read_source_fd(a, path, 0)
+    draft.diagnostics_json = opt.diagnostics_json
+    draft.guidance = opt.guidance
+    if equal(final_component(path), "project.jhp") && project_header(a, draft) {
+        // Inspect the proposed manifest even if the saved one cannot be parsed.
+        var copy = *draft
+        parse_manifest(a, dir, &copy);
+        opt.project = new_project(a, env, true)
+        opt.project.guidance = opt.guidance
+    } else if !prepare_input(a, opt, env, null) { fatal("expected a source path") }
+    draft.path = overlay_path(a, path)
+    opt.project.overlay = draft
+}
+
 // Projects embedding the compiler import types both through @jihoop/lib
 // and @std. Match the toolchain pinned by the project so those imports
 // have one file identity, even when the server runs from another install.
@@ -114,7 +151,7 @@ fn skip_editor_project(src: *Input, path: *u8) -> bool {
 }
 
 fn overlay_file(pr: *Project, path: *u8) -> *Source {
-    named_overlay(pr, path, editor_host.canonical(pr.mem, path))
+    named_overlay(pr, path, overlay_path(pr.mem, path))
 }
 
 fn named_overlay(pr: *Project, path: *u8, name: *u8) -> *Source {
@@ -127,6 +164,7 @@ fn named_overlay(pr: *Project, path: *u8, name: *u8) -> *Source {
 }
 
 fn index_absent_variant(pr: *Project, name: *u8) {
+    if !editor_index(pr) { return }
     var record = zeroed(facts.Record)
     record.tag = facts.ABSENT_VARIANT
     record.name = name
@@ -157,6 +195,7 @@ fn project_source(a: *Arena, pr: *Project, path: *u8, site: *Token, size_hint: i
         s.next = null
         s.path = path
     } else {
+        if !editor_index(pr) { return read_source_hint(a, path, size_hint) }
         let info = os_file_info(path, true)
         if info.status != 0 || info.kind != REGULAR_FILE {
             if site != null { report(site, "cannot open source ", path) }
@@ -164,6 +203,7 @@ fn project_source(a: *Arena, pr: *Project, path: *u8, site: *Token, size_hint: i
         }
         s = read_source_hint(a, path, info.size)
     }
+    if !editor_index(pr) { return s }
     if length(s.data) != s.len { fatal("editor sources must not contain NUL") }
     s.index = pr.overlay.index
     s.file_id = facts.add_source(s.index, editor_host.canonical(a, path), s.data, s.len)

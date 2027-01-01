@@ -1,0 +1,109 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cli.jhp" { absent }
+import std.build { mkdir }
+
+const PROJECT: str = `import std.package *
+pub fn project() = Package { name: "counter", version: "1", entry: "src/main.jhp" }
+`
+
+// The unsaved entry sees its package and siblings, including a target-specific implementation.
+pub fn test_project(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src")
+    mkdir(ctx, "math")
+    write(ctx, "project.jhp", format(ctx.mem, f"{PROJECT}pub fn dependencies() = [path(\"math\", \"math\")]"))
+    write(ctx, "src/main.jhp", "saved but incomplete")
+    write(ctx, "math/double.jhp", "pub fn double(x) = x + x")
+    write(ctx, "src/local.wasm32.jhp", "pub fn answer(x: i64) -> i64 = x")
+    let draft: str = `import "@math/double.jhp" { double }
+import "local.jhp" { answer }
+println(answer(double(21)))`
+    expect_input(ctx, [ctx.compiler, "check", "--target", "wasm32", "--stdin-file", "src/main.jhp"],
+        draft, 0, exact(""), exact(""))
+    expect_input(ctx, [ctx.compiler, "-C", "src", "check", "--stdin-file", "new file.jhp", "--target", "wasm32"],
+        draft, 0, exact(""), exact(""))
+    expect_equal(read(ctx, "src/main.jhp"), "saved but incomplete")
+    absent(ctx, "src/new file.jhp")
+    absent(ctx, "jihoop.lock")
+}
+
+// Keep the requested path, encoded offsets and suggestions even when a file does not exist.
+pub fn test_diagnostics(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    expect_input(ctx, [ctx.compiler, "check", "--diagnostics-json", "--ko", "--stdin-file", "초안.jhp"],
+        "let 수 = 0\r\n수 += 1", 1, includes(`"fix":{"line":1,"column":1,"offset":0,"length":3,"replacement":"var"}`),
+        includes("초안.jhp:2:5: error:"))
+    expect_input(ctx, [ctx.compiler, "check", "--stdin-file", "draft.jhp", "--diagnostics-json"],
+        "println(42", 1, includes(`"path":"draft.jhp"`), includes("unclosed parenthesis"))
+    absent(ctx, "초안.jhp")
+    absent(ctx, "draft.jhp")
+}
+
+// A draft is a translation unit. Standalone declarations need --lib just like a saved file.
+pub fn test_library(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let source: str = "pub fn next(n: i64) -> i64 = n + 1"
+    expect_input(ctx, [ctx.compiler, "check", "--stdin-file", "lib.jhp"], source,
+        1, exact(""), includes("missing main"))
+    expect_input(ctx, [ctx.compiler, "check", "--lib", "--stdin-file", "lib.jhp"], source,
+        0, exact(""), exact(""))
+    expect_input(ctx, [ctx.compiler, "check", "--verified", "--lib", "--stdin-file", "lib.jhp"], source,
+        1, exact(""), includes("possible i64 overflow"))
+}
+
+// Both directory and file policies protect a new source before its first save.
+pub fn test_verified(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src")
+    for path in ["src/main.jhp", "./math.jhp"] {
+        let policy: str = if str(path) == "src/main.jhp" { "src" } else { "math.jhp" }
+        replace_file(ctx, "project.jhp", format(ctx.mem, f"{PROJECT}pub fn verified() = [\"{policy}\"]"))
+        expect_input(ctx, [ctx.compiler, "check", "--lib", "--stdin-file", str(path)],
+            "pub fn next(n: i64) -> i64 = n + 1", 1, exact(""), includes("possible i64 overflow"))
+        expect_input(ctx, [ctx.compiler, "check", "--lib", "--stdin-file", str(path)],
+            "pub fn keep(n: i64) -> i64 = n", 0, exact(""), exact(""))
+        absent(ctx, str(path))
+    }
+}
+
+// Check a repaired manifest independently of the broken saved copy and its dependencies.
+pub fn test_manifest(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "project.jhp", "import std.package *\npub fn project() =")
+    let git = `pub fn dependencies() = [git("sum", "https://git.example.invalid/math", branch("main"))]`
+    let draft = format(ctx.mem, f"{PROJECT}{git}")
+    expect_input(ctx, [ctx.compiler, "check", "--lib", "--stdin-file", "project.jhp"],
+        draft, 0, exact(""), exact(""))
+    expect_input(ctx, [ctx.compiler, "check", "--lib", "--stdin-file", "project.jhp"],
+        "import std.package *\npub fn project() = Package {}", 1, exact(""), includes("project.jhp:"))
+    expect_equal(read(ctx, "project.jhp"), "import std.package *\npub fn project() =")
+    replace_file(ctx, "project.jhp", draft)
+    set_env(ctx, "PATH", "")
+    set_env(ctx, "JIHOOP_OFFLINE", "0")
+    expect_input(ctx, [ctx.compiler, "check", "--stdin-file", "app.jhp"], "println(42)",
+        1, exact(""), includes("dependency unavailable offline"))
+    absent(ctx, "jihoop.lock")
+    absent(ctx, ".jihoop")
+}
+
+// Reject ambiguous input, filesystem output and paths outside a source directory.
+pub fn test_arguments(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    for arg in ["--watch", "--incremental", "--project", "-", "--stdin-file", "second.jhp", "x.c", "-I."] {
+        expect_input(ctx, [ctx.compiler, "check", "--stdin-file", "main.jhp", str(arg)],
+            "println(42)", 2, exact(""), includes("usage:"))
+    }
+    expect_input(ctx, [ctx.compiler, "check", "--stdin-file", "main.jhp", "--vc-proof", "draft.vc"],
+        "println(42)", 2, exact(""), includes("usage:"))
+    expect_input(ctx, [ctx.compiler, "check", "-e", "42", "--stdin-file", "main.jhp"],
+        "", 2, exact(""), includes("usage:"))
+    expect_input(ctx, [ctx.compiler, "run", "--stdin-file", "main.jhp"], "", 2, exact(""), includes("usage:"))
+    expect_input(ctx, [ctx.compiler, "check", "--stdin-file", "stdin.c"], "", 2, exact(""), includes("usage:"))
+    expect_input(ctx, [ctx.compiler, "check", "--stdin-file", "missing/main.jhp"], "println(0)",
+        1, exact(""), includes("cannot open source directory"))
+    mkdir(ctx, "folder.jhp")
+    expect_input(ctx, [ctx.compiler, "check", "--stdin-file", "folder.jhp"], "println(0)",
+        1, exact(""), includes("expected a regular file"))
+    absent(ctx, "draft.vc")
+    absent(ctx, "main.jhp")
+}
