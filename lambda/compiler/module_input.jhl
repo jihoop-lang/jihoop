@@ -35,8 +35,13 @@ def containsZero(n: U64, s: Bytes): Bool =
 
 // 'name@path' cannot be spelled by the source identifier grammar. Every
 // re-export keeps the same key, even through different aliases.
+def moduleNameEnd(fuel: U64, key: Bytes, start: U64): U64 =
+    if fuel == 0 then start else
+    let part = skipName(len(key) - start, key, start) in
+    if at(key, part) == 46 then moduleNameEnd(fuel - 1, key, part + 1) else part
+
 def moduleBase(key: Bytes): Bytes =
-    let size = skipName(len(key), key, 0) in
+    let size = moduleNameEnd(256, key, 0) in
     if at(key, size) == 64 then slice(key, 0, size) else key
 
 // Errors should use the original source name, including _ binders. If
@@ -100,13 +105,16 @@ def readImport(r: Cursor, owner: Bytes, base: U64, exported: Bool, roots: List[P
             if sees(next, "{") then readSelection(len(r.source), advance(next), base, use)
             else ReadImport(use, parseError(next, "expected '*', 'as' or '{' after import path"))
 
-// A namespace has members and no declaration key. Import aliases can
-// themselves be exported, so keep the tree shared rather than flattening
-// potentially many paths to the same definition.
+// File aliases have no key and inline namespaces have an internal key.
+// Imports can themselves be exported, so keep the tree shared rather
+// than flattening potentially many paths to the same definition.
 record ModuleName(label: Bytes, key: Bytes, owner: Bytes, members: List[ModuleName], site: U64)
 record ModuleScope(visible: List[ModuleName], exports: List[ModuleName], issue: Checked, braces: Bool)
+record LocalScope(firstId: U64, afterId: U64, prefix: Bytes, scope: ModuleScope)
 record SourceUnit(file: Bytes, base: U64, legacy: Bool, uses: List[FileImport],
-                  decls: List[Global], scope: ModuleScope, nextId: U64)
+                  decls: List[Global], scope: ModuleScope, nextId: U64,
+                  prefix: Bytes, nested: List[LocalScope])
+record DeclInput(unit: SourceUnit, rest: Cursor)
 record InputSet(units: List[SourceUnit], legacy: ModuleScope, total: U64)
 
 def noModuleName(): ModuleName = ModuleName("", "", "", nil[ModuleName](), 0)
@@ -140,25 +148,36 @@ def bindName(scope: ModuleScope, item: ModuleName, exported: Bool, declaration: 
         let sent = if exported && not(repeated) then cons(item, scope.exports) else scope.exports in
         ModuleScope(locals, sent, scope.issue, scope.braces)
 
-def ownName(owner: Bytes, name: Bytes, pos: U64): ModuleName =
-    ModuleName(name, cat3(name, "@", owner), owner, nil[ModuleName](), pos)
+def qualifiedLabel(unit: SourceUnit, name: Bytes): Bytes =
+    if len(unit.prefix) == 0 then name else cat3(unit.prefix, ".", name)
+
+def ownName(unit: SourceUnit, name: Bytes, pos: U64): ModuleName =
+    let key = cat3(qualifiedLabel(unit, name), "@", unit.file) in
+    ModuleName(name, key, unit.file, nil[ModuleName](), pos)
 
 def bindConstructors(xs: List[Term], unit: SourceUnit, exported: Bool, scope: ModuleScope): ModuleScope =
     if empty(xs) || failed(scope.issue) then scope else
     let v = first(xs) in
-    let item = ownName(unit.file, v.name, unit.base + v.pos) in
+    let item = ownName(unit, v.name, unit.base + v.pos) in
     bindConstructors(tail(xs), unit, exported, bindName(scope, item, exported, true))
 
 def freshUnit(file: Bytes, base: U64, id: U64): SourceUnit =
-    SourceUnit(file, base, true, nil[FileImport](), nil[Global](), noScope(pureFile(file)), id)
+    SourceUnit(file, base, true, nil[FileImport](), nil[Global](), noScope(pureFile(file)), id, "", nil[LocalScope]())
 
 def unitError(unit: SourceUnit, r: Cursor): SourceUnit =
     SourceUnit(unit.file, unit.base, false, unit.uses, unit.decls,
-               scopeIssue(unit.base + r.token.pos, r.token.name), unit.nextId)
+               scopeIssue(unit.base + r.token.pos, r.token.name), unit.nextId, unit.prefix, unit.nested)
 
 def finishUnit(unit: SourceUnit): SourceUnit =
     SourceUnit(unit.file, unit.base, unit.legacy, reverseImports(unit.uses, nil[FileImport]()),
-               reverseGlobals(unit.decls, nil[Global]()), unit.scope, unit.nextId)
+               reverseGlobals(unit.decls, nil[Global]()), unit.scope, unit.nextId, unit.prefix, unit.nested)
+
+def appendUnitDecl(unit: SourceUnit, g: Global, exported: Bool, legacy: Bool): SourceUnit =
+    let item = ownName(unit, g.gName, unit.base + g.gPos) in
+    let names = bindName(unit.scope, item, exported, true) in
+    let scope = if same(g.gKind, "data") then bindConstructors(g.gBody.kids, unit, exported, names)
+                else names in
+    SourceUnit(unit.file, unit.base, legacy, unit.uses, cons(g, unit.decls), scope, unit.nextId + 1, unit.prefix, unit.nested)
 
 def readUnit(fuel: U64, r: Cursor, unit: SourceUnit, headerOnly: Bool, roots: List[PackageRoot]): SourceUnit =
     if fuel == 0 then unitError(unit, parseError(r, "too many declarations")) else
@@ -169,24 +188,18 @@ def readUnit(fuel: U64, r: Cursor, unit: SourceUnit, headerOnly: Bool, roots: Li
         let marked = exported || sees(r, "private") in
         let start = if marked then advance(r) else r in
         if sees(start, "import") then
-            if not(empty(unit.decls)) then unitError(unit, parseError(start, "imports must precede declarations"))
+            if not(empty(unit.decls) && empty(unit.nested)) then
+                unitError(unit, parseError(start, "imports must precede declarations"))
             else
                 let use = readImport(advance(start), unit.file, unit.base, exported, roots) in
                 let next = SourceUnit(unit.file, unit.base, false, cons(use.item, unit.uses),
-                                      unit.decls, unit.scope, unit.nextId) in
+                                      unit.decls, unit.scope, unit.nextId, unit.prefix, unit.nested) in
                 readUnit(fuel - 1, use.rest, next, headerOnly, roots)
         else if headerOnly then finishUnit(unit)
         else
-            let parsed = readDecl(start, unit.nextId) in
-            if errorAt(parsed.rest) then unitError(unit, parsed.rest) else
-            let g = parsed.item in
-            let item = ownName(unit.file, g.gName, unit.base + g.gPos) in
-            let names = bindName(unit.scope, item, exported, true) in
-            let scope = if same(g.gKind, "data") then bindConstructors(g.gBody.kids, unit, exported, names)
-                        else names in
-            let next = SourceUnit(unit.file, unit.base, unit.legacy && not(marked || r.braces), unit.uses,
-                                  cons(g, unit.decls), scope, unit.nextId + 1) in
-            readUnit(fuel - 1, parsed.rest, next, false, roots)
+            let legacy = unit.legacy && not(marked || r.braces) in
+            let next = readUnitItem(fuel - 1, start, unit, exported, legacy, 64) in
+            readUnit(fuel - 1, next.rest, next.unit, false, roots)
 
 def sourceUnit(xs: List[SourceUnit], name: Bytes, fallback: SourceUnit): SourceUnit =
     if empty(xs) then fallback else

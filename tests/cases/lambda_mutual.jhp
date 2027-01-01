@@ -1,0 +1,126 @@
+import "../lambda.jhp" { native_lambda }
+import "../../testing/cli.jhp" { scratch }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
+import std.task { Context, Output, output, read, replace_file, write }
+import std.testing { expect, expect_equal }
+import std.text { contains, replace }
+
+fn ok(ctx: *Context, command: []str) {
+    let result = output(ctx, command)
+    if result.code != 0 { println(result.stderr) }
+    expect_equal(result, Output { code: 0, stdout: "", stderr: "" })
+}
+
+fn fails(ctx: *Context, compiler: str, source: str, message: str) {
+    replace_file(ctx, "bad.jhp", source)
+    let result = output(ctx, [compiler, "check", "--", "bad.jhp"])
+    if !contains(result.stderr, message) { println(result.stderr) }
+    expect(result.code == 1 && result.stdout == "" && contains(result.stderr, message))
+}
+
+// A dependent second index, an index built by an earlier constructor,
+// and three open eliminators with different entry points and clause orders.
+pub fn test_schema(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let sample = read(ctx, "lambda/examples/mutual.jhp")
+    scratch(ctx)
+    write(ctx, "schema.jhp", sample)
+    ok(ctx, [compiler, "-o", "demo", "--", "schema.jhp"])
+    expect_equal(output(ctx, ["./demo"]), Output { code: 0, stdout: "42\n", stderr: "" })
+    write(ctx, "use.jhp", `import "schema.jhp" as M
+theorem countBeta(s: M.Schema, r: M.Row(s), n: U64)
+    -> Path(U64, M.read(M.number(s, n), r), n) { refl }
+def width(s: M.Schema) -> U64 {
+    match s {
+        M.start => 0
+        M.add(_, _) with (n, _) => n + 1
+        M.flag(_) => 0
+        M.count(_) => 0
+        M.lift(_, _, _) => 0
+        M.bit(_, _) => 0
+        M.number(_, _) => 0
+        M.newest(_, _) => 0
+    }
+}
+theorem addBeta(s: M.Schema, c: M.Column(s)) -> width(M.add(s, c)) == width(s) + 1 { refl }`)
+    ok(ctx, [compiler, "check", "--", "use.jhp", "schema.jhp"])
+    fails(ctx, compiler, replace(ctx.mem, sample, "Column(add(s, c))", "Column(s)"),
+        "expected Column(add(s, c)), found Column(s)")
+    fails(ctx, compiler, replace(ctx.mem, sample, "Column(_, _) with", "Column(_) with"),
+        "expected the indices and subject in the return family")
+    fails(ctx, compiler, replace(ctx.mem, sample, "with (R, C) => (r: R)", "with (R) => (r: R)"),
+        "expected one hypothesis per inductive field")
+    fails(ctx, compiler, replace(ctx.mem, sample, "number(_, n) => fn _ => n", ""),
+        "mutual match requires exactly one branch per constructor")
+    fails(ctx, compiler, replace(ctx.mem, sample, "Cell(_, _, _) with (R, C) => (r: R) -> C(r)",
+        "Schema(_) => Type"), "missing return family Cell")
+    fails(ctx, compiler, replace(ctx.mem, sample, "newest(s, c), (row, x)", "bit(s, true), row"),
+        "expected app(Field(s, c), row)")
+}
+
+// Cells carry their original constructor tag even when they are interleaved
+// with points. Inferring the endpoint of refl replays the whole eliminator.
+pub fn test_tags(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let sample = `mutual {
+    hit Switch {
+        low: Switch
+        loop: Path(Switch, low, low)
+        high(n: U64): Switch
+        other: Switch
+    }
+    hit Packet { pack(s: Switch): Packet }
+}
+def witness[A: Type, x: A](p: Path(A, x, x)) -> A { x }
+def value(p: Packet, offset: U64) -> U64 {
+    witness(refl(match p return { Packet(_) => U64 Switch(_) => U64 } {
+        low => 0
+        loop(_) => 0
+        high(n) => n + offset
+        other => 3
+        pack(_) with (x) => x
+    }))
+}
+theorem checkValue() -> value(pack(high(40)), 2) == 42 { refl }
+def main() -> U64 { value(pack(high(40)), 2) }`
+    write(ctx, "tags.jhp", sample)
+    ok(ctx, [compiler, "-o", "tags", "--", "tags.jhp"])
+    expect_equal(output(ctx, ["./tags"]), Output { code: 42, stdout: "", stderr: "" })
+}
+
+// The codomain Constant forgets the index. A syntactic match against it
+// cannot override the one carried by the actual constructor. Conversion
+// still rejects distinct fibers of Varying.
+pub fn test_indices(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let source = `hit Witness : Bool -> Type { yes: Witness(true) no: Witness(false) }
+def Constant(b: Bool) -> Type { U64 }
+def select[b: Bool](w: Witness(b)) -> Constant(b) { 7 }
+theorem changing() -> Path(Constant(false), select(yes), 7) { refl }`
+    write(ctx, "constant.jhp", source)
+    ok(ctx, [compiler, "check", "--", "constant.jhp"])
+    let tail = `def Varying(b: Bool) -> Type { if b { U64 } else { Bool } }
+def choose[b: Bool](w: Witness(b), x: Varying(b)) -> Varying(b) { x }
+def bad() -> Varying(false) { choose(yes, 7) }`
+    fails(ctx, compiler, format(ctx.mem, f"{source}\n{tail}"), "expected Varying(false), found Varying(true)")
+}
+
+pub fn test_rejected(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    fails(ctx, compiler, `mutual { hit D { neg(f: D -> Bool): D } }`, "strictly positive")
+    fails(ctx, compiler, `mutual { hit D { d(x: X): D } } hit X { x(d: D): X }`, "cannot share a cycle")
+    fails(ctx, compiler, `mutual { hit D { d: E } hit E { e: E } }`, "must return the declared mutual family")
+    fails(ctx, compiler, `mutual { hit D(A: Type) { d(x: D(Bool)): D(A) } }`, "uniformly recursive")
+    fails(ctx, compiler, `mutual { hit D { d: D } hit E : (D -> Bool) -> Type { e: E(fn _ => false) } }`,
+        "an inductive index must be an earlier family")
+    fails(ctx, compiler, `mutual { hit D { d: D e(x: D, y: match x { d => Bool }): D } }`,
+        "cannot eliminate a family before its constructors are checked")
+}

@@ -1,0 +1,108 @@
+# Jihoop Lambda의 인덱스가 있는 타입 족
+
+[English](indexed.md) · [순수 소스](pure.ko.md) · [구조적 귀납법](induction.ko.md)
+
+[벡터 예제](examples/indexed.jhp)는 두 원소의 값을 각각 1씩 늘린 뒤 첫 원소를
+읽고, 결과가 42라는 사실을 증명합니다.
+
+```sh
+out/jihoop build jhl --offline -O3
+out/jhl check lambda/examples/indexed.jhp
+out/jhl run lambda/examples/indexed.jhp
+```
+
+## 매치의 결과 타입 정하기
+
+```jhp
+hit Nat { zero: Nat, suc(n: Nat): Nat }
+
+hit Vec(A: Type): Nat -> Type {
+    nil: Vec(A, zero)
+    cons(k: Nat, head: A, tail: Vec(A, k)): Vec(A, suc(k))
+}
+
+def size[A: Type, n: Nat](xs: Vec(A, n)) -> Nat {
+    match xs { nil => zero, cons(_, _, _) with (k) => suc(k) }
+}
+
+theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
+    match xs return { Vec(k, v) => Path(Nat, size(v), k) } {
+        nil => refl
+        cons(_, _, _) with (ih) => path i => suc(ih(i))
+    }
+}
+```
+
+`A`는 모든 생성자에서 같은 값을 유지하는 매개변수입니다. `nil(Bool)`처럼
+생성자를 호출할 때 첫 인자로 넘깁니다. 길이는 인덱스입니다. 각 생성자가
+결과의 인덱스를 정하고, 재귀 필드마다 다른 인덱스를 사용할 수 있습니다.
+
+`return`에서는 길이 `k`와 그 길이의 벡터 `v`를 차례로 바인딩합니다.
+`nil`의 증명 목표는 `Path(Nat, size(nil(A)), zero)`가 됩니다.
+`cons` 분기에서 `ih`는 길이가 하나 짧은 꼬리 벡터에 대한 증명입니다.
+이 경로의 각 지점에 `suc`를 적용하면 귀납 단계가 완성됩니다.
+
+`return`을 생략하면 검사기는 기대 타입에서 인덱스와 값을 추상화할 수 있습니다.
+새 변수를 도입해 그 결과가 올바른 타입 족인지 검사하고, 원래 인자를 대입했을 때
+기대 타입과 일치하는지 다시 확인합니다. 인덱스에 따라 결과 타입이 달라질 때는
+`return`을 직접 쓰는 편이 좋습니다. 예제의 `head`는 길이가 `suc(n)`인
+벡터만 받습니다. 결과 타입 족은 길이가 0이면 `Bool`, 양수이면 `A`입니다.
+길이가 정해져 있어도 두 분기를 모두 검사합니다.
+
+## 인덱스를 따라 한 바퀴 돌기
+
+Jihoop 저장소와 같은 상위 디렉터리에
+[libmath](https://github.com/jihoop-lang/libmath)를 내려받았다면 원본 파일을
+검사하고 [이중 덮개 예제](examples/libmath-sheets.jhp)를 실행해 보세요.
+
+```sh
+out/jhl check ../libmath/data/vector.jhp
+out/jhl check ../libmath/foundations/identity.jhp
+out/jhl check ../libmath/topology/sheets.jhp
+out/jhl run --package libmath ../libmath lambda/examples/libmath-sheets.jhp </dev/null
+printf 'blue\n' | out/jhl run --package libmath ../libmath lambda/examples/libmath-sheets.jhp
+```
+
+두 실행 결과는 각각 `red blue red`와 `blue red blue`입니다. 시작 색은
+표준 입력으로 정합니다. 한 단계마다 라이브러리의 `turnSheet`를 사용해
+인덱스의 루프를 따라 점을 운반합니다. 라이브러리는 이 운반의 결과를
+`dye`로 읽으면 색이 어떻게 바뀌는지 증명합니다. 예제에서는 한 바퀴와
+두 바퀴를 돈 뒤의 색을 확인합니다.
+
+인덱스가 있는 경로 생성자는 차원 변수가 움직일 때마다 해당 인덱스에
+맞는 타입으로 분기 본문을 검사합니다. 정사각형은 네 개의 변 전체에서
+경로가 일치해야 합니다.
+점 생성자를 경로 생성자보다 먼저 선언하고, 분기에서는 일반 필드 뒤에
+차원 변수를 쓰세요. 이 단일 인덱스 문법의 재귀 필드는 해당 타입 족을
+직접 사용해야 하며 모든 매개변수의 값을 그대로 유지해야 합니다.
+
+인덱스만 바뀌는 운반의 결과를 바로 매치하면 네이티브 컴파일러는
+매치의 본문을 펼쳐 동작을 계산할 수 있습니다. 중간에 지역 `let`이
+있어도 됩니다. 타입 검사를 통과한 프로그램도 실행 파일로 변환되지 않을 수
+있습니다. 예를 들어 결과를 읽는 함수가 `opaque`이면 컴파일러는 그 본문으로
+운반의 동작을 계산할 수 없어 빌드를 거부할 수 있습니다.
+
+## 거부되는 예제 확인하기
+
+다음 프로그램은 서로 다른 인덱스의 두 값을 비교하려 합니다.
+`wrong.jhp`에 저장하고 `out/jhl check wrong.jhp`를 실행해 보세요.
+
+```jhp
+hit Tag: Bool -> Type { mk(i: Bool): Tag(i) }
+def wrong(b: Bool, x: Tag(b), y: Tag(b)) -> Path(Tag(b), x, y) {
+    match x return { Tag(b, z) => Path(Tag(b), z, y) } { mk(i) => refl }
+}
+```
+
+검사기는 `y`에서 `expected Tag(b (inner)), found Tag(b (outer))`를
+보고합니다. 결과 타입 족은 모든 인덱스에서 성립해야 합니다. 안쪽의
+`b`는 임의의 인덱스를 가리키지만 `y`의 타입은 여전히 바깥의 `b`에
+의존합니다. 안쪽의 `b`를 `k`로 바꿔 쓰면 두 인덱스의 차이가 보입니다.
+하나의 인자에 대한 반사성을 증명하려면 `return` 절에서 `Path(Tag(k), z, z)`를,
+함수의 결과 타입으로 `Path(Tag(b), x, x)`를 쓰면 됩니다.
+
+[회귀 테스트](../tests/cases/lambda_indexed.jhp)는 함수의 입력 타입에 숨긴
+재귀 참조, 인덱스가 다른 값을 잇는 잘못된 경로, 꼭짓점에서만 일치하고
+변에서는 어긋나는 정사각형도 거부하는지 검사합니다. 매개변수를 임의의
+루프를 따라 운반한 뒤 그 안의 값이 원래와 같다는 주장을 `refl`만으로는
+증명할 수 없다는 점도 확인합니다.

@@ -1,8 +1,8 @@
 import "../lambda.jhp" { native_lambda }
-import "../../testing/cli.jhp" { scratch }
+import "../../testing/cli.jhp" { absent, scratch }
 import libjihoop.platform { HOST_TARGET }
 import libjihoop.target { linux_target }
-import std.task { Context, Output, output, read, replace_file, write }
+import std.task { Context, Output, feed, output, read, replace_file, write }
 import std.testing { expect, expect_equal }
 import std.text { contains, replace }
 
@@ -89,6 +89,10 @@ pub fn test_signature(ctx: *Context) {
     fails(ctx, compiler, "hit T : Bool -> Type { p(v: List[T(false)]): T(true) }", "direct recursion")
     fails(ctx, compiler, "hit T : Bool -> Type { p(x: T(true)): T(match x {}) }", "cannot eliminate")
     fails(ctx, compiler, "hit T : Bool -> Type { p(k: Bool, k: Bool): T(k) }", "duplicate local binding")
+    fails(ctx, compiler, `def Arr(A: Type) -> Type { A -> Bool }
+hit T: Bool -> Type { mk(f: Arr(T(true))): T(false) }`, "strictly positive")
+    fails(ctx, compiler, `def ignore[A: Type](x: A) -> Bool { false }
+hit T: Bool -> Type { a: T(true), mk: T(ignore(a)) }`, "unchanged parameters")
 }
 
 pub fn test_methods(ctx: *Context) {
@@ -110,4 +114,179 @@ def copy[b: Bool](z: T(b)) -> T(b) {
     fails(ctx, compiler, replace(ctx.mem, source, "T(i, v) => T(i)", "T(i, v) => i"), "expected a type")
     fails(ctx, compiler, `hit T(A: Type): Bool -> Type { p(a: A): T(A, true) }
 def bad(z: T(T(Bool, true), true)) -> Bool { match z { p(_) with (h) => h } }`, "no direct recursive field")
+    // The same spelling in the return pattern does not change y's index.
+    fails(ctx, compiler, `hit Tag: Bool -> Type { mk(i: Bool): Tag(i) }
+def wrong(b: Bool, x: Tag(b), y: Tag(b)) -> Path(Tag(b), x, y) {
+    match x return { Tag(b, z) => Path(Tag(b), z, y) } { mk(i) => refl }
+}`, "expected Tag(b (inner)), found Tag(b (outer))")
+}
+
+// Eliminating a box maps every side. Eliminating a transported point
+// follows its changing index in the motive, even for an open loop.
+pub fn test_composition(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let source = `hit Circle { base: Circle, loop: Path(Circle, base, base) }
+def reverse(x: Circle) -> Circle { match x { base => base, loop(i) => loop(~i) } }
+theorem box(p: Path(Circle, base, base)) -> Path(Path(Circle, base, base),
+    path i => reverse(hcomp(Circle, p(i), j => { i = i0 => base i = i1 => loop(j) })),
+    path i => hcomp(Circle, reverse(p(i)), j => { i = i0 => base i = i1 => loop(~j) })) {
+    refl
+}
+hit Lift : Circle -> Type { mark: Lift(base) }
+def section[x: Circle](v: Lift(x), P: Circle -> Type, p: P(base)) -> P(x) {
+    match v { mark => p }
+}
+theorem beta(q: Path(Circle, base, base), P: Circle -> Type, p: P(base))
+    -> Path(P(base), section(transport(path i => Lift(q(i)), mark), P, p),
+        transport(path i => P(q(i)), p)) { refl }`
+    write(ctx, "kan.jhp", source)
+    ok(ctx, [compiler, "check", "--", "kan.jhp"])
+    fails(ctx, compiler, replace(ctx.mem, source, "loop(~j)", "loop(j)"), "refl endpoints differ")
+    fails(ctx, compiler, replace(ctx.mem, source, "transport(path i => P(q(i)), p)", "p"), "refl endpoints differ")
+    // Moving a parameter as well as the index can change the payload.
+    fails(ctx, compiler, `hit T(A: Type): Bool -> Type { mk(x: A): T(A, true) }
+def read[A: Type, i: Bool](x: T(A, i)) -> A { match x { mk(a) => a } }
+theorem wrong(q: Path(Type, Bool, Bool), a: Bool)
+    -> Path(Bool, read(transport(path i => T(q(i), true), mk(Bool, a))), a) { refl }`, "refl endpoints differ")
+}
+
+// A two-dimensional constructor has to check in the interior of the
+// moving fiber and on all four faces, including its earlier path methods.
+pub fn test_cells(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let square = `hit Circle { base: Circle, loop: Path(Circle, base, base) }
+hit Tile(A: Type) : Circle -> Type {
+    anchor(a: A): Tile(A, base)
+    across(a: A): PathP(path i => Tile(A, loop(i)), anchor(A, a), anchor(A, a))
+    around(a: A): Path(Tile(A, base), anchor(A, a), anchor(A, a))
+    panel(a: A): PathP(path i => Path(Tile(A, loop(i)), across(A, a, i), across(A, a, i)),
+        around(A, a), around(A, a))
+}
+def second[A: Type, x: Circle](t: Tile(A, x)) -> Circle {
+    match t {
+        anchor(_) => base
+        across(_, _) => base
+        around(_, j) => loop(j)
+        panel(_, i, j) => loop(j)
+    }
+}
+theorem inspect(n: Bool) -> Path(Path(Path(Circle, base, base), loop, loop),
+    path i => path j => second(panel(Bool, n, i, j)), refl(loop)) { refl }`
+    write(ctx, "square.jhp", square)
+    ok(ctx, [compiler, "check", "--", "square.jhp"])
+    fails(ctx, compiler, replace(ctx.mem, square, "panel(_, i, j) => loop(j)", "panel(_, i, j) => loop(i)"),
+        "path constructor boundary mismatch at i = i0")
+    // The corners still agree in all three examples below.
+    fails(ctx, compiler, replace(ctx.mem, square, "around(A, a), around(A, a)", "around(A, a), path j => anchor(A, a)"),
+        "path constructor boundary mismatch at i = i1")
+    fails(ctx, compiler, replace(ctx.mem, square, "panel(_, i, j) => loop(j)", "panel(_, i, j) => loop(j | (i & ~i))"),
+        "path constructor boundary mismatch at j = i0")
+    fails(ctx, compiler, replace(ctx.mem, square, "panel(_, i, j) => loop(j)", "panel(_, i, j) => loop(j & (i | ~i))"),
+        "path constructor boundary mismatch at j = i1")
+    fails(ctx, compiler, replace(ctx.mem, square, "panel(_, i, j)", "panel(_, j)"), "one binder per dimension")
+    let recursive = `hit Flip: Bool -> Type {
+    mark(b: Bool): Flip(b)
+    next(b: Bool, x: Flip(b)): Flip(!b)
+    cycle(b: Bool, x: Flip(b)): Path(Flip(b), x, x)
+}
+def copy[b: Bool](v: Flip(b)) -> Flip(b) {
+    match v {
+        mark(i) => mark(i)
+        next(i, _) with (h) => next(i, h)
+        cycle(i, _, j) with (h) => h
+    }
+}`
+    write(ctx, "recursive.jhp", recursive)
+    ok(ctx, [compiler, "check", "--", "recursive.jhp"])
+    fails(ctx, compiler, replace(ctx.mem, recursive, "(h) => h", "(h) => mark(i)"), "boundary mismatch at j = i0")
+    fails(ctx, compiler, "hit T : Bool -> Type { p: T(true), q: T(false), e: Path(T(true), p, q) }",
+        "expected T(true), found T(false)")
+    fails(ctx, compiler, "hit T : Bool -> Type { p: T(true), e: Path(T(true), p, p), q: T(false) }",
+        "point constructors must precede path constructors")
+}
+
+// For i & (k | ~k), i is fixed on both clauses. An assignment from
+// just one clause or from an impossible face must not escape its scope.
+pub fn test_face_scopes(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let source = `def hold(A: Type, x: A) -> A { x }
+def move(A: Type, B: Type, p: Path(Type, A, B))
+    -> PathP(path i => p(i) -> p(i), fn x => x, fn x => x) {
+    path i => fn x => hcomp(p(i), x, j => {
+        i = i0 => hold(A, x)
+        i = i1 => hold(B, x)
+        i = i1 => hold(B, x)
+    })
+}
+theorem common(A: Type, B: Type, p: Path(Type, A, B))
+    -> Path(PathP(path i => p(i) -> p(i), fn x => x, fn x => x), move(A, B, p), move(A, B, p)) {
+    path k => path i => fn x => hcomp(p(i), x, j => {
+        i = i0 => hold(A, x)
+        i = i1 => hold(B, x)
+        i & (k | ~k) = i1 => hold(B, x)
+    })
+}`
+    write(ctx, "scopes.jhp", source)
+    ok(ctx, [compiler, "check", "--", "scopes.jhp"])
+    for face in ["i | k", "i & ~i"] {
+        fails(ctx, compiler, replace(ctx.mem, source, "i & (k | ~k)", str(face)), "expected B, found point")
+    }
+    fails(ctx, compiler, replace(ctx.mem, source, "i = i0", "i | ~i = i1"), "expected A, found point")
+    let lines = `hit Circle { base: Circle, loop: Path(Circle, base, base) }
+theorem side() -> Path(Path(Circle, base, base),
+    path i => hcomp(Circle, base, j => { i | ~i = i1 => loop(i) }),
+    path i => hcomp(Circle, base, j => { i | ~i = i1 => base })) { refl }`
+    write(ctx, "lines.jhp", lines)
+    ok(ctx, [compiler, "check", "--", "lines.jhp"])
+    // Identical endpoints on both faces, a nonconstant side on one.
+    fails(ctx, compiler, replace(ctx.mem, lines, "loop(i)", "loop(i & j)"), "refl endpoints differ")
+}
+
+// Compute the action of a varying index before erasure. The selected
+// point remains dynamic, and a second turn restores the starting value.
+pub fn test_runtime(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let source = `hit Ring { base: Ring, loop: Path(Ring, base, base) }
+hit Lift : Ring -> Type { red: Lift(base), blue: Lift(base) }
+def flip(b: Bool) -> Bool { !b }
+def swap : Equiv(Bool, Bool) { (flip, ((flip, fn x => refl), (flip, fn y => refl))) }
+def color(x: Ring) -> Type {
+    match x { base => Bool, loop(i) => Glue(i, Bool, Bool, swap) }
+}
+def pick(b: Bool) -> Lift(base) { if b { red } else { blue } }
+def observe[x: Ring](v: Lift(x)) -> color(x) { match v { red => true, blue => false } }
+def lap(v: Lift(base)) -> Lift(base) { transport(path i => Lift(loop(i)), v) }
+def one(b: Bool) -> Bool {
+    let turned = lap(pick(b))
+    observe(turned)
+}
+def two(b: Bool) -> Bool { observe(lap(lap(pick(b)))) }
+def direct(b: Bool) -> Bool {
+    match lap(pick(b)) return { Lift(i, _) => color(i) } { red => true, blue => false }
+}
+def main(input: Bytes) -> Bytes {
+    let b = len(input) == 0
+    if one(b) && !two(b) && direct(b) { "blue\n" }
+    else if !one(b) && two(b) && !direct(b) { "red\n" }
+    else { "wrong\n" }
+}`
+    let law = "theorem rule(v: Lift(base)) -> Path(Bool, observe(lap(v)), !observe(v)) { refl }"
+    write(ctx, "cover.jhp", format(ctx.mem, f"{source}\n{law}"))
+    fails(ctx, compiler, replace(ctx.mem, read(ctx, "cover.jhp"), "!observe(v)", "observe(v)"), "refl endpoints differ")
+    ok(ctx, [compiler, "-o", "cover", "--", "cover.jhp"])
+    expect_equal(feed(ctx, ["./cover"], ""), Output { code: 0, stdout: "red\n", stderr: "" })
+    expect_equal(feed(ctx, ["./cover"], "x"), Output { code: 0, stdout: "blue\n", stderr: "" })
+    replace_file(ctx, "cover.jhp", replace(ctx.mem, source, "def observe", "opaque observe"))
+    ok(ctx, [compiler, "check", "--", "cover.jhp"])
+    let result = output(ctx, [compiler, "-o", "hidden", "--", "cover.jhp"])
+    expect(result.code == 1 && contains(result.stderr, "cannot extract indexed transport"))
+    absent(ctx, "hidden")
 }

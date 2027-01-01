@@ -1,5 +1,29 @@
-// Definitional equality uses alpha equivalence at binders. Opening both
-// bodies with one fresh name also handles anonymous function domains.
+// Test alpha equivalence before forcing applications. Matching the first
+// binder of either variable prevents an inner name from capturing a free
+// variable or matching an occurrence bound at a different depth.
+def cSameVariable(xs: List[Term], a: Bytes, b: Bytes): Bool =
+    if empty(xs) then same(a, b) else
+    let binding = first(xs) in
+    let x = same(a, binding.name) in
+    let y = same(b, child(binding, 0).name) in
+    if x || y then x && y else cSameVariable(tail(xs), a, b)
+
+def cAlpha(fuel: U64, names: List[Term], a: Term, b: Term): Bool =
+    if fuel == 0 || cBad(a) || not(same(a.tag, b.tag)) || a.num != b.num then false else
+    if is(a, "var") then cSameVariable(names, a.name, b.name) else
+    if cBinder(a) then
+        // Compare the domain or definition outside the binder's scope.
+        (is(a, "path") || cAlpha(fuel - 1, names, child(a, 0), child(b, 0))) &&
+        cAlpha(fuel - 1, cons(param(a.name, variable(b.name)), names), cBody(a), cBody(b))
+    else same(a.name, b.name) && cAlphaKids(fuel - 1, names, a.kids, b.kids)
+
+def cAlphaKids(fuel: U64, names: List[Term], a: List[Term], b: List[Term]): Bool =
+    if fuel == 0 then false else
+    if empty(a) || empty(b) then empty(a) && empty(b) else
+    cAlpha(fuel - 1, names, first(a), first(b)) && cAlphaKids(fuel - 1, names, tail(a), tail(b))
+
+// When alpha equivalence alone is insufficient, open both bodies with
+// one fresh name. This also handles anonymous function domains.
 def cConvKids(fuel: U64, work: U64, env: Env, xs: List[Term], ys: List[Term]): CDecision =
     if fuel == 0 then CDecision(false, 0) else
     if empty(xs) || empty(ys) then CDecision(empty(xs) && empty(ys), work) else
@@ -25,6 +49,21 @@ def cNeutralHead(t: Term): Bool =
     is(t, "field") || is(t, "point") || is(t, "case") || is(t, "if") || is(t, "decide") ||
     is(t, "transport") || is(t, "forward") || is(t, "backward")
 
+// A pair of projections may be hidden behind maps and path applications.
+// Only force them when comparing a line against a neutral path. The common
+// projected value must itself convert, even if its endpoints coincide.
+def cLinePair(fuel: U64, work: U64, env: Env, pair: Term): CReduction =
+    if fuel == 0 || work == 0 then cExhausted() else
+    let a = cRun(fuel - 1, work - 1, env, child(pair, 0)) in
+    if a.cWork == 0 || not(is(a.cResult, "fst")) then cBlocked(a.cWork) else
+    let b = cRun(fuel - 1, a.cWork, env, child(pair, 1)) in
+    if b.cWork == 0 || not(is(b.cResult, "snd")) then cBlocked(b.cWork) else
+    let left = child(a.cResult, 0) in
+    let right = child(b.cResult, 0) in
+    let equal = cCompare(fuel - 1, b.cWork, env, left, right) in
+    if not(equal.cEqual) then cBlocked(equal.cRemaining)
+    else cRun(fuel - 1, equal.cRemaining, env, left)
+
 // One elimination may expose an entire square. Peel the lines from the
 // inside out and contract a dimension only when the remaining head is
 // independent of it. A closed endpoint alone cannot justify this rule.
@@ -34,6 +73,7 @@ def cLineEta(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     if has(direct) then cReuse(direct, work - 1) else
     let inner = cBody(t) in
     let body = if is(inner, "path") then cLineEta(fuel - 1, work - 1, env, inner)
+               else if is(inner, "pair") then cLinePair(fuel - 1, work - 1, env, inner)
                else cRun(fuel - 1, work - 1, env, inner) in
     if body.cWork == 0 || not(has(body.cResult)) then body else
     cReuse(cEta(replaceKids(t, terms1(body.cResult))), body.cWork)
@@ -64,10 +104,27 @@ def cConvEta(fuel: U64, work: U64, env: Env, t: Term, other: Term): CDecision =
         cCompare(fuel - 1, cCharge(4096, cCharge(4096, work, left), right), env, left, right)
     else CDecision(false, work)
 
+// A single beta step can expose the same call on both sides. A transparent
+// definition of transport can likewise expose a matching family and base.
+// Compare these before forcing a recursive call or constructing a box.
+def cExposeHead(fuel: U64, work: U64, env: Env, t: Term, other: Term): CReduction =
+    if fuel == 0 || work == 0 then cBlocked(work) else
+    if is(t, "app") && is(child(t, 0), "lam") then
+        cReduct(cEliminate(t, child(t, 0)), work)
+    else if is(t, "app") && is(other, "call") then
+        // The lambda may be the result of a projection or a partial call.
+        cStep(fuel - 1, work, env, t)
+    else if is(other, "transport") && is(t, "call") && not(primitive(t.name)) then
+        let g = global(env, t.name) in
+        if cTransparent(g) && is(g.gBody, "transport") then
+            cGlobalStep(fuel - 1, work, env, t, nil[Term]())
+        else cBlocked(work)
+    else cBlocked(work)
+
 def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if fuel == 0 then CDecision(false, 0) else
     if work == 0 || not(has(a) && has(b)) || cBad(a) || cBad(b) then CDecision(false, 0) else
-    if sameTerm(a, b) then CDecision(true, work - 1) else
+    if sameTerm(a, b) || cAlpha(fuel - 1, nil[Term](), a, b) then CDecision(true, work - 1) else
     // Taking an annotated endpoint costs one comparison step and
     // preserves any common head underneath for the congruence check.
     if cAtBoundary(a) || cAtBoundary(b) then
@@ -75,13 +132,22 @@ def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     else
     // Compare equally named let bindings before duplicating their values
     // at every use. Congruence also avoids unfolding an open recursive call.
-    let common = ((is(a, "call") && is(b, "call")) || (is(a, "let") && is(b, "let"))) &&
-                 same(a.name, b.name) in
+    let common = (is(a, "transport") && is(b, "transport")) ||
+                 (((is(a, "call") && is(b, "call")) || (is(a, "let") && is(b, "let"))) &&
+                  same(a.name, b.name)) in
     let args = if common then cConvKids(fuel - 1, work - 1, env, a.kids, b.kids)
                else CDecision(false, work - 1) in
     if args.cEqual || args.cRemaining == 0 then args else
-    let left = cRun(fuel - 1, args.cRemaining, env, a) in
-    let right = cRun(fuel - 1, left.cWork, env, b) in
+    let firstStep = cExposeHead(fuel - 1, args.cRemaining, env, a, b) in
+    if has(firstStep.cResult) then cCompare(fuel - 1, firstStep.cWork, env, firstStep.cResult, b) else
+    let secondStep = cExposeHead(fuel - 1, firstStep.cWork, env, b, a) in
+    if has(secondStep.cResult) then cCompare(fuel - 1, secondStep.cWork, env, a, secondStep.cResult) else
+    // An application tested against a call has already tried its head
+    // step. If it reached here the head was neutral.
+    let left = if is(a, "app") && is(b, "call") then cReuse(a, secondStep.cWork)
+               else cRun(fuel - 1, secondStep.cWork, env, a) in
+    let right = if is(b, "app") && is(a, "call") then cReuse(b, left.cWork)
+                else cRun(fuel - 1, left.cWork, env, b) in
     let x = left.cResult in
     let y = right.cResult in
     let remaining = right.cWork in
@@ -93,6 +159,14 @@ def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if cBinder(x) then cConvBinder(fuel - 1, remaining, env, x, y) else
     if not(same(x.name, y.name)) || (common && sameTerm(a, x) && sameTerm(b, y)) then
         CDecision(false, remaining)
+    else if is(x, "point") then
+        // Both applications are still neutral. Their last two children
+        // cache endpoints obtained from the checked path type. Comparing
+        // the path and the dimension suffices for application congruence.
+        let pathHead = cCompare(fuel - 1, remaining, env, child(x, 0), child(y, 0)) in
+        if not(pathHead.cEqual) then pathHead else
+        cCompare(fuel - 1, pathHead.cRemaining, env, child(x, 1), child(y, 1))
+    else if is(x, "box") then cCompareBox(fuel - 1, remaining, env, x, y)
     else cConvKids(fuel - 1, remaining, env, x.kids, y.kids)
 
 def cConversion(fuel: U64, env: Env, a: Term, b: Term): CDecision =
@@ -100,7 +174,7 @@ def cConversion(fuel: U64, env: Env, a: Term, b: Term): CDecision =
     if work == 0 || sameTerm(a, b) then cCompare(fuel, work, env, a, b) else
     let left = cExposeLets(env.locals, work, a) in
     let right = cExposeLets(env.locals, left.cWork, b) in
-    cCompare(fuel, right.cWork, env, left.cResult, right.cResult)
+    cCompare(fuel, cAfterOpening(right.cWork), env, left.cResult, right.cResult)
 
 def conv(fuel: U64, env: Env, a: Term, b: Term): Bool =
     if empty(a.kids) && empty(b.kids) && not(is(a, "call") || is(b, "call") || is(a, "var") || is(b, "var"))

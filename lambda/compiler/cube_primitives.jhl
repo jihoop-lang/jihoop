@@ -128,19 +128,74 @@ def cPrepare(fuel: U64, work: U64, env: Env, xs: List[Term], ps: List[Term], rev
     let part = if force then cRun(fuel - 1, work, env, a) else CReduction(a, work) in
     cPrepare(fuel - 1, part.cWork, env, tail(xs), tail(ps), cons(part.cResult, rev))
 
-def cGlobalStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
+// Project a syntactic pair before copying a global's arguments into its
+// fields. Keep enclosing lets needed by the selected component. A remaining
+// projection belongs to the caller, so reattach it after substitution.
+record CSelection(selected: Term, projections: List[Term])
+
+def cTransparent(g: Global): Bool =
+    (same(g.gKind, "def") || same(g.gKind, "lemma")) && has(g.gBody)
+
+def cArgumentFor(ps: List[Term], args: List[Term], key: Bytes): Term =
+    if empty(ps) || empty(args) then none() else
+    if same(first(ps).name, key) then first(args) else cArgumentFor(tail(ps), tail(args), key)
+
+def cSelectBody(fuel: U64, env: Env, t: Term, xs: List[Term]): CSelection =
+    if fuel == 0 || empty(xs) then CSelection(t, xs) else
+    if is(t, "pair") then
+        cSelectBody(fuel - 1, env, child(t, if is(first(xs), "fst") then 0 else 1), tail(xs))
+    else if is(t, "call") && not(primitive(t.name)) then
+        // A transparent constructor may simply return one of its arguments
+        // in this position. Select that subterm without expanding the call
+        // or evaluating the lets on which its other arguments depend.
+        let g = global(env, t.name) in
+        if not(cTransparent(g) && is(g.gBody, "pair")) then CSelection(t, xs) else
+        let pick = cSelectBody(fuel - 1, env, g.gBody, xs) in
+        if not(is(pick.selected, "var")) then CSelection(t, xs) else
+        let value = cArgumentFor(g.gParams, t.kids, pick.selected.name) in
+        if has(value) then CSelection(value, pick.projections) else CSelection(t, xs)
+    else if not(is(t, "let")) then CSelection(t, xs) else
+    let body = cSelectBody(fuel - 1, env, child(t, 1), xs) in
+    if is(body.selected, "var") && same(body.selected.name, t.name) then
+        CSelection(child(t, 0), body.projections)
+    else
+    if not(cMentions(4096, body.selected, t.name)) then body else
+    CSelection(replaceKids(t, terms2(child(t, 0), body.selected)), body.projections)
+
+// A pending fst or snd has no free variables of its own. Carry it into
+// the body of a retained let so the next global can also select its
+// component before normalizing the other fields.
+def cReproject(fuel: U64, xs: List[Term], selected: Term): Term =
+    if empty(xs) then selected else
+    if fuel == 0 then cPoison() else
+    if is(selected, "let") then
+        let body = cReproject(fuel - 1, xs, child(selected, 1)) in
+        if cBad(body) then body else replaceKids(selected, terms2(child(selected, 0), body))
+    else cReproject(fuel - 1, tail(xs), replaceKids(first(xs), terms1(selected)))
+
+def cGlobalStep(fuel: U64, work: U64, env: Env, t: Term, projections: List[Term]): CReduction =
     if fuel == 0 then cBlocked(work) else
     let g = global(env, t.name) in
-    if not((same(g.gKind, "def") || same(g.gKind, "lemma")) && has(g.gBody)) then cBlocked(work) else
-    if empty(t.kids) then cReduct(g.gBody, work) else
+    if not(cTransparent(g)) then cBlocked(work) else
+    let pick = cSelectBody(fuel - 1, env, g.gBody, projections) in
+    if empty(t.kids) then cReduct(cReproject(fuel - 1, pick.projections, pick.selected), work) else
     let args = cPrepare(fuel - 1, work, env, t.kids, g.gParams, nil[Term]()) in
     if args.cWork == 0 then cExhausted() else
-    cReduct(substMany(g.gBody, g.gParams, args.cResult.kids), args.cWork)
+    let value = substMany(pick.selected, g.gParams, args.cResult.kids) in
+    if cBad(value) then cExhausted() else
+    cReduct(cReproject(fuel - 1, pick.projections, value), args.cWork)
+
+def cProjectSpine(fuel: U64, work: U64, env: Env, t: Term, xs: List[Term]): CReduction =
+    if fuel == 0 || work == 0 then cBlocked(work) else
+    if is(t, "fst") || is(t, "snd") then
+        cProjectSpine(fuel - 1, work - 1, env, child(t, 0), cons(t, xs))
+    else if is(t, "call") && not(primitive(t.name)) then cGlobalStep(fuel - 1, work - 1, env, t, xs)
+    else cBlocked(work)
 
 def cCallStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     if fuel == 0 then cBlocked(work) else
     let key = t.name in
-    if not(primitive(key)) then cGlobalStep(fuel - 1, work, env, t) else
+    if not(primitive(key)) then cGlobalStep(fuel - 1, work, env, t, nil[Term]()) else
     if same(key, "cons") then cBlocked(work) else
     if same(key, "joinBytes") then
         cClosedJoin(fuel - 1, work, env, child(t, 0), nil[Bytes](), 0)

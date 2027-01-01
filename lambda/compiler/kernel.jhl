@@ -6,38 +6,62 @@ def primitive(key: Bytes): Bool =
     same(key, "joinBytes") || same(key, "cons") || same(key, "empty") ||
     same(key, "tail") || same(key, "headOr")
 
+// Linked binders can share a source spelling. Only disambiguate them
+// when two mismatching types would otherwise print identically. Locals
+// run from the innermost to the outermost binder. Number middle bindings
+// in source order if the same name was introduced more than twice.
+def outerNames(xs: List[Term], name: Bytes, n: U64): U64 =
+    if empty(xs) then n else
+    let matchName = same(sourceDisplayName(first(xs).name), name) in
+    outerNames(tail(xs), name, if matchName then n + 1 else n)
+
+def displayBinding(xs: List[Term], key: Bytes, name: Bytes, inner: U64): Bytes =
+    if empty(xs) then name else
+    let p = first(xs) in
+    if not(same(sourceDisplayName(p.name), name)) then displayBinding(tail(xs), key, name, inner) else
+    if not(same(p.name, key)) then displayBinding(tail(xs), key, name, inner + 1) else
+    let outer = outerNames(tail(xs), name, 0) in
+    if inner + outer == 0 then name else
+    if inner == 0 then cat(name, " (inner)") else
+    if outer == 0 then cat(name, " (outer)") else
+    cat3(name, " (binding ", cat(decimal(outer + 1), ")"))
+
 // Diagnostics render a bounded fragment even when a normal form is huge.
-def describeArgs(fuel: U64, xs: List[Term], qualified: Bool): Bytes =
+def describeArgs(fuel: U64, xs: List[Term], qualified: Bool, locals: List[Term]): Bytes =
     if fuel == 0 then "..." else
     if empty(xs) then "" else
-    let item = describePart(fuel - 1, first(xs), qualified) in
-    if empty(tail(xs)) then item else cat3(item, ", ", describeArgs(fuel - 1, tail(xs), qualified))
+    let item = describePart(fuel - 1, first(xs), qualified, locals) in
+    if empty(tail(xs)) then item else cat3(item, ", ", describeArgs(fuel - 1, tail(xs), qualified, locals))
 
-def describePart(fuel: U64, t: Term, qualified: Bool): Bytes =
+def describePart(fuel: U64, t: Term, qualified: Bool, locals: List[Term]): Bytes =
     if fuel == 0 then "..." else
-    if is(t, "var") || is(t, "record") then typeDisplayName(t.name, qualified) else
+    if is(t, "var") then displayBinding(locals, t.name, sourceDisplayName(t.name), 0) else
+    if is(t, "record") then typeDisplayName(t.name, qualified) else
     if is(t, "num") then decimal(t.num) else
     if is(t, "bool") then (if t.num == 0 then "false" else "true") else
     if is(t, "Type") then cat3("Type(", describeLevel(t), ")") else
-    if is(t, "List") then cat3("List[", describePart(fuel - 1, first(t.kids), qualified), "]") else
+    if is(t, "List") then cat3("List[", describePart(fuel - 1, first(t.kids), qualified, locals), "]") else
     if is(t, "pi") || is(t, "op") then
         let op = if is(t, "pi") then " -> " else cat3(" ", t.name, " ") in
-        cat3(describePart(fuel - 1, child(t, 0), qualified), op,
-             describePart(fuel - 1, child(t, 1), qualified))
+        cat3(describePart(fuel - 1, child(t, 0), qualified, locals), op,
+             describePart(fuel - 1, child(t, 1), qualified, locals))
     else
         let name = if is(t, "call") || is(t, "make") || is(t, "data") || is(t, "ctor")
                    then typeDisplayName(t.name, qualified)
                    else if is(t, "sigma") then "Sigma" else t.tag in
-        if empty(t.kids) then name else cat3(name, "(", cat(describeArgs(fuel - 1, t.kids, qualified), ")"))
+        if empty(t.kids) then name else cat3(name, "(", cat(describeArgs(fuel - 1, t.kids, qualified, locals), ")"))
 
-def describe(t: Term): Bytes = describePart(10, t, false)
+def describe(t: Term): Bytes = describePart(10, t, false, nil[Term]())
 
-def mismatch(t: Term, actual: Term, goal: Term): Checked =
+def mismatch(env: Env, t: Term, actual: Term, goal: Term): Checked =
     let want = describe(goal) in
     let got = describe(actual) in
     let ambiguous = same(want, got) in
-    let left = if ambiguous then describePart(10, goal, true) else want in
-    let right = if ambiguous then describePart(10, actual, true) else got in
+    let target = if ambiguous then describePart(10, goal, false, env.locals) else want in
+    let source = if ambiguous then describePart(10, actual, false, env.locals) else got in
+    let qualify = same(target, source) in
+    let left = if qualify then describePart(10, goal, true, env.locals) else target in
+    let right = if qualify then describePart(10, actual, true, env.locals) else source in
     bad(t, cat3(cat("expected ", left), ", found ", right))
 
 def limit(t: Term): Checked = bad(t, "checking depth exceeded")
@@ -73,13 +97,21 @@ def checkedLayout(env: Env, result: Checked, expected: Term): Checked =
     if emptyFamily(env, ty) || emptyFamily(env, expected) then ok(proofAt(result.value, universe(0)), result.ty)
     else result
 
+// Return only the verdict so the normal forms built during comparison
+// can be released before checking the next term.
+def typeVerdict(fuel: U64, env: Env, ty: Term, expected: Term): U64 =
+    let decision = cConversion(fuel, env, ty, expected) in
+    if decision.cRemaining == 0 then 2 else if decision.cEqual then 1 else 0
+
 def check(fuel: U64, env: Env, t: Term, expected: Term): Checked =
     if fuel == 0 then limit(t) else
     let result = derive(fuel - 1, env, t, expected) in
     if failed(result) then result else
     if cBad(result.value) || cBad(result.ty) then limit(t) else
-    if not(has(expected)) || conv(fuel - 1, env, result.ty, expected) then checkedLayout(env, result, expected)
-    else mismatch(t, result.ty, expected)
+    if not(has(expected)) then checkedLayout(env, result, expected) else
+    let verdict = typeVerdict(fuel - 1, env, result.ty, expected) in
+    if verdict == 2 then bad(t, "conversion work limit exceeded while comparing types") else
+    if verdict == 1 then checkedLayout(env, result, expected) else mismatch(env, t, result.ty, expected)
 
 def sortOf(fuel: U64, env: Env, t: Term): Checked =
     if fuel == 0 then limit(t) else
@@ -109,7 +141,7 @@ def abstraction(fuel: U64, env: Env, t: Term, expected: Term): Checked =
                  else ok(child(goal, 0), none()) in
     if failed(domain) then domain else
     if has(goal) && not(conv(fuel - 1, env, domain.value, child(goal, 0))) then
-        mismatch(child(t, 0), domain.value, child(goal, 0))
+        mismatch(env, child(t, 0), domain.value, child(goal, 0))
     else
         let codomain = if has(goal) then subst(child(goal, 1), goal.name, variable(t.name)) else none() in
         let body = check(fuel - 1, bind(env, t.name, domain.value), child(t, 1), codomain) in

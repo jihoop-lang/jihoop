@@ -157,3 +157,45 @@ import나 공개 범위 표시가 없는 기존 `.jhl` 파일들은 이름 공�
 `pub`을 붙여도 파일 범위가 적용됩니다.
 기존 파일이 import 없이 다른 파일을 참조한다면 `jihoop-lambda ... --`로
 두 파일을 함께 지정하거나 시작 파일에서 둘 다 가져오세요.
+
+## 네이티브 Lambda의 중첩 이름 공간
+
+`module` 블록으로 한 파일 안의 정의를 묶을 수 있습니다. 블록의
+멤버는 파일에서 가져온 이름, 같은 블록의 다른 멤버, 바깥 범위의
+선언을 참조할 수 있습니다. 블록과 멤버의 공개 여부는 각각 정합니다.
+아래 예제에서 사용자는 `Offset.Example.read(2)`를 호출할 수 있습니다.
+`base`는 `Offset` 안과 그 하위 블록에서만 사용할 수 있습니다.
+
+```jhl
+pub module Offset {
+    def base(): U64 = 40
+    pub module Example {
+        pub def read(n: U64): U64 = base() + n
+    }
+}
+
+theorem answer(): Path(U64, Offset.Example.read(2), 42) = refl
+```
+
+다른 파일에서 `import "offset.jhl" { Offset as O }`로 이름 공간을
+가져오면 `O.Example.read(2)`를 쓸 수 있습니다. `pub import`는 이름을
+그대로 유지하거나 별칭을 붙여 다시 공개합니다. 서로 다른 이름
+공간에서 같은 이름으로 선언한 자료형은 각각 독립된 타입입니다.
+파일 최상위의 `main`만 진입점이 됩니다. 비공개 멤버와 사용하지
+않는 증명도 모두 검사합니다.
+
+[저장소 예제](examples/namespaces/store.jhl)는 이름 공간 안에
+`pub mutual` 블록을 선언합니다. [사용 예제](examples/namespaces/main.jhl)는
+이름 공간을 붙인 생성자로 패턴 매칭을 합니다. 두 자료형의 `return`
+절을 명시하고 필드와 인덱스에 대한 귀납 가정을 사용합니다.
+
+```sh
+out/jhl check lambda/examples/namespaces/main.jhl
+out/jhl run lambda/examples/namespaces/main.jhl
+```
+
+프로그램은 `42`를 출력합니다. 네이티브 `.jhl` 파일과 순수 `.jhp`
+파일 모두 일반 모듈 블록과 `mutual` 블록을 지원합니다. 각 블록의
+식과 바인더는 해당 파일의 문법을 따릅니다. 파일을 가져오는
+`import`는 첫 선언 앞에 둡니다. 매개변수화된 모듈 템플릿과
+`ring` 전술은 이 문법의 지원 범위에 포함되지 않습니다.

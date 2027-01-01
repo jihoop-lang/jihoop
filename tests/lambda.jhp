@@ -261,6 +261,40 @@ def main(input: Bytes): Bytes = cat(fill(len(input), input), input)`
     expect_equal(feed(ctx, [edit], "abc"), Output { code: 0, stdout: "ABCabc", stderr: "" })
 }
 
+// Nested scalar calls allocate multiple spill blocks. The inner predicate
+// must preserve its caller's array and the enclosing call must preserve
+// the byte string held across every iteration of the tail loop.
+pub fn test_scalar_lifetime(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let body = `def expand(n: U64, b: Bytes): Bytes =
+    if n == 0 then b else expand(n - 1, cat(b, b))
+def outer(b: Bytes): U64 =
+    let p = expand(20, b) in
+    let ok = verify(p, expand(19, b)) in
+    if ok then len(p) + at(p, len(p) - 1) else 0
+def verify(a: Bytes, b: Bytes): Bool =
+    same(a, cat(b, b)) && same(cat(a, a), cat(b, cat(a, b)))
+def count(n: U64, acc: U64, keep: Bytes): U64 =
+    if n == 0 then acc + len(keep) else
+    let k = outer(cat(keep, byte(13))) in
+    if k != 2097165 || not(same(keep, "x")) then 0 else
+    count(n - 1, acc + 1, keep)
+def main(): U64 = count(4, 37, byte(120))`
+    let scalar = compile_program(ctx, compiler, "scoped", body)
+    expect_equal(feed(ctx, [scalar], ""), Output { code: 42, stdout: "", stderr: "" })
+    let initial = `def large(n: U64, b: Bytes): Bytes =
+    if n == 0 then b else large(n - 1, cat(b, b))
+def measure(b: Bytes): U64 = len(b)
+def main(): Bytes =
+    let n = measure(large(21, "b")) in
+    let one = cat("a", "b") in
+    let m = measure(large(20, one)) in
+    if n == m then cat(one, one) else "lost"`
+    let first = compile_program(ctx, compiler, "first", initial)
+    expect_equal(feed(ctx, [first], ""), Output { code: 0, stdout: "abab", stderr: "" })
+}
+
 // Check word definitions and proof erasure on a real two-limb calculation.
 // Overflow in the second addition must be reported before writing a result.
 pub fn test_words(ctx: *Context) {
@@ -1230,6 +1264,109 @@ theorem shared(): Path(U64, use(1), 1024) = refl`
     rejects(ctx, compiler, replace(ctx.mem, projections, "along(32, x), x", "along(32, x), x + 1"),
             "refl endpoints differ")
     rejects(ctx, compiler, replace(ctx.mem, sharing, "fst(select", "snd(select"), "refl endpoints differ")
+    let nested = `def expand(n: U64, x: U64): U64 =
+    if n == 0 then x else expand(n - 1, x + 1) + expand(n - 1, x + 2)
+def Triple(): Type = Sigma(a: U64, Sigma(b: U64, U64))
+def pack(x: U64): Triple() =
+    let unused = expand(32, x) in
+    let y = x + 1 in
+    (unused, (y, unused))
+def alias(x: U64): Triple() = pack(x)
+theorem projected(x: U64): Path(U64, fst(snd(alias(x))), x + 1) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], nested), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, nested, "def pack", "opaque pack"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, nested, "fst(snd", "snd(snd"), "conversion work limit exceeded")
+    rejects(ctx, compiler, replace(ctx.mem, nested, ", x + 1) = refl", ", x + 2) = refl"), "refl endpoints differ")
+    let bundle = `def bundle(a: U64, b: U64, c: U64): Triple() = (a, (b, c))
+def pack`
+    let wrapper = replace(ctx.mem, replace(ctx.mem, nested, "def pack", bundle),
+                          "(unused, (y, unused))", "bundle(unused, y, unused)")
+    expect_equal(feed(ctx, [compiler, "check"], wrapper), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, wrapper, "fst(snd", "snd(snd"), "conversion work limit exceeded")
+    let small = replace(ctx.mem, wrapper, "expand(32, x)", "x")
+    rejects(ctx, compiler, replace(ctx.mem, small, "def bundle", "opaque bundle"), "refl endpoints differ")
+    let retained = replace(ctx.mem, replace(ctx.mem, nested,
+        "Triple() = pack(x)", "Triple() = let z = x + 1 in pack(z)"),
+        ", x + 1) = refl", ", (x + 1) + 1) = refl")
+    expect_equal(feed(ctx, [compiler, "check"], retained), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, retained, "pack(z)", "pack(x)"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, retained, "fst(snd", "snd(snd"), "conversion work limit exceeded")
+}
+
+// Definitionally identical calls can be expensive even at the head.
+// Compare their arguments up to alpha, respecting every binder's scope.
+pub fn test_alpha_conversion(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let applied = `def expand(n: U64, x: U64): U64 =
+    if n == 0 then x else expand(n - 1, x + 1) + expand(n - 1, x + 2)
+theorem applied(): Path(U64,
+    (λ x: U64 => expand(32, x))(0), (λ y: U64 => expand(32, y))(0)) = refl`
+    let nested = `theorem nested(): Path(U64 -> U64 -> U64,
+    λ x: U64 => λ y: U64 => x, λ y: U64 => λ x: U64 => y) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], format(ctx.mem, f"{applied}\n{nested}")),
+                 Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, applied, "32, y))(0)", "32, y))(1)"),
+            "conversion work limit exceeded")
+    rejects(ctx, compiler, replace(ctx.mem, nested, "=> y) = refl", "=> x) = refl"), "refl endpoints differ")
+    rejects(ctx, compiler, `theorem free(x: U64): Path(U64 -> U64,
+    λ a: U64 => x, λ b: U64 => b) = refl`, "refl endpoints differ")
+    rejects(ctx, compiler, `theorem local(x: U64, y: U64): Path(U64,
+    let a = x in a, let b = y in b) = refl`, "refl endpoints differ")
+}
+
+// An application carries both endpoint witnesses from the checked path
+// type. Comparing the path already checks the expensive argument once.
+pub fn test_point_congruence(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let point = `def burn(n: U64, x: U64): U64 =
+    if n == 0 then 0 else burn(n - 1, x + 1) + burn(n - 1, x + 2)
+opaque loop(n: U64): Path(U64, n, n) = refl
+opaque other(n: U64): Path(U64, n, n) = refl
+opaque observe(n: U64): U64 = n
+theorem observed(): Path(Path(U64, observe(0), observe(0)),
+    path i => observe(papp(loop(burn(8, 0)), i)),
+    path i => observe(papp(loop(0), i))) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], point), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, point, "loop(0)", "other(0)"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, point, "loop(0), i", "loop(0), rev(i)"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, point, "burn(8", "burn(32"), "conversion work limit exceeded")
+}
+
+// Exposing one matching call or transport should not force their common
+// argument. The family, base value and transparency still matter.
+pub fn test_transport_congruence(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let burn = `def burn(n: U64, x: U64): U64 =
+    if n == 0 then x else burn(n - 1, x + 1) + burn(n - 1, x + 2)`
+    let beta = `theorem beta(): Path(U64,
+    (λ n: U64 => burn(32, n))(0), burn(32, 0)) = refl`
+    let delayed = `def delayed(): U64 -> U64 = λ x => burn(32, x)
+theorem sameCall(): Path(U64, delayed()(0), burn(32, 0)) = refl
+def package(x: U64): Sigma(a: U64, U64) =
+    let dead = burn(32, x) in (x, dead)
+def choose(x: U64): U64 = let p = package(x) in fst(p)
+theorem selected(x: U64): Path(U64, choose(x), x) = refl`
+    let alias = `def across(A: Type, x: A): A = transport(path i => A, x)
+theorem sameAlias(): Path(U64,
+    across(U64, burn(32, 0)), transport(path i => (λ T: Type => T)(U64), burn(32, 0))) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], format(ctx.mem, f"{burn}\n{beta}\n{alias}\n{delayed}")),
+                 Output { code: 0, stdout: "", stderr: "" })
+    let calls = format(ctx.mem, f"{burn}\n{delayed}")
+    rejects(ctx, compiler, replace(ctx.mem, calls, "fst(p)", "snd(p)"), "conversion work limit exceeded")
+    rejects(ctx, compiler, replace(ctx.mem, calls, "delayed()(0)", "delayed()(1)"),
+            "conversion work limit exceeded")
+    let small = replace(ctx.mem, alias, "burn(32, 0)", "0")
+    rejects(ctx, compiler, replace(ctx.mem, small, "def across", "opaque across"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, small, "across(U64, 0)", "across(U64, 1)"), "refl endpoints differ")
+    let loop = `def flip(b: Bool): Bool = not(b)
+def twist(): Equiv(Bool, Bool) = equiv(flip, flip, λ x => refl, λ y => refl)
+theorem wrong(): Path(Bool, across(Bool, true), transport(ua(twist()), true)) = refl`
+    rejects(ctx, compiler, format(ctx.mem, f"{small}\n{loop}"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, format(ctx.mem, f"{burn}\n{beta}"), "(0), burn", "(1), burn"),
+            "conversion work limit exceeded")
 }
 
 // Compare functions under a fresh argument and dependent pairs by
@@ -1269,6 +1406,33 @@ theorem endpoint(p: Path(U64, expand(32, 0), 42)): Path(U64, papp(p, i0), expand
 pub fn test_face_eta(ctx: *Context) {
     if !linux_target(HOST_TARGET) { return }
     let compiler = native_lambda(ctx)
+    let total = `def total(n: U64, x: U64): U64 =
+    if n == 0 then x else total(n - 1, hcomp(U64, x, i1, refl(x)))
+theorem chosen(x: U64): Path(U64, total(32, x), x) = refl
+theorem both(A: Type, x: A, y: A, p: Path(A, x, y)): Path(A, y, y) =
+    path i => hcomp(A, x, rev(i), p, i, p)`
+    expect_equal(feed(ctx, [compiler, "check"], total), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, total, "Path(A, y, y)", "Path(A, x, y)"),
+            "path boundary mismatch at i0")
+    rejects(ctx, compiler, replace(ctx.mem, total, "Path(A, y, y)", "Path(A, y, x)"),
+            "path boundary mismatch at i1")
+    rejects(ctx, compiler, `theorem openSide(A: Type, x: A, p: Path(A, x, x)):
+    Path(Path(A, x, x), path i => hcomp(A, x, join(i, rev(i)), p), refl(x)) = refl`,
+            "refl endpoints differ")
+    // Reversing the inner axis in a square swaps the two faces. The
+    // sides can have identical endpoints but different interiors.
+    let reversed = `def swapped(A: Type, x: A, p: Path(A, x, x), q: Path(A, x, x)): Path(A, x, x) =
+    path j => hcomp(A, x, rev(j), q, j, p)
+theorem reverseAxis(A: Type, x: A, p: Path(A, x, x), q: Path(A, x, x)):
+    Path(Path(A, x, x), path i => hcomp(A, x, rev(i), p, i, q),
+        path i => papp(swapped(A, x, p, q), rev(i))) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], reversed), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, reversed, "rev(j), q, j, p", "rev(j), p, j, q"),
+            "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, reversed, "rev(j), q, j, p", "rev(j), q"),
+            "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, reversed, "rev(j), q, j, p", "rev(j), q, j, p, j, q"),
+            "composition sides disagree on their overlap")
     let box = `theorem nested(A: Type, x: A, y: A, p: Path(A, x, y)):
     Path(Path(A, x, y), path i => hcomp(A, papp(p, i), i1,
         refl(hcomp(A, papp(p, i), i1, refl(papp(p, i))))), p) = refl`

@@ -1,6 +1,11 @@
-# 순수 .jhp 파일의 구조적 귀납법
+# Lambda의 구조적 귀납법
 
 [English](induction.md) · [순수 소스](pure.ko.md) · [예제](examples/induction.jhp)
+
+네이티브 `.jhl` 파일과 순수 `.jhp` 파일에서 같은
+`match ... return { ... } { ... }` 구문과 `with` 절을 쓸 수 있습니다.
+이름 공간 안의 `mutual` 블록은 [네이티브 예제](examples/namespaces/store.jhl)를
+참고하세요. 아래 예제는 순수 `.jhp` 문법을 씁니다.
 
 패턴은 생성자의 각 필드에 이름을 붙입니다. 뒤에 `with` 절을 쓰면
 재귀 필드마다 계산한 결과를 필드 순서대로 받습니다. 함수는 이
@@ -76,3 +81,66 @@ def map[A: Type](t: Tree(A), B: Type, f: A -> B) -> Tree(B) {
 목록에 대한 증명을 받습니다. 예제에는 모든 트리의 합을 구하는
 계산도 있습니다. `out/jhl run lambda/examples/nested.jhp`로 실행하면
 종료 코드는 42입니다.
+
+## 상호 재귀하는 인덱스 자료형
+
+`mutual` 블록에서는 앞서 선언한 자료형을 뒤에 오는 자료형의 인덱스로
+쓸 수 있습니다. 각 자료형의 생성자는 서로를 참조할 수 있습니다.
+[스키마 예제](examples/mutual.jhp)에서는 현재 스키마에 속하는 열을
+추가해 스키마를 확장합니다. 셀에는 인덱스가 두 개 있습니다. 둘째
+인덱스인 열은 첫째 인덱스로 지정한 스키마에 속해야 합니다.
+
+```jhp
+pub mutual {
+    hit Schema {
+        start: Schema
+        add(s: Schema, c: Column(s)): Schema
+    }
+    hit Column : Schema -> Type {
+        flag(s: Schema): Column(s)
+        count(s: Schema): Column(s)
+        lift(s: Schema, c: Column(s), d: Column(s)): Column(add(s, c))
+    }
+    hit Cell : (s: Schema) -> Column(s) -> Type {
+        bit(s: Schema, b: Bool): Cell(s, flag(s))
+        number(s: Schema, n: U64): Cell(s, count(s))
+        newest(s: Schema, c: Column(s)): Cell(add(s, c), lift(s, c, c))
+    }
+}
+```
+
+예제는 스키마, 열, 셀 중 어디에서 시작하든 같은 세 가지 `return`
+절을 씁니다.
+
+```jhp
+Schema(_) => Type
+Column(_, _) with (R) => R -> Type
+Cell(_, _, _) with (R, C) => (r: R) -> C(r)
+```
+
+각 절에서 인덱스를 먼저 나열하고 마지막에 분해할 값을 씁니다.
+이 위치의 `with`는 **귀납적으로 정의된 인덱스에 대한 계산 결과**를
+받습니다. `R`은 스키마에서 구한 행 타입입니다. `C`는 행에 따라
+선택한 열의 타입을 정합니다. 따라서 행 `r`에서 셀을 읽은 값의
+타입은 `C(r)`입니다.
+
+블록 안의 모든 생성자에 대해 분기를 하나씩 작성합니다.
+`add(_, _) with (R, C) => Sigma(r: R, C(r))` 분기의 귀납 가정은
+생성자의 두 필드에 대응합니다. 이 분기 덕분에 검사기는 인덱스
+`add(s, c)`의 계산 결과가 쌍임을 알 수 있습니다. 따라서 `newest`
+분기에서 `snd`로 새 값을 읽을 수 있습니다. 예제는 임의의 스키마와
+열에서도 이 계산 규칙이 성립함을 증명합니다.
+
+모든 분기의 결과 타입이 같은 상수라면 `return` 절을 생략할 수
+있습니다. 한 블록의 자료형은 같은 수의 타입 매개변수를 공유합니다.
+귀납적으로 정의된 인덱스에는 필드나 이미 검증한 생성자의 적용을
+쓸 수 있습니다. 검사기는 함수 인자 타입 안의 재귀 참조, 재귀
+참조에서의 타입 매개변수 변경, 선언을 검사하는 도중 해당 자료형을
+분해하는 식을 거부합니다.
+
+```sh
+out/jhl check lambda/examples/mutual.jhp
+out/jhl run lambda/examples/mutual.jhp
+```
+
+프로그램은 행에서 숫자를 읽어 `42`를 출력합니다.

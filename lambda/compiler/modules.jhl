@@ -4,7 +4,8 @@
 // backend then see one set of globals with no special import rules.
 record NameContext(visible: List[ModuleName], locals: List[Term], base: U64, braces: Bool)
 
-def namespace(item: ModuleName): Bool = len(item.label) != 0 && len(item.key) == 0
+def namespace(item: ModuleName): Bool =
+    len(item.label) != 0 && (len(item.key) == 0 || at(item.key, 0) == 36)
 
 def localSource(xs: List[Term], name: Bytes): Bool =
     if empty(xs) then false else
@@ -38,16 +39,31 @@ def moreLocals(ctx: NameContext, names: List[Term]): NameContext =
 // including a path constructor's boundary.
 def variantChildContext(ctx: NameContext, t: Term, index: U64): NameContext =
     if index == 0 then ctx else
-    if ctx.braces || is(first(reversed(t.kids)), "indexTarget") then moreLocals(ctx, takeTerms(index, t.kids))
+    let last = first(reversed(t.kids)) in
+    if ctx.braces || is(last, "indexTarget") || is(last, "boundary") then moreLocals(ctx, takeTerms(index, t.kids))
     else ctx
 
+// Fields and hypotheses form one scope. Give a shadowed name the same
+// key throughout the pattern and body, even if it was bound twice. The
+// branch checker must still diagnose duplicate names in that pattern.
+def patternLocals(xs: List[Term], ctx: NameContext, site: U64): List[Term] =
+    if empty(xs) then xs else
+    let p = first(xs) in
+    let q = if ctx.braces && localSource(ctx.locals, p.name) then
+                node("$shadow", p.name, 0, site, nil[Term]())
+            else p in
+    cons(q, patternLocals(tail(xs), ctx, site))
+
 def childContext(ctx: NameContext, t: Term, index: U64): NameContext =
-    if is(t, "names") then NameContext(nil[ModuleName](), t.kids, ctx.base, ctx.braces) else
+    if is(t, "names") then
+        NameContext(nil[ModuleName](), if ctx.braces then ctx.locals else t.kids, ctx.base, ctx.braces)
+    else
     if is(t, "levelArg") || is(t, "levelParam") then
         NameContext(nil[ModuleName](), nil[Term](), ctx.base, false)
     else if is(t, "variant") then variantChildContext(ctx, t, index)
-    else if is(t, "branch") && index == 1 then
-        moreLocals(moreLocals(ctx, child(t, 0).kids), child(t, 2).kids)
+    else if is(t, "branch") && (ctx.braces || index == 1) then
+        let names = appendTerms(child(t, 0).kids, child(t, 2).kids) in
+        moreLocals(ctx, patternLocals(names, ctx, t.pos))
     else if is(t, "path") || (is(t, "split") && index >= 2) ||
             (index == 1 && (is(t, "lam") || is(t, "pi") || is(t, "sigma") || is(t, "let"))) then
         NameContext(ctx.visible, cons(t, ctx.locals), ctx.base, ctx.braces)
@@ -69,7 +85,7 @@ def localUse(xs: List[Term], name: Bytes, fallback: Bytes): Bytes =
     if empty(xs) then fallback else
     let p = first(xs) in
     if not(same(p.name, name)) then localUse(tail(xs), name, fallback) else
-    if cBinder(p) && localSource(tail(xs), name) then nestedKey(p) else fallback
+    if is(p, "$shadow") || (cBinder(p) && localSource(tail(xs), name)) then nestedKey(p) else fallback
 
 def localReference(ctx: NameContext, name: Bytes): Bytes =
     if ctx.braces then localUse(ctx.locals, name, localKey(ctx, name)) else name
@@ -131,7 +147,7 @@ def linkTerm(fuel: U64, ctx: NameContext, t: Term): Checked =
         let named = is(t, "var") || is(t, "call") in
         let local = named && localSource(ctx.locals, t.name) in
         let item = if named && not(local) then moduleName(ctx.visible, t.name, noModuleName())
-                   else if is(t, "variant") || is(t, "branch") || is(t, "returnFamily") then
+                   else if is(t, "variant") || is(t, "branch") || is(t, "returnFamily") || is(t, "mutual") then
                        patternName(fuel - 1, ctx.visible, t.name, 0)
                    else noModuleName() in
         if namespace(item) then bad(located(t, site), cat("expected a member of ", t.name)) else
@@ -156,7 +172,7 @@ def linkParams(ps: List[Term], ctx: NameContext, fields: Bool, acc: List[Term]):
 def linkDecls(xs: List[Global], unit: SourceUnit, acc: List[Global]): Verified =
     if empty(xs) then accepted(acc) else
     let g = headOr(xs, missing()) in
-    let scope = unit.scope.visible in
+    let scope = memberScope(unit.nested, g.gId, unit.scope.visible) in
     let root = NameContext(scope, nil[Term](), unit.base, unit.scope.braces) in
     let ps = linkParams(g.gParams, root, same(g.gKind, "record"), nil[Term]()) in
     if failed(ps) then rejected(ps) else
@@ -196,5 +212,6 @@ def parseSources(files: List[Source], roots: List[PackageRoot]): SourceFile =
     let plain = parse(source) in
     if not(errorAt(plain.stop)) then plain else
     let atError = scan(source, plain.stop.token.pos) in
-    if sees(atError, "import") || sees(atError, "pub") || sees(atError, "private")
+    if sees(atError, "import") || sees(atError, "pub") || sees(atError, "private") ||
+       sees(atError, "mutual") || sees(atError, "module")
     then parseModules(files, roots) else plain

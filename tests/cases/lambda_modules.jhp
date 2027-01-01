@@ -3,7 +3,7 @@ import "../../testing/cli.jhp" { absent, scratch }
 import libjihoop.platform { HOST_TARGET }
 import libjihoop.target { linux_target }
 import std.build { mkdir }
-import std.task { Context, Output, feed, output, replace_file, write }
+import std.task { Context, Output, feed, output, read, replace_file, write }
 import std.testing { expect, expect_equal }
 import std.text { contains, starts_with }
 
@@ -243,4 +243,102 @@ def bad(xs: List[Bool]) -> Bool {
     fails(ctx, cmd, "duplicate local binding same\n")
     replace_file(ctx, "src.jhp", "def bad(Path: Bool) -> Bool { Path }")
     fails(ctx, cmd, "expected an identifier")
+}
+
+// Native module blocks inherit the surrounding file's grammar. An
+// imported namespace can expose a whole mutual family, with methods
+// and index hypotheses qualified by the namespace's local alias.
+pub fn test_native_blocks(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let store = read(ctx, "lambda/examples/namespaces/store.jhl")
+    let client = read(ctx, "lambda/examples/namespaces/main.jhl")
+    scratch(ctx)
+    write(ctx, "store.jhl", store)
+    write(ctx, "main.jhl", client)
+    accepts(ctx, [compiler, "-o", "app", "--", "main.jhl", "store.jhl"])
+    expect_equal(output(ctx, ["./app"]), Output { code: 0, stdout: "42\n", stderr: "" })
+    write(ctx, "alone.jhl", `mutual {
+    hit Even { zero: Even more(k: Odd): Even }
+    hit Odd { next(k: Even): Odd }
+}
+def depth(e: Even): U64 =
+    match e return { Even(_) => U64, Odd(_) => U64 } {
+        zero => 0
+        more(_) with (k) => k + 1
+        next(_) with (k) => k + 1
+    }
+theorem two(): Path(U64, depth(more(next(zero))), 2) = refl`)
+    accepts(ctx, [compiler, "check", "--", "alone.jhl"])
+    write(ctx, "bad.jhl", `import "store.jhl" { Store as S }
+def leak(): U64 = S.seed()`)
+    fails(ctx, [compiler, "check", "--", "store.jhl", "bad.jhl"], "unknown export seed")
+    replace_file(ctx, "bad.jhl", `import "store.jhl" { Store as S }
+def invalid(): S.Stage(U64) =
+    S.advance(U64, S.initial(U64, 3), S.fresh(U64, S.initial(U64, 4)))`)
+    fails(ctx, [compiler, "check", "--", "store.jhl", "bad.jhl"], "expected Store.Stamp")
+    rejects(ctx, compiler, "module M { pub def f(x): U64 = x }", "expected ':'")
+    rejects(ctx, compiler, "module M { def f(n: U64): U64 = let n = n in n }", "duplicate local binding n")
+    rejects(ctx, compiler, "module M { pub def f(n: U64): U64 = M.f(n) }", "must decrease")
+    rejects(ctx, compiler, "module M { def bad(): U64 = false }", "expected U64, found Bool")
+    rejects(ctx, compiler, "module M { pub def f(): U64 = 1 pub def f(): U64 = 2 }", "duplicate declaration f")
+    rejects(ctx, compiler, `module M { import "inner.jhl" * }`, "put file imports before module declarations")
+    rejects(ctx, compiler, `module M {} import "inner.jhl" *`, "imports must precede declarations")
+    rejects(ctx, compiler, `module A { pub data Box = Make(n: U64) }
+module B { pub data Box = Make(n: U64) }
+def wrong(): A.Box = B.Make(1)`, "expected A.Box, found B.Box")
+}
+
+// A sibling may reuse a member name. Private names are visible only
+// inside the declaring block and its children. A qualified main stays a
+// regular definition, even when a client supplies its own entry point.
+pub fn test_braced_blocks(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    write(ctx, "prelude.jhp", "pub def bump(n: U64) -> U64 { n + 1 }")
+    write(ctx, "library.jhp", `import "prelude.jhp" { bump }
+def seed : U64 { 100 }
+pub module Formula {
+    pub hit Count { low: Count value(n: U64): Count }
+    private def seed : U64 { 39 }
+    pub def compute(x: Count) -> U64 {
+        match x { low => 0 value(n) => bump(add(seed, n)) }
+    }
+    pub module Laws {
+        pub def main() -> U64 { seed }
+        pub theorem test() -> Path(U64, compute(value(2)), 42) { refl }
+        pub def id.{u}[A: Type.{u}](x: A) -> A { x }
+    }
+}
+pub module Other {
+    pub hit Count { low: Count value(n: U64): Count }
+    pub def compute(c: Count) -> U64 { seed }
+}
+module Internal { pub def secret() -> U64 { 3 } }
+def add(x: U64, y: U64) -> U64 { x + y }
+pub def outer() -> U64 { Other.compute(Other.low) + Internal.secret() }`)
+    write(ctx, "api.jhp", `pub import "library.jhp" { Formula as F }
+pub import "library.jhp" *`)
+    write(ctx, "main.jhp", `import "api.jhp" { F as M, Formula, outer }
+import "api.jhp" as A
+theorem eq() -> Path(U64, M.compute(Formula.value(2)), 42) { A.F.Laws.test() }
+theorem other() -> outer() == 103 { refl }
+def apply(n: M.Count) -> U64 {
+    match n { M.low => 0 A.F.value(x) => M.Laws.id.{0}[U64](M.compute(M.value(x))) }
+}
+def main() -> U64 { apply(M.value(2)) }`)
+    accepts(ctx, [compiler, "-o", "app", "--", "main.jhp", "api.jhp", "library.jhp", "prelude.jhp"])
+    expect_equal(output(ctx, ["./app"]), Output { code: 42, stdout: "", stderr: "" })
+    let check = [compiler, "check", "--", "bad.jhp", "library.jhp", "prelude.jhp"]
+    replace_file(ctx, "bad.jhp", `import "library.jhp" { Internal }`)
+    fails(ctx, check, "private name Internal")
+    replace_file(ctx, "bad.jhp", `import "library.jhp" { Formula as S }
+def leak() -> U64 { S.seed }`)
+    fails(ctx, check, "unknown export seed")
+    replace_file(ctx, "bad.jhp", `import "library.jhp" { Formula as S, Other as S }`)
+    fails(ctx, check, "ambiguous name S")
+    replace_file(ctx, "bad.jhp", `import "library.jhp" *
+def leak() -> U64 { compute(Formula.low) }`)
+    fails(ctx, check, "unknown definition compute")
 }

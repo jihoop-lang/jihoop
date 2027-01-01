@@ -26,7 +26,7 @@ def keyword(s: Bytes): Bool =
 // In a braced file these spellings are ordinary identifiers. Resolve
 // them against binders and imports before trying a Lambda primitive.
 def contextualAtom(s: Bytes): Bool =
-    same(s, "Circle") || same(s, "I") || same(s, "List") || same(s, "nil")
+    same(s, "Circle") || same(s, "I") || same(s, "List") || same(s, "nil") || same(s, "by")
 
 def contextualCall(s: Bytes): Bool =
     same(s, "circleBase") || same(s, "circleLoop") || same(s, "circleRec") || same(s, "circleInd") ||
@@ -238,11 +238,28 @@ def parseName(fuel: U64, r: Cursor): Parsed =
     else if keyword(s) then parseFail(r, "unexpected keyword in expression")
     else parseNamedApplication(fuel - 1, s, pos, next)
 
+// In a braced expression, `by(t)` can be the application of a local
+// function. The proof forms `by decide`, `by { ... }` and `by (p)` keep
+// their meaning. In a declaration the proof marker is unambiguous.
+def parseBy(fuel: U64, r: Cursor): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let next = advance(r) in
+    if not(r.braces) then parseProof(fuel - 1, next) else
+    if sees(next, "{") then
+        let proof = parseProof(fuel - 1, next) in
+        if errorAt(proof.rest) then Parsed(located(variable("by"), r.token.pos), next) else proof
+    else if (is(next.token, "id") && not(startOfLine(next) || sees(next, "in") ||
+             sees(next, "with") || sees(next, "return") || sees(next, "else") || sees(next, "then"))) ||
+            (sees(next, "(") && next.token.pos != r.next) || sees(next, "?") ||
+            is(next.token, "num") || is(next.token, "bytes") || sees(next, "!") || sees(next, "~") then
+        parseProof(fuel - 1, next)
+    else parseNamedApplication(fuel - 1, "by", r.token.pos, next)
+
 def primary(fuel: U64, r: Cursor): Parsed =
     if fuel == 0 then tooDeep(r) else
     if is(r.token, "num") || is(r.token, "bytes") then Parsed(r.token, advance(r))
     else if sees(r, "?") then Parsed(located(atom("hole"), r.token.pos), advance(r))
-    else if sees(r, "by") then parseProof(fuel - 1, advance(r))
+    else if sees(r, "by") then parseBy(fuel - 1, r)
     else if sees(r, "match") then parseMatch(fuel - 1, r)
     else if sees(r, "let") then parseLet(fuel - 1, r)
     else if r.braces && sees(r, "fn") then parseFunction(fuel - 1, r)
@@ -351,12 +368,13 @@ def variants(fuel: U64, r: Cursor, index: U64, acc: List[Term]): Parsed =
     if sees(fields.rest, "|") then variants(fuel - 1, advance(fields.rest), index + 1, xs)
     else Parsed(replaceKids(atom("variants"), reversed(xs)), fields.rest)
 
-def patternNames(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
+def patternNames(fuel: U64, r: Cursor, acc: List[Term], wildcard: Bool): Parsed =
     if fuel == 0 then parseFail(r, "too many pattern names") else
     if sees(r, ")") && empty(acc) then Parsed(atom("names"), advance(r)) else
     let after = identifier(r) in
-    let xs = cons(located(variable(bindingName(r)), r.token.pos), acc) in
-    if sees(after, ",") then patternNames(fuel - 1, advance(after), xs)
+    let key = if wildcard && sees(r, "_") then cat("$ignore", decimal(r.token.pos)) else bindingName(r) in
+    let xs = cons(located(variable(key), r.token.pos), acc) in
+    if sees(after, ",") then patternNames(fuel - 1, advance(after), xs, wildcard)
     else Parsed(replaceKids(atom("names"), reversed(xs)), expect(after, ")"))
 
 def patternHead(fuel: U64, r: Cursor, prefix: Bytes): Parsed =
@@ -375,10 +393,10 @@ def parseArms(fuel: U64, r: Cursor, acc: List[Term], braced: Bool): Parsed =
     else
     let key = patternHead(fuel - 1, r, "") in
     let after = key.rest in
-    let names = if sees(after, "(") then patternNames(256, advance(after), nil[Term]())
+    let names = if sees(after, "(") then patternNames(256, advance(after), nil[Term](), braced)
                 else Parsed(atom("names"), after) in
     let hypotheses = if braced && sees(names.rest, "with") then
-                         patternNames(256, expect(advance(names.rest), "("), nil[Term]())
+                         patternNames(256, expect(advance(names.rest), "("), nil[Term](), true)
                      else Parsed(none(), names.rest) in
     let body = expression(fuel - 1, expect(hypotheses.rest, "=>"), 1) in
     let children = if has(hypotheses.tree) then terms3(names.tree, body.tree, hypotheses.tree)
@@ -405,19 +423,23 @@ def parseReturnFamilies(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
         Parsed(located(families, first(acc).pos), advance(r))
     else
     let head = patternHead(fuel - 1, r, "") in
-    let names = patternNames(256, expect(head.rest, "("), nil[Term]()) in
+    let names = patternNames(256, expect(head.rest, "("), nil[Term](), true) in
     if empty(names.tree.kids) then parseFail(names.rest, "expected a return family binder") else
-    let start = expect(names.rest, "=>") in
+    let ih = if sees(names.rest, "with") then
+                 patternNames(256, expect(advance(names.rest), "("), nil[Term](), true)
+             else Parsed(none(), names.rest) in
+    let start = expect(ih.rest, "=>") in
     let result = expression(fuel - 1, start, 1) in
-    let family = returnBinders(names.tree.kids, result.tree) in
-    let value = node("returnFamily", head.tree.name, arityOf(names.tree.kids), r.token.pos, terms1(family)) in
+    let family = returnBinders(names.tree.kids, returnBinders(ih.tree.kids, result.tree)) in
+    let args = if has(ih.tree) then terms2(family, word(arityOf(ih.tree.kids))) else terms1(family) in
+    let value = node("returnFamily", head.tree.name, arityOf(names.tree.kids), r.token.pos, args) in
     let next = if sees(result.rest, ",") then advance(result.rest) else result.rest in
     parseReturnFamilies(fuel - 1, next, cons(value, acc))
 
 def parseMatch(fuel: U64, r: Cursor): Parsed =
     if fuel == 0 then tooDeep(r) else
     let subject = expression(fuel - 1, advance(r), 1) in
-    let family = if r.braces && sees(subject.rest, "return") then
+    let family = if sees(subject.rest, "return") then
                      parseReturnFamilies(fuel - 1, expect(advance(subject.rest), "{"), nil[Term]())
                  else if sees(subject.rest, "motive") then expression(fuel - 1, advance(subject.rest), 1)
                  else Parsed(none(), subject.rest) in

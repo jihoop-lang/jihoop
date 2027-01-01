@@ -1,6 +1,11 @@
-# Structural induction in pure .jhp files
+# Structural induction in Lambda
 
 [한국어](induction.ko.md) · [Pure sources](pure.md) · [Example](examples/induction.jhp)
+
+Native `.jhl` files support the same `match ... return { ... } { ... }`
+and `with` clauses as pure `.jhp` sources. See the
+[native example](examples/namespaces/store.jhl) for a `mutual` block
+inside a namespace. The examples below use pure `.jhp` syntax.
 
 An ordinary pattern binds the fields of a constructor. Its optional
 `with` clause binds a result for each recursive field, in field order.
@@ -78,3 +83,66 @@ mapping the identity leaves a chain unchanged. The `link` branch gets a
 proof for the first tree and one for the rest of the chain. It also
 demonstrates computing a single total over all the trees. Run
 `out/jhl run lambda/examples/nested.jhp` to get exit status 42.
+
+## Mutually indexed families
+
+A `mutual` block lets the indices of a later family refer to earlier
+families. Their constructors can refer to each other. In the
+[schema example](examples/mutual.jhp), a schema grows by a column that
+belongs to the current schema. A cell has two indices. Its column must
+belong to the schema at the first index.
+
+```jhp
+pub mutual {
+    hit Schema {
+        start: Schema
+        add(s: Schema, c: Column(s)): Schema
+    }
+    hit Column : Schema -> Type {
+        flag(s: Schema): Column(s)
+        count(s: Schema): Column(s)
+        lift(s: Schema, c: Column(s), d: Column(s)): Column(add(s, c))
+    }
+    hit Cell : (s: Schema) -> Column(s) -> Type {
+        bit(s: Schema, b: Bool): Cell(s, flag(s))
+        number(s: Schema, n: U64): Cell(s, count(s))
+        newest(s: Schema, c: Column(s)): Cell(add(s, c), lift(s, c, c))
+    }
+}
+```
+
+The example gives the same three return clauses when starting at a
+schema, column or cell.
+
+```jhp
+Schema(_) => Type
+Column(_, _) with (R) => R -> Type
+Cell(_, _, _) with (R, C) => (r: R) -> C(r)
+```
+
+Each clause lists its indices followed by its subject. In this position
+`with` binds the **results for the inductive indices**. Here `R` is the
+row type computed for the schema. `C` gives the type of the chosen column
+at each row, so reading the cell at row `r` produces a value of type
+`C(r)`.
+
+Give one branch for every constructor in the whole group. In the branch
+`add(_, _) with (R, C) => Sigma(r: R, C(r))`, the hypotheses correspond
+to the two constructor fields. This branch tells the checker that the
+image of the index `add(s, c)` is a pair. The branch for `newest` can
+therefore read the new value with `snd`. The example proves this
+computation rule even for an arbitrary schema and column.
+
+A common constant result type allows omitting the return clauses.
+Families in a group share a uniform prefix of type parameters. Inductive
+indices must be fields or applications of previously checked constructors.
+The checker rejects recursive occurrences in function domains, changes
+to uniform parameters and elimination on a family while checking its
+signature.
+
+```sh
+out/jhl check lambda/examples/mutual.jhp
+out/jhl run lambda/examples/mutual.jhp
+```
+
+The program reads a number from a row and prints `42`.

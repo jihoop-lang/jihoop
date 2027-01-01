@@ -149,3 +149,46 @@ in a file private, mark at least one declaration `private`. Adding `pub`
 to the first exported declaration also opts into file scope.
 If a plain file depends on another without an import, supply both with
 `jihoop-lambda ... --` or import both from the entry file.
+
+## Nested namespaces in native Lambda
+
+A `module` block groups definitions in one source file. A member can
+use the file's imports, other members of the block and declarations in
+enclosing scopes. The block and each member have their own visibility.
+Here a client can call `Offset.Example.read(2)`. Only code inside
+`Offset` and its children can use `base`.
+
+```jhl
+pub module Offset {
+    def base(): U64 = 40
+    pub module Example {
+        pub def read(n: U64): U64 = base() + n
+    }
+}
+
+theorem answer(): Path(U64, Offset.Example.read(2), 42) = refl
+```
+
+An importing file may select the namespace using
+`import "offset.jhl" { Offset as O }`, then call `O.Example.read(2)`.
+A public import can re-export it under the same name or an alias.
+Sibling namespaces can each declare their own type with the same
+spelling. The types retain distinct identities. Only a file-level
+`main` can be an entry point. Private members and unused proofs go
+through the usual checker.
+
+The [store](examples/namespaces/store.jhl) puts a `pub mutual` group
+inside a namespace. The [client](examples/namespaces/main.jhl) matches
+on qualified constructors. The two families use explicit return clauses
+and induction hypotheses for their fields and indices.
+
+```sh
+out/jhl check lambda/examples/namespaces/main.jhl
+out/jhl run lambda/examples/namespaces/main.jhl
+```
+
+The program prints `42`. Native `.jhl` and pure `.jhp` files both accept
+plain module blocks and `mutual` groups. A block retains its source
+file's expression and binder syntax. Put file imports before the first
+declaration. Parameterized module templates and the `ring` tactic are
+outside this syntax.
