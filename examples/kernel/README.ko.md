@@ -2,14 +2,39 @@
 
 [English](README.md) · [스케줄링 정책](round_robin.jhl) · [선점 예제](preempt.jhl) · [보드 연산](../../lib/kernel.jhl)
 
+## 부팅 전에 버튼 동작 재현하기
+
+[램프](lamp.jhl)는 버튼을 새로 누를 때만 상태가 바뀝니다. 누른 채로
+있으면 그대로입니다. PC 프로그램과 두 커널이 모두 `sample`을 호출합니다.
+입력 `001110011010`에 셋 다 `..#####...##`와 줄바꿈을 출력합니다.
+`101`은 두 번 눌렀으므로 `##.`가 나옵니다.
+
+```sh
+out/jihoop run examples/kernel/lamp.jhl
+out/jihoop eval 'replay("101")' examples/kernel/lamp.jhl
+out/jihoop prove examples/kernel/lamp.jhl
+out/jihoop verify examples/kernel/lamp.jhl
+out/jihoop build --target x86_64-multiboot -o out/lamp.bin examples/kernel/lamp.jhl
+out/jihoop build --target aarch64-virt -o out/lamp.elf examples/kernel/lamp.jhl
+```
+
+`light`를 버튼이 눌려 있을 때마다 상태를 바꾸도록 수정해 보세요.
+부팅하기 전에 `hold` 정리가 오류를 잡습니다. 원래대로 돌리고
+[스택 한도](../../docs/stack.ko.md)를 96바이트로 낮추면 x86-64의
+상한은 88바이트, ARM64의 상한은 112바이트라서 ARM64에서 한도를 초과합니다.
+아래 함수를 정의한 뒤 `boot_jihoop_pc out/lamp.bin`을 실행하거나 ARM64
+명령에 `out/lamp.elf`를 넣어 결과를 비교해 보세요.
+
+## Multiboot
+
 저장소 루트에서 Multiboot v1 이미지를 만듭니다. 컴파일러가 시작 코드,
 페이지 테이블 초기화, 인터럽트 처리, 스케줄러 진입점과 작업 코드를
 생성합니다. QEMU는 부팅할 때만 필요합니다.
 
 ```sh
 out/jihoop prove examples/kernel/round_robin.jhl
-out/jihoop kernel --target x86_64-multiboot -o out/round.bin examples/kernel/round_robin.jhl
-out/jihoop kernel -o out/preempt.bin examples/kernel/preempt.jhl
+out/jihoop build --target x86_64-multiboot -o out/round.bin examples/kernel/round_robin.jhl
+out/jihoop build --target x86_64-multiboot -o out/preempt.bin examples/kernel/preempt.jhl
 ```
 
 QEMU가 설치된 셸에서 실행하세요. 디버그 종료 장치를 사용하면 게스트가
@@ -40,7 +65,7 @@ boot_jihoop_pc out/preempt.bin
 독립 ELF64 이미지를 만듭니다.
 
 ```sh
-out/jihoop kernel --target aarch64-virt -o out/preempt.elf examples/kernel/preempt.jhl
+out/jihoop build --target aarch64-virt -o out/preempt.elf examples/kernel/preempt.jhl
 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 1 \
     -nographic -monitor none -nic none -kernel out/preempt.elf
 ```

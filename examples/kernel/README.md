@@ -2,14 +2,39 @@
 
 [한국어](README.ko.md) · [Scheduling policy](round_robin.jhl) · [Preemption](preempt.jhl) · [Board operations](../../lib/kernel.jhl)
 
+## Replay a button trace before booting
+
+The [lamp](lamp.jhl) flips once per press. A held button does nothing.
+The desktop program and the two kernels call the same `sample` function.
+All three print `..#####...##` and a newline for `001110011010`. The
+shorter trace `101` gives two presses and the output `##.`.
+
+```sh
+out/jihoop run examples/kernel/lamp.jhl
+out/jihoop eval 'replay("101")' examples/kernel/lamp.jhl
+out/jihoop prove examples/kernel/lamp.jhl
+out/jihoop verify examples/kernel/lamp.jhl
+out/jihoop build --target x86_64-multiboot -o out/lamp.bin examples/kernel/lamp.jhl
+out/jihoop build --target aarch64-virt -o out/lamp.elf examples/kernel/lamp.jhl
+```
+
+Change `light` to toggle whenever the button is down. The `hold`
+theorem catches that bug before boot. Restore it and lower the
+[stack limit](../../docs/stack.md) to 96. The x86-64 bound is 88 bytes
+and the ARM64 bound is 112, so the check points out the ARM64 excess.
+Run `boot_jihoop_pc out/lamp.bin` using the function below or substitute
+`out/lamp.elf` in the ARM64 example.
+
+## Multiboot
+
 From the checkout root, compile a complete Multiboot v1 image. The
 compiler writes the startup code, page tables setup, interrupt handling,
 scheduler entry and thread bodies. QEMU is only needed to boot it.
 
 ```sh
 out/jihoop prove examples/kernel/round_robin.jhl
-out/jihoop kernel --target x86_64-multiboot -o out/round.bin examples/kernel/round_robin.jhl
-out/jihoop kernel -o out/preempt.bin examples/kernel/preempt.jhl
+out/jihoop build --target x86_64-multiboot -o out/round.bin examples/kernel/round_robin.jhl
+out/jihoop build --target x86_64-multiboot -o out/preempt.bin examples/kernel/preempt.jhl
 ```
 
 Run this in a shell with QEMU installed. The extra debug device maps a
@@ -41,7 +66,7 @@ The same code builds as a freestanding ELF64 image for a single-core
 QEMU virt board with GICv2 and a PL011 UART.
 
 ```sh
-out/jihoop kernel --target aarch64-virt -o out/preempt.elf examples/kernel/preempt.jhl
+out/jihoop build --target aarch64-virt -o out/preempt.elf examples/kernel/preempt.jhl
 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 1 \
     -nographic -monitor none -nic none -kernel out/preempt.elf
 ```
