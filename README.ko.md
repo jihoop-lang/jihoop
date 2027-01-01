@@ -39,6 +39,16 @@ out/jhl check lambda/lib/math/mod.jhl
 printf 1 | out/jhl run lambda/examples/field.jhl
 ```
 
+[libmath의 `lambda` 브랜치](https://github.com/jihoop-lang/libmath/tree/lambda)에는
+바로 편집하고 실행할 수 있는 `.jhl` 소스가 들어 있습니다.
+[다른 프로젝트에서 가져오는 방법](https://github.com/jihoop-lang/libmath/blob/lambda/LAMBDA.ko.md)도 확인해 보세요.
+
+```sh
+git clone --branch lambda --single-branch https://github.com/jihoop-lang/libmath.git ../libmath-lambda
+out/jhl check ../libmath-lambda/mod.jhl
+out/jhl run ../libmath-lambda/examples/vote.jhl -- 1011 1110 0010
+```
+
 [원본 libmath 사용법](lambda/pure.ko.md)에서는 `.jhp` 파일을 고치지 않고
 가져오는 방법을 설명합니다. 형제 디렉터리에 libmath 저장소가 있다면
 다음 명령으로 스위치 예제를 실행할 수 있습니다.

@@ -6,6 +6,11 @@
 import into editable `.jhl` files. You can move the resulting directory,
 write new clients against it and build without the original sources.
 
+To use libmath immediately, the [native edition](https://github.com/jihoop-lang/libmath/tree/lambda)
+already includes the library, its proof clients and seven examples.
+Its [guide](https://github.com/jihoop-lang/libmath/blob/lambda/LAMBDA.md)
+shows how to import the modules directly.
+
 ## Convert an example
 
 On x86-64 or AArch64 Linux, start in the Jihoop repository. These examples

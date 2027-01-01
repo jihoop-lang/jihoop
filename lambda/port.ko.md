@@ -6,6 +6,11 @@
 편집 가능한 `.jhl` 파일로 만듭니다. 완성된 디렉터리를 옮겨도 원본 소스
 없이 새 프로그램에서 가져와 쓸 수 있습니다.
 
+[libmath의 Lambda 버전](https://github.com/jihoop-lang/libmath/tree/lambda)에는
+이미 변환한 라이브러리와 증명 파일, 실행 예제 7개가 있습니다.
+[사용 안내서](https://github.com/jihoop-lang/libmath/blob/lambda/LAMBDA.ko.md)에서
+바로 가져와 쓰는 방법을 확인할 수 있습니다.
+
 ## 첫 예제 변환하기
 
 x86-64 또는 AArch64 Linux에서 Jihoop 저장소 최상위 디렉터리로 이동하세요.

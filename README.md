@@ -38,6 +38,15 @@ out/jhl check lambda/lib/math/mod.jhl
 printf 1 | out/jhl run lambda/examples/field.jhl
 ```
 
+For a complete native library, use the [`lambda` branch of libmath](https://github.com/jihoop-lang/libmath/tree/lambda).
+It already contains the editable `.jhl` sources and [instructions for other projects](https://github.com/jihoop-lang/libmath/blob/lambda/LAMBDA.md).
+
+```sh
+git clone --branch lambda --single-branch https://github.com/jihoop-lang/libmath.git ../libmath-lambda
+out/jhl check ../libmath-lambda/mod.jhl
+out/jhl run ../libmath-lambda/examples/vote.jhl -- 1011 1110 0010
+```
+
 See [using original libmath sources](lambda/pure.md) to import pure
 `.jhp` files directly. With a sibling checkout of libmath, run the
 original switches example from this directory.
