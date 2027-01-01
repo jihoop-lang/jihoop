@@ -106,6 +106,16 @@ const experiments = {
     action: ['Duplicate the smaller value', '작은 값 복제하기'],
     repair: ['Keep both values', '두 값 모두 보존하기']
   },
+  'examples/recovery.jhp': {
+    change: text => text.replace('flip(flip(on)) == on', 'flip(on) == on'),
+    action: ['Claim one flip is enough', '한 번 반전해도 같다고 주장하기'],
+    repair: ['Restore the two flips', '두 번 반전하는 정리 복원']
+  },
+  'examples/verified_argmax.jhp': {
+    change: text => text.replace('if a[2] > best', 'if a[2] >= best'),
+    action: ['Replace an earlier tied maximum', '동률일 때 앞선 최댓값 덮어쓰기'],
+    repair: ['Keep the first maximum', '가장 먼저 나타난 최댓값 유지']
+  },
   'examples/indexed_slide.jhp': {
     change: text => text.replace('p, i) => p(i)', 'p, i) => p(~i)'),
     action: ['Reverse the slide', '경로 방향 뒤집기'],
