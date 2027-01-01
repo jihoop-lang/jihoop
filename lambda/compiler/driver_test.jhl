@@ -1,0 +1,111 @@
+// Each positive test is an independent module graph. A .reject fixture
+// has a mandatory error substring on the first line. Compare the actual
+// diagnostic, excluding the quoted source and caret. A tool I/O failure
+// can never satisfy an expected proof or type error.
+def cliContains(n: U64, s: Bytes, needle: Bytes, i: U64): Bool =
+    if n == 0 then false else
+    if at(s, i) == at(needle, 0) && same(slice(s, i, len(needle)), needle) then true else
+    cliContains(n - 1, s, needle, i + 1)
+
+def testHeader(s: Bytes, start: U64, prefix: Bytes): Bytes =
+    if start >= len(s) || not(same(slice(s, start, len(prefix)), prefix)) then "" else
+    let i = start + len(prefix) in
+    slice(s, i, lineLength(len(s) - i, s, i, 0))
+
+def previousLine(n: U64, s: Bytes): U64 =
+    if n == 0 || at(s, n - 1) == 10 then n else previousLine(n - 1, s)
+
+def testDiagnostic(s: Bytes): Bytes =
+    let caret = previousLine(if len(s) > 0 then len(s) - 1 else 0, s) in
+    let text = previousLine(if caret > 0 then caret - 1 else 0, s) in
+    if text == 0 then s else slice(s, 0, text)
+
+record TestResult(passed: U64, failedCount: U64, errors: List[Bytes])
+record TestMode(mode: Bytes, dir: Bytes, roots: List[PackageRoot], host: U64)
+
+def testNote(stats: TestResult, name: Bytes, issue: Bytes): TestResult =
+    if len(issue) == 0 then TestResult(stats.passed + 1, stats.failedCount, stats.errors) else
+    let detail = cat3("FAIL ", name, cat("\n", issue)) in
+    TestResult(stats.passed, stats.failedCount + 1, cons(detail, stats.errors))
+
+def testResult(s: Source, group: Loaded, config: TestMode): Bytes =
+    let reject = pathSuffix(s.name, ".reject") in
+    let expected = testHeader(s.contents, 0, "// error: ") in
+    if reject && len(expected) == 0 then "expected // error: DIAGNOSTIC on the first line\n" else
+    let line = lineLength(len(s.contents), s.contents, 0, 0) in
+    let rest = line + (if at(s.contents, line) == 13 && at(s.contents, line + 1) == 10 then 2 else 1) in
+    let raw = testHeader(s.contents, if reject then rest else 0, "// action: ") in
+    let mode = if len(raw) == 0 then "check" else raw in
+    if not(same(mode, "check") || cliEmit(mode)) then cat3("unknown test action ", mode, "\n") else
+    let out = if group.issue.status != 0 then group.issue
+              else compile(group.files, mode, config.host, config.roots) in
+    if not(reject) then out.stderr else
+    let diagnosticText = testDiagnostic(out.stderr) in
+    if out.status == 1 && cliContains(len(diagnosticText), diagnosticText, expected, 0) then "" else
+    let observed = if out.status == 0 then "the compiler accepted this file\n" else out.stderr in
+    cat3("expected an error containing ", expected, cat("\n", observed))
+
+def testSummary(stats: TestResult): Process =
+    let counts = cat3(decimal(stats.passed), " passed, ", cat(decimal(stats.failedCount), " failed\n")) in
+    if stats.failedCount == 0 then Done(0, counts, "") else
+    Done(1, "", cat(finishBytes(stats.errors), counts))
+
+def testRun(xs: List[Bytes], config: TestMode, stats: TestResult): Process =
+    if empty(xs) then testSummary(stats) else
+    let name = headOr(xs, "") in
+    askHost(1, name, "", λ r: Reply =>
+        if r.status != 0 then testRun(tail(xs), config, testNote(stats, name, "cannot read test file\n")) else
+        let s = Source(name, r.body) in
+        withEntry(s, config.roots, λ group: Loaded =>
+            let issue = testResult(s, group, config) in
+            testRun(tail(xs), config, testNote(stats, name, issue))))
+
+def testGroupEnd(n: U64, s: Bytes, i: U64): U64 =
+    if n == 0 then i else
+    let c = at(s, i) in
+    if c == 45 || c == 46 || c == 95 then i else testGroupEnd(n - 1, s, i + 1)
+
+def testGroup(s: Bytes): Bytes =
+    let base = prefixLength(len(s), s) in
+    slice(s, base, testGroupEnd(len(s) - base, s, base) - base)
+
+def testNames(xs: List[Bytes], groups: Bool, last: Bytes, rev: List[Bytes]): Bytes =
+    if empty(xs) then finishBytes(rev) else
+    let pathName = headOr(xs, "") in
+    let name = if groups then testGroup(pathName) else pathName in
+    let next = if groups && same(last, name) then rev else cons(cat(name, "\n"), rev) in
+    testNames(tail(xs), groups, name, next)
+
+def testSelect(xs: List[Bytes], query: Bytes, rev: List[Bytes]): List[Bytes] =
+    if empty(xs) then rev else
+    let name = headOr(xs, "") in
+    let keep = same(testGroup(name), query) in
+    testSelect(tail(xs), query, if keep then cons(name, rev) else rev)
+
+def testChoose(xs: List[Bytes], config: TestMode, rev: List[Bytes]): Process =
+    if empty(xs) then
+        if empty(rev) then cliFail(1, "no tests found") else
+        let names = revBytes(rev, nil[Bytes]()) in
+        if same(config.mode, "test") then testRun(names, config, TestResult(0, 0, nil[Bytes]()))
+        else Done(0, testNames(names, same(config.mode, "test-groups"), "", nil[Bytes]()), "")
+    else
+        let name = headOr(xs, "") in
+        if cliFileName(name, true) then testChoose(tail(xs), config, cons(name, rev)) else
+        askHost(11, name, "", λ r: Reply =>
+            if r.status == 0 then
+                let files = directorySources(name, r.body, true) in
+                if empty(files) then cliFail(1, cat("no tests in ", name)) else
+                testChoose(tail(xs), config, revBytes(files, rev))
+            else askHost(11, config.dir, "", λ d: Reply =>
+                let files = directorySources(config.dir, d.body, true) in
+                let matches = testSelect(files, name, nil[Bytes]()) in
+                if empty(matches) then cliFail(1, cat("no test directory or group named ", name)) else
+                testChoose(tail(xs), config, revBytes(revBytes(matches, nil[Bytes]()), rev))))
+
+def cliTesting(action: Bytes): Bool =
+    same(action, "test") || same(action, "test-list") || same(action, "test-groups")
+
+def cliTests(inv: Invocation, p: Project, roots: List[PackageRoot]): Process =
+    let dir = if len(p.tests) == 0 then "tests" else p.tests in
+    let names = if empty(inv.files) then cons(dir, nil[Bytes]()) else inv.files in
+    testChoose(names, TestMode(inv.action, dir, roots, inv.host), nil[Bytes]())
