@@ -83,3 +83,23 @@ running `check`. The two mask invariants differ.
 ~~~jhl
 theorem wrongWidth(): Path(Type, Word(8), Word(16)) = refl
 ~~~
+
+## Freestanding arithmetic
+
+The [12-bit bias example](../examples/object_width.jhl) adds two
+12-bit values modulo 4096, then sign-extends the result to 64 bits.
+Its C signature is `uint64_t jihoop_main(uint64_t sample, uint64_t bias)`.
+
+~~~sh
+cat lambda/lib/width.jhl lambda/examples/object_width.jhl |
+    out/jihoop-lambda object > out/bias.o
+out/jihoop test --offline lambda/scalar
+~~~
+
+The [object pass](../compiler/x64scalar.jhl) checks the entire reachable
+call graph before using a single word to represent a product. Every
+trailing component must reduce to a literal zero in this representation.
+The erased path witnesses meet this condition. Recognized two-register
+arithmetic operations keep their own calling convention. General products
+that would require an allocator remain outside the freestanding ABI.
+The test invokes the object from C for every pair of 12-bit inputs.

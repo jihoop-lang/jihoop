@@ -211,6 +211,16 @@ out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
 런타임이 필요한 코드는 거부합니다. 생성한 오브젝트에는 시작 코드, 시스템 콜,
 외부 라이브러리 의존성이 없습니다.
 
+[12비트 덧셈 예제](examples/object_width.jhl)는 센서와 같은 `Word(12)`를
+사용합니다. 호출되는 모든 함수를 확인한 뒤 증명이 지워진 필드를 생략하고
+값 하나를 기계 워드 하나로 나타냅니다. 생성된 오브젝트는 힙을 사용하지
+않습니다.
+
+```sh
+cat lambda/lib/width.jhl lambda/examples/object_width.jhl |
+    out/jihoop-lambda object > out/bias.o
+```
+
 ## 명령어 인코딩 검증
 
 [기계 모델](proof/README.md)은 CPU별로 산술 함수 8개의 바이트를 해독합니다.

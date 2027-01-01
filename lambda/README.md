@@ -219,6 +219,16 @@ A null pointer is valid only when the length is zero. The compiler rejects a rea
 requires an allocator or OS runtime. The emitted object has no startup
 code, syscalls or external library dependencies.
 
+A [12-bit adder](examples/object_width.jhl) uses the same checked
+`Word(12)` definitions as the sensor. The compiler checks the whole
+call graph before representing a value with erased trailing fields as
+one machine word. No allocation is needed in the resulting object.
+
+```sh
+cat lambda/lib/width.jhl lambda/examples/object_width.jhl |
+    out/jihoop-lambda object > out/bias.o
+```
+
 ## Checking selected instructions
 
 The [machine model](proof/README.md) decodes eight arithmetic functions on each CPU.
