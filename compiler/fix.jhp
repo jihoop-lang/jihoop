@@ -1,0 +1,135 @@
+// Ask the running compiler for one real suggestion at a time. The next
+// check always sees the exact bytes that would be published. Never parse
+// terminal prose, shift stale offsets or try to repair an imported file.
+const FIX_LIMIT = 16
+
+struct FixOptions {
+    path: *u8, write: bool, ko: bool
+    args: **u8, env: **u8
+}
+
+fn fix_arguments(a: *Arena, argc: i64, argv: **u8) -> *FixOptions {
+    let opt = alloc_one(FixOptions, a)
+    let args = alloc_array(*u8, a, argc + 3)
+    opt.args = args
+    opt.env = argv + argc + 1
+    args[1] = "check"
+    args[2] = "--diagnostics-json"
+    args[3] = "--stdin-file"
+    var n = 5
+    var mode = false
+    var flags = zeroed(Options)
+    var i = 2
+    while i < argc {
+        let arg = argv[i]
+        i += 1
+        if equal(arg, "--write") || equal(arg, "--diff") {
+            if mode { return null }
+            mode = true
+            opt.write = equal(arg, "--write")
+            continue
+        }
+        if arg[0] != '-' {
+            if opt.path != null || !has_suffix(arg, ".jhp") { return null }
+            opt.path = arg
+            args[4] = arg
+            continue
+        }
+        if equal(arg, "--lib") && !flags.library { flags.library = true }
+        else if equal(arg, "--verified") && !flags.proof_required { flags.proof_required = true }
+        else if equal(arg, "--static-safety") && !flags.static_safety { flags.static_safety = true }
+        else if guidance_flag(arg) != 0 && flags.guidance == 0 {
+            flags.guidance = guidance_flag(arg)
+            opt.ko = flags.guidance == advice.KO
+        } else if equal(arg, "--offline") || equal(arg, "--target") || equal(arg, "-O0") || equal(arg, "-O3") {
+            let next = build_flag(&flags, argc, argv, i - 1)
+            if next < 0 { return null }
+            if next > i { args[n] = arg; n += 1; i = next }
+        } else { return null }
+        args[n] = argv[i - 1]
+        n += 1
+    }
+    if opt.path == null { return null }
+    args[0] = host_path.executable(a)
+    if args[0] == null { fatal("cannot locate the running compiler") }
+    opt
+}
+
+fn apply_suggestion(tmp: *Arena, path: *u8, diagnostic: *Buffer, data: *u8, size: i64, next: *Buffer, imports: *i64) -> bool {
+    let issue = diagnostic_json.parse(tmp, diagnostic.data, diagnostic.len)
+    let file = diagnostic_json.get(issue, "path")
+    if file == null || !equal(file, path) || diagnostic_json.integer(diagnostic_json.field(issue, "version")) != 1 {
+        return false
+    }
+    let fix = diagnostic_json.field(issue, "fix")
+    let replacement = diagnostic_json.get(fix, "replacement")
+    if replacement == null { return false }
+    let at = diagnostic_json.integer(diagnostic_json.field(fix, "offset"))
+    let remove = diagnostic_json.integer(diagnostic_json.field(fix, "length"))
+    let add = length(replacement)
+    if at < 0 || at > size || remove < 0 || remove > size - at ||
+        size - remove + add > SOURCE_LIMIT || (remove == add && equal_bytes(data + at, replacement, add)) {
+        return false
+    }
+    if remove == 0 && has_prefix(replacement, "import ") && replacement[add - 1] == '\n' &&
+        at == facts.import_site(data, size).offset { *imports += 1 }
+    next.len = 0
+    reserve(next, size - remove + add)
+    append(next, data, at)
+    append(next, replacement, add)
+    append(next, data + at + remove, size - at - remove)
+    true
+}
+
+fn fix_command(a: *Arena, argc: i64, argv: **u8) -> i64 {
+    let opt = fix_arguments(a, argc, argv)
+    if opt == null { fix_help(2, argc > 2 && equal(argv[2], "--ko")); return 2 }
+    var before = zeroed(FileInfo)
+    if opt.write { before = writable_source(a, opt.path, "fix") }
+    else if stat_kind(a, opt.path, true) != REGULAR_FILE {
+        fatal(join(a, "fix needs a regular file: ", opt.path))
+    }
+    let source = read_source(a, opt.path)
+    var cmd = host_process.command(opt.args, opt.env)
+    cmd.program = opt.args[0]
+    // Retain only the original and two reusable working buffers. Each
+    // child's output and decoded JSON expire before the next check.
+    let tmp = arena()
+    defer release(tmp)
+    var draft = buffer(a)
+    var next = buffer(a)
+    var edits = 0
+    var imports = 0
+    while true {
+        let data = if edits == 0 { source.data } else { draft.data }
+        let size = if edits == 0 { source.len } else { draft.len }
+        let r = host_process.capture(tmp, &cmd, data, size, 0x100000)
+        if r.error == -27 { fatal("fix: compiler output exceeds 1 MiB") }
+        if !r.started || r.error != 0 || r.signal != 0 || r.timed_out { fatal("fix: could not check the source") }
+        if r.code == 0 {
+            if edits == 0 { return 0 }
+            if opt.write { replace_source(a, source, before, draft); return 0 }
+            source_diff(a, source, draft, imports)
+            return 1
+        }
+        if r.code != 1 || edits == FIX_LIMIT ||
+            !apply_suggestion(tmp, opt.path, r.stdout, data, size, next, &imports) {
+            if edits == FIX_LIMIT {
+                put(2, if opt.ko { "jihoop: 수정 제안 16개를 적용해도 오류가 남았습니다.\n" }
+                    else { "jihoop: errors remain after 16 suggestions.\n" })
+            }
+            if edits != 0 {
+                put(2, if opt.ko { "jihoop: 파일을 바꾸지 않았습니다. 다음 오류는 수정 중인 초안에서 발생했습니다.\n" }
+                    else { "jihoop: file unchanged. The following error is in the proposed edits.\n" })
+            }
+            write_all(2, r.stderr.data, r.stderr.len);
+            return 1
+        }
+        let old = draft
+        draft = next
+        next = old
+        edits += 1
+        reset_arena(tmp)
+    }
+    1
+}

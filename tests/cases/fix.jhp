@@ -1,0 +1,171 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cli.jhp" { absent }
+import libjihoop.platform { os_file_info, OS_SYMLINK }
+import std.build { mkdir }
+import std.string { to_c }
+import std.text { repeat }
+
+// Recheck after each edit. Keep the interpreter line, CRLF, comment and missing final newline.
+pub fn test_script(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let file: str = "내 계산.jhp"
+    let script: str = "#!/usr/bin/env jihoop\r\n"
+    let initial = format(ctx.mem, f"{script}let 합 = sum([14, 27])\r\n합 += 1\r\nprintln(합 // 그대로")
+    let final = format(ctx.mem, f"{script}import std.slice {{ sum }}\r\nvar 합 = sum([14, 27])\r\n합 += 1\r\nprintln(합) // 그대로")
+    write(ctx, file, initial)
+    expect_command(ctx, ["chmod", "750", file], 0, exact(""), exact(""))
+    let path = to_c(ctx.mem, file)
+    let original = os_file_info(path, false)
+    set_env(ctx, "PATH", "")
+    let patch = output(ctx, [ctx.compiler, "fix", file])
+    expect_equal(patch.code, 1)
+    expect_equal(patch.stderr, "")
+    expect_equal(patch.stdout, "--- \"a/내 계산.jhp\"\n+++ \"b/내 계산.jhp\"\n@@ -1,4 +1,5 @@\n #!/usr/bin/env jihoop\r\n-let 합 = sum([14, 27])\r\n+import std.slice { sum }\r\n+var 합 = sum([14, 27])\r\n 합 += 1\r\n-println(합 // 그대로\n\\ No newline at end of file\n+println(합) // 그대로\n\\ No newline at end of file\n")
+    expect_command(ctx, [ctx.compiler, "fix", "--diff", "--ko", file], 1, exact(patch.stdout), exact(""))
+    expect_equal(os_file_info(path, false).inode, original.inode)
+    expect_equal(read(ctx, file), initial)
+    expect_command(ctx, [ctx.compiler, "fix", "--offline", file, "--write"], 0, exact(""), exact(""))
+    expect_equal(read(ctx, file), final)
+    let after = os_file_info(path, false)
+    expect_equal(after.mode, original.mode)
+    expect_command(ctx, [ctx.compiler, "run", "--offline", file], 0, exact("42\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "fix", file], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "fix", "--write", file], 0, exact(""), exact(""))
+    expect_equal(os_file_info(path, false).inode, after.inode)
+}
+
+// Two import insertions must not shift the rest of the file into a single large hunk.
+pub fn test_patch(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    expect_command(ctx, ["git", "init", "--quiet", "--template="], 0, AnyOutput, AnyOutput)
+    let gap = repeat(ctx.mem, "// context\n", 30)
+    let source = format(ctx.mem, f"{gap}println(sum([14, 28]), trim(\" a \"), [1].length)\n")
+    write(ctx, "answer.jhp", source)
+    let patch = output(ctx, [ctx.compiler, "fix", "--diff", "./answer.jhp"])
+    expect_equal(patch.code, 1)
+    expect_equal(patch.stderr, "")
+    expect_equal(patch.stdout, `--- a/answer.jhp
++++ b/answer.jhp
+@@ -1,3 +1,5 @@
++import std.text { trim }
++import std.slice { sum }
+ // context
+ // context
+ // context
+@@ -28,4 +30,4 @@
+ // context
+ // context
+ // context
+-println(sum([14, 28]), trim(" a "), [1].length)
++println(sum([14, 28]), trim(" a "), [1].len)
+`)
+    expect_input(ctx, ["git", "apply", "-"], patch.stdout, 0, exact(""), exact(""))
+    let applied = read(ctx, "answer.jhp")
+    replace_file(ctx, "answer.jhp", source)
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "answer.jhp"], 0, exact(""), exact(""))
+    expect_equal(read(ctx, "answer.jhp"), applied)
+    expect_command(ctx, [ctx.compiler, "check", "answer.jhp"], 0, exact(""), exact(""))
+}
+
+// Neither mode publishes a partial change if a later source error has no suggestion.
+pub fn test_rollback(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let source: str = "let n = 41\nn += 1\nprintln(missing)"
+    write(ctx, "bad.jhp", source)
+    let path = to_c(ctx.mem, "bad.jhp")
+    let inode = os_file_info(path, false).inode
+    expect_command(ctx, [ctx.compiler, "fix", "bad.jhp"], 1, exact(""), includes("file unchanged"))
+    expect_command(ctx, [ctx.compiler, "fix", "--ko", "--write", "bad.jhp"],
+        1, exact(""), includes("파일을 바꾸지 않았습니다"))
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "bad.jhp"],
+        1, exact(""), includes("unknown name missing"))
+    expect_equal(os_file_info(path, false).inode, inode)
+    expect_equal(read(ctx, "bad.jhp"), source)
+}
+
+// Relative imports, target selection and directory changes use the requested file as the entry.
+pub fn test_project(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src")
+    mkdir(ctx, "math")
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "answer", version: "1", entry: "src/main.jhp" }
+pub fn dependencies() = [path("math", "math")]`)
+    write(ctx, "math/data.wasm32.jhp", "pub fn values() = [1, 2, 3]")
+    write(ctx, "src/main.jhp", "import \"@math/data.jhp\" { values }\nprintln(values().size)")
+    expect_command(ctx, [ctx.compiler, "-C", "src", "fix", "--target", "wasm32", "-O3", "--write", "main.jhp"],
+        0, exact(""), exact(""))
+    expect_equal(read(ctx, "src/main.jhp"), "import \"@math/data.jhp\" { values }\nprintln(values().len)")
+    absent(ctx, "jihoop.lock")
+}
+
+// An edit for an imported file is never applied to the caller or the dependency.
+pub fn test_dependency(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let caller: str = "import \"lib.jhp\" { answer }\nprintln(answer())"
+    let lib: str = "pub fn answer() = [1,2].length"
+    write(ctx, "main.jhp", caller)
+    write(ctx, "lib.jhp", lib)
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "main.jhp"],
+        1, exact(""), includes("lib.jhp:1:"))
+    expect_equal(read(ctx, "main.jhp"), caller)
+    expect_equal(read(ctx, "lib.jhp"), lib)
+    expect_command(ctx, [ctx.compiler, "fix", "--lib", "--write", "lib.jhp"], 0, exact(""), exact(""))
+    expect_equal(read(ctx, "lib.jhp"), "pub fn answer() = [1,2].len")
+    expect_command(ctx, [ctx.compiler, "fix", "main.jhp"], 0, exact(""), exact(""))
+}
+
+// Recheck proof suggestions normally. Respect verification even after correcting a syntax error.
+pub fn test_proof(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let statement: str = "theorem keep(b: Bool) -> Path(b, b) by "
+    write(ctx, "proof.jhp", format(ctx.mem, f"{statement}?"))
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "--lib", "proof.jhp"], 0, exact(""), exact(""))
+    expect_equal(read(ctx, "proof.jhp"), format(ctx.mem, f"{statement}refl"))
+    let bad: str = "pub fn next(n: i64) -> i64 = (n + 1"
+    write(ctx, "lib.jhp", bad)
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "--verified", "--lib", "lib.jhp"],
+        1, exact(""), includes("possible i64 overflow"))
+    expect_equal(read(ctx, "lib.jhp"), bad)
+}
+
+// Bound the number of subprocesses, allowing a successful final check at the limit.
+pub fn test_limit(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let many = repeat(ctx.mem, "println([1].length)\n", 17)
+    write(ctx, "many.jhp", many)
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "many.jhp"], 1, exact(""), includes("16 suggestions"))
+    expect_equal(read(ctx, "many.jhp"), many)
+    replace_file(ctx, "many.jhp", repeat(ctx.mem, "println([1].length)\n", 16))
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "many.jhp"], 0, exact(""), exact(""))
+    expect_equal(read(ctx, "many.jhp"), repeat(ctx.mem, "println([1].len)\n", 16))
+}
+
+// Reuse the formatter's publication rules for read-only files and aliases.
+pub fn test_links(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "main.jhp", "println(42")
+    expect_command(ctx, ["ln", "-s", "main.jhp", "symbolic.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "symbolic.jhp"], 1, exact(""), includes("fix --write"))
+    expect_equal(os_file_info(to_c(ctx.mem, "symbolic.jhp"), false).kind, OS_SYMLINK)
+    expect_command(ctx, ["chmod", "444", "main.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "main.jhp"], 1, exact(""), includes("writable"))
+    expect_command(ctx, ["chmod", "644", "main.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, ["ln", "main.jhp", "hard.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "fix", "--write", "hard.jhp"], 1, exact(""), includes("one link"))
+    expect_equal(read(ctx, "main.jhp"), "println(42")
+}
+
+// Validate modes and the single-source restriction before writing anything.
+pub fn test_arguments(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "main.jhp", "println(42")
+    for arg in ["--write", "--diff", "--target", "--watch", "--incremental", "--runtime-checks", "extra.jhp", "-"] {
+        expect_command(ctx, [ctx.compiler, "fix", "--write", "main.jhp", str(arg)], 2, exact(""), includes("usage: jihoop fix"))
+    }
+    expect_command(ctx, [ctx.compiler, "fix"], 2, exact(""), includes("usage: jihoop fix"))
+    expect_command(ctx, [ctx.compiler, "fix", "file.c"], 2, exact(""), includes("usage: jihoop fix"))
+    expect_command(ctx, [ctx.compiler, "fix", "--ko", "--en", "main.jhp"], 2, exact(""), includes("미리 보기"))
+    expect_command(ctx, [ctx.compiler, "fix", "--lib", "main.jhp", "--lib"], 2, exact(""), includes("usage:"))
+    expect_equal(read(ctx, "main.jhp"), "println(42")
+}

@@ -39,6 +39,11 @@ out/jihoop learn --ko
 도전 문제는 `out/jihoop learn --ko challenge`로 시작하세요.
 자유롭게 실험하려면 `out/jihoop repl --ko`에서 `6 * 7`을 입력해 보세요.
 
+컴파일 오류가 나면 `out/jihoop fix --ko hello.jhp`로
+[수정 제안을 미리 보세요](docs/ko/compiler.md#수정-제안-미리-보고-적용하기).
+패치를 확인한 다음 `out/jihoop fix --write hello.jhp`를 쓰면 검사를 통과한
+코드를 저장합니다.
+
 Jihoox용 사용자 프로그램은
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`로 빌드하세요.
 Jihoop 0.33.0은 0.29.0에서 도입한 JX64 실행 파일 형식을 유지합니다. 기존 `v0.28.0` 태그의 소스는

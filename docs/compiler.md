@@ -228,6 +228,47 @@ and spans `length` bytes. A zero length marks a position such as EOF.
   that invalidated a pointer. For a generic function, up to six call
   sites can follow.
 
+## Preview and apply fixes
+
+On a native host, run `jihoop fix` with one source file to see the
+compiler's suggested edits together. For example, save this as
+`answer.jhp`. It needs an import, a mutable binding and a closing
+parenthesis.
+
+```jihoop
+let total = sum([14, 27])
+total += 1
+println(total // expected 42
+```
+
+```sh
+jihoop fix answer.jhp
+jihoop fix --write answer.jhp
+jihoop run answer.jhp
+```
+
+The first command prints a unified diff and exits with status 1. Review
+the patch before using `--write`. A spelling correction can select a valid
+name with a different meaning. Here the patch adds
+`import std.slice { sum }`, changes `let` to `var` and inserts `)` before
+the comment. The last command prints `42`.
+
+Each suggestion comes from a fresh offline check of the draft. The command
+never runs the program. It accepts `--lib`, `--verified`, `--static-safety`,
+`--target`, `-O0`, `-O3` and the usual language flags. If a check fails
+without a suggestion for this file, or errors remain after 16 edits,
+neither mode produces a partial patch. Errors go to standard error.
+
+| Result | Exit status |
+| --- | --- |
+| Already passes, or `--write` saved a checked result | 0 |
+| Patch on standard output (default or `--diff`), or a failed check | 1 |
+| Invalid command syntax | 2 |
+
+Writing uses the same file checks as `fmt --write`. It requires a writable
+regular file with a single link and checks the original bytes again before
+replacement. A clean file keeps its original contents and timestamp.
+
 ## Understand an error during a run
 
 Try `out/jihoop eval 'let xs = [7, 9]; let i = 2; xs[i]'`. The compiler
