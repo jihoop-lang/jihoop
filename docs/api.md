@@ -480,7 +480,9 @@ fn main() {
   allocating. It takes linear time on ordered or strictly descending input,
   and on `n` elements with at most `n` out-of-order pairs (inversions).
   It reverses the first descending run and tries a bounded insertion pass.
-  Falling back to heapsort limits the worst case to O(n log n).
+  For larger disordered slices it partitions around a median of three
+  keys, with a fixed stack and a heapsort fallback. This bounds the
+  worst case at O(n log n).
   Use `lower_bound(xs, key, less)` to find the first insertion position
   in a sorted slice. Supply the same strict ordering to both functions.
   Use `first_by(mem, xs, k, less)` for a sorted copy of just the first
