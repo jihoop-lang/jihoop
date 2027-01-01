@@ -1,5 +1,7 @@
 # Jihoop 0.29.0
 
+> 독립 개발 후보: [복구 브랜치 안내](RECOVERY.ko.md). 이 브랜치는 새 릴리스가 아닙니다.
+
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
 Jihoop에서는 프로그램을 작성하고 그 프로그램의 성질을 같은 파일에서 증명할 수 있습니다.
