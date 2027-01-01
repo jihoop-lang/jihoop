@@ -1,0 +1,90 @@
+// ARM semihosting SYS_EXIT_EXTENDED carries the guest status to a test
+// runner. When disabled HLT raises a synchronous exception. Its handler
+// falls back to PSCI SYSTEM_OFF so a plain QEMU launch also shuts down.
+def armExit(): Bytes =
+    let mask = cat(le32(0xd5034fdf), le32(0xd51be33f)) in
+    let address = cat3(aImm(1, armControl() + 256), aImm(2, 0x20026), aSave(1, 0, 2)) in
+    let stop = cat3(aSave(1, 8, 0), aImm(0, 0x20), le32(0xd45e0000)) in
+    cat3(mask, address, cat(stop, armGoto(armPowerPC())))
+
+def armPower(): Bytes =
+    let flag = cat3(aImm(1, armControl()), aLoad(1, 1, 32), aTest(1)) in
+    let call = aChoose(aEq(), le32(0xd4000002), le32(0xd4000003)) in
+    cat3(flag, aImm(0, 0x84000008), cat(call, armPark()))
+
+def armAtPC(offset: U64): Bytes = cat(aImm(1, armBase() + offset), aCmp(0, 1))
+
+def armFault(): Bytes =
+    let fail = cat(aImm(0, 1), armGoto(armExitPC())) in
+    let exitTrap = cat(armAtPC(armFaultPC()), aWhen(aLo(), armGoto(armPowerPC()))) in
+    let offTrap = cat(armAtPC(armVectorsPC()), aWhen(aLo(), armPark())) in
+    let exitRange = cat(armAtPC(armExitPC()), aWhen(aHs(), exitTrap)) in
+    let offRange = cat(armAtPC(armPowerPC()), aWhen(aHs(), offTrap)) in
+    cat3(le32(0xd5384020), exitRange, cat(offRange, fail))
+
+// Sixteen 128-byte slots. IRQ from the current EL using SP_EL1 is
+// slot 5. A direct branch preserves every register before the first save.
+def armVectors(n: U64, acc: Bytes): Bytes =
+    if n == 0 then acc else
+    let slot = n - 1 in
+    let target = if slot == 5 then armIRQPC() else armFaultPC() in
+    let jump = aJump(target - armVectorsPC() - slot * 128) in
+    armVectors(n - 1, cat3(jump, armZeros(124), acc))
+
+def armPushPairs(n: U64): Bytes =
+    if n == 0 then "" else
+    let i = 30 - n * 2 in
+    cat(aPushPair(i, i + 1), armPushPairs(n - 1))
+
+def armPopPairs(n: U64): Bytes =
+    if n == 0 then "" else
+    let i = (n - 1) * 2 in
+    cat(aPopPair(i, i + 1), armPopPairs(n - 1))
+
+// Stack at the interruption point, minus 272 bytes:
+// SPSR, padding, X30, ELR, X28, X29, ..., X0, X1. The freestanding
+// instruction selector emits integer code only. Preserve NZCV via SPSR.
+def armSave(): Bytes =
+    let pc = cat(le32(0xd5384020), le32(0xd5384001)) in
+    cat3(armPushPairs(15), pc, cat(aPushPair(30, 0), aPushPair(1, 31)))
+
+def armRestore(): Bytes =
+    let pop = cat(aPopPair(1, 31), aPopPair(30, 0)) in
+    let pc = cat(le32(0xd5184020), le32(0xd5184001)) in
+    cat3(pop, pc, cat(armPopPairs(15), le32(0xd69f03e0)))
+
+// X19 is the control page, X20 the GIC CPU interface, X21 the original
+// IAR value. They are callee-saved across the scheduler's C entry.
+def armAcknowledge(): Bytes =
+    let init = cat3(aImm(19, armControl()), aImm(20, armGICC()), armWord(20, 12, 21, false)) in
+    let id = cat3(le32(0x924026a2), armCmp(2, 1020), aWhen(aHs(), armRestore())) in
+    let fail = cat(aImm(0, 1), armGoto(armExitPC())) in
+    cat3(init, id, cat(armCmp(2, armTimerIRQ()), aWhen(aNe(), fail)))
+
+def armSlot(): Bytes = cat(le32(0xd37df063), aAdd(3, 19, 3))
+
+def armInterruptStack(): Bytes =
+    let slot = cat(aLoad(3, 19, 8), armSlot()) in
+    let pause = cat(aMov(4, 31), aSave(3, 64, 4)) in
+    cat3(slot, pause, cat(armStack(9), le32(0xd51be33f)))
+
+// Action 256 is the sole successful exit. Invalid actions fail closed.
+def armTerminate(): Bytes =
+    cat3(armCmp(1, 256), aBool(0, aNe()), armGoto(armExitPC()))
+
+def armSchedule(): Bytes =
+    let tick = cat3(aLoad(2, 19, 16), aAdjust(2, 2, 1), aSave(19, 16, 2)) in
+    let args = cat3(aImm(0, 0), aLoad(1, 19, 0), aLoad(3, 19, 8)) in
+    let state = cat3(armCall(), aSave(19, 0, 0), armCmp(1, 8)) in
+    cat3(cat(tick, args), state, cat(aWhen(aHi(), armTerminate()), aSave(19, 8, 1)))
+
+def armResume(): Bytes =
+    let eoi = cat3(armTimer(), armWord(20, 16, 21, true), armBarrier()) in
+    let slot = cat3(aMov(3, 1), armSlot(), aLoad(4, 3, 64)) in
+    // SEV also wakes a task interrupted immediately before its WFE.
+    let switch = cat(aMov(31, 4), le32(0xd503209f)) in
+    cat3(eoi, slot, cat(switch, armRestore()))
+
+def armIRQ(): Bytes =
+    let pause = cat3(armSave(), armAcknowledge(), armInterruptStack()) in
+    cat3(pause, armSchedule(), armResume())

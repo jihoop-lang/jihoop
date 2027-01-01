@@ -35,6 +35,28 @@ the second program never sleeps. The timer has to interrupt it, run an
 observer on stack 8, return to the worker and interrupt it again. The
 observer checks both ends of shared memory.
 
+## ARM64 on QEMU virt
+
+The same code builds as a freestanding ELF64 image for a single-core
+QEMU virt board with GICv2 and a PL011 UART.
+
+```sh
+out/jihoop kernel --target aarch64-virt -o out/preempt.elf examples/kernel/preempt.jhl
+qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 1 \
+    -nographic -monitor none -nic none -kernel out/preempt.elf
+```
+
+Expect `P` and a newline. The guest shuts down using PSCI. For automated
+tests of these trusted images, add `-semihosting-config enable=on,target=native`
+to report guest success or failure as host status 0 or 1. Semihosting
+grants the guest additional host access. Leave it disabled for other images.
+
+The [arm64 board](../../compiler/armboard.jhl) runs the scheduler and
+tasks at EL1. The generic timer raises IRQ 27 at about 100 Hz.
+The image loads at 0x40200000 and may occupy up to 14 MiB. Each 1 MiB
+stack slot includes a 4 KiB guard. Writable memory is non-executable.
+A poll reads raw serial data. The two boards share the same kernel ABI.
+
 ## Entry contract
 
 ```jhl

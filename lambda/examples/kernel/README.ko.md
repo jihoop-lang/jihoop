@@ -34,6 +34,28 @@ boot_jihoop_pc out/preempt.bin
 중단하고 8번 스택의 관찰자를 실행한 뒤 처음 작업을 재개하고 다시 선점해야
 관찰자가 공유 메모리 양 끝의 값을 모두 확인할 수 있습니다.
 
+## QEMU virt의 ARM64 커널
+
+같은 소스에서 GICv2와 PL011 UART가 있는 단일 코어 QEMU virt용
+독립 ELF64 이미지를 만듭니다.
+
+```sh
+out/jihoop kernel --target aarch64-virt -o out/preempt.elf examples/kernel/preempt.jhl
+qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 1 \
+    -nographic -monitor none -nic none -kernel out/preempt.elf
+```
+
+`P` 한 줄을 출력하고 PSCI로 전원을 끕니다. 신뢰하는 예제를 자동 검사할 때는
+`-semihosting-config enable=on,target=native`를 추가하면 성공과 실패가
+호스트 종료 코드 0과 1로 구분됩니다. 세미호스팅은 게스트의 호스트 접근 권한을
+넓히므로 다른 이미지에서는 꺼 두세요.
+
+[ARM64 보드](../../compiler/armboard.jhl)는 스케줄러와 작업을 EL1에서
+실행합니다. 범용 타이머가 약 100 Hz로 IRQ 27을 발생시킵니다.
+0x40200000에 최대 14 MiB 이미지를 적재하고 각 1 MiB 스택 영역에
+4 KiB 보호 페이지를 둡니다. 쓰기 가능한 메모리에서는 코드를 실행할 수
+없습니다. 입력 연산은 시리얼 데이터를 읽습니다. 두 보드는 같은 커널 ABI를 씁니다.
+
 ## 진입점
 
 ```jhl

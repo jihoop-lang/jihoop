@@ -1,0 +1,55 @@
+// With translation off, AArch64 treats data accesses as Device memory.
+// Byte literals in a freestanding object can have word-aligned 64-bit
+// descriptors, so the code region must support unaligned normal loads.
+// Identity-map the board in TTBR0_EL1 using a 4 KiB granule and a 39-bit
+// input address. The control region also owns the translation tables.
+def armL1(): U64 = armControl() + 0x1000
+def armDevices(): U64 = armControl() + 0x2000
+def armRAM(): U64 = armControl() + 0x3000
+def armPages(): U64 = armControl() + 0x4000
+
+// Fill a run of entries. X1 walks the table, X2 holds the descriptor,
+// X3 counts down and X4 is the address increment for contiguous mappings.
+def armMapRun(table: U64, stride: U64, first: U64, step: U64, count: U64): Bytes =
+    let tableAt = cat(aImm(1, table), aImm(2, first)) in
+    let setup = cat(aImm(3, count), aImm(4, step)) in
+    let write = cat(aSave(1, 0, 2), aAdjust(1, 1, stride)) in
+    let next = cat(aAdd(2, 2, 4), le32(0xf1000463)) in
+    cat3(tableAt, setup, aRepeat(aNe(), cat(write, next)))
+
+// Map only the two required 2 MiB device blocks, as Device-nGnRnE.
+// AF is set and both privileged and unprivileged execution are disabled.
+def armDeviceMap(): Bytes =
+    let l1 = cat3(aImm(1, armL1()), aImm(0, armDevices() | 3), aSave(1, 0, 0)) in
+    let l2 = cat3(aImm(0, armRAM() | 3), aSave(1, 8, 0), aImm(1, armDevices())) in
+    let gic = cat(aImm(0, armGICD() | 0x60000000000601), aSave(1, 64 * 8, 0)) in
+    let uart = cat(aImm(0, armUART() | 0x60000000000601), aSave(1, 72 * 8, 0)) in
+    cat3(l1, l2, cat(gic, uart))
+
+def armMemoryMap(size: U64): Bytes =
+    // Read-only executable blocks start at RAM + 2 MiB. Six L3 tables
+    // describe control, shared bytes, idle, eight tasks and the IRQ stack.
+    let blocks = (size + 0x1fffff) >> 21 in
+    let text = armMapRun(armRAM() + 8, 8, armBase() | 0x40000000000785, 0x200000, blocks) in
+    let leaves = armMapRun(armRAM() + 64, 8, armPages() | 3, 4096, 6) in
+    let count = (armTop(9) - armControl()) >> 12 in
+    let dataSeg = armMapRun(armPages(), 8, armControl() | 0x60000000000707, 4096, count) in
+    // Invalidate the first 4 KiB page of every 1 MiB stack allocation.
+    let guards = armMapRun(armPages() + 32 * 8, 256 * 8, 0, 0, 10) in
+    cat3(text, leaves, cat(dataSeg, guards))
+
+def armTranslation(): Bytes =
+    // MAIR slot 0 is Device, slot 1 is normal non-cacheable memory.
+    // T0SZ=25, inner shareable, EPD1=1 and 32-bit physical addresses.
+    let mair = cat(aImm(0, 0x4400), le32(0xd518a200)) in
+    let tcr = cat(aImm(0, 0x80993019), le32(0xd5182040)) in
+    let root = cat3(aImm(0, armL1()), le32(0xd5182000), armBarrier()) in
+    let flush = cat(le32(0xd508871f), armBarrier()) in
+    // SCTLR_EL1.M, SA and WXN enabled. Clear A for normal data only.
+    let control = cat3(le32(0xd5381000), le32(0x927ef800), le32(0xb2400000)) in
+    let enable = cat3(le32(0xb27d0000), le32(0xb26d0000), le32(0xd5181000)) in
+    cat3(cat3(mair, tcr, root), cat(flush, control), cat(enable, armBarrier()))
+
+def armMMU(size: U64): Bytes =
+    let map = cat3(armDeviceMap(), armMemoryMap(size), armBarrier()) in
+    cat3(map, armTranslation(), aRet())
