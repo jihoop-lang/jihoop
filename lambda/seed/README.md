@@ -9,7 +9,10 @@ The bridge translates that fragment to Jihoop 0.31 source. Each record
 has a distinct host type. Direct tail calls reuse the current frame,
 snapshotting the previous arguments first. The host runtime supplies
 immutable byte operations and lists, reads standard input and arguments,
-and writes the two byte streams returned by the compiler.
+and writes the two byte streams returned by the compiler. The bridge
+wraps stdin in a single unnamed `Source` for the compiler. Starting with
+the second generation, the standalone executable can read the original
+files supplied by the caller after `--` and create a fresh output with `-o`.
 
 For a diagnostic build, run these commands from the repository root.
 The input is the concatenated compiler source in filename order,
@@ -23,7 +26,7 @@ out/lambda-seed out/lambda.jhl -o out/first.jhp
 out/jihoop build --offline out/first.jhp -o out/first
 out/first < out/lambda.jhl > out/second
 chmod +x out/second
-out/second < out/lambda.jhl > out/third
+env -i PATH='' out/second -o out/third -- lambda/compiler/*.jhl
 cmp out/second out/third
 ~~~
 

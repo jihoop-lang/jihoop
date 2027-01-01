@@ -9,9 +9,8 @@
 
 ```sh
 ./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
-out/jihoop-lambda check < lambda/examples/cubical.jhl
-out/jihoop-lambda < lambda/examples/cubical.jhl > out/cubical
-chmod +x out/cubical
+out/jihoop-lambda check -- lambda/examples/cubical.jhl
+out/jihoop-lambda -o out/cubical -- lambda/examples/cubical.jhl
 out/cubical
 ```
 
@@ -19,12 +18,14 @@ out/cubical
 자기 소스를 다시 빌드해 같은 실행 파일을 만드는지 확인할 수 있습니다.
 
 ```sh
-env -i PATH='' ./out/jihoop-lambda < out/lambda.jhl > out/next
+env -i PATH='' ./out/jihoop-lambda -o out/next -- lambda/compiler/*.jhl
 cmp out/jihoop-lambda out/next
 ```
 
-두 파일이 같으면 `cmp`는 아무것도 출력하지 않습니다. 소스는 표준 입력에서
-읽고 실행 파일은 표준 출력으로 보냅니다. 오류는 표준 오류로 보냅니다.
+두 파일이 같으면 `cmp`는 아무것도 출력하지 않습니다. `--` 뒤에 소스 파일을
+나열하거나 표준 입력으로 보낼 수 있습니다. `-o`는 새 파일만 만듭니다.
+다시 실행할 때는 새 이름을 쓰세요. `-o`를 생략하면 결과가 표준 출력으로
+나옵니다. 오류는 표준 오류로 보냅니다.
 [테스트](tests/lambda.jhp)에서는 잘못된 증명, 재귀의 종료 여부, 클로저,
 메모리 공유, 컴파일러를 수정한 뒤의 셀프호스팅을 검사합니다.
 

@@ -6,7 +6,7 @@ check both instruction sets. A successful check is silent.
 
 ```sh
 ./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline
-cat lambda/proof/x86.jhl lambda/proof/laws.jhl | out/jihoop-lambda check
+out/jihoop-lambda check -- lambda/proof/x86.jhl lambda/proof/laws.jhl
 
 cat lambda/compiler/*.jhl lambda/lib/word.jhl lambda/proof/*.jhl \
     > out/word-proofs.jhl

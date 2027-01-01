@@ -2,15 +2,13 @@
 
 [Word arithmetic](word.jhl) and [memory](memory.jhl) are independent
 Lambda source files. Combine the ones a program uses with one entry
-point. Run these commands from the repository root on x86-64 Linux.
+point. Run these commands from the repository root on x86-64 or AArch64 Linux.
+Use a fresh name for each output file.
 
 ~~~sh
-./bootstrap/jihoop-x86_64-linux build lambda --offline
-cat lambda/lib/word.jhl lambda/lib/memory.jhl lambda/lib/laws.jhl |
-  out/jihoop-lambda check
-cat lambda/lib/word.jhl lambda/lib/memory.jhl lambda/examples/dot.jhl |
-  out/jihoop-lambda > out/dot
-chmod +x out/dot
+./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline
+out/jihoop-lambda check -- lambda/lib/*.jhl
+out/jihoop-lambda -o out/dot -- lambda/lib/word.jhl lambda/lib/memory.jhl lambda/examples/dot.jhl
 printf '\003\0\0\0\0\0\0\0\005\0\0\0\0\0\0\0' | out/dot | od -An -tx1
 ~~~
 
@@ -69,13 +67,12 @@ The [entry example](../examples/entry.jhl) reads an ELF64 executable
 as bytes and finds its entry point and corresponding file offset.
 
 ~~~sh
-cat lambda/lib/memory.jhl lambda/examples/entry.jhl | out/jihoop-lambda > out/entry
-chmod +x out/entry
+out/jihoop-lambda -o out/entry -- lambda/lib/memory.jhl lambda/examples/entry.jhl
 out/entry < out/jihoop-lambda
 out/entry < out/entry
 ~~~
 
-It accepts little-endian x86-64 `ET_EXEC` headers with ordinary 56-byte
+It accepts little-endian x86-64 and AArch64 `ET_EXEC` headers with ordinary 56-byte
 program headers. It requires the entry byte to lie in the file-backed
 part of an executable load segment. It checks only the fields needed
 for that lookup.

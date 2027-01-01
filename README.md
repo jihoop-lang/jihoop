@@ -5,14 +5,12 @@
 The `Lambda` branch builds a purely functional systems language. Functions,
 types and proofs share a cubical kernel. The compiler is written in Lambda.
 It emits static Linux executables for x86-64 and AArch64 directly.
-No assembler, linker,
-C compiler, LLVM, packages or network are needed for the build.
+The build works offline without an assembler, linker, C compiler or LLVM.
 
 ```sh
 ./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
-out/jihoop-lambda check < lambda/examples/cubical.jhl
-out/jihoop-lambda < lambda/examples/cubical.jhl > out/cubical
-chmod +x out/cubical
+out/jihoop-lambda check -- lambda/examples/cubical.jhl
+out/jihoop-lambda -o out/cubical -- lambda/examples/cubical.jhl
 out/cubical
 ```
 
@@ -20,12 +18,13 @@ The example prints `transport(false) = true`. To reproduce the compiler
 with the new language alone, run the following commands.
 
 ```sh
-env -i PATH='' ./out/jihoop-lambda < out/lambda.jhl > out/next
+env -i PATH='' ./out/jihoop-lambda -o out/next -- lambda/compiler/*.jhl
 cmp out/jihoop-lambda out/next
 ```
 
-A successful comparison prints nothing. The compiler accepts one source
-stream and writes its binary to stdout. Diagnostics go to stderr. See
+A successful comparison prints nothing. The compiler takes files after
+`--` or reads stdin. It writes to stdout or creates a new file with `-o`.
+Choose fresh output paths for each run. Diagnostics go to stderr. See
 [the native tests](tests/lambda.jhp) for negative proofs, termination,
 closures, byte ownership and a modified compiler that rebuilds itself.
 

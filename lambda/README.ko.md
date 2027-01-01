@@ -12,18 +12,22 @@ Linux x86-64 또는 AArch64 환경에서 저장소 최상위 디렉터리로 이
 
 ```sh
 ./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
-out/jihoop-lambda check < lambda/examples/closure.jhl
-out/jihoop-lambda build < lambda/examples/closure.jhl > out/answer
-chmod +x out/answer
+out/jihoop-lambda check -- lambda/examples/closure.jhl
+out/jihoop-lambda build -o out/answer -- lambda/examples/closure.jhl
 out/answer
 ```
 
-마지막에 `42`가 출력됩니다. 컴파일러는 표준 입력으로 모듈 하나를 받습니다.
-여러 파일은 줄바꿈을 넣어 이어 붙이면 됩니다. 선언 순서는 자유롭습니다.
-명령을 생략하면 `build`입니다. `check`에 성공하면 아무것도 출력하지 않습니다.
-소스에 오류가 있으면 표준 오류에 위치와 이유를 쓰고 1로 종료합니다.
-셸에서 `>`를 쓰면 컴파일을 시작하기 전에 대상 파일의 내용이 사라지므로
-새 파일 이름을 사용하세요.
+마지막에 `42`가 출력됩니다. `--` 뒤에 파일을 나열하면 파일 사이에 줄바꿈을
+하나씩 넣어 한 모듈로 검사합니다. 모든 파일이 이름 공간을 공유하고 선언 순서는
+자유롭습니다. `--`를 생략하면 `out/jihoop-lambda check < out/lambda.jhl`처럼
+표준 입력을 사용할 수 있습니다. 기본 명령은 `build`입니다. `check`에 성공하면
+아무것도 출력하지 않습니다. 소스에 오류가 있으면 표준 오류에 파일 이름, 줄,
+바이트 기준 열 번호와 이유를 쓰고 1로 종료합니다.
+
+`-o 새경로`는 `--` 앞에 둡니다. 성공하면 권한 0700에 프로세스의 umask를
+적용해 새 파일을 만듭니다. 기존 파일은 덮어쓰지 않으므로 다시 실행할 때는
+새 이름을 쓰세요. `-o`를 생략하면 결과가 표준 출력으로 나옵니다. 셸의 `>`는
+컴파일 전에 대상 파일의 내용을 지웁니다.
 
 기본 대상은 실행 중인 컴파일러의 CPU입니다. 진입점을
 `main(input: Bytes, args: List[Bytes], machine: U64)`로 정의하면 세 번째
@@ -32,9 +36,8 @@ out/answer
 같은 소스에서 두 CPU용 실행 파일을 만듭니다.
 
 ```sh
-out/jihoop-lambda build --target aarch64 < out/lambda.jhl > out/compiler-arm
-out/jihoop-lambda build --target x86_64 < out/lambda.jhl > out/compiler-amd
-chmod +x out/compiler-arm out/compiler-amd
+out/jihoop-lambda --target aarch64 -o out/compiler-arm -- lambda/compiler/*.jhl
+out/jihoop-lambda --target x86_64 -o out/compiler-amd -- lambda/compiler/*.jhl
 ```
 
 ## 함수와 증명
@@ -74,6 +77,20 @@ theorem answerIs42(): Path(U64, answer(), 42) = refl
 [큐비컬 예제](examples/cubical.jhl)는 불리언 반전의 역함수 법칙을 증명하고,
 `ua`로 타입 사이의 경로를 만듭니다. 생성된 실행 파일에서도 이 경로를 따른
 `transport`가 실제로 불리언을 뒤집습니다.
+
+[역방향 전송 라이브러리](lib/paths.jhl)는 `Type` 안의 경로에서 동치를
+만듭니다. [왕복 법칙](lib/path_laws.jhl)은 임의의 경로 `p`에 대해
+`ua(pathToEquiv(A, B, p))`가 `p`와 같고, 반대쪽으로 왕복하면 두 함수의
+결과가 모든 입력에서 같음을 증명합니다. 기본 `Equiv`에는 두 역함수 법칙의
+증명도 들어 있습니다. 이 정리들은 임의로 고른 증명들 사이의 동일성까지
+주장하지 않습니다. [바이트 순서 변환 예제](examples/inverse.jhl)는
+양방향을 모두 계산해 `YX XY`를 출력합니다.
+
+```sh
+out/jihoop-lambda check -- lambda/lib/paths.jhl lambda/lib/path_laws.jhl
+out/jihoop-lambda -o out/inverse -- lambda/lib/paths.jhl lambda/examples/inverse.jhl
+printf 'XY' | out/inverse
+```
 
 [원 예제](examples/circle.jhl)는 점 `circleBase()`와 그 점에서 출발해 다시
 돌아오는 경로 `circleLoop()`를 가진 고차 귀납 타입을 사용합니다. `circleRec`과
@@ -179,6 +196,32 @@ def main(input: Bytes): Bytes = cat(fill(len(input), input), input)
 [바이너리 프레임 예제](examples/frame.jhl)에서 실패 결과를 표현하는 방법을
 볼 수 있습니다. 운영체제와의 통신은 생성한 Linux 진입 코드가 담당합니다.
 
+### 파일을 값으로 받기
+
+컴파일러는 아래와 같은 형태의 진입점을 사용합니다. 다음 예제는 첫 입력을
+그대로 반환합니다. 목록이 비어 있으면 빈 바이트열을 반환합니다.
+
+```jhl
+record Source(name: Bytes, contents: Bytes)
+record Output(status: U64, stdout: Bytes, stderr: Bytes)
+def main(files: List[Source], args: List[Bytes], machine: U64): Output =
+    let file = headOr(files, Source("", "")) in
+    Output(0, file.contents, "")
+```
+
+파일 이름은 호출자가 정합니다. Linux 진입 코드는 첫 `--` 앞에서 `-o 새경로`를
+빼고 나머지를 실행 인자로 넘깁니다. 그 뒤의 인자는 `-o`를 포함해 모두 입력
+파일 이름입니다. `--` 뒤가 비면 빈 목록을 받습니다. `--`를 생략하면 이름이
+비어 있는 파일 하나에 표준 입력을 담아 넘깁니다. 단독 옵션 `--help`나
+`--version`에는 표준 입력을 기다리지 않고 빈 목록을 넘깁니다. 이 규칙은
+위 형태의 진입점에만 적용합니다.
+
+`-o`가 있을 때 함수가 실패를 반환하면 출력 파일을 만들지 않습니다. 읽기 실패는
+66, 새 파일 생성 실패는 73, 결과 쓰기 실패는 74로 종료합니다. 쓰기 도중
+실패하면 새 파일에 일부 내용이 남을 수 있습니다. `-o`를 중복 사용하거나
+경로가 없으면 2로 종료합니다. 반환하는 `Output`으로 다른 파일을 열도록
+요청할 방법은 없습니다.
+
 ## 비트 폭을 검사하는 워드
 
 [Word(n)](lib/width.md)은 U64 값과 두 가지 증명을 묶습니다. 폭이 1~64이고
@@ -189,9 +232,8 @@ def main(input: Bytes): Bytes = cat(fill(len(input), input), input)
 읽습니다. 다음 입력은 `-10.1250 C`로 표시됩니다.
 
 ```sh
-cat lambda/lib/width.jhl lambda/lib/width_laws.jhl lambda/examples/width.jhl |
-    out/jihoop-lambda > out/sensor
-chmod +x out/sensor
+out/jihoop-lambda -o out/sensor -- lambda/lib/width.jhl \
+    lambda/lib/width_laws.jhl lambda/examples/width.jhl
 printf '\365\340' | out/sensor
 ```
 
@@ -206,10 +248,9 @@ printf '\365\340' | out/sensor
 응답을 보낸 뒤 임시 메모리를 회수할 수 있습니다.
 
 ```sh
-out/jihoop-lambda stream < lambda/examples/stream.jhl > out/filter
-chmod +x out/filter
+out/jihoop-lambda stream -o out/filter -- lambda/examples/stream.jhl
 printf 'one\r\ntwo\r' | out/filter
-out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
+out/jihoop-lambda object -o out/pages.o -- lambda/examples/object.jhl
 ```
 
 [오브젝트 예제](examples/object.jhl)는 덧셈 오버플로 없이 필요한 페이지 수를
@@ -231,8 +272,7 @@ out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
 않습니다.
 
 ```sh
-cat lambda/lib/width.jhl lambda/examples/object_width.jhl |
-    out/jihoop-lambda object > out/bias.o
+out/jihoop-lambda object -o out/bias.o -- lambda/lib/width.jhl lambda/examples/object_width.jhl
 ```
 
 ## 명령어 인코딩 검증
@@ -245,15 +285,15 @@ cat lambda/lib/width.jhl lambda/examples/object_width.jhl |
 생성되는 컴파일러의 바이트는 그대로입니다.
 
 ```sh
-cat lambda/compiler/*.jhl lambda/lib/word.jhl lambda/proof/*.jhl |
-    out/jihoop-lambda > out/proved-compiler
+out/jihoop-lambda -o out/proved-compiler -- lambda/compiler/*.jhl \
+    lambda/lib/word.jhl lambda/proof/*.jhl
 cmp out/jihoop-lambda out/proved-compiler
 ```
 
 ## 셀프호스팅을 검증하는 방법
 
 ```sh
-env -i PATH='' ./out/jihoop-lambda < out/lambda.jhl > out/next
+env -i PATH='' ./out/jihoop-lambda -o out/next -- lambda/compiler/*.jhl
 cmp out/jihoop-lambda out/next
 ./bootstrap/stage1
 out/jihoop test --offline lambda

@@ -13,18 +13,22 @@ From the repository root on x86-64 or AArch64 Linux, use the pinned compiler onc
 
 ```sh
 ./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
-out/jihoop-lambda check < lambda/examples/closure.jhl
-out/jihoop-lambda build < lambda/examples/closure.jhl > out/answer
-chmod +x out/answer
+out/jihoop-lambda check -- lambda/examples/closure.jhl
+out/jihoop-lambda build -o out/answer -- lambda/examples/closure.jhl
 out/answer
 ```
 
-The program prints `42`. The compiler reads a module from stdin. Combine
-source files with newlines between them. Declaration order is immaterial.
+The program prints `42`. Supply paths after `--` in the order you want
+them joined. A newline separates each pair of files in one module with
+a shared namespace. Declarations may refer to later definitions.
+Omit `--` to read stdin, as in `out/jihoop-lambda check < out/lambda.jhl`.
 The default action is `build`. A successful `check` is silent. A source
-error exits 1 with a location on stderr and no bytes on stdout. Build to
-a fresh file because a shell redirect truncates an existing file before
-starting the compiler.
+error exits 1 and reports a filename, line and byte column on stderr.
+
+Put `-o NEW` before `--`. Choose a fresh name on each run. On success
+the adapter creates that file exclusively with mode 0700 subject to the
+process umask. Without `-o` the result goes to stdout. A shell redirect
+with `>` truncates its destination before the compiler starts.
 
 The default output targets the CPU of the running compiler. A third
 optional parameter, `main(input: Bytes, args: List[Bytes], machine: U64)`,
@@ -33,9 +37,8 @@ compiler itself uses this explicit input for the default. Cross-compile
 the exact same source using either target name.
 
 ```sh
-out/jihoop-lambda build --target aarch64 < out/lambda.jhl > out/compiler-arm
-out/jihoop-lambda build --target x86_64 < out/lambda.jhl > out/compiler-amd
-chmod +x out/compiler-arm out/compiler-amd
+out/jihoop-lambda --target aarch64 -o out/compiler-arm -- lambda/compiler/*.jhl
+out/jihoop-lambda --target x86_64 -o out/compiler-amd -- lambda/compiler/*.jhl
 ```
 
 ## Functions and proofs
@@ -72,6 +75,20 @@ base, sides and overlaps. A dimension cannot be used as a Boolean.
 The [cubical example](examples/cubical.jhl) builds a path of types from
 an equivalence with inverse laws. Transporting along it actually negates
 a Boolean in the generated executable.
+
+The [inverse transport library](lib/paths.jhl) derives an equivalence
+from a path in `Type`. The [round-trip proofs](lib/path_laws.jhl)
+show that `ua(pathToEquiv(A, B, p))` equals `p` and that going the
+other way recovers both functions pointwise. The primitive `Equiv`
+also stores two supplied inverse laws. These proofs do not identify
+arbitrary choices of those laws. The [wire codec](examples/inverse.jhl)
+computes both directions and prints `YX XY`.
+
+```sh
+out/jihoop-lambda check -- lambda/lib/paths.jhl lambda/lib/path_laws.jhl
+out/jihoop-lambda -o out/inverse -- lambda/lib/paths.jhl lambda/examples/inverse.jhl
+printf 'XY' | out/inverse
+```
 
 The [circle](examples/circle.jhl) is a higher inductive type with
 point `circleBase()` and path `circleLoop()`. Both `circleRec` and
@@ -187,6 +204,33 @@ U64 exit status, Bytes for stdout, or a record declared as
 The generated Linux adapter handles OS reads and writes. Functions
 never inspect hidden process state.
 
+### Input files as values
+
+The compiler uses the following alternative entry shape. This example
+copies the first input or returns empty bytes if there are no files.
+
+```jhl
+record Source(name: Bytes, contents: Bytes)
+record Output(status: U64, stdout: Bytes, stderr: Bytes)
+def main(files: List[Source], args: List[Bytes], machine: U64): Output =
+    let file = headOr(files, Source("", "")) in
+    Output(0, file.contents, "")
+```
+
+Here only the caller can name a file. The Linux adapter consumes `-o NEW`
+before the first `--` and passes through the remaining arguments before
+the separator. Every argument after it names a source, even `-o`.
+A bare `--` passes an empty list. Without the separator, the single
+source has an empty name and contains stdin. A lone `--help` or
+`--version` receives an empty list without waiting for input. These
+conventions apply only to this entry shape.
+
+With `-o`, a nonzero result leaves the destination untouched. A failed
+read exits 66. Failure to create a new file exits 73. A failed result
+write exits 74 and may leave a partial new file. Malformed or repeated
+`-o` options exit 2. The caller can never be asked by the returned
+`Output` to open an additional path.
+
 ## Words with a checked width
 
 [Word(n)](lib/width.md) pairs a U64 with paths showing that
@@ -198,9 +242,8 @@ The [sensor example](examples/width.jhl) decodes a signed 12-bit reading.
 The input below gives `-10.1250 C`.
 
 ```sh
-cat lambda/lib/width.jhl lambda/lib/width_laws.jhl lambda/examples/width.jhl |
-    out/jihoop-lambda > out/sensor
-chmod +x out/sensor
+out/jihoop-lambda -o out/sensor -- lambda/lib/width.jhl \
+    lambda/lib/width_laws.jhl lambda/examples/width.jhl
 printf '\365\340' | out/sensor
 ```
 
@@ -215,10 +258,9 @@ without waiting for EOF. Only the next U64 crosses the step boundary,
 so the driver can reclaim all temporary storage after each response.
 
 ```sh
-out/jihoop-lambda stream < lambda/examples/stream.jhl > out/filter
-chmod +x out/filter
+out/jihoop-lambda stream -o out/filter -- lambda/examples/stream.jhl
 printf 'one\r\ntwo\r' | out/filter
-out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
+out/jihoop-lambda object -o out/pages.o -- lambda/examples/object.jhl
 ```
 
 The [object example](examples/object.jhl) defines page rounding with
@@ -240,8 +282,7 @@ call graph before representing a value with erased trailing fields as
 one machine word. No allocation is needed in the resulting object.
 
 ```sh
-cat lambda/lib/width.jhl lambda/examples/object_width.jhl |
-    out/jihoop-lambda object > out/bias.o
+out/jihoop-lambda object -o out/bias.o -- lambda/lib/width.jhl lambda/examples/object_width.jhl
 ```
 
 ## Checking selected instructions
@@ -254,15 +295,15 @@ freestanding code. The following command checks the compiler, model
 and library together. The extra proofs leave the executable unchanged.
 
 ```sh
-cat lambda/compiler/*.jhl lambda/lib/word.jhl lambda/proof/*.jhl |
-    out/jihoop-lambda > out/proved-compiler
+out/jihoop-lambda -o out/proved-compiler -- lambda/compiler/*.jhl \
+    lambda/lib/word.jhl lambda/proof/*.jhl
 cmp out/jihoop-lambda out/proved-compiler
 ```
 
 ## Reproduce the compiler
 
 ```sh
-env -i PATH='' ./out/jihoop-lambda < out/lambda.jhl > out/next
+env -i PATH='' ./out/jihoop-lambda -o out/next -- lambda/compiler/*.jhl
 cmp out/jihoop-lambda out/next
 ./bootstrap/stage1
 out/jihoop test --offline lambda

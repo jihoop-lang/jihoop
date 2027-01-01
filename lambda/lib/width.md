@@ -54,9 +54,8 @@ that boundary before the primitive `U64` shift can wrap its count.
 ## Check the laws and run a sensor decoder
 
 ~~~sh
-cat lambda/lib/width.jhl lambda/lib/width_laws.jhl | out/jihoop-lambda check
-cat lambda/lib/width.jhl lambda/examples/width.jhl | out/jihoop-lambda > out/temperature
-chmod +x out/temperature
+out/jihoop-lambda check -- lambda/lib/width.jhl lambda/lib/width_laws.jhl
+out/jihoop-lambda -o out/temperature -- lambda/lib/width.jhl lambda/examples/width.jhl
 printf '\365\340' | out/temperature
 ~~~
 
@@ -91,8 +90,7 @@ The [12-bit bias example](../examples/object_width.jhl) adds two
 Its C signature is `uint64_t jihoop_main(uint64_t sample, uint64_t bias)`.
 
 ~~~sh
-cat lambda/lib/width.jhl lambda/examples/object_width.jhl |
-    out/jihoop-lambda object > out/bias.o
+out/jihoop-lambda object -o out/bias.o -- lambda/lib/width.jhl lambda/examples/object_width.jhl
 out/jihoop test --offline lambda/scalar
 ~~~
 
