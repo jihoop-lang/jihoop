@@ -138,6 +138,11 @@ pub fn read_row(r: *Reader) -> Result([]str, CsvError) {
     if s.error < 0 { return stop(r, CsvReadFailed(s.error)) }
     if s.pos == s.data.len { return stop(r, EndOfCsv) }
     r.record += 1
+    read_record(r)
+}
+
+fn read_record(r: *Reader) -> Result([]str, CsvError) {
+    let s = &r.source
     vec.clear(r.fields)
     let b = r.bytes
     b.len = 0
@@ -147,31 +152,53 @@ pub fn read_row(r: *Reader) -> Result([]str, CsvError) {
     while true {
         let data = chunks.unread(s)
         if data.len == 0 { break }
-        for c in data {
-            s.pos += 1
-            if state != Quoted && newline(c) {
-                finish_field(r, start)
-                return Ok(vec.view(r.fields))
+        // Copy each run before a delimiter or a refill. The limit counts
+        // encoded bytes, including escaped quotes and quoted newlines.
+        let remaining = r.limit - size
+        var begin = 0
+        for i, c in data {
+            if i == remaining && (state == Quoted || !newline(c)) {
+                return stop(r, RecordTooLong)
             }
-            if size == r.limit { return stop(r, RecordTooLong) }
-            size += 1
             if state == Quoted {
-                if c == '"' { state = Closed }
-                else { push(b, c as i64) }
-            } else if c == ',' {
-                finish_field(r, start)
-                start = b.len
-                state = Start
-            } else if c == '"' {
-                if state == Plain { return stop(r, QuoteInField) }
-                if state == Closed { push(b, '"') }
-                state = Quoted
+                if c != '"' { continue }
+                if 0 <= begin < i { append(b, data[begin..i]) }
+                state = Closed
             } else {
-                if state == Closed { return stop(r, InvalidDelimiter) }
-                push(b, c as i64)
-                state = Plain
+                // All separators are ASCII bytes at or below comma.
+                if c > ',' || (c != ',' && c != '"' && c != '\r' && c != '\n') {
+                    if state == Closed { return stop(r, InvalidDelimiter) }
+                    continue
+                }
+                if 0 <= begin < i {
+                    if i == begin + 1 { push(b, data[begin] as i64) }
+                    else { append(b, data[begin..i]) }
+                    state = Plain
+                }
+                if c == ',' {
+                    finish_field(r, start)
+                    start = b.len
+                    state = Start
+                } else if c == '"' {
+                    if state == Plain { return stop(r, QuoteInField) }
+                    if state == Closed { push(b, '"') }
+                    state = Quoted
+                } else {
+                    s.pos += i + 1
+                    finish_field(r, start)
+                    return Ok(vec.view(r.fields))
+                }
             }
+            begin = i + 1
         }
+        // The next chunk may start with a quote. Remember whether
+        // this field already contains unquoted bytes.
+        if 0 <= begin < data.len {
+            append(b, data[begin..])
+            if state == Start { state = Plain }
+        }
+        size += data.len
+        s.pos += data.len
     }
     if s.error < 0 { return stop(r, CsvReadFailed(s.error)) }
     if state == Quoted { return stop(r, UnterminatedQuote) }
