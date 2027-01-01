@@ -61,6 +61,13 @@ The [cubical example](examples/cubical.jhl) builds a path of types from
 an equivalence with inverse laws. Transporting along it actually negates
 a Boolean in the generated executable.
 
+The [circle](examples/circle.jhl) is a higher inductive type with
+point `circleBase()` and path `circleLoop()`. Both `circleRec` and
+`circleInd` check a point and a compatible loop. The example defines a
+family over the circle in which going around the loop once swaps two
+sheets. The program computes the swap, and the kernel checks that
+going around twice gives the original value.
+
 ## Total recursion
 
 A recursive component may call itself or another member only on a
