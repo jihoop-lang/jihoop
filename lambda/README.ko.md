@@ -151,7 +151,13 @@ out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
 [오브젝트 예제](examples/object.jhl)는 덧셈 오버플로 없이 필요한 페이지 수를
 계산합니다. 생성한 ELF 오브젝트를 System V AMD64 호출 규약으로 연결하면
 `uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes)`를 호출할 수
-있습니다. 입력은 U64 최대 6개, 결과는 U64 하나입니다. 할당기나 운영체제
+있습니다. 입력은 U64 최대 6개, 결과는 U64 하나입니다. 첫 인수가
+`Bytes`이면 포인터와 길이가 레지스터 두 개를 사용하므로 뒤에 U64를
+최대 4개 더 받을 수 있습니다. [UDP 예제](examples/object_bytes.jhl)는
+`uint64_t jihoop_main(const unsigned char *data, uint64_t length, uint64_t offset)`을
+내보냅니다. 호출자는 반환될 때까지 해당 구간을 읽을 수 있게 유지하고
+내용을 변경하지 않아야 합니다. 스택에 구간 정보를 두고 원본을 그대로
+읽습니다. 길이가 0일 때만 널 포인터를 쓸 수 있습니다. 할당기나 운영체제
 런타임이 필요한 코드는 거부합니다. 생성한 오브젝트에는 시작 코드, 시스템 콜,
 외부 라이브러리 의존성이 없습니다.
 

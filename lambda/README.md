@@ -156,8 +156,13 @@ out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
 The [object example](examples/object.jhl) defines page rounding with
 an overflow-safe formula. The relocatable ELF object exposes
 `uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes)`. Use it from
-a System V AMD64 caller. The entry can take zero to six U64 arguments
-and returns a U64. The compiler rejects a reachable computation that
+a System V AMD64 caller. The entry returns a U64 and can take up to
+six U64 arguments. An optional leading `Bytes` consumes two registers,
+leaving room for four U64 arguments. The [UDP example](examples/object_bytes.jhl)
+exports `uint64_t jihoop_main(const unsigned char *data, uint64_t length, uint64_t offset)`.
+The caller must keep the range readable and unchanged for the whole call.
+The view uses a stack descriptor and borrows the bytes without copying.
+A null pointer is valid only when the length is zero. The compiler rejects a reachable computation that
 requires an allocator or OS runtime. The emitted object has no startup
 code, syscalls or external library dependencies.
 

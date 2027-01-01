@@ -1,7 +1,8 @@
 // Freestanding System V AMD64 objects. A caller supplies up to six U64
-// arguments and receives one U64 from jihoop_main. The entry wrapper
-// establishes the same stack convention as the executable target. It
-// preserves R13, the one callee-saved register used as a table base.
+// arguments and receives one U64 from jihoop_main. A leading Bytes
+// argument consumes two registers for a pointer and a length. The entry
+// wrapper establishes the same stack convention as the executable target.
+// It preserves R13, the one callee-saved register used as a table base.
 //
 // Every call target is encoded as a delta from that table. Both the code
 // and the table live in .text. A link can place this section at any address
@@ -12,14 +13,28 @@ def xRelativeCall(target: U64, last: Bool): Bytes =
     let address = xRegister(1, 11, 13) in
     cat3(offset, address, if last then "\x41\xff\xe3" else "\x41\xff\xd3")
 
-def xEntry(entry: U64, params: U64): Bytes =
-    // Push RDI, RSI, RDX, RCX, R8, R9 in order. Reserve any alignment
-    // padding before pushing the arguments so the last is nearest the PC.
-    let bytes = if params <= 4 then params else 4 + 2 * (params - 4) in
-    let args = slice("\x57\x56\x52\x51\x41\x50\x41\x51", 0, bytes) in
+// Push RDI and RSI as a temporary descriptor [length, pointer]. The
+// second field of Bytes is relative to the descriptor, so subtract RSP
+// in the stack slot. PUSH RSP then passes its pre-push value as arg 0.
+// No pointer into this stack frame escapes the scalar return boundary.
+def xViewArgument(): Bytes =
+    cat3("\x57\x56", xMemory(0x29, 4, 4, 8), "\x54")
+
+def xEntryArgs(params: U64, view: Bool): Bytes =
+    let registers = if view then params + 1 else params in
+    let first = if view then xViewArgument() else slice("\x57\x56", 0, registers) in
+    if registers <= 2 then first else
+    // Remaining integer arguments occupy RDX, RCX, R8 and R9 in order.
+    let bytes = if registers <= 4 then registers - 2 else 2 + 2 * (registers - 4) in
+    cat(first, slice("\x52\x51\x41\x50\x41\x51", 0, bytes))
+
+def xEntry(entry: U64, params: U64, view: Bool): Bytes =
+    // Reserve padding before the arguments so the last is nearest the
+    // return PC. A descriptor adds two words and preserves alignment.
     let padding = (params & 1) * 8 in
-    let push = cat(xStack(0 - padding), args) in
-    let pop = cat(xStack(8 * params + padding), "\x41\x5d\xc3") in
+    let extra = if view then 16 else 0 in
+    let push = cat(xStack(0 - padding), xEntryArgs(params, view)) in
+    let pop = cat(xStack(8 * params + padding + extra), "\x41\x5d\xc3") in
     let invoke = cat3(push, xRelativeCall(entry, false), pop) in
     // push r13, lea r13,[rip + sizeof(invoke)]
     cat3("\x41\x55\x4c\x8d\x2d", le32(len(invoke)), invoke)
@@ -113,13 +128,13 @@ def xObjectCalls(fs: List[Fun], id: U64, entry: U64, params: U64, pairs: List[U6
     if id == entry && (f.arity != params || xOwnedSlot(pairs, id)) then false else
     xProjected(8192, f.body, pairs) && xObjectCalls(tail(fs), id + 1, entry, params, pairs)
 
-def xObject(functions: List[Fun], entry: U64, params: U64): Bytes =
-    if params > 6 then "" else
+def xObjectABI(functions: List[Fun], entry: U64, params: U64, view: Bool): Bytes =
+    if params > 6 || (view && (params == 0 || params > 5)) then "" else
     let pairs = xProducers(functions, 0, nil[U64]()) in
     if not(xObjectCalls(functions, 0, entry, params, pairs)) then "" else
     let program = xCollect(functions, nil[Bytes](), 0, 0, true) in
     if entry >= program.xCount || program.xUses != 0 then "" else
-    let wrapper = xEntry(entry, params) in
+    let wrapper = xEntry(entry, params, view) in
     let chunks = revBytes(program.xReverse, nil[Bytes]()) in
     let names = "\x00jihoop_main\x00" in
     let tables = xTables(functions, chunks, len(wrapper), 4 * program.xCount, len(names),
@@ -129,3 +144,12 @@ def xObject(functions: List[Fun], entry: U64, params: U64): Bytes =
     let start = xSymbol(1, 0x12, 1, 0, len(wrapper)) in
     let symbols = cat3(xSymbol(0, 0, 0, 0, 0), tables.xSymbols, start) in
     xRelocatable(text, symbols, cat(names, tables.xNames), program.xCount + 1)
+
+def xObject(functions: List[Fun], entry: U64, params: U64): Bytes =
+    xObjectABI(functions, entry, params, false)
+
+// params includes the leading Bytes value. The caller keeps the whole
+// input range readable and unchanged until return. NULL is valid at
+// length zero. No copy of the caller's bytes is made.
+def xObjectView(functions: List[Fun], entry: U64, params: U64): Bytes =
+    xObjectABI(functions, entry, params, true)
