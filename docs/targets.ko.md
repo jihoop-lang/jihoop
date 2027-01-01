@@ -18,6 +18,24 @@ out/jihoop run examples/modules/main.jhl
 `south`를 출력합니다. 소스 파일 목록을 모두 직접 지정할 때는 `-- FILE...`을
 사용하세요.
 
+## 함수 하나만 골라서 쓰기
+
+[전등 예제](../examples/kernel/lamp.jhl)에 원하는 버튼 입력을 넣어 봅니다.
+첫 명령은 두 번 켜지고 한 번 꺼진 결과인 `##.`을 출력합니다. 두 번째
+명령은 불을 전환하는 불리언 함수의 자원 사용량을 두 아키텍처에서 검사합니다.
+
+```sh
+printf 101 | out/jihoop run --entry replay examples/kernel/lamp.jhl
+out/jihoop verify --entry light examples/kernel/lamp.jhl
+out/jihoop object --entry sample -o out/sample.o examples/kernel/lamp.jhl
+```
+
+`--entry 이름`에는 모듈 접두사 없이 함수 이름을 씁니다. 전체 입력 파일에서
+정의가 하나여야 합니다. `build`, `run`, `object`, `verify`에서 실행하거나
+내보내거나 측정할 함수를 선택합니다. 소스에 적힌 조건과 증명은 여전히 모두
+검사합니다. 일반 프로그램은 `main`을 사용하고 보드는 `kernel`을 먼저 찾은 뒤
+없으면 `main`을 사용합니다.
+
 ## 프로그램과 오브젝트 파일
 
 `build`, `object`에서 `--target`을 생략하면 현재 호스트가

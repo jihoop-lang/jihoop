@@ -16,6 +16,25 @@ The compiler follows the entry file's imports. Here `prove` checks two
 theorems across three files and `run` prints `south`. Use `-- FILE...`
 when supplying the entire source list yourself.
 
+## Call one function
+
+Run the [lamp](../examples/kernel/lamp.jhl) with your own sequence
+of button samples. The first command writes two lit samples, then a
+dark one (`##.`). The second checks both native architectures for the
+Boolean function that decides when the light flips.
+
+```sh
+printf 101 | out/jihoop run --entry replay examples/kernel/lamp.jhl
+out/jihoop verify --entry light examples/kernel/lamp.jhl
+out/jihoop object --entry sample -o out/sample.o examples/kernel/lamp.jhl
+```
+
+`--entry NAME` takes an unqualified function name with exactly one
+definition across the input files. It works with `build`, `run`, `object`
+and `verify`. It selects what to execute, export or measure. All source
+assertions and proofs are still checked. The default for a regular
+program is `main`. A board looks for `kernel` first, then `main`.
+
 ## Programs and objects
 
 `build` and `object` accept `--target` and default to the
