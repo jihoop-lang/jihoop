@@ -1,4 +1,4 @@
-// Evaluate a closed data fold using lexical environments. This keeps
+// Evaluate closed data using lexical environments. This keeps
 // recursive fields shared without substituting their trees into every
 // branch. Only ground constructors can enter a pair or another constructor.
 // A lambda carries its environment. A delayed induction hypothesis carries
@@ -17,9 +17,16 @@ def vLookup(vars: List[VValue], key: Bytes): VValue =
     let x = vFirst(vars) in
     if same(x.vKey, key) then x else vLookup(tail(vars), key)
 
+def vLiteral(t: Term): Bool = is(t, "bool") || is(t, "num") || is(t, "bytes")
+
 def vAtom(t: Term): Bool =
-    empty(t.kids) && (is(t, "bool") || is(t, "num") || is(t, "Bool") || is(t, "U64") || is(t, "Type"))
-def vConstructor(t: Term): Bool = is(t, "ctor") || is(t, "pair") || is(t, "data")
+    empty(t.kids) && (vLiteral(t) || is(t, "Bytes") || is(t, "record") ||
+                      is(t, "Bool") || is(t, "U64") || is(t, "Type"))
+
+def vConstructor(t: Term): Bool =
+    is(t, "ctor") || is(t, "pair") || is(t, "data") || is(t, "make") || is(t, "nil") || is(t, "List") ||
+    cCalls(t, "cons")
+
 def vGround(t: Term): Bool = vConstructor(t) || vAtom(t)
 
 // The eliminator pays for its first slot. Charge each additional field
@@ -95,6 +102,33 @@ def vCase(fuel: U64, work: U64, env: Env, t: Term, vars: List[VValue], value: Te
 def vDefinition(g: Global): Bool =
     same(g.gKind, "def") && has(g.gBody) && cCharge(4096, cAllowance(), g.gBody) != 0
 
+// Record fields already hold closed values. A short-circuiting operator
+// must not force an unused operand. All other operations on ground data
+// go through the kernel's ordinary primitive rules, including byte limits.
+def vPrimitive(fuel: U64, work: U64, env: Env, vars: List[VValue], t: Term): VRun =
+    if fuel == 0 || work == 0 then vStop(0) else
+    if is(t, "field") then
+        let item = vEval(fuel - 1, work, env, vars, first(t.kids)) in
+        let head = item.vItem.vHead in
+        if is(head, "make") then VRun(vData(cEliminate(t, head)), item.vRoom) else vStop(item.vRoom)
+    else if cCalls(t, "headOr") then
+        let items = vEval(fuel - 1, work, env, vars, first(t.kids)) in
+        let head = items.vItem.vHead in
+        if is(head, "nil") then vEval(fuel - 1, items.vRoom, env, vars, child(t, 1)) else
+        VRun(vData(cListStep("headOr", head, none())), items.vRoom)
+    else if is(t, "op") && (same(t.name, "&&") || same(t.name, "||")) then
+        let left = vEval(fuel - 1, work, env, vars, first(t.kids)) in
+        let value = left.vItem.vHead in
+        if not(is(value, "bool")) then vStop(left.vRoom) else
+        if (value.num == 0 && same(t.name, "&&")) || (value.num != 0 && same(t.name, "||")) then left
+        else vEval(fuel - 1, left.vRoom, env, vars, child(t, 1))
+    else
+    let args = vBuild(fuel - 1, work, env, vars, t, t.kids, nil[Term]()) in
+    if not(has(args.vItem.vHead)) then args else
+    let step = cStep(fuel - 1, args.vRoom, env, args.vItem.vHead) in
+    if step.cWork == 0 || not(vGround(step.cResult)) then vStop(step.cWork)
+    else VRun(vData(step.cResult), step.cWork)
+
 def vEval(fuel: U64, work: U64, env: Env, vars: List[VValue], t: Term): VRun =
     if fuel == 0 || work == 0 || cBad(t) then vStop(0) else
     let next = work - 1 in
@@ -109,6 +143,7 @@ def vEval(fuel: U64, work: U64, env: Env, vars: List[VValue], t: Term): VRun =
         vCall(fuel - 1, next, env, vars, t.kids, g.gParams, g.gBody, nil[VValue]())
     else if vConstructor(t) then vBuild(fuel - 1, next, env, vars, t, t.kids, nil[Term]())
     else if vAtom(t) then VRun(vData(t), next)
+    else if is(t, "field") || is(t, "op") || is(t, "call") then vPrimitive(fuel - 1, next, env, vars, t)
     else if is(t, "app") || is(t, "case") || is(t, "let") || is(t, "if") || cProjection(t) then
         let x = vEval(fuel - 1, next, env, vars, child(t, 0)) in
         let value = x.vItem.vHead in
@@ -156,12 +191,50 @@ def vSelect(xs: List[Term], key: Term, value: Term): List[Term] =
     let x = if cProjection(p) && sameTerm(key, child(p, 0)) then child(value, if is(p, "fst") then 0 else 1) else p in
     cons(x, vSelect(tail(xs), key, value))
 
+// A closed scalar expression can traverse many records
+// before producing one observable value. Share intermediate fields within
+// a quarter of the existing work budget. Never compare closures, accept
+// a partial value or turn a timeout into an equality. On unsupported
+// input charge the attempt and retry the original terms by normal conversion.
+def vClosedScalar(fuel: U64, work: U64, env: Env, expr: Term): CReduction =
+    if fuel < 2 || work < 4 || expr.mentions != 0 ||
+       not(is(expr, "call") || is(expr, "field") || is(expr, "op")) then
+        CReduction(expr, work)
+    else
+    let budget = work / 4 in
+    let result = vEval(fuel - 1, budget, env, nil[VValue](), expr) in
+    let head = result.vItem.vHead in
+    let room = work - budget + result.vRoom in
+    let reached = result.vRoom > 0 && vLiteral(head) && empty(head.kids) in
+    CReduction(if reached then head else expr, room)
+
+// Distinct named computations may have a scalar result on both sides.
+// Reserve ordinary congruence for common heads and open arguments.
+def vScalarCalls(env: Env, a: Term, b: Term): Bool =
+    if not(is(a, "call") && is(b, "call")) || same(a.name, b.name) ||
+       a.mentions != 0 || b.mentions != 0 then false else
+    let ty = global(env, a.name).gResult in
+    (is(ty, "Bytes") || is(ty, "Bool") || is(ty, "U64")) && same(ty.tag, global(env, b.name).gResult.tag)
+
 // Evaluate a shared closed fold once. Each rewritten call retains every
 // argument. Charge both trees, including repeated fields, then leave
 // comparison of the full calls to ordinary conversion. Reserve some work
 // for the original terms if a fold is opaque, open, unsupported or too big.
 def vCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if fuel == 0 || work == 0 then CDecision(false, 0) else
+    if vLiteral(b) then
+        let x = vClosedScalar(fuel, work, env, a) in
+        cCompare(fuel, x.cWork, env, x.cResult, b)
+    else if vLiteral(a) then
+        let y = vClosedScalar(fuel, work, env, b) in
+        cCompare(fuel, y.cWork, env, a, y.cResult)
+    else if vScalarCalls(env, a, b) then
+        let x = vClosedScalar(fuel, work, env, a) in
+        if not(vLiteral(x.cResult)) then cCompare(fuel, x.cWork, env, a, b) else
+        let y = vClosedScalar(fuel, x.cWork, env, b) in
+        if not(vLiteral(y.cResult)) then cCompare(fuel, y.cWork, env, a, b) else
+        cCompare(fuel, y.cWork, env, x.cResult, y.cResult)
+    else
     if not(is(a, "call") && cCalls(b, a.name)) || a.num != b.num || primitive(a.name) ||
        not(vDefinition(global(env, a.name))) then cCompare(fuel, work, env, a, b) else
     // At worst, each argument scans the whole opposite call. Skip a
