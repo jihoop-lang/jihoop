@@ -1,5 +1,7 @@
 # jihoop 0.29.0
 
+> Development alternative: [recovery branch guide](RECOVERY.md). This branch is not a new release.
+
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
 Write a short program, then prove a rule about it in the same file.
