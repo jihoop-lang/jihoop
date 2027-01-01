@@ -1,0 +1,59 @@
+// A Mealy machine carries one U64 between steps. The output bytes must
+// remain live until the final write, but no pointer can survive that write.
+// Reserve two words just beyond each block's payload, at the R14 limit.
+// They hold the mapping start and the previous block's R14 respectively.
+// This link belongs only to the stream adapter and its allocation service.
+
+def xStreamBlock(): Bytes =
+    // Save the previous limit and include space for the new trailer.
+    let request = cat3("\x41\x56", xLea(7, 7, 16), xMap()) in
+    let trailer = cat3(xLea(14, 14, 0 - 16), xSave(14, 0, 15), "\x41\x5b") in
+    cat3(request, trailer, cat(xSave(14, 8, 11), xLea(7, 7, 0 - 16)))
+
+// The ordinary allocation ABI returns an aligned region in RDI and only
+// clobbers R11. Reject an oversized request before alignment can wrap.
+def xStreamArena(): Bytes =
+    let guard = cat(xRegister(0x85, 7, 7), xWhen(xNegative(), xExit(71))) in
+    let align = cat3(xLea(7, 7, 7), "\x48\x83\xe7\xf8", xWhen(xNegative(), xExit(71))) in
+    let fits = cat3(xMov(11, 14), xRegister(0x29, 11, 15), xRegister(0x39, 11, 7)) in
+    let bump = cat3(xMov(11, 15), xRegister(1, 15, 7), xMov(7, 11)) in
+    cat3(cat(guard, align), cat(fits, xWhen(xBelow(), xStreamBlock())), cat(bump, "\xc3"))
+
+// Keep the first MiB mapping. Drop each later spill mapping in reverse
+// order. Read the link before munmap, which also clobbers R11.
+def xStreamReset(): Bytes =
+    let previous = cat(xLoad(11, 14, 8), xRegister(0x85, 11, 11)) in
+    let range = cat3(xLoad(7, 14, 0), xLea(6, 14, 16), xRegister(0x29, 6, 7)) in
+    let drop = cat3(xMov(14, 11), xImm(0, 11), "\x0f\x05\x48\x85\xc0") in
+    let spill = cat3(range, drop, xWhen(xNegative(), xExit(71))) in
+    let release = xWhen(xUnequal(), xRepeat(xUnequal(), cat(spill, previous))) in
+    cat3(previous, release, xLoad(15, 14, 0))
+
+// Stack slots at offsets 0, 8 and 16 hold state, input cursor and count.
+// The read buffer follows them and lives above every user call frame.
+def xStreamCapacity(): U64 = 4096
+
+def xStreamRead(): Bytes =
+    let destination = cat3(xImm(7, 0), xLea(6, 4, 24), xImm(2, xStreamCapacity())) in
+    let read = cat(xImm(0, 0), "\x0f\x05\x48\x83\xf8\xfc") in
+    let status = cat3("\x48\x85\xc0", xWhen(xNegative(), xExit(74)), xWhen(xEqual(), xExit(0))) in
+    let save = cat(xSave(4, 8, 6), xSave(4, 16, 0)) in
+    cat3(destination, xRepeat(xEqual(), read), cat(status, save))
+
+def xStreamStep(entry: U64): Bytes =
+    // Zero-extend the next byte. Push the previous state, then the input.
+    let load = cat3(xLoad(6, 4, 8), "\x0f\xb6\x06", xLea(6, 6, 1)) in
+    let push = cat(xSave(4, 8, 6), "\xff\x34\x24\x50") in
+    let call = cat(xCall(xServices() + entry), xStack(16)) in
+    let result = cat3(xLoad(2, 0, 0), xSave(4, 0, 2), xLoad(0, 0, 8)) in
+    let finish = cat3(xWrite(1), xStreamReset(), "\x48\xff\x4c\x24\x10") in
+    xRepeat(xUnequal(), cat3(cat(load, push), call, cat(result, finish)))
+
+def xStreamStart(entry: U64): Bytes =
+    let frame = cat3(xStack(0 - 24 - xStreamCapacity()), xImm(14, 0), xSave(4, 0, 14)) in
+    // Request one byte to establish the baseline mapping. Rewind to its
+    // start so every step has exactly the same initial scratch capacity.
+    let arena = cat3(xImm(15, 0), xImm(7, 1), cat(xCall(xAllocate()), xMov(15, 7))) in
+    let chunk = cat(xStreamRead(), xStreamStep(entry)) in
+    let back = cat("\xe9", le32(0 - len(chunk) - 5)) in
+    cat3(cat(frame, arena), chunk, back)

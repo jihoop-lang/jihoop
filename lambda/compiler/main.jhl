@@ -1,54 +1,71 @@
-// The compiler is a total source-to-result function. Only the generated
-// process adapter observes stdin, argv, stdout, stderr and the exit status.
+// The compiler maps one module and argument list to a result. Only the
+// generated process adapter observes stdin, argv, stdout and stderr.
 def validInputs(ps: List[Term]): Bool =
     let n = arityOf(ps) in
     if n == 0 then true else
     if n > 2 || not(is(child(first(ps), 0), "Bytes")) then false else
     n == 1 || sameTerm(first(termAt(ps, 1).kids), one("List", atom("Bytes")))
 
-def outputLayout(env: Env): Bool =
-    let out = global(env, "Output") in
+def wordInputs(ps: List[Term]): Bool =
+    if empty(ps) then true else is(first(first(ps).kids), "U64") && wordInputs(tail(ps))
+
+def resultLayout(env: Env, ty: Term, name: Bytes, count: U64): Bool =
+    if not(is(ty, "record") && same(ty.name, name)) then false else
+    let out = global(env, name) in
     let ps = out.gParams in
-    same(out.gKind, "record") && arityOf(ps) == 3 &&
+    same(out.gKind, "record") && arityOf(ps) == count &&
     is(first(first(ps).kids), "U64") && is(first(termAt(ps, 1).kids), "Bytes") &&
-    is(first(termAt(ps, 2).kids), "Bytes")
+    (count == 2 || is(first(termAt(ps, 2).kids), "Bytes"))
 
 def resultMode(env: Env, ty: Term): Bytes =
     if is(ty, "U64") || is(ty, "Bytes") then ty.tag else
-    if is(ty, "record") && same(ty.name, "Output") && outputLayout(env) then "Output" else ""
+    if resultLayout(env, ty, "Output", 3) then "Output" else ""
 
-def executable(source: Bytes, n: U64, env: Env): Output =
-    let start = global(env, "main") in
-    if not(same(start.gKind, "def")) then diagnostic(source, 0, "expected a main definition") else
-    if not(validInputs(start.gParams)) then
-        diagnostic(source, start.gPos, "main accepts (), (Bytes) or (Bytes, List[Bytes])")
-    else
-        let mode = resultMode(env, whnf(1024, env, start.gResult)) in
-        if len(mode) == 0 then
-            diagnostic(source, start.gPos, "main returns U64, Bytes or a record Output(U64, Bytes, Bytes)")
-        else
-            let initial = Plan(0, nil[Global](), nil[Global](), nil[Block](), 0, "", 0) in
-            let plan = lowerProgram(n + 1, env, markGlobal(initial, start)) in
-            if stopped(plan) then diagnostic(source, plan.blame, plan.reason) else
-            let functions = nativeOrder(plan.fresh, plan.blocks, nil[Fun]()) in
-            let image = xElf(functions, 0, arityOf(start.gParams), mode) in
-            if len(image) == 0 then diagnostic(source, start.gPos, "unsupported native representation")
-            else Output(0, image, "")
+def boundary(env: Env, g: Global, action: Bytes): Bytes =
+    let ty = whnf(1024, env, g.gResult) in
+    let n = arityOf(g.gParams) in
+    if same(action, "stream") then
+        if n == 2 && wordInputs(g.gParams) && resultLayout(env, ty, "Transition", 2) then "Transition" else ""
+    else if same(action, "object") then
+        if n <= 6 && wordInputs(g.gParams) && is(ty, "U64") then "Object" else ""
+    else if validInputs(g.gParams) then resultMode(env, ty) else ""
 
-def compile(source: Bytes, checking: Bool): Output =
+def expectedEntry(action: Bytes): Bytes =
+    if same(action, "stream") then "expected step(state: U64, input: U64): Transition with fields U64, Bytes" else
+    if same(action, "object") then "object entry main takes up to six U64 arguments and returns U64" else
+    "main accepts (), (Bytes) or (Bytes, List[Bytes]) and returns U64, Bytes or Output(U64, Bytes, Bytes)"
+
+def executable(source: Bytes, n: U64, env: Env, action: Bytes): Output =
+    let key = if same(action, "stream") then "step" else "main" in
+    let start = global(env, key) in
+    if not(same(start.gKind, "def")) then diagnostic(source, 0, cat("missing entry definition ", key)) else
+    let mode = boundary(env, start, action) in
+    if len(mode) == 0 then diagnostic(source, start.gPos, expectedEntry(action)) else
+    let initial = Plan(0, nil[Global](), nil[Global](), nil[Block](), 0, "", 0) in
+    let plan = lowerProgram(n + 1, env, markGlobal(initial, start)) in
+    if stopped(plan) then diagnostic(source, plan.blame, plan.reason) else
+    let functions = nativeOrder(plan.fresh, plan.blocks, nil[Fun]()) in
+    let params = arityOf(start.gParams) in
+    let object = same(mode, "Object") in
+    let image = if object then xObject(functions, 0, params) else xElf(functions, 0, params, mode) in
+    if len(image) > 0 then Output(0, image, "") else
+    if object then diagnostic(source, start.gPos, "freestanding code must not require the process runtime or heap")
+    else diagnostic(source, start.gPos, "unsupported native representation")
+
+def compile(source: Bytes, action: Bytes): Output =
     let file = parse(source) in
     let result = verify(file) in
     if failed(result.problem) then diagnostic(source, result.problem.where, result.problem.error) else
-    if checking then Output(0, "", "") else
-    executable(source, file.total, Env(result.checked, nil[Term]()))
+    if same(action, "check") then Output(0, "", "") else
+    executable(source, file.total, Env(result.checked, nil[Term]()), action)
 
 def usage(): Bytes =
-    "usage: jihoop-lambda [check|build] < source.jhl [> program]\n"
+    "usage: jihoop-lambda [check|build|stream|object] < source.jhl [> output]\n"
 
 def main(source: Bytes, args: List[Bytes]): Output =
     let action = headOr(args, "build") in
     if not(empty(tail(args))) then Output(2, "", usage()) else
     if same(action, "--help") then Output(0, usage(), "") else
     if same(action, "--version") then Output(0, "Jihoop Lambda 0.1\n", "") else
-    if same(action, "build") || same(action, "check") then compile(source, same(action, "check"))
-    else Output(2, "", usage())
+    if same(action, "build") || same(action, "check") || same(action, "stream") || same(action, "object")
+    then compile(source, action) else Output(2, "", usage())

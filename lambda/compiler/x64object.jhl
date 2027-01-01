@@ -1,0 +1,96 @@
+// Freestanding System V AMD64 objects. A caller supplies up to six U64
+// arguments and receives one U64 from jihoop_main. The entry wrapper
+// establishes the same stack convention as the executable target. It
+// preserves R13, the one callee-saved register used as a table base.
+//
+// Every call target is encoded as a delta from that table. Both the code
+// and the table live in .text. A link can place this section at any address
+// without dynamic relocations, a process driver, an allocator or libc.
+
+def xRelativeCall(target: U64, last: Bool): Bytes =
+    let offset = xMemory(0x63, 11, 13, target * 4) in
+    let address = xRegister(1, 11, 13) in
+    cat3(offset, address, if last then "\x41\xff\xe3" else "\x41\xff\xd3")
+
+def xEntry(entry: U64, params: U64): Bytes =
+    // Push RDI, RSI, RDX, RCX, R8, R9 in order. Reserve any alignment
+    // padding before pushing the arguments so the last is nearest the PC.
+    let bytes = if params <= 4 then params else 4 + 2 * (params - 4) in
+    let args = slice("\x57\x56\x52\x51\x41\x50\x41\x51", 0, bytes) in
+    let padding = (params & 1) * 8 in
+    let push = cat(xStack(0 - padding), args) in
+    let pop = cat(xStack(8 * params + padding), "\x41\x5d\xc3") in
+    let invoke = cat3(push, xRelativeCall(entry, false), pop) in
+    // push r13, lea r13,[rip + sizeof(invoke)]
+    cat3("\x41\x55\x4c\x8d\x2d", le32(len(invoke)), invoke)
+
+def xObjectHeader(sections: U64): Bytes =
+    let offsets = cat3(le64(0), le64(0), le64(sections)) in
+    let sizes = cat3(le32(0), le16(64), "\x00\x00\x00\x00\x40\x00\x06\x00\x05\x00") in
+    cat3(xElfIdent(1), offsets, sizes)
+
+def xSection(name: U64, kind: U64, flags: U64, offset: U64, size: U64,
+             link: U64, info: U64, align: U64, stride: U64): Bytes =
+    let tag = cat3(le32(name), le32(kind), le64(flags)) in
+    let place = cat3(le64(0), le64(offset), le64(size)) in
+    let relations = cat(le32(link), le32(info)) in
+    cat3(tag, place, cat3(relations, le64(align), le64(stride)))
+
+def xSymbol(name: U64, info: U64, section: U64, value: U64, size: U64): Bytes =
+    let tag = cat3(le32(name), le16(info), le16(section)) in
+    cat3(tag, le64(value), le64(size))
+
+record XObjectTables(xDeltas: Bytes, xSymbols: Bytes, xNames: Bytes)
+
+// Local symbols describe each function, including the Lambda main. The
+// single global symbol names its public System V wrapper.
+def xTables(fs: List[Fun], chunks: List[Bytes], base: U64, delta: U64, name: U64,
+            offsets: List[Bytes], symbols: List[Bytes], names: List[Bytes]): XObjectTables =
+    if empty(fs) then XObjectTables(finishBytes(offsets), finishBytes(symbols), finishBytes(names))
+    else
+        let f = headOr(fs, Fun("", 0, 0, literal(0))) in
+        let size = len(headOr(chunks, "")) in
+        let text = cat3("jihoop.", f.symbol, "\x00") in
+        let item = xSymbol(name, 2, 1, base + delta, size) in
+        xTables(tail(fs), tail(chunks), base, delta + size, name + len(text),
+                cons(le32(delta), offsets), cons(item, symbols), cons(text, names))
+
+def xAlign(n: U64): Bytes = slice(le64(0), 0, (0 - n) & 7)
+
+// Six section headers. The section-name table is separate from the user
+// symbol names. The GNU stack marker requests no executable stack.
+def xSections(codeSize: U64, symPos: U64, symSize: U64, firstGlobal: U64,
+              strSize: U64, sectionNamesSize: U64): Bytes =
+    let strings = symPos + symSize in
+    let names = strings + strSize in
+    let nullEntry = xSection(0, 0, 0, 0, 0, 0, 0, 0, 0) in
+    let text = xSection(1, 1, 6, 64, codeSize, 0, 0, 16, 0) in
+    let sym = xSection(7, 2, 0, symPos, symSize, 3, firstGlobal, 8, 24) in
+    let str = xSection(15, 3, 0, strings, strSize, 0, 0, 1, 0) in
+    let stack = xSection(23, 1, 0, names, 0, 0, 0, 1, 0) in
+    let shstr = xSection(39, 3, 0, names, sectionNamesSize, 0, 0, 1, 0) in
+    cat(cat3(nullEntry, text, sym), cat3(str, stack, shstr))
+
+def xRelocatable(text: Bytes, symbols: Bytes, names: Bytes, firstGlobal: U64): Bytes =
+    let shstr = "\x00.text\x00.symtab\x00.strtab\x00.note.GNU-stack\x00.shstrtab\x00" in
+    let aligned = cat(text, xAlign(len(text))) in
+    let strings = cat3(names, shstr, xAlign(len(names) + len(shstr))) in
+    let symPos = 64 + len(aligned) in
+    let sectionPos = symPos + len(symbols) + len(strings) in
+    let sections = xSections(len(text), symPos, len(symbols), firstGlobal, len(names), len(shstr)) in
+    cat3(cat(xObjectHeader(sectionPos), aligned), cat(symbols, strings), sections)
+
+def xObject(functions: List[Fun], entry: U64, params: U64): Bytes =
+    if params > 6 then "" else
+    let program = xCollect(functions, nil[Bytes](), 0, 0, true) in
+    if entry >= program.xCount || program.xUses != 0 then "" else
+    let wrapper = xEntry(entry, params) in
+    let chunks = revBytes(program.xReverse, nil[Bytes]()) in
+    let names = "\x00jihoop_main\x00" in
+    let tables = xTables(functions, chunks, len(wrapper), 4 * program.xCount, len(names),
+                         nil[Bytes](), nil[Bytes](), nil[Bytes]()) in
+    let text = cat3(wrapper, tables.xDeltas, joinBytes(chunks)) in
+    if len(text) >= 0x80000000 then "" else
+    let start = xSymbol(1, 0x12, 1, 0, len(wrapper)) in
+    let symbols = cat3(xSymbol(0, 0, 0, 0, 0), tables.xSymbols, start) in
+    xRelocatable(text, symbols, cat(names, tables.xNames), program.xCount + 1)

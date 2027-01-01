@@ -103,6 +103,30 @@ U64 exit status, Bytes for stdout, or a record declared as
 The generated Linux adapter handles OS reads and writes. Functions
 never inspect hidden process state.
 
+## Reactive programs and freestanding code
+
+The [stream example](examples/stream.jhl) normalizes CR, LF and CRLF.
+It declares `record Transition(next: U64, output: Bytes)` and a pure
+`step(state: U64, input: U64): Transition`. The driver starts at state
+zero and calls the function once per byte. It writes each response
+without waiting for EOF. Only the next U64 crosses the step boundary,
+so the driver can reclaim all temporary storage after each response.
+
+```sh
+out/jihoop-lambda stream < lambda/examples/stream.jhl > out/filter
+chmod +x out/filter
+printf 'one\r\ntwo\r' | out/filter
+out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
+```
+
+The [object example](examples/object.jhl) defines page rounding with
+an overflow-safe formula. The relocatable ELF object exposes
+`uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes)`. Use it from
+a System V AMD64 caller. The entry can take zero to six U64 arguments
+and returns a U64. The compiler rejects a reachable computation that
+requires an allocator or OS runtime. The emitted object has no startup
+code, syscalls or external library dependencies.
+
 ## Reproduce the compiler
 
 ```sh

@@ -102,6 +102,29 @@ def main(input: Bytes): Bytes = cat(fill(len(input), input), input)
 [바이너리 프레임 예제](examples/frame.jhl)에서 실패 결과를 표현하는 방법을
 볼 수 있습니다. 운영체제와의 통신은 생성한 Linux 진입 코드가 담당합니다.
 
+## 입력에 즉시 반응하거나 다른 프로그램에 연결하기
+
+[스트림 예제](examples/stream.jhl)는 줄바꿈을 LF로 통일합니다.
+`record Transition(next: U64, output: Bytes)`를 정의하고 순수함수
+`step(state: U64, input: U64): Transition`을 작성합니다. 실행 어댑터는
+상태 0에서 시작해 매 바이트마다 함수를 한 번 호출합니다. 입력의 끝을
+기다리지 않고 즉시 응답합니다. 다음 호출로 전달하는 값은 U64 하나이므로
+응답을 보낸 뒤 임시 메모리를 회수할 수 있습니다.
+
+```sh
+out/jihoop-lambda stream < lambda/examples/stream.jhl > out/filter
+chmod +x out/filter
+printf 'one\r\ntwo\r' | out/filter
+out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
+```
+
+[오브젝트 예제](examples/object.jhl)는 덧셈 오버플로 없이 필요한 페이지 수를
+계산합니다. 생성한 ELF 오브젝트를 System V AMD64 호출 규약으로 연결하면
+`uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes)`를 호출할 수
+있습니다. 입력은 U64 최대 6개, 결과는 U64 하나입니다. 할당기나 운영체제
+런타임이 필요한 코드는 거부합니다. 생성한 오브젝트에는 시작 코드, 시스템 콜,
+외부 라이브러리 의존성이 없습니다.
+
 ## 셀프호스팅을 검증하는 방법
 
 ```sh

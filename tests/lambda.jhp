@@ -281,3 +281,58 @@ pub fn test_words(ctx: *Context) {
     expect_equal(feed(ctx, [inspect], "invalid"),
                  Output { code: 1, stdout: "", stderr: "expected an ELF64 x86-64 executable\n" })
 }
+
+// Exercise a Mealy transition across the read boundary and force a
+// temporary heap spill inside a step whose result refers to its bytes.
+pub fn test_stream(ctx: *Context) {
+    if HOST_TARGET != X86_64 { return }
+    let compiler = bootstrap_lambda(ctx, compiler_source(ctx))
+    let file = format(ctx.mem, f"{ctx.tmp}/filter")
+    let valid = read(ctx, "lambda/examples/stream.jhl")
+    save_image(ctx, file, feed(ctx, [compiler, "stream"], valid))
+    let prefix = repeat(ctx.mem, "z", 4095)
+    let source = format(ctx.mem, f"{prefix}\r\na\rb\r\nc\nd\r\r\ne\x00\xff")
+    let result = format(ctx.mem, f"{prefix}\na\nb\nc\nd\n\ne\x00\xff")
+    expect_equal(feed(ctx, [file], source), Output { code: 0, stdout: result, stderr: "" })
+    let spill = `record Transition(next: U64, output: Bytes)
+def expand(n: U64, b: Bytes): Bytes = if n == 0 then b else expand(n - 1, cat(b, b))
+def step(s: U64, x: U64): Transition =
+    let b = expand(21, byte(x)) in
+    Transition(s + 1, cat(byte(s), slice(b, len(b) - 2, 2)))`
+    let large = format(ctx.mem, f"{ctx.tmp}/spill")
+    save_image(ctx, large, feed(ctx, [compiler, "stream"], spill))
+    expect_equal(feed(ctx, [large], "abc"),
+                 Output { code: 0, stdout: "\x00aa\x01bb\x02cc", stderr: "" })
+    let bad = `record Transition(b: Bytes, x: U64)
+def step(s: U64, x: U64): Transition = Transition("", s)`
+    let denied = feed(ctx, [compiler, "stream"], bad)
+    expect(denied.code == 1 && denied.stdout == "" && contains(denied.stderr, "expected step"))
+}
+
+// Link a native Lambda object into a separately compiled caller using
+// the checkout's own C toolchain, without relying on a system linker.
+pub fn test_object(ctx: *Context) {
+    if HOST_TARGET != X86_64 { return }
+    let compiler = bootstrap_lambda(ctx, compiler_source(ctx))
+    let path = format(ctx.mem, f"{ctx.tmp}/page count.o")
+    let file = format(ctx.mem, f"{ctx.tmp}/caller.c")
+    let exe = format(ctx.mem, f"{ctx.tmp}/linked")
+    let object = feed(ctx, [compiler, "object"], read(ctx, "lambda/examples/object.jhl"))
+    expect(object.code == 0 && object.stderr == "" && contains(object.stdout, "jihoop_main"))
+    write(ctx, path, object.stdout)
+    write(ctx, file, `#include <stdint.h>
+extern uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes);
+int main(void) {
+    if (jihoop_main(4097,4096) != 2) return 1;
+    if (jihoop_main(12,0) != 0) return 2;
+    if (jihoop_main(0,4096) != 0) return 3;
+    if (jihoop_main(~(uint64_t)0,4096) != 0x10000000000000ULL) return 4;
+    return 0;
+}`)
+    jihoop(ctx, ["cc", "--offline", ctx.opt, file, path, "-o", exe])
+    expect_equal(feed(ctx, [exe], ""), Output { code: 0, stdout: "", stderr: "" })
+    let alloc = feed(ctx, [compiler, "object"], "def main(x: U64): U64 = at(byte(x), 0)")
+    expect(alloc.code == 1 && alloc.stdout == "" && contains(alloc.stderr, "freestanding"))
+    let invalid = feed(ctx, [compiler, "object"], "def main(x: Bytes): U64 = len(x)")
+    expect(invalid.code == 1 && invalid.stdout == "" && contains(invalid.stderr, "U64"))
+}
