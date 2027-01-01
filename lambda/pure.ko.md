@@ -41,6 +41,17 @@ out/jihoop run --offline scripts/lambda-libmath.jhp -- ../libmath --survey
 `jhl`만 빌드했다면 위 두 명령에서 `out/jihoop` 자리에 저장소의
 `./bootstrap/jihoop-"$(uname -m)"-linux`를 쓸 수 있습니다.
 
+## 라이브러리의 리스트 접기
+
+[귀납법 안내](induction.ko.md)에서 각 재귀 필드의 계산 결과를 분기에서 받는
+방법을 설명합니다. [예제](examples/libmath-fold.jhp)는 원본 자연수와 리스트를
+가져와 부분 적용으로 1과 2를 각각 두 배로 만들고 결과를 더해 `six`를
+출력합니다. 합에 0을 더해도 값이 같다는 증명에는 원본 정리를 씁니다.
+
+```sh
+out/jhl run --package libmath ../libmath lambda/examples/libmath-fold.jhp
+```
+
 ## 중괄호 문법
 
 ```jhp

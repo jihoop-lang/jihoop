@@ -39,6 +39,18 @@ out/jihoop run --offline scripts/lambda-libmath.jhp -- ../libmath --survey
 If you only built `jhl`, use the bundled `./bootstrap/jihoop-"$(uname -m)"-linux`
 for these two script commands.
 
+## Fold an imported list
+
+The [induction guide](induction.md) shows how a branch receives a result
+for each recursive field. The [fold example](examples/libmath-fold.jhp)
+imports the library's naturals and lists. It doubles one and two with
+partial application, adds the results, and prints `six`. The proof uses
+the original right identity theorem.
+
+```sh
+out/jhl run --package libmath ../libmath lambda/examples/libmath-fold.jhp
+```
+
 ## How braced sources work
 
 ```jhp

@@ -1,0 +1,97 @@
+import "../lambda.jhp" { native_lambda }
+import "../../testing/cli.jhp" { scratch }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
+import std.task { Context, Output, output, read, replace_file, write }
+import std.testing { expect, expect_equal }
+import std.text { contains, replace }
+
+fn ok(ctx: *Context, command: []str) {
+    expect_equal(output(ctx, command), Output { code: 0, stdout: "", stderr: "" })
+}
+
+fn fails(ctx: *Context, compiler: str, source: str, message: str) {
+    replace_file(ctx, "bad.jhp", source)
+    let result = output(ctx, [compiler, "check", "--", "bad.jhp"])
+    if !contains(result.stderr, message) { println(result.stderr) }
+    expect(result.code == 1 && result.stdout == "" && contains(result.stderr, message))
+}
+
+// Check a dependent inductive proof with both a written and an inferred
+// family. A successor case with an incorrect endpoint must not pass.
+pub fn test_natural(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = read(ctx, "lambda/examples/induction.jhp")
+    scratch(ctx)
+    write(ctx, "natural.jhp", source)
+    ok(ctx, [compiler, "-o", "example", "--", "natural.jhp"])
+    expect_equal(output(ctx, ["./example"]), Output { code: 0, stdout: "four\n", stderr: "" })
+    write(ctx, "use.jhp", `import "natural.jhp" as N
+def proof(n: N.Nat) -> Path(N.Nat, N.plus(n, N.zero), n) {
+    match n {
+        N.zero => refl
+        N.next(k) with (ih) => path i => N.next(ih(i))
+    }
+}
+theorem step(n: N.Nat) -> Path(N.Nat, N.plus(n, N.zero), n) {
+    match n return { N.Nat(k) => Path(N.Nat, N.plus(k, N.zero), k) } {
+        N.zero => refl, N.next(_) with (ih) => path i => N.next(ih(i))
+    }
+}
+theorem two() -> N.count(N.plus(N.next(N.zero), N.next(N.zero))) == 2 { refl }`)
+    ok(ctx, [compiler, "check", "--", "use.jhp", "natural.jhp"])
+    fails(ctx, compiler, replace(ctx.mem, source, "next(proof(i))", "next(proof(~i))"),
+        "path boundary mismatch at i0")
+    fails(ctx, compiler, replace(ctx.mem, source, "Nat(k) =>", "Other(k) =>"),
+        "return family must match the scrutinee type")
+}
+
+// Two recursive fields separated by a label must be selected in order.
+// A captured value survives when a worker returns a closure.
+pub fn test_runtime(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    write(ctx, "tree.jhp", `hit Tree {
+    leaf(value: U64): Tree
+    fork(left: Tree, scale: U64, right: Tree): Tree
+}
+def walk(t: Tree, bonus: U64) -> U64 -> U64 {
+    match t {
+        fork(_, scale, _) with (left, right) => fn x => left(x) * scale + right(0)
+        leaf(n) => fn x => x + n + bonus
+    }
+}
+def sample() -> Tree { fork(leaf(2), 10, leaf(1)) }
+theorem compute() -> walk(sample(), 1, 1) == 42 { refl }
+def main() -> U64 { walk(sample(), 1, 1) }`)
+    ok(ctx, [compiler, "-o", "demo", "--", "tree.jhp"])
+    expect_equal(output(ctx, ["./demo"]), Output { code: 42, stdout: "", stderr: "" })
+}
+
+// An IH is a result at a declared recursive field, never a new subterm
+// for the global termination checker or a proof at an arbitrary input.
+pub fn test_rejected(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let base = `hit Nat { zero: Nat next(n: Nat): Nat }
+def bad(n: Nat) -> Nat {
+    match n { zero => zero, next(k) with (p) => p }
+}`
+    fails(ctx, compiler, replace(ctx.mem, base, "zero =>", "zero with (v) =>"),
+        "constructor has no direct recursive field")
+    fails(ctx, compiler, replace(ctx.mem, base, "(p) => p", "(p, q) => p"),
+        "expected one induction hypothesis per recursive field")
+    fails(ctx, compiler, replace(ctx.mem, base, "(p) => p", "(k) => k"), "duplicate local binding k")
+    fails(ctx, compiler, replace(ctx.mem, base, "(p) => p", "(p) => bad(p)"), "must decrease")
+    fails(ctx, compiler, `hit Bad(A: Type) { stop: Bad(A) next(n: Bad(Bool)): Bad(A) }
+def size(n: Bad(Bool)) -> U64 {
+    match n { stop => 0, next(_) with (prev) => prev + 1 }
+}`, "induction requires uniform recursive fields")
+    fails(ctx, compiler, `hit Box(A: Type) { box(value: A): Box(A) }
+def wrong(n: Box(Box(Bool))) -> Bool {
+    match n { box(_) with (prev) => prev }
+}`, "constructor has no direct recursive field")
+}
