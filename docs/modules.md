@@ -62,11 +62,13 @@ package libmath "../libmath"
 ```
 
 With no file argument, `check`, `prove`, `run`, `lock` and the code
-generation commands use the project entry. Only a host `build` using
-that default entry also uses the project's output name. An explicit
+generation commands use the project entry. Only `build` using
+that default entry also uses the project's output name for a hosted target. An explicit
 `-o` takes precedence. With no project entry or file argument, `check`,
 `prove` and `build` read `.jhl` from stdin.
-`run` needs an entry file so the program can read stdin.
+Use `-` for source on stdin even with a project. `run -` consumes stdin
+to compile the program. To keep stdin for the program itself, run a
+named entry. Source locks require files on disk.
 
 `out/jihoop lock` checks the selected sources and records their paths
 and SHA-256 digests in `jihoop.lock`. Use `--locked` with `check`, `prove`,

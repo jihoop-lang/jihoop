@@ -1,102 +1,144 @@
 # Jihoop 0.32.0
 
-[한국어](README.ko.md) · [Language](docs/language.md) · [Tactics](docs/tactics.md) · [Examples](examples/) · [Compiler proofs](proof/) · [Boot a kernel](examples/kernel/)
+[한국어](README.ko.md) · [Download](https://github.com/jihoop-lang/jihoop/releases/tag/v0.32.0) · [Guides](docs/README.md) · [Proof tactics](docs/tactics.md) · [Kernel tutorial](examples/kernel/README.md)
 
-Jihoop is a pure functional language for writing programs and proving
-properties of the same code. In 0.32 the Lambda language is Jihoop.
-The compiler, type checker, native code generators and editor server are
-written in [Jihoop](compiler/). Source files use `.jhl`.
+Jihoop is a pure functional language. Write a function, prove how it
+behaves, then run it on your computer or boot it in a kernel. Starting
+with 0.32, **Jihoop Lambda is Jihoop**. Source files use `.jhl`. The
+[compiler](compiler/), proof checker, native code generators and language
+server are themselves written in Jihoop.
 
-[Try the scheduler](examples/kernel/round_robin.jhl). It chooses a task,
-then proves that it never selects a sleeping one. The definition used
-in the proof also runs on a timer interrupt.
+A button toggles a lamp. What if you hold the button for a second?
+The [controller](examples/kernel/lamp.jhl) checks that holding it
+leaves the lamp alone, whether it started on or off.
 
 ```jhl
-def choose(preferB: Bool, a: Bool, b: Bool): U64 =
-    if a && (not(preferB) || not(b)) then 1 else if b then 2 else 0
+def light(lit: Bool, held: Bool, pressed: Bool): Bool =
+    if pressed && not(held) then not(lit) else lit
 
-def legal(job: U64, a: Bool, b: Bool): Bool =
-    if job == 1 then a else if job == 2 then b else job == 0 && not(a || b)
-
-theorem selectsReady(t: Bool, a: Bool, b: Bool):
-    Path(Bool, legal(choose(t, a, b), a, b), true) by decide
+theorem hold(lit: Bool): Path(Bool, light(lit, true, true), lit) by decide
 ```
 
-## Start here
+Try replacing `pressed && not(held)` with `pressed`. The checker shows
+a counterexample before the program runs.
 
-On x86-64 or Arm64 Linux, build from the bundled native seed. No package
-downloads, external assembler or C compiler are needed.
+## Install
+
+| Host | Compiler, library, examples and sources |
+| --- | --- |
+| Linux x86-64 | [jihoop-0.32.0-x86_64-linux.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.32.0/jihoop-0.32.0-x86_64-linux.tar.gz) |
+| Linux ARM64 | [jihoop-0.32.0-aarch64-linux.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.32.0/jihoop-0.32.0-aarch64-linux.tar.gz) |
+| [Windows x64](docs/windows.md) | [jihoop-0.32.0-x86_64-windows.zip](https://github.com/jihoop-lang/jihoop/releases/download/v0.32.0/jihoop-0.32.0-x86_64-windows.zip) |
+| [macOS · Apple Silicon](docs/macos.md) | [jihoop-0.32.0-aarch64-macos.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.32.0/jihoop-0.32.0-aarch64-macos.tar.gz) |
+
+Compare the file with [SHA256SUMS](https://github.com/jihoop-lang/jihoop/releases/download/v0.32.0/SHA256SUMS).
+Unpack it, keep `bin` beside `lib` and open the extracted directory.
+Add `bin` to the current shell's search path.
+
+| Shell | Run once in that terminal |
+| --- | --- |
+| Linux or macOS | `export PATH="$PWD/bin:$PATH"` |
+| Windows PowerShell | `$env:Path = "$PWD\bin;$env:Path"` |
+
+Run `jihoop --version` to see `jihoop 0.32.0`. Running `jihoop run`
+in the package directory prints `42`. Windows binaries have no publisher
+signature. The macOS build has an ad hoc signature and is not notarized.
+
+To build locally, use the [source archive](https://github.com/jihoop-lang/jihoop/releases/download/v0.32.0/jihoop-0.32.0-source.tar.gz)
+or check out [v0.32.0](https://github.com/jihoop-lang/jihoop/tree/v0.32.0).
+Follow [the bootstrap guide](docs/bootstrap.md) and put `out` on the
+search path. All four hosts build offline.
+
+## Run the lamp
 
 ```sh
-git clone --branch Lambda --single-branch https://github.com/jihoop-lang/jihoop.git
-cd jihoop
-./bootstrap/stage1
-export PATH="$PWD/out:$PATH"
-jihoop --version
-jihoop run
-jihoop prove examples/kernel/round_robin.jhl
+jihoop run examples/kernel/lamp.jhl
+jihoop eval 'replay("101")' examples/kernel/lamp.jhl
+jihoop prove examples/kernel/lamp.jhl
+jihoop verify --entry sample examples/kernel/lamp.jhl
 ```
 
-The checkout's [default program](examples/closure.jhl) prints `42`.
-Start a project in a fresh directory and change the greeting in
-`src/greeting.jhl` to see a proof fail at the line that depends on it.
+The first command prints `..#####...##`. The second evaluates two presses
+with a release between them and shows `"##.\n"`. The third checks nine
+theorems including the imports. The fourth checks a [resource limit](docs/stack.md)
+on the very function that both kernels call.
+
+```text
+sample  x86_64  heap == 0  stack <= 88
+sample  aarch64  heap == 0  stack <= 112
+```
+
+Build both images or export the function for a [C or C++ caller](docs/abi.md).
+Give `-o` a fresh path. The [QEMU guide](examples/kernel/README.md)
+boots both images and shows how to write a preemptive scheduler.
+
+```sh
+jihoop build --target x86_64-multiboot -o out/lamp.bin examples/kernel/lamp.jhl
+jihoop build --target aarch64-virt -o out/lamp.elf examples/kernel/lamp.jhl
+jihoop object --entry sample -o out/sample.o examples/kernel/lamp.jhl
+jihoop header --entry sample -o out/sample.h examples/kernel/lamp.jhl
+```
+
+The boards are single-core teaching systems with timers and separate
+task stacks. Tasks share an address space. There is no filesystem or
+user process isolation.
+
+## Write a program
+
+[The greeting](examples/hello.jhl) reads a name and prints a line.
+Run `jihoop run examples/hello.jhl` and type `Ada`. Change the greeting
+without updating the theorem to see the actual and expected text.
+
+```jhl
+import "@std/console.jhl" as Console
+
+def greeting(name: Bytes): Bytes =
+    "Hello, " ++ (if len(name) == 0 then "Jihoop" else name) ++ "!"
+
+theorem helloAda(): Path(Bytes, greeting("Ada"), "Hello, Ada!") = refl
+
+def main() = do
+    let name ← Console.readLine()
+    Console.println(greeting(name))
+```
+
+The type of `main` tells Jihoop how to start the program. `do` passes
+the rest of the block as a callback. `greeting` can be evaluated and
+proved without a terminal. [Values](docs/memory.md) are immutable and
+remain available for as long as you can refer to them, including inside
+a callback. All four hosts reclaim storage automatically. Collection can
+pause execution and retain whole blocks. A freestanding function must
+work without a heap. The compiler checks this before emitting an object
+or a boot image.
+
+## Make a project
 
 ```sh
 jihoop init hello
-(
-    cd hello
-    jihoop run -- Ada
-    jihoop prove
-    jihoop test
-    jihoop lock
-    jihoop build --locked
-)
+cd hello
+jihoop run -- Ada
+jihoop prove
+jihoop test
+jihoop lock
+jihoop build --locked
 ```
 
-## Build and explore
+This prints `Hello, Ada!`, checks the project, records its source
+dependencies and builds `hello` (`hello.exe` on Windows). Edit
+`src/greeting.jhl` and try `jihoop prove` again. Open `jihoop repl`
+for interactive work, or use `jihoop lsp` with a language client.
 
-| Try this | What happens |
-| --- | --- |
-| `jihoop repl` | Evaluate expressions and check definitions. Use `:help` for commands. |
-| `jihoop eval 'twice(plus(20), 2)' examples/closure.jhl` | Reduce a checked expression to `42`. |
-| `jihoop prove examples/tactics.jhl` | Check induction, case splits, simplification and proof search. |
-| `jihoop run examples/modules/main.jhl` | Load a module graph from a single entry file. |
-| `jihoop lsp` | Serve diagnostics, hover, definitions, completion and symbols over stdio. |
-| `jihoop test` | Run the [project's](jihoop.project) positive and negative suites. |
-| `jihoop build selfhost -o out/second` | Rebuild the compiler with itself. |
+## What the compiler proves
 
-## From an expression to a machine
+[Compiler proofs](proof/README.md) connect 16 concrete programs to
+modeled x86-64 and ARM64 function bodies for every pair of `U64` inputs.
+A separate induction proof covers lowering bounded expression trees to
+intermediate code. These results leave general compiler correctness,
+the checker and the runtime open. See the [guide index](docs/README.md)
+for examples, proof boundaries and ways to reproduce the checks.
 
-The native backends emit [Linux x64 and Arm64](docs/targets.md),
-[Windows x64](docs/windows.md) and [macOS on Apple silicon](docs/macos.md)
-executables. `jihoop targets` lists their exact names. Use `-o` with a new
-path. Cross-compilation does not execute the target.
+0.32 breaks compatibility with [0.31](https://github.com/jihoop-lang/jihoop/releases/tag/v0.31.0).
+Use [`jihoop port`](docs/port.md) for the supported pure `.jhp` subset.
+The old `jproof`, WASI backend and tooling stay with 0.31.
 
-```sh
-jihoop build --target x86_64-windows -o out/answer.exe examples/closure.jhl
-jihoop build --target aarch64-macos -o out/answer-mac examples/closure.jhl
-jihoop object -o out/step.o examples/object_pair.jhl
-jihoop kernel --target x86_64-multiboot -o out/round.bin examples/kernel/round_robin.jhl
-jihoop kernel --target aarch64-virt -o out/round.elf examples/kernel/round_robin.jhl
-```
-
-The [QEMU guide](examples/kernel/) boots both images. The guest prints
-`Jihoop 0.32` using two tasks. The boards provide timers, preemption,
-guarded stacks and shared memory. They are single-core teaching kernels
-without user processes or a filesystem. Freestanding code has no host
-heap. See [words and memory](lib/), [algebra](lib/math/) and the
-[host interface](docs/tool.md).
-
-## What has been proved
-
-[Machine-code proofs](proof/) connect 16 concrete source programs to
-x86-64 and AArch64 function bodies for every pair of `U64` inputs.
-A separate induction proof covers expression schedules built from those
-functions. General compiler correctness, boot code, OS interfaces and the
-proof checker itself remain outside that result.
-
-```sh
-jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
-```
-
-[Reading .jhp sources](docs/pure.md) · [Port a pure project](docs/port.md) · [0.31 archive](legacy/) · [Apache-2.0](LICENSE)
+[Release notes](docs/releases/0.32.0.md) · [Apache-2.0](LICENSE)

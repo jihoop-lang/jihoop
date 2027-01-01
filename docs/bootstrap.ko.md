@@ -3,7 +3,7 @@
 [English](bootstrap.md) · [시작하기](../README.ko.md) · [컴파일러 증명](../proof/README.ko.md)
 
 저장소와 소스 배포본에는 네 환경용 초기 컴파일러가 들어 있습니다.
-빌드 스크립트는 실행 환경에 맞는 파일의 [SHA-256](../bootstrap/SHA256SUMS)을
+빌드 스크립트는 실행 환경에 맞는 파일의 [SHA-256](https://github.com/jihoop-lang/jihoop/blob/v0.32.0/bootstrap/SHA256SUMS)을
 검사하고 [compiler](../compiler/)의 `.jhl` 파일을 이름의 바이트 순서대로
 컴파일합니다. 방금 만든 컴파일러로 다시 빌드해 현재 런타임을 포함합니다.
 새 실행 파일의 버전 출력이 성공한 후 기존 결과를 교체합니다.
@@ -32,7 +32,7 @@ out/jihoop run examples/kernel/lamp.jhl
 
 ## 초기 컴파일러 재현
 
-[소스 커밋](../bootstrap/SOURCE)은 **초기 컴파일러**를 만든 버전입니다.
+[소스 커밋](https://github.com/jihoop-lang/jihoop/blob/v0.32.0/bootstrap/SOURCE)은 **초기 컴파일러**를 만든 버전입니다.
 현재 소스에는 이후 변경이 들어갈 수 있습니다. 배포하는 실행 파일은 태그의
 소스로 다시 빌드합니다.
 

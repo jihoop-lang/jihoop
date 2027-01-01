@@ -3,7 +3,7 @@
 [한국어](bootstrap.ko.md) · [Getting started](../README.md) · [Compiler proofs](../proof/README.md)
 
 A checkout or source release contains four native seed compilers. The
-build selects the host seed, checks its [SHA-256 digest](../bootstrap/SHA256SUMS),
+build selects the host seed, checks its [SHA-256 digest](https://github.com/jihoop-lang/jihoop/blob/v0.32.0/bootstrap/SHA256SUMS),
 compiles the `.jhl` files in [compiler](../compiler/) in bytewise name order
 and uses that compiler to rebuild itself with the current runtime.
 It checks the new executable before replacing the previous build.
@@ -32,7 +32,7 @@ Keep the [library](../lib/) beside `out/` when using imports from `@std/`.
 
 ## Provenance
 
-[The source pin](../bootstrap/SOURCE) identifies the revision that built
+[The source pin](https://github.com/jihoop-lang/jihoop/blob/v0.32.0/bootstrap/SOURCE) identifies the revision that built
 the bundled **seeds**. The checkout can contain newer compiler sources.
 Each release package contains a compiler rebuilt from the tagged sources.
 
