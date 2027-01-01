@@ -578,6 +578,8 @@ chooses the first supported entry in `general.positionEncodings`. For example,
 | --- | --- |
 | [Receive diagnostics](#diagnostics-and-unsaved-changes) | `textDocument/publishDiagnostics` |
 | [Open an imported or included file](#open-a-source-file) | `textDocument/documentLink` |
+| [Browse the document outline](#document-outline) | `textDocument/documentSymbol` |
+| [Search open files for a symbol](#document-outline) | `workspace/symbol` |
 | [Find a declaration](#go-to-type-definition) | `textDocument/definition` |
 | [Open the type of a value](#go-to-type-definition) | `textDocument/typeDefinition` |
 | [Explore callers and callees](#call-hierarchy) | `textDocument/prepareCallHierarchy` |
@@ -637,6 +639,17 @@ remain available while you finish typing.
 For example, on x86-64 Linux, opening a new `math.x86_64.jhp` buffer
 redirects existing imports of `math.jhp` immediately. Close it without
 saving to return to the portable implementation.
+
+### Document outline
+
+Open the editor's **Outline** view to browse declarations in source order.
+Expand a module to see its members, a `struct` or `union` to see its fields,
+or a `type` to see its constructors. For example, expand
+`type Choice = Yes | No` and choose `No` to jump to its declaration.
+
+Editors that advertise `hierarchicalDocumentSymbolSupport` receive this
+tree. Other editors receive a flat list of declarations. Workspace symbol
+search also returns a flat list and covers the files you have open.
 
 ### Go to type definition
 

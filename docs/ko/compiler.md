@@ -570,6 +570,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 | --- | --- |
 | [진단 받기](#진단과-저장-전-변경-사항) | `textDocument/publishDiagnostics` |
 | [가져온 소스 파일 열기](#가져온-소스-파일-열기) | `textDocument/documentLink` |
+| [문서 개요 살펴보기](#문서-개요) | `textDocument/documentSymbol` |
+| [열린 파일에서 심벌 찾기](#문서-개요) | `workspace/symbol` |
 | [선언 찾기](#타입-정의로-이동) | `textDocument/definition` |
 | [값의 타입 정의 열기](#타입-정의로-이동) | `textDocument/typeDefinition` |
 | [호출 관계 따라가기](#호출-계층-구조) | `textDocument/prepareCallHierarchy` |
@@ -627,6 +629,17 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 예를 들어 x86-64 리눅스에서 `math.x86_64.jhp` 버퍼를 새로 열면 이미
 `math.jhp`를 가져오는 파일도 곧바로 새 구현을 사용합니다. 저장하지 않고
 버퍼를 닫으면 다시 공통 구현을 사용합니다.
+
+### 문서 개요
+
+편집기에서 **개요(Outline)**를 열면 소스에 나온 순서대로 선언을 살펴볼 수
+있습니다. 모듈을 펼치면 그 안의 선언이, `struct`나 `union`을 펼치면 필드가,
+`type`을 펼치면 생성자가 보입니다. 예를 들어 `type Choice = Yes | No`에서
+`Choice`를 펼친 다음 `No`를 선택하면 선언 위치로 이동합니다.
+
+초기화할 때 `hierarchicalDocumentSymbolSupport`를 지원한다고 알리는 편집기는
+이 계층 구조를 받습니다. 다른 편집기에는 선언을 한 목록으로 보냅니다. 작업 공간
+심벌 검색은 열린 파일을 대상으로 하며 결과를 한 목록으로 보여 줍니다.
 
 ### 타입 정의로 이동
 

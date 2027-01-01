@@ -537,33 +537,85 @@ fn matches(name: *u8, query: *u8) -> bool {
     false
 }
 
+const SYMBOL_LIMIT = 8192
+
+fn symbol_header(b: *Buffer, r: *facts.Record) {
+    append_string(b, `{"name":`)
+    json.quote(b, r.name)
+    append_string(b, `,"kind":`)
+    append_int(b, r.kind)
+}
+
+fn symbol_end(f: *File, r: *facts.Record) -> i64 {
+    let end = r.site.start + r.site.size
+    if r.finish > end && r.finish <= f.text.size { r.finish } else { end }
+}
+
+fn earlier_symbol(a: *facts.Record, b: *facts.Record) -> bool { a.site.start < b.site.start }
+
+fn child_symbol(f: *File, owner: *facts.Record, r: *facts.Record) -> bool {
+    if !same_target(owner.site, r.target) || r.site.start < owner.site.start + owner.site.size ||
+        symbol_end(f, r) > symbol_end(f, owner) { return false }
+    if r.kind == facts.FIELD { return owner.kind == facts.STRUCT }
+    if r.kind == facts.MEMBER { return owner.kind == facts.ENUM }
+    owner.kind == facts.MODULE
+}
+
+// A module is recorded after its contents, a struct before its fields.
+// Walk in source order and use checked owners to build each children array.
+fn outline(b: *Buffer, w: *Server, f: *File, rows: []*facts.Record, start: i64, owner: *facts.Record) -> i64 {
+    var i = start
+    var count = 0
+    while i >= 0 && i < rows.len && b.len < 0x800000 {
+        let r = rows[i]
+        if owner != null && !child_symbol(f, owner, r) { break }
+        i += 1
+        if owner == null && (r.kind == facts.FIELD || r.kind == facts.MEMBER) { continue }
+        if count != 0 { push(b, 44) }
+        count += 1
+        symbol_header(b, r)
+        append_string(b, `,"detail":`)
+        json.quote(b, r.detail)
+        append_string(b, `,"selectionRange":`)
+        site_range(b, w, f, r.site)
+        append_string(b, `,"range":`)
+        wire.range(b, &f.text, r.site.start, symbol_end(f, r), w.encoding)
+        if i >= 0 && i < rows.len && child_symbol(f, r, rows[i]) {
+            append_string(b, `,"children":[`)
+            i = outline(b, w, f, rows, i, r)
+            push(b, 93)
+        }
+        push(b, 125)
+    }
+    i
+}
+
+fn document_outline(b: *Buffer, w: *Server, f: *File) {
+    let items = vec.new(*facts.Record, b.arena)
+    var e = f.first
+    while e != null {
+        let r = &e.record
+        // On fields, scope marks private visibility, not a local binder.
+        if r.scope == 0 || r.kind == facts.FIELD { vec.push(items, r) }
+        e = e.next
+    }
+    let rows = sort.first_by(b.arena, vec.view(items), SYMBOL_LIMIT, earlier_symbol)
+    outline(b, w, f, rows, 0, null);
+}
+
 fn symbols(b: *Buffer, w: *Server, f: *File, query: *u8, count: *i64) {
     if f == null { return }
-    let hierarchical = query == null && w.hierarchical
+    if query == null && w.hierarchical { document_outline(b, w, f); return }
     var e = f.first
-    while e != null && *count < 8192 && b.len < 0x800000 {
+    while e != null && *count < SYMBOL_LIMIT && b.len < 0x800000 {
         let r = &e.record
         e = e.next
         if r.scope != 0 || r.kind == facts.FIELD || r.kind == facts.MEMBER || !matches(r.name, query) { continue }
         if *count > 0 { push(b, 44) }
         *count += 1
-        append_string(b, "{\"name\":")
-        json.quote(b, r.name)
-        append_string(b, ",\"kind\":")
-        append_int(b, r.kind)
-        if hierarchical {
-            append_string(b, ",\"detail\":")
-            json.quote(b, r.detail)
-            append_string(b, ",\"selectionRange\":")
-            site_range(b, w, f, r.site)
-            append_string(b, ",\"range\":")
-            var end = r.site.start + r.site.size
-            if r.finish > end && r.finish <= f.text.size { end = r.finish }
-            wire.range(b, &f.text, r.site.start, end, w.encoding)
-        } else {
-            append_string(b, ",\"location\":")
-            location(b, w, f, r.site)
-        }
+        symbol_header(b, r)
+        append_string(b, `,"location":`)
+        location(b, w, f, r.site)
         push(b, 125)
     }
 }
