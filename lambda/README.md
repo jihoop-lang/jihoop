@@ -68,12 +68,39 @@ family over the circle in which going around the loop once swaps two
 sheets. The program computes the swap, and the kernel checks that
 going around twice gives the original value.
 
+## Inductive data
+
+```jhl
+data Tree(A: Type) = Leaf(value: A) | Fork(left: Tree(A), right: Tree(A))
+
+def sum(t: Tree(U64)): U64 =
+    match t with
+        Leaf(x) => x,
+        Fork(l, r) => sum(l) + sum(r)
+    end
+```
+
+Type arguments on a constructor are explicit, as in `Leaf(U64, 21)`.
+Patterns bind just its fields. Reordering branches is allowed. Each
+constructor must have exactly one branch. The [tree example](examples/tree.jhl)
+maps a closure across a polymorphic tree. [Induction](examples/induction.jhl)
+defines Peano numbers and proves right identity and associativity of
+addition with `match n motive (λ k: Nat => ... ) with ... end`. The
+motive specifies the result type for each possible constructor.
+[Safe byte access](examples/safe_byte.jhl) pairs a machine word with
+a proof that it is a valid index into a particular memory image.
+
+[Transport](examples/transport.jhl) shows how composition computes
+on functions and dependent pairs. An argument moves backwards along
+a path of domains. The second component of a dependent pair follows
+the first component through intermediate fibers.
+
 ## Total recursion
 
 A recursive component may call itself or another member only on a
-strictly smaller first argument. A positive U64 admits subtraction by
+strictly smaller first value argument, after leading type parameters. A positive U64 admits subtraction by
 one, division by a literal at least two, or a nonzero masked right
-shift. A nonempty list admits its tail. The checker follows guards on
+shift. A nonempty list admits its tail. Matching an inductive value gives access to its smaller constructor fields. The checker follows guards on
 the relevant branch. Underflow from zero and the empty-list tail would
 break the measure, so an unguarded recursive call is rejected.
 

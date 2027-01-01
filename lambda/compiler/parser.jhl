@@ -16,7 +16,7 @@ def specialCall(s: Bytes): Bool =
 
 def keyword(s: Bytes): Bool =
     same(s, "def") || same(s, "record") || same(s, "theorem") || same(s, "by") ||
-    same(s, "let") || same(s, "in") || same(s, "if") || same(s, "then") ||
+    same(s, "match") || same(s, "with") || same(s, "let") || same(s, "in") || same(s, "if") || same(s, "then") ||
     same(s, "else") || same(s, "path") || same(s, "Pi") || same(s, "Sigma") ||
     same(s, "true") || same(s, "false") || same(s, "i0") || same(s, "i1") ||
     same(s, "Type") || same(s, "Circle") || same(s, "I") || same(s, "Bool") || same(s, "U64") ||
@@ -132,6 +132,7 @@ def parseName(fuel: U64, r: Cursor): Parsed =
 def primary(fuel: U64, r: Cursor): Parsed =
     if fuel == 0 then tooDeep(r) else
     if is(r.token, "num") || is(r.token, "bytes") then Parsed(r.token, advance(r))
+    else if sees(r, "match") then parseMatch(fuel - 1, r)
     else if sees(r, "let") then parseBinder(fuel - 1, r, "let")
     else if sees(r, "\\") then parseBinder(fuel - 1, r, "lam")
     else if sees(r, "path") then parseBinder(fuel - 1, r, "path")
@@ -166,17 +167,19 @@ def reverseGlobals(xs: List[Global], acc: List[Global]): List[Global] =
 def declarations(fuel: U64, r: Cursor, all: List[Global], id: U64): SourceFile =
     if fuel == 0 then SourceFile(all, parseError(r, "too many declarations"), id) else
     if is(r.token, "eof") || errorAt(r) then SourceFile(reverseGlobals(all, nil[Global]()), r, id) else
-    if not(sees(r, "def") || sees(r, "theorem") || sees(r, "record")) then
-        SourceFile(all, parseError(r, "expected def, theorem or record"), id)
+    if not(sees(r, "def") || sees(r, "theorem") || sees(r, "record") || sees(r, "data")) then
+        SourceFile(all, parseError(r, "expected def, theorem, record or data"), id)
     else
         let key = advance(r) in
         let after = identifier(key) in
         let fields = sees(r, "record") in
         let ps = if fields || sees(after, "(") then parameters(256, expect(after, "("), nil[Term]())
                  else Parsed(atom("params"), after) in
-        let result = if fields then Parsed(none(), ps.rest)
+        let datatype = sees(r, "data") in
+        let result = if fields || datatype then Parsed(none(), ps.rest)
                      else expression(1024, expect(ps.rest, ":"), 1) in
         let body = if fields then Parsed(none(), result.rest)
+                   else if datatype then variants(256, expect(ps.rest, "="), 0, nil[Term]())
                    else if sees(r, "theorem") && sees(result.rest, "by") then
                        expression(1024, advance(result.rest), 1)
                    else expression(1024, expect(result.rest, "="), 1) in
@@ -186,3 +189,42 @@ def declarations(fuel: U64, r: Cursor, all: List[Global], id: U64): SourceFile =
 
 def parse(source: Bytes): SourceFile =
     declarations(len(source) + 1, scan(source, 0), nil[Global](), 0)
+// Constructor arguments are named fields. A branch binds positional
+// names, so projections from different alternatives cannot be confused.
+def variants(fuel: U64, r: Cursor, index: U64, acc: List[Term]): Parsed =
+    if fuel == 0 then parseFail(r, "too many constructors") else
+    let after = identifier(r) in
+    let fields = if sees(after, "(") then parameters(256, advance(after), nil[Term]())
+                 else Parsed(atom("params"), after) in
+    let v = Term("variant", r.token.name, index, r.token.pos, fields.tree.kids) in
+    let xs = cons(v, acc) in
+    if sees(fields.rest, "|") then variants(fuel - 1, advance(fields.rest), index + 1, xs)
+    else Parsed(replaceKids(atom("variants"), reversed(xs)), fields.rest)
+
+def patternNames(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
+    if fuel == 0 then parseFail(r, "too many pattern names") else
+    if sees(r, ")") && empty(acc) then Parsed(atom("names"), advance(r)) else
+    let after = identifier(r) in
+    let xs = cons(located(variable(r.token.name), r.token.pos), acc) in
+    if sees(after, ",") then patternNames(fuel - 1, advance(after), xs)
+    else Parsed(replaceKids(atom("names"), reversed(xs)), expect(after, ")"))
+
+def parseArms(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let after = identifier(r) in
+    let names = if sees(after, "(") then patternNames(256, advance(after), nil[Term]())
+                else Parsed(atom("names"), after) in
+    let body = expression(fuel - 1, expect(names.rest, "=>"), 1) in
+    let arm = Term("branch", r.token.name, 0, r.token.pos, terms2(names.tree, body.tree)) in
+    let xs = cons(arm, acc) in
+    if sees(body.rest, ",") then parseArms(fuel - 1, advance(body.rest), xs)
+    else Parsed(replaceKids(atom("branches"), reversed(xs)), expect(body.rest, "end"))
+
+def parseMatch(fuel: U64, r: Cursor): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let subject = expression(fuel - 1, advance(r), 1) in
+    let family = if sees(subject.rest, "motive") then expression(fuel - 1, advance(subject.rest), 1)
+                 else Parsed(none(), subject.rest) in
+    let arms = parseArms(fuel - 1, expect(family.rest, "with"), nil[Term]()) in
+    let kids = cons(subject.tree, cons(family.tree, arms.tree.kids)) in
+    Parsed(Term("match", "", 0, r.token.pos, kids), arms.rest)

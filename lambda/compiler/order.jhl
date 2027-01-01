@@ -5,7 +5,7 @@ record Edge(target: U64, site: U64, smaller: Bool)
 record Vertex(decl: Global, links: List[Edge])
 record Group(members: List[Vertex])
 record Graph(nodes: List[Vertex], issue: Bytes, issuePos: U64)
-record Scope(space: List[Global], names: List[Term], measure: Term, guarded: Bool)
+record Scope(space: List[Global], names: List[Term], measure: Term, guarded: Bool, subterms: List[Term])
 
 def termName(xs: List[Term], key: Bytes, fallback: Term): Bool =
     if empty(xs) then false else
@@ -58,14 +58,16 @@ def insertRef(t: Term, s: Scope, acc: List[Edge]): List[Edge] =
     if not(is(t, "var") || is(t, "call")) || termName(s.names, t.name, none()) then acc else
     let g = findGlobal(s.space, t.name, missing()) in
     if len(g.gKind) == 0 then acc else
-    let decrease = is(t, "call") && s.guarded && strictlySmaller(first(t.kids), s.measure) in
+    let arg = termAt(t.kids, typePrefix(g.gParams, 0)) in
+    let structural = is(arg, "var") && termName(s.subterms, arg.name, none()) in
+    let decrease = is(t, "call") && (structural || (s.guarded && strictlySmaller(arg, s.measure))) in
     cons(Edge(g.gId, t.pos, decrease), acc)
 
 def underName(s: Scope, t: Term): Scope =
-    Scope(s.space, cons(t, s.names), s.measure, s.guarded)
+    Scope(s.space, cons(t, s.names), s.measure, s.guarded, s.subterms)
 
 def withGuard(s: Scope, guard: Bool): Scope =
-    Scope(s.space, s.names, s.measure, s.guarded || guard)
+    Scope(s.space, s.names, s.measure, s.guarded || guard, s.subterms)
 
 // All subterms are visited, including annotations, branches and closures.
 // An exhausted traversal creates an impossible reference, rejected below.
@@ -77,6 +79,13 @@ def refs(fuel: U64, t: Term, s: Scope, acc: List[Edge]): List[Edge] =
         let conditions = refs(fuel - 1, test, s, acc) in
         let yes = refs(fuel - 1, child(t, 1), withGuard(s, branch == 1), conditions) in
         refs(fuel - 1, child(t, 2), withGuard(s, branch == 2), yes)
+    else if is(t, "match") then
+        let scrutinee = first(t.kids) in
+        let inputs = refs(fuel - 1, scrutinee, s, acc) in
+        let more = refs(fuel - 1, child(t, 1), s, inputs) in
+        let smaller = has(s.measure) && is(scrutinee, "var") &&
+            (same(scrutinee.name, s.measure.name) || termName(s.subterms, scrutinee.name, none())) in
+        branchRefs(fuel - 1, tail(tail(t.kids)), s, smaller, more)
     else if is(t, "path") then refs(fuel - 1, first(t.kids), underName(s, t), acc)
     else if is(t, "let") || is(t, "lam") || is(t, "pi") || is(t, "sigma") then
         let domain = refs(fuel - 1, first(t.kids), s, acc) in
@@ -88,6 +97,21 @@ def refList(fuel: U64, xs: List[Term], s: Scope, acc: List[Edge]): List[Edge] =
     if empty(xs) then acc else
     refList(fuel - 1, tail(xs), s, refs(fuel - 1, first(xs), s, acc))
 
+def branchRefs(fuel: U64, xs: List[Term], s: Scope, smaller: Bool, acc: List[Edge]): List[Edge] =
+    if fuel == 0 then cons(Edge(0xffffffffffffffff, 0, false), acc) else
+    if empty(xs) then acc else
+    let arm = first(xs) in
+    let vars = first(arm.kids).kids in
+    let parts = if smaller then reverseTermsOnto(vars, s.subterms) else s.subterms in
+    let inner = Scope(s.space, reverseTermsOnto(vars, s.names), s.measure, s.guarded, parts) in
+    let more = refs(fuel - 1, child(arm, 1), inner, acc) in
+    branchRefs(fuel - 1, tail(xs), s, smaller, more)
+
+// Explicit type parameters carry no structural measure.
+def typePrefix(xs: List[Term], n: U64): U64 =
+    if empty(xs) then n else
+    if is(first(first(xs).kids), "Type") then typePrefix(tail(xs), n + 1) else n
+
 def signatureRefs(xs: List[Term], s: Scope, result: Term, acc: List[Edge], fields: Bool): List[Edge] =
     if empty(xs) then refs(4096, result, s, acc) else
     let p = first(xs) in
@@ -95,9 +119,10 @@ def signatureRefs(xs: List[Term], s: Scope, result: Term, acc: List[Edge], field
     signatureRefs(tail(xs), if fields then s else underName(s, p), result, more, fields)
 
 def edges(all: List[Global], g: Global): List[Edge] =
-    let sig = signatureRefs(g.gParams, Scope(all, nil[Term](), none(), false),
+    let sig = signatureRefs(g.gParams, Scope(all, nil[Term](), none(), false, nil[Term]()),
                             g.gResult, nil[Edge](), same(g.gKind, "record")) in
-    refs(4096, g.gBody, Scope(all, g.gParams, first(g.gParams), false), sig)
+    let measure = termAt(g.gParams, typePrefix(g.gParams, 0)) in
+    refs(4096, g.gBody, Scope(all, g.gParams, measure, false, nil[Term]()), sig)
 
 def blankEdge(): Edge = Edge(0, 0, false)
 def blankVertex(): Vertex = Vertex(missing(), nil[Edge]())
