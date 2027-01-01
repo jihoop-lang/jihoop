@@ -1,0 +1,305 @@
+// An expression function lowers directly into its own ordinary Core body.
+// A direct callback can take additional inputs. A runtime function pointer
+// holds only a code address. A closure stores a fixed number of input words
+// beside that address. A borrowing parameter keeps caller frame addresses
+// in these words only for the duration of the receiving call.
+fn starts_lambda(t: *Token) -> bool {
+    if !spelled(t, "fn") { return false }
+    let next = t.next
+    if next.kind == TK_NAME { return spelled(next.next, "=>") }
+    return spelled(next, "(") && next.close != null && spelled(next.close.next, "=>")
+}
+
+// Look up a value before considering globals. A shadowing local must not
+// accidentally turn into a reference to a same-named global in a lambda.
+fn value_local(c: *Compiler, name: *Token) -> *Local {
+    let found = lookup_local(c, name.text)
+    if found != null { return found }
+    var outer = c.body.enclosing
+    while outer != null {
+        let l = find_local(outer, name.text)
+        if l != null { return captured_local(c, name, outer, l) }
+        outer = outer.enclosing
+    }
+    return null
+}
+
+// Identify a local by its binding, never by its spelling or by the slot
+// number in another frame. This also handles a callback passed on through
+// a specialization whose parameters shadow the original names.
+struct Capture {
+    owner: *Body
+    source: *Local
+    local: Local
+    offset: i64
+    next: *Capture
+}
+
+struct Captures {
+    first: *Capture
+    size: i64
+    // Null for a specialized callback. A closure reserves its whole
+    // environment in the function's inputs before lowering its body.
+    closure: *Ty
+}
+
+fn find_capture(env: *Captures, source: *Local) -> *Capture {
+    var p = env.first
+    while p != null {
+        if p.source == source { return p }
+        p = p.next
+    }
+    return null
+}
+
+fn add_capture(c: *Compiler, env: *Captures, owner: *Body, source: *Local) -> *Capture {
+    let item = alloc_one(Capture, c.mem)
+    item.owner = owner
+    item.source = source
+    item.local.name = source.name
+    item.local.ty = source.ty
+    item.local.quoted = source.quoted
+    item.local.text_choice = source.text_choice
+    item.offset = env.size
+    if env.closure != null && env.closure.kind == TY_BORROWED { env.size += 1 }
+    else { env.size += words(source.ty) }
+    item.next = env.first
+    env.first = item
+    item
+}
+
+// Reload a read-only snapshot on every invocation. Discovery can happen
+// inside a branch. Prepend the load (and any needed sign extension) so
+// every use sees the same value, even if an alias changes mid-call.
+fn borrowed_input(c: *Compiler, ty: *Ty, input: i64) -> i64 {
+    let body = c.body
+    let first = body.first
+    let last = body.last
+    body.last = null
+    let src = value(c, ty, input)
+    src.mode = INDIRECT
+    let snapshot = freeze(c, src)
+    body.last.next = first
+    if last != null { body.last = last }
+    snapshot.pos
+}
+
+// Discover free variables while checking the actual expression, so a field
+// name, a shadowing binding or a type name never creates a capture. Inputs
+// must be contiguous, but a temporary may already occupy the next input
+// slot. Move such inputs to their own locals before the first instruction.
+// Prepending the moves handles higher inputs first. Keep the source and
+// destination of each aggregate copy disjoint on every backend.
+fn captured_local(c: *Compiler, site: *Token, owner: *Body, source: *Local) -> *Local {
+    let body = c.body
+    if body == owner { return source }
+    if source.ty.kind == TY_BORROWED { error(site, "a borrowed closure parameter cannot be captured") }
+    let f = body.func
+    if f == null || f.captures == null {
+        report_guided(site, advice.CAPTURE, "function pointer cannot capture a local. Use a comptime callback or pass it as a parameter: ", source.name.text)
+    }
+    let saved = find_capture(f.captures, source)
+    if saved != null { return &saved.local }
+    if body.enclosing == null { error(site, "missing callback argument") }
+    let item = add_capture(c, f.captures, owner, source)
+    if f.captures.closure != null {
+        let capacity = closure_words(f.captures.closure)
+        let input = body.inputs - capacity + item.offset
+        if f.captures.closure.kind == TY_BORROWED {
+            // Borrow only frame-owned data. A pointer inside such a value
+            // could be invalidated by an alias before the next invocation.
+            if source.ty.has_address || words(source.ty) == 0 {
+                report(site, "a borrowed closure needs nonempty data without addresses: ", source.name.text)
+            }
+            if f.captures.size > capacity {
+                report(site, "too many borrowed locals. Increase the count in fn[&N] for ", source.name.text)
+            }
+            item.local.slot = borrowed_input(c, source.ty, input)
+            return &item.local
+        }
+        // A copied value may outlive this call. Check its complete layout
+        // so a record, sum or array cannot hide a borrowed address.
+        if !self_contained_value(source.ty) {
+            report(site, "a runtime closure cannot copy a borrowed address. Pass it as an argument: ", source.name.text)
+        }
+        if f.captures.size > capacity {
+            report(site, "closure capture exceeds its capacity. Increase the word count in fn[N] for ", source.name.text)
+        }
+        item.local.slot = input
+        return &item.local
+    }
+    let width = words(source.ty)
+    let input = body.inputs
+    body.inputs += width
+    if body.slots > input && body.slots < body.inputs { slots(c, body.inputs - body.slots) }
+    item.local.slot = slots(c, width)
+    if item.local.slot != input && width > 0 {
+        let move = instruction(c, OP_COPY, item.local.slot, input, width)
+        move.token = site
+        move.next = body.first
+        body.first = move
+        if body.last == null { body.last = move }
+    }
+    return &item.local
+}
+
+// A specialized callee passes its callbacks the same read-only snapshots
+// it received. Deduplicate a local used by several callbacks at this call.
+fn inherit_captures(c: *Compiler, f: *Function, callbacks: *BoundCallback) {
+    var b = callbacks
+    while b != null {
+        let env = b.target.captures
+        if env != null {
+            if f.captures == null { f.captures = alloc_one(Captures, c.mem) }
+            var p = env.first
+            while p != null {
+                if find_capture(f.captures, p.source) == null {
+                    add_capture(c, f.captures, p.owner, p.source);
+                }
+                p = p.next
+            }
+        }
+        b = b.next
+    }
+}
+
+fn capture_inputs(c: *Compiler, env: *Captures) {
+    let base = slots(c, env.size)
+    var p = env.first
+    while p != null {
+        p.local.slot = base + p.offset
+        p = p.next
+    }
+}
+
+fn pass_captures(c: *Compiler, site: *Token, env: *Captures, base: i64) {
+    var p = env.first
+    while p != null {
+        let source = captured_local(c, site, p.owner, p.source)
+        let width = words(source.ty)
+        if env.closure == null { copy_slots(c, base + p.offset, source.slot, width) }
+        else if width > 0 {
+            // Keep the capture boundary visible to the lifetime pass.
+            let op = if env.closure.kind == TY_BORROWED { OP_ADDR } else { OP_COPY }
+            let save = emit(c, op, base + p.offset, source.slot, width)
+            if op == OP_ADDR { save.memory = source.ty }
+            save.signature = env.closure
+            save.token = site
+        }
+        p = p.next
+    }
+}
+
+fn runtime_lambda(c: *Compiler, signature: *Ty, types: *TypeBinding,
+    callee: *Function, destination: *Ty) -> *Value {
+    let site = c.tok
+    // In a pipeline, even a grouped expression can inherit a parameter's
+    // type. A borrow must come from the dedicated direct argument path.
+    if callee == null && signature != null {
+        let hint = if signature.callback == null { signature } else { signature.callback.signature }
+        if hint.kind == TY_BORROWED {
+            error(site, "write a borrowed closure as a function expression in the argument list")
+        }
+    }
+    let f = lambda_function(c, signature, types, false, callee, destination)
+    let env = f.captures
+    if env == null { return function_address(c, f, false, site) }
+    let capacity = closure_words(env.closure)
+    let ty = callable_signature(c, f.args, f.result, env.closure.kind, capacity, site)
+    check_closure_interface(c, ty, site)
+    let dst = slots(c, words(ty))
+    let code = emit(c, OP_FUNCTION, dst, 0, 0)
+    code.func = f
+    code.token = site
+    code.signature = ty
+    pass_captures(c, site, env, dst + 1)
+    var i = env.size
+    while i < capacity {
+        emit(c, OP_IMM, dst + 1 + i, 0, 0)
+        i += 1
+    }
+    value(c, ty, dst)
+}
+
+fn lambda_function(c: *Compiler, signature: *Ty, types: *TypeBinding, direct: bool,
+    callee: *Function, destination: *Ty) -> *Function {
+    if signature != null && signature.callback != null {
+        let hint = signature.callback
+        let inputs = copy_evidence(c, hint.callee, hint.types)
+        return lambda_function(c, hint.signature, inputs, direct, hint.callee, hint.destination)
+    }
+    let site = take(c)
+    let f = alloc_one(Function, c.mem)
+    let location = join(c.mem, int_string(c.mem, site.line), join(c.mem, "_", int_string(c.mem, site.col)))
+    f.name = entry_token(c.mem, site, TK_NAME, join(c.mem, "$lambda", location), site.next)
+    f.name.scope = site.scope
+    f.label = alloc_one(Label, c.mem)
+    f.type_args = c.bindings
+    if direct { f.captures = alloc_one(Captures, c.mem) }
+    if signature != null && closure_type(signature) {
+        f.captures = alloc_one(Captures, c.mem)
+        f.captures.closure = signature
+    }
+    if c.active != null {
+        f.bound = c.active.bound
+        f.instantiation = c.active.instantiation
+    }
+    let contextual = signature != null && lambda_type(signature)
+    var hint: *Field = null
+    if contextual { hint = signature.fields }
+    let parens = eat(c, "(")
+    var link = &f.args
+    var n = 0
+    while !parens || !eat(c, ")") {
+        let name = identifier(c)
+        if !spelled(name, "_") && find_field(f.args, name.text) != null {
+            report(name, "duplicate function parameter ", name.text)
+        }
+        if contextual && hint == null { error(name, "too many parameters in function expression") }
+        let p = alloc_one(Field, c.mem)
+        p.name = name
+        p.index = n
+        if parens && eat(c, ":") {
+            p.ty = concrete_type(c)
+            if hint != null { infer(types, hint.ty, p.ty) }
+        } else if hint != null {
+            p.ty = substitute(c, hint.ty, types)
+            if p.ty == null && callee != null {
+                // An untyped lambda needs its input before its body can
+                // be checked. Fill just that hole from the destination or
+                // a declared default. Leave any other evidence untouched.
+                let extra = copy_evidence(c, callee, types)
+                infer(extra, callee.result, destination)
+                default_types(c, callee, extra)
+                p.ty = substitute(c, hint.ty, extra)
+                if p.ty != null { infer(types, hint.ty, p.ty) }
+            }
+        }
+        if p.ty == null {
+            let start = join(c.mem, "cannot infer the type of parameter ", name.text)
+            error_guided(name, advice.PARAMETER, join(c.mem, start, ". Use a typed parameter such as fn(x: i64) => ..."))
+        }
+        if hint != null {
+            let expected = substitute(c, hint.ty, types)
+            if expected != null && expected != p.ty { bad_type(name, expected, p.ty) }
+            hint = hint.next
+        }
+        *link = p
+        link = &p.next
+        n += 1
+        if !parens { break }
+        separator(c, ")")
+    }
+    if hint != null { error(site, "too few parameters in function expression") }
+    if contextual {
+        let result = substitute(c, signature.base, types)
+        if result != c.unit { f.result = result }
+    }
+    if !spelled(c.tok, "=>") { error(c.tok, "expected => before the function body") }
+    f.start = c.tok
+    f.infer_result = f.result == null
+    register_func(c, f)
+    resolve_function(c, f)
+    if direct && f.captures.first == null { f.captures = null }
+    return f
+}

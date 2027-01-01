@@ -1,0 +1,710 @@
+// A pointer read through an input can be supplied by the caller, as in
+// get(&box) returning box.data. Keep the base input and the byte position
+// instead of interpreting the address as an independent allocation.
+struct LifeOrigin {
+    input: i64
+    offset: i64
+    id: i64
+    parent: *LifeOrigin
+    depth: i64
+    next: *LifeOrigin
+}
+
+fn life_project(s: *LifeScan, ptr: *LifeWord, offset: i64, nested: bool) -> *LifeWord {
+    if ptr == null || ptr.dynamic { return null }
+    // A structural result describes a whole tree, without promising any
+    // particular topology. A child depends on that tree's lifetime.
+    if life_folded(ptr) {
+        let child = life_copy(s, ptr)
+        child.indirect = true
+        child.offset = 0
+        return child
+    }
+    // A container carrying its arena can grow its data through a helper.
+    // If no exact store is known, the data may expire with the container.
+    // Never use this dependence to justify bounds or disjointness.
+    if ptr.kind == LIFE_STORAGE && life_arena_field(s, ptr) >= 0 {
+        // A possible data dependency is not an arena handle. A known
+        // field would already have been resolved from the store map.
+        if nested { return null }
+        let data = life_copy(s, ptr)
+        data.dynamic = true
+        data.indirect = true
+        data.extent = -1
+        return data
+    }
+    if ptr.kind != LIFE_INPUT || (ptr.owner < 0 && !ptr.shape_input && !nested) { return null }
+    let input = if ptr.origin != null { ptr.origin.input } else { ptr.owner }
+    var origin = s.origins
+    while origin != null && (origin.input != input || origin.parent != ptr.origin || origin.offset != offset) {
+        origin = origin.next
+    }
+    if origin == null {
+        origin = alloc_one(LifeOrigin, s.graph)
+        origin.input = input
+        origin.parent = ptr.origin
+        if ptr.origin != null {
+            origin.depth = ptr.origin.depth + 1
+            if origin.depth > 512 { error(s.body.func.name, "heap structure too deep for a local proof") }
+        }
+        origin.offset = offset
+        // Nonnegative identifiers name frame slots. -1 means unknown.
+        origin.id = if s.origins == null { -2 } else { s.origins.id - 1 }
+        origin.next = s.origins
+        s.origins = origin
+    }
+    let word = life_word(s, LIFE_INPUT, origin.id)
+    word.origin = origin
+    word.shape_input = ptr.shape_input && offset >= 8
+    word
+}
+
+fn life_actual(s: *LifeScan, base: i64, input: i64, origin: *LifeOrigin) -> *LifeWord {
+    life_resolve(s, base, input, origin, false)
+}
+
+// A release and its guard may refer to a handle inside a child object.
+// Keep this path for the effect only. Projecting arbitrary callee results
+// would grow a fresh path on each iteration of a linked traversal.
+fn life_resolve(s: *LifeScan, base: i64, input: i64, origin: *LifeOrigin, nested: bool) -> *LifeWord {
+    if origin == null {
+        if input < 0 { return null }
+        return s.state.words[base + input]
+    }
+    if origin.offset < 0 { return s.state.words[s.body.slots + base + origin.input] }
+    let arg = life_resolve(s, base, origin.input, origin.parent, nested)
+    // A projection denotes the incoming edge. Later writes are separate
+    // effects. A saved child remains the same node across a swap or cut.
+    let fields = if life_node(arg) || (arg != null && (arg.shape_input || arg.expired == s.invoking.token)) {
+        s.incoming
+    } else { s.state.stores }
+    let known = life_load_from(s, arg, origin.offset, fields)
+    if life_node(known) {
+        var debt = s.state.owed
+        while debt != null && debt.owner != known.owner { debt = debt.next }
+        if debt == null { error(s.invoking.token, "use of released or consumed heap node") }
+    }
+    if known != null || arg == null { return known }
+    life_project(s, arg, arg.offset + origin.offset, nested)
+}
+
+// The store map and its entries are immutable across control-flow edges.
+struct LifeStore {
+    object: i64
+    // Lifetime of the allocation containing this field, independent
+    // of the lifetime of the value stored in it.
+    storage: *LifeWord
+    indexed: bool
+    external: bool
+    shape_input: bool
+    destination: *LifeOrigin
+    offset: i64
+    value: *LifeWord
+    next: *LifeStore
+}
+
+fn life_store_key(a: *LifeStore, b: *LifeStore) -> bool {
+    a.object == b.object && a.offset == b.offset && a.indexed == b.indexed &&
+        (!a.indexed || a.value.owner == b.value.owner)
+}
+
+fn life_same_field(a: *LifeStore, b: *LifeStore) -> bool {
+    let x = a.value
+    let y = b.value
+    if (a.storage == null) != (b.storage == null) ||
+        (a.storage != null && a.storage.owner != b.storage.owner) { return false }
+    a.external == b.external && a.destination == b.destination && a.shape_input == b.shape_input &&
+        life_constant(x) == life_constant(y) && (!life_constant(x) || x.offset == y.offset) &&
+        life_buffer(x) == life_buffer(y) && (!life_buffer(x) ||
+        (x.offset == y.offset && x.dynamic == y.dynamic && x.extent == y.extent)) && life_compatible(x, y)
+}
+
+// Independent assignments in a loop may arrive in any order. Compare
+// their maps, with a fast path for shared tails and identical write order.
+fn life_same_stores(a: *LifeStore, b: *LifeStore) -> bool {
+    var left = a
+    var right = b
+    while left != right {
+        if left == null || right == null { return false }
+        if !life_store_key(left, right) { break }
+        if !life_same_field(left, right) { return false }
+        left = left.next
+        right = right.next
+    }
+    if left == right { return true }
+    let first = right
+    while left != null && right != null {
+        var field = first
+        while field != null && !life_store_key(left, field) { field = field.next }
+        if field == null || !life_same_field(left, field) { return false }
+        left = left.next
+        right = right.next
+    }
+    left == null && right == null
+}
+
+fn life_forget_object(s: *LifeScan, object: i64, offset: i64) {
+    s.state.stores = life_without(s, s.state.stores, object, offset, 1)
+}
+
+// A negative offset forgets the whole object, including table entries.
+// Otherwise drop exactly the pointer slots the store visits. Share the
+// tail after the last change, including the entire list for a miss.
+fn life_without(s: *LifeScan, fields: *LifeStore, object: i64, offset: i64, size: i64) -> *LifeStore {
+    var first: *LifeStore = null
+    var link = &first
+    var pending = fields
+    var field = fields
+    while field != null {
+        if field.object == object && (offset < 0 || (!field.indexed && field.offset >= offset &&
+                field.offset - offset < size && ((field.offset - offset) & (s.compiler.pointer_bytes - 1)) == 0)) {
+            while pending != field {
+                *link = alloc_one(LifeStore, s.mem)
+                **link = *pending
+                link = &(*link).next
+                pending = pending.next
+            }
+            pending = field.next
+            if offset >= 0 && size == 1 { break }
+        }
+        field = field.next
+    }
+    *link = pending
+    first
+}
+
+// Propagate a cleared field when a routine releases an input or moves
+// ownership to its result. Ordinary zero-initialization of a large
+// record need not create a separate output for every empty pointer.
+fn life_clears_owner(s: *LifeScan) -> bool {
+    s.releases || life_owner_type(s.compiler, s.body.func.result)
+}
+
+fn life_store_pointer(s: *LifeScan, ptr: *LifeWord, offset: i64, v: *LifeWord) {
+    life_store_field(s, ptr, offset, v, null)
+}
+
+// An aggregate store or a callee's outputs can write a long run of
+// increasing or decreasing offsets. The prefix created in this one
+// instruction is private until control flow resumes. Only its tail link
+// may change. The older store map can be shared with other paths.
+struct LifeRun { first: *LifeStore, last: *LifeStore, low: i64, high: i64, cleared: bool }
+
+fn life_store_field(s: *LifeScan, ptr: *LifeWord, offset: i64, v: *LifeWord, run: *LifeRun) {
+    // Initializing a fresh graph can add many new fields. Copy the
+    // persistent map only when an entry actually needs replacement.
+    if (run == null || !run.cleared) &&
+        (!life_node(ptr) || ptr.indirect || life_load_word(s, ptr, offset - ptr.offset) != null) {
+        if run != null && run.first != null && run.first == s.state.stores && offset >= 0 &&
+            (offset < run.low || offset > run.high) {
+            run.last.next = life_without(s, run.last.next, ptr.object, offset, 1)
+        } else {
+            life_forget_object(s, ptr.object, offset)
+            if run != null { run.first = null }
+        }
+    }
+    if !life_address(v) && !((life_node(ptr) || ptr.shape_input) && v != null) &&
+        !(ptr.kind == LIFE_INPUT && ((life_empty(v) && life_clears_owner(s)) ||
+            (v != null && v.kind == LIFE_LITERAL && s.demand == null))) { return }
+    // Appending records in a borrowed arena can produce a different
+    // chain on every iteration. Keep handles and local allocations exact,
+    // without retaining every possible order of external list links.
+    if s.changing && v.kind == LIFE_STORAGE && v.owner < 0 && life_handle(s, v) < 0 &&
+        (ptr.kind == LIFE_INPUT || (ptr.kind == LIFE_STORAGE && ptr.owner == v.owner)) { return }
+    if !s.releases && v.kind == LIFE_STORAGE && v.owner < s.body.inputs { return }
+    if !s.releases && v.kind == LIFE_INPUT && v.owner != ptr.owner &&
+        !(ptr.kind == LIFE_STORAGE && v.owner >= 0 && s.state.owed != null) &&
+        !(ptr.kind == LIFE_INPUT && ptr.owner >= 0 && v.owner >= 0) { return }
+    let cell = alloc_one(LifeStore, s.mem)
+    cell.object = ptr.object
+    if ptr.kind == LIFE_STORAGE { cell.storage = ptr }
+    cell.external = ptr.kind == LIFE_INPUT
+    cell.shape_input = ptr.shape_input
+    cell.destination = ptr.origin
+    cell.offset = offset
+    cell.value = v
+    cell.next = s.state.stores
+    s.state.stores = cell
+    if run != null && !run.cleared {
+        if run.first == null {
+            run.last = cell
+            run.low = offset
+            run.high = offset
+        } else if offset < run.low { run.low = offset }
+        else if offset > run.high { run.high = offset }
+        run.first = cell
+    }
+}
+
+fn life_check_span(site: *Token, ptr: *LifeWord, size: i64) {
+    life_use(site, ptr)
+    if !life_address(ptr) || ptr.dynamic || ptr.extent < 0 { return }
+    if ptr.offset < 0 || size < 0 || ptr.offset > ptr.extent - size {
+        error(site, "memory access exceeds the allocation bounds")
+    }
+}
+
+// A direct access before the first branch is required on every path
+// through the helper. Pass that fact out one call at a time. Conditional
+// accesses need a path-specific proof, supplied by a spatial contract.
+struct LifeSpan {
+    input: i64
+    size: i64
+    // Zero for a constant prefix. Otherwise an unmodified input word,
+    // numbered from one, displaces this access in units of i64.
+    index: i64
+    subtract: bool
+    offset: i64
+    nulls: i64
+    next: *LifeSpan
+}
+
+// A summary can name an input, never the temporary used to pass it.
+// Follow snapshots back to that input only when each word has a
+// single definition and no store through a pointer can change it.
+fn life_input_number(s: *LifeScan, slot: i64) -> i64 {
+    var at = slot
+    while at >= 0 {
+        let source = s.slots + at
+        if source.addressable || source.grouped { return 0 }
+        if at < s.body.inputs {
+            if source.writes != 0 { return 0 }
+            return at + 1
+        }
+        let def = source.definition
+        if source.writes != 1 || def == null || def.kind != OP_COPY || def.y != 1 || def.x >= at { return 0 }
+        at = def.x
+    }
+    0
+}
+
+// A helper may choose one of two pointers and only dereference the
+// second when the first is null. Diagnose the call when both are null.
+fn life_nulls(s: *LifeScan, base: i64, mask: i64) -> bool {
+    var pending = mask
+    var n = 0
+    while pending != 0 {
+        let bit = 1 << n
+        if (pending & bit) != 0 {
+            let value = s.state.words[base + n]
+            if !life_constant(value) || value.offset != 0 { return false }
+            pending = pending ^ bit
+        }
+        n += 1
+    }
+    true
+}
+
+fn life_expose(s: *LifeScan, ptr: *LifeWord) {
+    if ptr == null || ptr.kind != LIFE_LOCAL { return }
+    // An ordinary call can update scalar fields through the address.
+    // Keep the obligations for any pointers in the containing record.
+    var n = 0
+    while n < ptr.extent && ptr.owner + n / 8 < s.body.slots {
+        let slot = life_at(s, ptr.owner, n)
+        let v = s.state.words[slot]
+        if life_constant(v) || (v != null && (v.kind == LIFE_FLAG || v.kind == LIFE_TAG)) {
+            s.state.words[slot] = null
+        }
+        n += s.compiler.pointer_bytes
+    }
+}
+
+fn life_check_buffer(s: *LifeScan, i: *Ins, ptr: *LifeWord, size: i64) {
+    let site = i.token
+    if life_constant(ptr) && ptr.offset == 0 { error(site, "cannot access storage through a null pointer") }
+    life_check_span(site, ptr, size)
+    if life_buffer(ptr) && !(ptr.element && size <= 8) {
+        life_extent_available(i, ptr)
+        if ptr.step.site != null {
+            life_index_range(s, i, ptr, ptr.step, (size + 7) / 8)
+        } else if !ptr.dynamic && ptr.capacity > 0 {
+            if ptr.offset < 0 || ptr.offset > ARENA_ALLOC_LIMIT || size > ARENA_ALLOC_LIMIT {
+                error(site, "memory access exceeds the allocation bounds")
+            }
+            life_bound(s, i, -1, ptr.capacity, -((ptr.offset + size + 7) / 8))
+        }
+    }
+}
+
+fn life_require(s: *LifeScan, i: *Ins, ptr: *LifeWord, size: i64) {
+    if size == 0 { return }
+    life_check_buffer(s, i, ptr, size)
+    if ptr == null || ptr.kind != LIFE_INPUT || ptr.owner < 0 { return }
+    // A checked subscript of a slice parameter traps before the access.
+    // The caller does not owe a separate raw-pointer length proof.
+    if ptr.view && ptr.element && size <= 8 { return }
+    if ptr.dynamic {
+        let step = ptr.step
+        if step.site == null || step.site.checked_index { return }
+        let index = life_input_number(s, step.slot)
+        if index != 0 { life_describe_span(s, ptr, size, index, step.subtract) }
+    } else { life_describe_span(s, ptr, size, 0, false) }
+}
+
+fn life_describe_span(s: *LifeScan, ptr: *LifeWord, size: i64, index: i64, subtract: bool) {
+    var nulls = 0
+    if ptr.owner < 64 {
+        let bit = 1 << ptr.owner
+        if (s.state.facts.local_null & bit) != 0 {
+            nulls = s.state.facts.local_null
+        }
+        if (s.state.facts.known & bit) == 0 {
+            s.state.facts.known = s.state.facts.known | bit
+            s.state.facts.truth = s.state.facts.truth | bit
+        }
+    }
+    if (s.conditional && nulls == 0) || ptr.offset < 0 || ptr.offset > 0x7fffffffffffffff - size { return }
+    let summary = s.body.lifetimes
+    let offset = if index == 0 { 0 } else { ptr.offset }
+    var span = summary.spans
+    while span != null && (span.input != ptr.owner || span.nulls != nulls ||
+        span.index != index || span.subtract != subtract || span.offset != offset) { span = span.next }
+    if span == null {
+        span = alloc_one(LifeSpan, s.graph)
+        span.input = ptr.owner
+        span.index = index
+        span.subtract = subtract
+        span.offset = offset
+        span.nulls = nulls
+        span.next = summary.spans
+        summary.spans = span
+    }
+    let bytes = ptr.offset - offset + size
+    if span.size < bytes { span.size = bytes }
+}
+
+fn life_check_scale(s: *LifeScan, i: *Ins, index: i64) {
+    let max = buffer_extent_limit(s.compiler)
+    if index < -max || index > max { error(i.token, "memory access exceeds the allocation bounds") }
+}
+
+// Apply an argument displacement to a private copy, preserving any
+// prior symbolic index when the new displacement is a constant.
+fn life_shift(s: *LifeScan, i: *Ins, ptr: *LifeWord, slot: i64, subtract: bool) {
+    let n = s.state.words[slot]
+    if life_constant(n) && n.offset == 0 { return }
+    ptr.element = false
+    if life_constant(n) {
+        life_check_scale(s, i, n.offset)
+        ptr.offset += (if subtract { -n.offset } else { n.offset }) * 8
+    } else {
+        if ptr.dynamic && life_buffer(ptr) { error(i.token, "cannot prove combined pointer offsets. Use a subslice") }
+        ptr.step = if ptr.dynamic { zeroed(LifeStep) } else { LifeStep { site: i, slot: slot, subtract: subtract } }
+        ptr.dynamic = true
+    }
+}
+
+fn life_check_argument(s: *LifeScan, i: *Ins, base: i64, span: *LifeSpan) {
+    let ptr = s.state.words[base + span.input]
+    if span.index == 0 || !life_address(ptr) { life_require(s, i, ptr, span.size); return }
+    let shifted = life_copy(s, ptr)
+    if span.offset != 0 { shifted.element = false }
+    shifted.offset += span.offset
+    life_shift(s, i, shifted, base + span.index - 1, span.subtract)
+    life_require(s, i, shifted, span.size)
+}
+
+fn life_bound(s: *LifeScan, i: *Ins, slot: i64, capacity: i64, limit: i64) {
+    life_range(s, i, slot, capacity, 0, limit, false)
+}
+
+fn life_range(s: *LifeScan, i: *Ins, slot: i64, capacity: i64, minimum: i64, limit: i64, subtract: bool) {
+    var prior = i.bounds
+    while prior != null {
+        if prior.slot == slot && prior.capacity == capacity && prior.subtract == subtract {
+            if minimum > prior.minimum { prior.minimum = minimum }
+            if limit < prior.limit { prior.limit = limit }
+            return
+        }
+        prior = prior.next
+    }
+    let b = alloc_one(SafetyBound, s.compiler.mem)
+    b.slot = slot
+    b.subtract = subtract
+    b.minimum = minimum
+    b.capacity = capacity
+    b.limit = limit
+    b.next = i.bounds
+    i.bounds = b
+}
+
+fn life_buffer(ptr: *LifeWord) -> bool {
+    life_address(ptr) && !ptr.indirect && (ptr.extent >= 0 || ptr.capacity != 0) &&
+        (ptr.kind == LIFE_LOCAL || ptr.kind == LIFE_CELL || ptr.kind == LIFE_STORAGE)
+}
+
+fn life_extent_available(i: *Ins, ptr: *LifeWord) {
+    if ptr.capacity < 0 { error(i.token, "cannot prove a previous allocation's extent. Keep a slice with its length") }
+}
+
+fn life_index_range(s: *LifeScan, i: *Ins, ptr: *LifeWord, step: LifeStep, tail: i64) {
+    life_extent_available(i, ptr)
+    if step.slot < 0 { error(i.token, "cannot prove the returned pointer offset. Return a subslice") }
+    if (ptr.offset & 7) != 0 { error(i.token, "unaligned i64 array access") }
+    let start = ptr.offset / 8
+    let index = s.state.words[step.slot]
+    if step.site == i && life_constant(index) && ptr.extent >= 0 {
+        let n = if step.subtract { -index.offset } else { index.offset }
+        if n < -start || n > ptr.extent / 8 - start - tail {
+            error(i.token, "memory access exceeds the allocation bounds")
+        }
+    } else {
+        let limit = if ptr.capacity > 0 { 0 } else { ptr.extent / 8 }
+        life_range(s, i, step.slot, ptr.capacity, -start, limit - start - tail, step.subtract)
+    }
+}
+
+fn life_step(i: *Ins) -> LifeStep {
+    LifeStep { site: i, slot: i.subscript - 1, subtract: i.kind == OP_SUB }
+}
+
+// Check an index in element units, before byte scaling or target
+// narrowing can turn an overflowing displacement into zero.
+fn life_subscript(s: *LifeScan, i: *Ins) {
+    let ptr = s.state.words[i.x]
+    life_use(i.token, ptr)
+    // Only an actual bounds check protects this operation. Taking the
+    // .data of a slice still exposes an unchecked raw pointer.
+    if i.checked_index { return }
+    if life_constant(ptr) && ptr.offset == 0 { error(i.token, "cannot access storage through a null pointer") }
+    let index = s.state.words[i.subscript - 1]
+    if life_constant(index) {
+        life_check_scale(s, i, index.offset)
+        if index.offset == 0 && ptr != null && ptr.element { return }
+    }
+    if !life_buffer(ptr) { return }
+    life_extent_available(i, ptr)
+    let tail = if i.subview { 0 } else { 1 }
+    if ptr.dynamic {
+        if ptr.step.site == null || !life_constant(index) || index.offset < -ARENA_ALLOC_LIMIT / 8 ||
+            index.offset > ARENA_ALLOC_LIMIT / 8 {
+            error(i.token, "cannot prove combined pointer offsets. Use a subslice")
+        }
+        let adjusted = life_copy(s, ptr)
+        adjusted.offset += (if i.kind == OP_SUB { -index.offset } else { index.offset }) * 8
+        life_index_range(s, i, adjusted, ptr.step, tail)
+    } else {
+        life_index_range(s, i, ptr, life_step(i), tail)
+    }
+}
+
+fn life_slice(s: *LifeScan, i: *Ins) {
+    let ptr = s.state.words[i.x]
+    life_use(i.token, ptr)
+    let count = s.state.words[i.slice_from.count]
+    if !life_address(ptr) { return }
+    life_extent_available(i, ptr)
+    let width = i.slice_from.element.size
+    if width <= 0 { error(i.token, "invalid slice element width") }
+    if ptr.step.site != null && life_buffer(ptr) {
+        if !life_constant(count) || count.offset < 0 || count.offset > ARENA_ALLOC_LIMIT / width {
+            error(i.token, "cannot prove a slice at a dynamic pointer offset. Use a subslice")
+        }
+        life_index_range(s, i, ptr, ptr.step, (count.offset * width + 7) / 8)
+    }
+    if i.slice_from.element == s.compiler.int_ty && ptr.capacity > 0 && !ptr.dynamic {
+        if ptr.offset < 0 || (ptr.offset & 7) != 0 { error(i.token, "invalid slice start") }
+        life_bound(s, i, i.slice_from.count, ptr.capacity, -(ptr.offset / 8))
+    }
+    if !life_constant(count) {
+        if i.slice_from.element == s.compiler.int_ty && ptr.extent >= 0 && !ptr.dynamic {
+            life_check_span(i.token, ptr, 0)
+            life_bound(s, i, i.slice_from.count, 0, (ptr.extent - ptr.offset) / width)
+        }
+        return
+    }
+    if count.offset < 0 || count.offset > 0x7fffffffffffffff / width {
+        error(i.token, "invalid slice extent")
+    }
+    life_check_span(i.token, ptr, count.offset * width)
+}
+
+fn life_stack_slot(s: *LifeScan, ptr: *LifeWord, offset: i64) -> i64 {
+    if ptr.kind != LIFE_LOCAL || ptr.dynamic || offset < 0 || offset % address_width(s.compiler) != 0 { return -1 }
+    if ptr.owner + offset / 8 >= s.body.slots { return -1 }
+    life_at(s, ptr.owner, offset)
+}
+
+fn life_load_word(s: *LifeScan, ptr: *LifeWord, delta: i64) -> *LifeWord {
+    life_load_from(s, ptr, delta, s.state.stores)
+}
+
+fn life_track_store(s: *LifeScan, ptr: *LifeWord, value: *LifeWord) -> bool {
+    if ptr.dynamic { return false }
+    if ptr.kind == LIFE_STORAGE { return true }
+    if ptr.kind != LIFE_INPUT { return false }
+    if s.state.owed != null || s.state.stores != null { return true }
+    if value == null { return false }
+    value.kind == LIFE_LOCAL || (value.kind == LIFE_LITERAL && s.demand == null) ||
+        (value.kind == LIFE_INPUT && value.owner >= 0)
+}
+
+fn life_load_from(s: *LifeScan, ptr: *LifeWord, delta: i64, fields: *LifeStore) -> *LifeWord {
+    if !life_address(ptr) || ptr.dynamic { return null }
+    let offset = ptr.offset + delta
+    let slot = life_stack_slot(s, ptr, offset)
+    if slot >= 0 { return s.state.words[slot] }
+    if ptr.kind == LIFE_STORAGE || ptr.kind == LIFE_INPUT || (life_node(ptr) && !ptr.indirect) {
+        var cell = fields
+        while cell != null {
+            if !cell.indexed && cell.object == ptr.object && cell.offset == offset { return cell.value }
+            cell = cell.next
+        }
+    }
+    null
+}
+
+// Clearing a record can replace hundreds of fields. If every source
+// word is zero or unknown, none needs an alias from an earlier field.
+// Forget the old slots once. Still publish individual pointer clears
+// to callers, including those in the upper halves of wasm32 words.
+fn life_clear_record(s: *LifeScan, i: *Ins, ptr: *LifeWord) -> bool {
+    if i.y <= 8 || ptr == null || ptr.dynamic || ptr.shape_input || ptr.offset < 0 ||
+        ptr.offset > 0x7fffffffffffffff - i.y ||
+        (ptr.kind != LIFE_INPUT && ptr.kind != LIFE_STORAGE) { return false }
+    var offset = 0
+    while offset < i.y {
+        let value = s.state.words[life_at(s, i.dst, offset)]
+        if value != null && !life_empty(value) { return false }
+        offset += s.compiler.pointer_bytes
+    }
+    s.state.stores = life_without(s, s.state.stores, ptr.object, ptr.offset, i.y)
+    true
+}
+
+fn life_access(s: *LifeScan, i: *Ins) {
+    let words = s.state.words
+    let ptr = words[i.x]
+    life_require(s, i, ptr, i.y)
+    if i.kind == OP_LOAD { life_observe_node(s, ptr) }
+    var run = zeroed(LifeRun)
+    if i.kind == OP_STORE { run.cleared = life_clear_record(s, i, ptr) }
+    var offset = 0
+    while offset < i.y {
+        let index = life_at(s, i.dst, offset)
+        if i.kind == OP_LOAD {
+            var loaded = life_load_word(s, ptr, offset)
+            if loaded == null && i.memory != null && life_pointer_at(i.memory, offset) && ptr != null &&
+                (s.demand == null || s.demand[i.dst + offset / 8]) {
+                loaded = life_project(s, ptr, ptr.offset + offset, life_arena_type(s.compiler, i.memory))
+            }
+            life_set_word(s, index, loaded)
+        } else {
+            var value = words[index]
+            // A zeroed record can clear two pointer fields in one wasm32 word.
+            if value == null && s.compiler.pointer_bytes == 4 && (offset & 4) != 0 {
+                let slot = s.slots + i.dst + offset / 8
+                if slot.writes == 1 && slot.definition != null && slot.definition.kind == OP_IMM &&
+                    slot.definition.x == 0 { value = life_number(s, 0) }
+            }
+            life_use(i.token, value)
+            life_check_callback(i.token, value)
+            if life_address(ptr) {
+                let slot = life_stack_slot(s, ptr, ptr.offset + offset)
+                if slot >= 0 {
+                    life_set_word(s, slot, value)
+                } else if life_node(ptr) || ptr.shape_input {
+                    life_node_store(s, i.token, ptr, ptr.offset + offset, value)
+                } else if (ptr.kind == LIFE_INPUT || ptr.kind == LIFE_STORAGE) && ptr.dynamic {
+                    life_table_store(s, i.token, ptr, value)
+                } else if ptr.kind == LIFE_INPUT && life_empty(value) && life_clears_owner(s) &&
+                    i.memory != null && life_pointer_at(i.memory, offset) {
+                    // An owner can be cleared before a release or moved out
+                    // of a record. The caller must see the empty slot.
+                    life_store_field(s, ptr, ptr.offset + offset, value, &run)
+                } else if life_track_store(s, ptr, value) {
+                    if life_empty(value) { value = null }
+                    life_store_field(s, ptr, ptr.offset + offset, value, &run)
+                }
+            }
+        }
+        offset += s.compiler.pointer_bytes
+    }
+}
+
+// Local record and array transfers precede the target-specific lowering
+// of packed fields. Track whole pointer words and constant displacements.
+fn life_field(s: *LifeScan, i: *Ins) {
+    let words = s.state.words
+    var at = i.x
+    if i.dynamic != null {
+        let index = words[i.dynamic.slot]
+        if !life_constant(index) {
+            if i.kind == OP_EXTRACT { life_clear(s, i.dst, (i.y + 7) / 8) }
+            return
+        }
+        at += index.offset
+    }
+    if at < 0 || at > 8 * s.body.slots - i.y { return }
+    let width = address_width(s.compiler)
+    var offset = 0
+    while offset < i.y {
+        let slot = life_at(s, 0, at + offset)
+        let index = life_at(s, i.dst, offset)
+        let whole = at % width == 0 && i.y - offset >= width
+        if i.kind == OP_EXTRACT {
+            life_set_word(s, index, if whole { words[slot] } else { null })
+        } else {
+            life_set_word(s, slot, if whole { words[index] } else { null })
+        }
+        offset += width
+    }
+}
+
+fn life_alu(s: *LifeScan, i: *Ins) -> *LifeWord {
+    var a = s.state.words[i.x]
+    var b = s.state.words[i.y]
+    let op = i.kind
+    if (op == OP_EQ || op == OP_NE) && life_constant(a) && !life_constant(b) {
+        let tmp = a
+        a = b
+        b = tmp
+    }
+    if life_constant(a) && life_constant(b) {
+        if op == OP_DIV || op == OP_MOD { return null }
+        return life_number(s, eval_binary(i, a.offset, b.offset))
+    }
+    if a != null && a.kind == LIFE_TAG && life_constant(b) && (op == OP_EQ || op == OP_NE) {
+        let test = life_tag_test(s, a, b.offset)
+        if test != null && op == OP_NE { test.offset = 1 - test.offset }
+        return test
+    }
+    if a != null && a.kind == LIFE_FLAG && life_constant(b) && (op == OP_EQ || op == OP_NE) {
+        if b.offset != 0 && b.offset != 1 { return life_number(s, (op == OP_NE) as i64) }
+        if (op == OP_EQ) == (b.offset == 1) { return a }
+        let negative = life_copy(s, a)
+        negative.offset = 1 - a.offset
+        return negative
+    }
+    if a != null && a.kind == LIFE_LITERAL && life_empty(b) && (op == OP_EQ || op == OP_NE) {
+        return life_number(s, (op == OP_NE) as i64)
+    }
+    if !life_address(a) { return null }
+    if op == OP_EQ || op == OP_NE {
+        if life_constant(b) && b.offset == 0 && a.kind == LIFE_INPUT && !a.dynamic && a.offset == 0 {
+            let test = life_flag(s, a)
+            if test != null && op == OP_EQ { test.offset = 1 }
+            return test
+        }
+        if life_constant(b) && b.offset == 0 && a.kind != LIFE_INPUT && !a.dynamic && !a.indirect && a.offset == 0 {
+            return life_number(s, (op == OP_NE) as i64)
+        }
+    }
+    if op == OP_AND && life_constant(b) && b.offset == 4294967295 && s.compiler.pointer_bytes == 4 {
+        return a
+    }
+    if op != OP_ADD && op != OP_SUB { return null }
+    if life_address(b) { return null }
+    if life_constant(b) && b.offset == 0 && a.element { return a }
+    let p = life_copy(s, a)
+    p.element = i.subscript > 0 && !i.subview && (i.checked_index || life_buffer(a))
+    if !life_constant(b) {
+        p.step = if i.subscript > 0 && !p.dynamic && (life_buffer(p) ||
+            (!i.checked_index && p.kind == LIFE_INPUT && p.owner >= 0)) { life_step(i) } else { zeroed(LifeStep) }
+        p.dynamic = true
+    }
+    else if op == OP_ADD { p.offset += b.offset }
+    else { p.offset -= b.offset }
+    p
+}

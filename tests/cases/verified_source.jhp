@@ -1,0 +1,148 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/reports.jhp" { report }
+import std.text { contains, replace }
+import std.build { mkdir }
+import "../../testing/lsp.jhp" as lsp
+
+const PROJECT: str = `import std.package *
+pub fn project() = Package { name: "sample", version: "1", entry: "main.jhp" }
+`
+
+// A directory policy checks imports, stays inside its path and applies to ordinary build and run.
+pub fn test_project(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src")
+    mkdir(ctx, "src2")
+    write(ctx, "project.jhp", format(ctx.mem, f"{PROJECT}pub fn verified() = [\"src\"]"))
+    write(ctx, "main.jhp", "import \"src/math.jhp\" { next }\nprintln(next(41))")
+    let bad: str = "pub fn next(n: i64) -> i64 { n + 1 }"
+    write(ctx, "src/math.jhp", bad)
+    write(ctx, "src2/math.jhp", bad)
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "project.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "src2/math.jhp"], 0, exact(""), exact(""))
+    for cmd in ["check", "run", "build"] {
+        expect_command(ctx, [ctx.compiler, str(cmd), "--offline"], 1, exact(""), includes("possible i64 overflow"))
+    }
+    replace_file(ctx, "src/math.jhp", "pub fn next(n: i64) -> i64 requires 0 <= n <= 100 = n + 1")
+    expect_command(ctx, [ctx.compiler, "run", "--offline"], 0, exact("42\n"), exact(""))
+    let file = lsp.uri(ctx, "src/math.jhp")
+    let c = lsp.session(ctx)
+    lsp.open(c, file, bad)
+    lsp.run(c)
+    expect(contains(lsp.text(lsp.diagnostic(c, file, 0), "message"), "possible i64 overflow"))
+}
+
+// A selected fragment verifies its whole module. A file also selects its target implementation.
+pub fn test_selection(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "project.jhp", format(ctx.mem, f"{PROJECT}pub fn verified() = [\"part.jhp\", \"math.jhp\"]"))
+    write(ctx, "part.jhp", "fn base() -> i64 { 42 }")
+    write(ctx, "math.jhp", "pub fn keep(n: i64) -> i64 { n }")
+    write(ctx, "math.wasm32.jhp", "pub fn keep(n: i64) -> i64 { n + 1 }")
+    write(ctx, "main.jhp", "include \"part.jhp\"\nfn main() -> i64 { base() }\nfn next(n: i64) -> i64 = n + 1")
+    expect_command(ctx, [ctx.compiler, "check"], 1, exact(""), includes("possible i64 overflow"))
+    replace_file(ctx, "main.jhp", "import \"math.jhp\" { keep }\nfn main() -> i64 { keep(42) }")
+    expect_command(ctx, [ctx.compiler, "check", "--target", "x86_64"], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32"], 1, exact(""), includes("possible i64 overflow"))
+}
+
+fn reject_path(ctx: *Context, paths: str, message: str) {
+    replace_file(ctx, "project.jhp", format(ctx.mem, f"{PROJECT}pub fn verified() = [{paths}]"))
+    expect_command(ctx, [ctx.compiler, "check"], 1, exact(""), includes(message))
+}
+
+// A path mistake must not silently weaken a project's verification requirement.
+pub fn test_paths(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "main.jhp", "fn main() -> i64 { 42 }")
+    reject_path(ctx, "", "empty list")
+    reject_path(ctx, "\"../src\"", "inside the package")
+    reject_path(ctx, "\"missing\"", "cannot resolve verified source path")
+    reject_path(ctx, "\"main.jhp\", \"main.jhp\"", "duplicate path")
+}
+
+// The driver requires a proof of the entry point and records the arena transfer.
+pub fn test_arena(ctx: *Context) {
+    let source: str = "examples/manual_memory.jhp"
+    let proof = format(ctx.mem, f"{ctx.tmp}/manual.jpc")
+    let log = report(ctx, [ctx.compiler, "check", "--verified", "--explain", "--proof", proof, source], "")
+    expect(contains(log, "verified stage (") && contains(log, "verified main ("))
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked heap paths: 1"), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "--verified", "-O3", source], 42, exact(""), exact(""))
+    let missing = replace(ctx.mem, read(ctx, source), "    absorb(store, scratch)\n", "")
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "-e", missing], 1, exact(""),
+        includes("use of arena storage after reset or release"))
+}
+
+// The checked descriptor retains the allocation length, contents and owner's lifetime.
+pub fn test_slice(ctx: *Context) {
+    let src: str = `import std.arena *
+fn put(n: i64, k: i64, value: i64) -> [2]i64
+    requires 0 <= k < n <= 4096
+    ensures result == [n, value]
+{
+    let mem = arena()
+    defer release(mem)
+    let xs = alloc_slice(i64, mem, n)
+    xs[k] = value
+    [xs.len, xs[k]]
+}
+fn main() -> i64 = put(16, 15, 42)[1]`
+    let proof = format(ctx.mem, f"{ctx.tmp}/slice.jpc")
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "--verified", "--proof", proof, "-e", src],
+        0, exact(""), exact(""))
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked heap paths: 1"), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "--verified", "-O3", "-e", src], 42, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "-e", replace(ctx.mem, src, "k < n", "k <= n")],
+        1, exact(""), includes("slice index may exceed bounds"))
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "-e", replace(ctx.mem, src, "4096", "134217729")],
+        1, exact(""), includes("arena allocation may exceed 1 GiB"))
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "-e",
+            replace(ctx.mem, src, "xs[k] = value", "reset_arena(mem)")],
+        1, exact(""), includes("use of arena storage after reset or release"))
+}
+
+// A private helper must be safe even if nothing calls it in this build.
+pub fn test_unused(ctx: *Context) {
+    let src: str = "fn main() -> i64 { 42 }\nfn next(x: i64) -> i64 { x + 1 }"
+    let file = format(ctx.mem, f"{ctx.tmp}/input.jhp")
+    let exe = format(ctx.mem, f"{ctx.tmp}/program")
+    write(ctx, file, src)
+    expect_command(ctx, [ctx.compiler, "check", file], 0, exact(""), exact(""))
+    for cmd in ["check", "run", "emit-core"] {
+        expect_command(ctx, [ctx.compiler, str(cmd), "--verified", file],
+            1, exact(""), includes("counterexample: next(x = 9223372036854775807)"))
+    }
+    expect_command(ctx, [ctx.compiler, "build", "--verified", "-O3", file, "-o", exe],
+        1, exact(""), includes("possible i64 overflow"))
+    expect(!exists(ctx, exe))
+}
+
+// Include joins the input file. An ordinary imported function cannot supply a proof.
+pub fn test_boundary(ctx: *Context) {
+    let entry = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    let lib = format(ctx.mem, f"{ctx.tmp}/extra.jhp")
+    write(ctx, lib, "fn shift(n: i64) -> i64 { n + 1 }")
+    write(ctx, entry, "include \"extra.jhp\"\nfn main() -> i64 { 42 }")
+    expect_command(ctx, [ctx.compiler, "check", "--verified", entry], 1, exact(""), includes("possible i64 overflow"))
+    replace_file(ctx, lib, "pub fn shift(n: i64) -> i64 { n + 1 }")
+    replace_file(ctx, entry, "import \"extra.jhp\" { shift }\nfn main() -> i64 { shift(41) }")
+    expect_command(ctx, [ctx.compiler, "check", "--verified", entry],
+        1, exact(""), includes("unsupported operation in verified i64 function"))
+    replace_file(ctx, lib, "pub fn shift(n: i64) -> i64 requires n < 100 ensures result == n + 1 = n + 1")
+    expect_command(ctx, [ctx.compiler, "run", "--verified", entry], 42, exact(""), exact(""))
+}
+
+// A contract-free raw pointer has no spatial premise in a proof-required source.
+pub fn test_pointer(ctx: *Context) {
+    let src: str = "fn peek(p: *i64) -> i64 { *p }"
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "--lib", "-e", src],
+        1, exact(""), includes("pointer parameter needs owns or reads"))
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "--lib", "-e",
+            "fn peek(p: *i64) -> i64 requires reads(p) { *p }"], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "-e", "fn main() -> i64 { *(0 as *i64) }"],
+        1, exact(""), includes("pointer casts are unavailable in symbolic verification"))
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "-e",
+            "fn main() -> i64 { let p: *i64 = null; let q = p + 1; 42 }"],
+        1, exact(""), includes("raw pointer arithmetic is unavailable in symbolic verification"))
+}

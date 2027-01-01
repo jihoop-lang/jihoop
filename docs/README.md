@@ -1,53 +1,106 @@
-# Jihoop 0.32 guides
+# jihoop documentation
 
-[한국어](README.ko.md) · [Install and run](../README.md) · [What changed](releases/0.32.0.md) · [Examples](../examples/)
+Start with `jihoop learn` for six short exercises in your terminal.
+In your browser, try [your first program and proof](start.md) with a traffic light.
 
-Run examples from the root of the unpacked package or the source
-checkout. Where a guide uses `out/jihoop`, use `bin/jihoop` in the
-package, or `.\bin\jihoop.exe` in PowerShell. Choose a new name for
-each `-o` output. The compiler refuses to overwrite a file.
+Use `jihoop doc` for the contents, `jihoop doc start` for the first lesson,
+or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
+Examples use the installed libraries `@std` and `@libjihoop`. Commands beginning
+with `./bootstrap/stage1` or `out/jihoop` assume a source checkout.
 
-## Try a change
+## First steps
 
-Start `jihoop repl examples/kernel/lamp.jhl`. Try these lines one at
-a time. In the first trace the button stays down. In the second it is
-released once, so the next press switches the lamp off.
+- [Your first program and proof](start.md) checks a traffic light from every starting color.
+- [Memory and proof requirements](safety.md) shows how to manage storage and require proofs for an entire module or file.
+- [Language guide](language.md) covers numeric types, fixed arrays, unions,
+  function pointers, SIMD, patterns and compile-time execution.
+- [Modules and visibility](modules.md) explains grouped imports, namespaces,
+  local opens, signatures, parameterized modules and private fields.
+- [Project declarations](project.md) defines a package in `project.jhp` with `std.package`.
+- [Projects and packages](packages.md) explains local and Git dependencies, `@std`, the lock file and offline builds.
+- [Scripts](script.md) shows how to run a file, read input and pass arguments to a program.
+- [Builds and CI](tasks.md) explains how to define recurring tasks in Jihoop.
+- [Testing Jihoop programs](testing.md) shows how to write, inspect and select native tests.
+- [Install and stage programs](tools.md) builds commands from source and installs their runtime files.
 
-```text
-replay("111")
-replay("101")
-:type light(false, false, true)
-theorem stuck(): Path(Bool, light(true, true, true), false) by decide
-replay("101")
-:quit
-```
+## Common commands
 
-The first two values are `"###\n"` and `"##.\n"`. The type is `Bool`.
-The checker shows why `stuck` fails. You can still evaluate the last
-expression. A failed declaration leaves the session unchanged. Use
-`:{` and `:}` on separate lines around a multiline declaration.
+These commands use the compiler from this checkout. In `jihoop repl`, use `:save`
+to write a new file. Use `:load` in a fresh session in the same directory.
+In the test example, replace `math` with a group from your project.
 
-## Choose a task
-
-| I want to | Guide |
+| Task | Command |
 | --- | --- |
-| Write a program, work with types or check an expression | [Language](language.md), [implicit arguments](implicit.md) |
-| Import a file or pin sources | [Modules, projects and packages](modules.md) |
-| Read a line, write a file or handle a reply | [Native tools](tool.md), [console](../lib/console.jhl) |
-| Use a queue, validate text or work with words | [Collections](../lib/data/README.md), [UTF-8](../lib/text/README.md), [words](../lib/README.md), [fixed widths](../lib/width.md) |
-| Prove a law | [Tactics](tactics.md), [induction](induction.md), [indexed types](indexed.md), [rings](ring.md), [algebra](../lib/math/README.md) |
-| Control allocation and stack use | [Value lifetime](memory.md), [resource limits](stack.md) |
-| Export a function or boot a board | [C and C++](abi.md), [kernels and scheduling](../examples/kernel/README.md) |
-| Build for a different system | [Target names](targets.md), [Windows](windows.md), [macOS](macos.md) |
-| Inspect the compiler and its proof boundary | [Build from source](bootstrap.md), [compiler proofs](../proof/README.md) |
-| Reuse a 0.31 module | [Supported pure syntax](pure.md), [conversion](port.md) |
+| [Preview formatting changes](compiler.md#format-source) | `jihoop fmt --diff main.jhp` |
+| [Save and reload declarations](compiler.md#interactive-prompt) | `:save squares.jhp`, `:load squares.jhp` |
+| [Start the language server from an editor](compiler.md#language-server) | `jihoop lsp --stdio` |
+| [Read diagnostics as JSON Lines](compiler.md#read-check-diagnostics-in-ci) | `jihoop check --diagnostics-json main.jhp` |
+| [Save the math group's results in a new file](testing.md#save-test-results) | `jihoop test --offline --report-json results.json math` |
+| [List the first of two test shards](testing.md#split-tests-across-ci-jobs) | `jihoop test --list --shard 1/2` |
+| [Combine shard reports](testing.md#combine-shard-reports) | `jihoop test --merge-reports part-1.json part-2.json` |
+| [Rerun failures from that report](testing.md#rerun-failed-tests) | `jihoop test --offline --failed-from results.json` |
+| [Show direct and transitive dependencies](packages.md#inspect-the-dependency-graph-offline) | `jihoop deps --tree` |
+| [Check the local dependency cache](packages.md#inspect-the-cache-offline) | `jihoop deps --cache` |
+| [Fetch dependencies without changing the lock file](packages.md#check-a-lock-in-ci) | `jihoop fetch --locked` |
+| [Build with debug information on Linux](compiler.md#debug-a-linux-executable) | `jihoop build -g main.jhp -o demo` |
+| [Build a WASI module with debug information](compiler.md#debug-a-wasi-module) | `jihoop build -g --target wasm32-wasi main.jhp -o demo.wasm` |
 
-## Use an editor
+## jihoop kernel
 
-Run `jihoop lsp` from the folder containing `jihoop.project` as the
-language server command for `.jhl` files. Use a standard input/output
-transport. The server supports diagnostics, hover, go to definition,
-completion and document symbols. It requests full text synchronization
-with UTF-16 positions. It also checks dependent files when an open
-import changes. To try a declaration without saving a file, use the
-REPL or pipe a source to `jihoop check -`.
+- [From a callback to a reusable proof](verified-workflows.md) follows a slice through a checked scan, binary search and independent replay.
+- [jihoop kernel syntax](kernel.md) introduces declarations, dependent pairs, paths and proofs inside programs.
+- [Symbolic integer verification](symbolic.md) covers unsigned bit vectors, signed arithmetic, contracts, loop invariants and termination.
+- [Array and cell verification](memory.md) covers sorting, binary search, ownership and separation logic.
+- [Inductive memory proofs](heap.md) covers runtime-sized buffers, allocation, release and recursive heap predicates.
+- [Structural proofs](structural.md) covers recursive predicates, reversal, BST updates, insertion sort and kernel replay.
+- [Separation logic and standalone replay](separation.md) covers proof scripts, certificate formats and verified standard collections.
+- [Proof-carrying commands](pcc.md) covers Core replay, executable checking and finite collection models.
+- [Cubical programs and proofs](cubical.md) covers dependent types,
+  [universe parameters](cubical.md#universe-parameters), paths,
+  equivalences, computational univalence and the boundary with native code.
+- [Proof tactics](tactics.md) introduces `by` blocks, subgoals, finite
+  case analysis, induction and rewriting along paths.
+- [Higher inductive types](hit.md) covers points, path constructors, boundaries and induction.
+- [Functor laws](functors.md) checks identity and composition, then reuses one proof for optional values, lists and nested data.
+- [Mutual and indexed families](families.md) covers simultaneous induction and length-indexed vectors.
+- [W-types and branching trees](w-types.md) builds one induction hypothesis per branch and proves a fold unique.
+- [Nested recursion](nested.md) covers folds over trees with children in user-defined containers.
+- [Inductive-inductive types](inductive.md) defines contexts and terms that depend on them together.
+
+The [libmath guide](https://jihoop-lang.github.io/libmath/docs/) lives with its project.
+
+## Compiler and tools
+
+- [Library reference](api.md) lists module imports, declarations and their source locations.
+- [Compiler and command line](compiler.md) describes the driver, the
+  intermediate instructions and the tinyasm backend.
+- [Compiling C](c.md) covers header imports, calls in both directions and static libraries.
+- [Targets and cross-compilation](targets.md) covers Linux, Jihoox, macOS, Windows, x86-64 UEFI, WASI and cross-host tests.
+- [Optimization](optimization.md) describes the shared passes, target-specific
+  code generation and code size measurements.
+- [Benchmarks](benchmarks.md) cover compiler checks, verification costs and execution times against GCC.
+- [Bootstrap and testing](bootstrap.md) explains how to rebuild and verify
+  the native compiler using the bundled Linux seeds.
+- [Release notes](releases.md) summarize changes since 0.4.0.
+
+## Programs to read
+
+| Source | What to look for |
+| --- | --- |
+| [hello.jhp](../examples/hello.jhp) | Command-line arguments and byte strings |
+| [c_import.jhp](../examples/c_import.jhp) | Read a hexadecimal number and keep its suffix with C's `strtol` |
+| [shop.c](../examples/c/shop.c) | Pass a C record and a callback to a Jihoop function |
+| [modules](../examples/modules/main.jhp) | Two functions named `bytes` with different scales |
+| [reader](../examples/modules/reader.jhp) | Apply one algorithm to two modules with different cursor types |
+| [callbacks](../examples/callbacks.jhp) | Choose a function for each branch of a `Result` |
+| [switch](../examples/modules/switch.jhp) | Apply one module to colors and booleans |
+| [kernel.jhp](../examples/kernel.jhp) | Pair a result with a proof about that result |
+| [packages](../examples/packages/project.jhp) | An application using a local library and `@std` |
+| [tree.jhp](../examples/tree.jhp) | Recursive sum types with explicit stack storage |
+| [choice.jhp](../examples/choice.jhp) | One function evaluated at two stages |
+| [fibonacci.jhp](../examples/fibonacci.jhp) | Recursion in a constant initializer |
+| [option.jhp](../examples/option.jhp) | Typed pipelines and compile-time callbacks |
+| [result.jhp](../examples/result.jhp) | Chaining fallible functions with different result types |
+| [univalence.jhp](../examples/univalence.jhp) | Transport between two different runtime representations |
+| [tactics.jhp](../examples/tactics.jhp) | Proving that a traffic light returns to its starting color after three ticks |
+| [compiler/main.jhp](../compiler/main.jhp) | A complete self-hosted program |

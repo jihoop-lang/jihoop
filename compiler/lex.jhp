@@ -1,0 +1,675 @@
+import "../lib/std/utf8.jhp" as utf8
+import "identifier.jhp" as identifier_chars
+import "learn/advice.jhp" as advice
+include "interpolation.jhp"
+
+// Tokens retain their original file and byte column after source inclusion.
+const TK_EOF: i64 = 0
+const TK_NAME: i64 = 1
+const TK_NUM: i64 = 2
+const TK_STR: i64 = 3
+const TK_BYTE: i64 = 4
+const TK_PUNCT: i64 = 5
+const TK_FLOAT: i64 = 6
+const TK_SIZED: i64 = 7
+const TK_WIDE: i64 = 8
+
+// Supply a summary, suggested edit or related location before rendering
+// the complete terminal diagnostic.
+struct DiagnosticInfo {
+    message: *u8
+    detail: *u8
+    edit: *Token
+    replacement: *u8
+    mode: i64
+    related: *Token
+    note: *u8
+}
+
+fn diagnostic_prefix(t: *Token, id: i64, info: *DiagnosticInfo) {
+    index_diagnostic(t, id, info)
+    error_header(t)
+}
+
+fn message_prefix(t: *Token, id: i64, message: *u8, detail: *u8) {
+    var info = zeroed(DiagnosticInfo)
+    info.message = message
+    info.detail = detail
+    diagnostic_prefix(t, id, &info)
+}
+
+fn related_prefix(t: *Token, message: *u8, detail: *u8, related: *Token, note: *u8) {
+    var info = zeroed(DiagnosticInfo)
+    info.message = message
+    info.detail = detail
+    info.related = related
+    info.note = note
+    diagnostic_prefix(t, 0, &info)
+}
+
+fn error_with_note(site: *Token, message: *u8, related: *Token, note: *u8) {
+    related_prefix(site, message, "", related, note)
+    put(2, message)
+    put(2, "\n")
+    show_excerpt(site)
+    show_instantiations(site)
+    source_location(related)
+    put(2, ": note: ")
+    put(2, note)
+    put(2, "\n")
+    show_excerpt(related)
+    exit(1)
+}
+
+fn source_location(t: *Token) {
+    put(2, t.src.path)
+    put(2, ":")
+    put_int(2, t.line)
+    put(2, ":")
+    put_int(2, t.col)
+}
+
+fn error_header(t: *Token) {
+    source_location(t)
+    put(2, ": error: ")
+}
+
+// Approximate terminal cells for one scalar. The diagnostic header still
+// uses byte columns, including after wide characters.
+fn source_cells(cp: i64) -> i64 {
+    if (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x1160 && cp <= 0x11ff) ||
+        (cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f) { return 0 }
+    if (cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) ||
+        (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xff60) ||
+        (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff) ||
+        (cp >= 0x20000 && cp <= 0x3fffd) { return 2 }
+    return 1
+}
+
+// Control characters, including bidirectional overrides, must not move
+// the caret or reorder source shown in an error message.
+fn source_control(cp: i64) -> bool {
+    (cp < 32 && cp != 9) || (cp >= 127 && cp < 160) || cp == 0x61c ||
+        (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) ||
+        (cp >= 0x2060 && cp <= 0x206f) || cp == 0xfeff
+}
+
+// Keep the first line machine-readable. Bound the excerpt even for a very
+// long source line and preserve tabs so the two gutters line up.
+fn show_excerpt(t: *Token) { show_excerpt_code(t, 0) }
+
+fn show_excerpt_code(t: *Token, id: i64) {
+    let b = buffer(arena())
+    append_excerpt(b, t, id)
+    put(2, as_c_string(b))
+    release(b.arena)
+}
+
+// The interactive runtime embeds the same clipped and sanitized excerpt.
+fn append_excerpt(b: *Buffer, t: *Token, id: i64) {
+    let s = t.src
+    let pos = t.line_start + t.col - 1
+    var start = t.line_start
+    if pos - start > 96 {
+        start = pos - 80
+        while start < pos && (s.data[start] & 192) == 128 { start += 1 }
+    }
+    var end = start
+    while end < s.len && end - start < 160 && s.data[end] != 10 { end += 1 }
+    let more = end < s.len && s.data[end] != 10
+    if more {
+        while end > pos && (s.data[end] & 192) == 128 { end -= 1 }
+    } else if end > pos && s.data[end - 1] == 13 {
+        end -= 1
+    }
+    let a = b.arena
+    let line = alloc(a, 161)
+    let indent = alloc(a, 161)
+    var n = 0
+    var used = 0
+    var i = start
+    while i < end {
+        let scalar = utf8.decode(s.data + i, end - i)
+        var cp = scalar.code
+        if !scalar.valid || source_control(cp) {
+            cp = 63
+            line[used] = '?'
+            used += 1
+        } else {
+            copy_bytes(line + used, s.data + i, scalar.width)
+            used += scalar.width
+        }
+        if i < pos {
+            if cp == 9 {
+                indent[n] = 9
+                n += 1
+            } else {
+                let stop = n + source_cells(cp)
+                while n < stop {
+                    indent[n] = ' '
+                    n += 1
+                }
+            }
+        }
+        i += scalar.width
+    }
+    append_string(b, "  | ")
+    if start != t.line_start { append_string(b, "...") }
+    append_string(b, line)
+    if more { append_string(b, "...") }
+    append_string(b, "\n  | ")
+    if start != t.line_start { append_string(b, "   ") }
+    append_string(b, indent)
+    append_string(b, "^")
+    if id != 0 {
+        append_string(b, " [JH")
+        append_int(b, id)
+        append_string(b, "]")
+    }
+    append_string(b, "\n")
+}
+
+// The existing English header, byte column, source and instantiation
+// trace stay intact. Only an explicit request adds a learning hint.
+fn show_advice(t: *Token, id: i64) {
+    if t.src.guidance == 0 || id == 0 { return }
+    let b = buffer(arena())
+    append_advice(b, t, id)
+    put(2, as_c_string(b))
+    release(b.arena)
+}
+
+fn append_advice(b: *Buffer, t: *Token, id: i64) {
+    if t.src.guidance == 0 || id == 0 { return }
+    let item = advice.topic(id)
+    if item.en == null { return }
+    let ko = t.src.guidance == advice.KO && item.ko != null
+    append_string(b, if ko { "도움말  " } else { "Hint  " })
+    append_string(b, if ko { item.ko } else { item.en })
+    append_string(b, "\n")
+}
+
+fn finish_diagnostic(t: *Token, id: i64, suggestion: *Buffer) {
+    show_excerpt_code(t, id)
+    show_instantiations(t)
+    if suggestion != null {
+        put(2, as_c_string(suggestion))
+        release(suggestion.arena)
+    }
+    show_advice(t, id)
+    exit(1)
+}
+
+fn finish_guided(t: *Token, id: i64) { finish_diagnostic(t, id, null) }
+
+fn finish_error(t: *Token) { finish_guided(t, 0) }
+
+fn report_guided(t: *Token, id: i64, message: *u8, detail: *u8) {
+    message_prefix(t, id, message, detail)
+    put(2, message)
+    put(2, detail)
+    put(2, "\n")
+    finish_guided(t, id)
+}
+
+fn error_guided(t: *Token, id: i64, message: *u8) { report_guided(t, id, message, "") }
+
+fn report(t: *Token, message: *u8, detail: *u8) { report_guided(t, 0, message, detail) }
+
+fn error(t: *Token, message: *u8) { report(t, message, "") }
+
+fn token_spelling(t: *Token, word: *u8) -> bool {
+    if t.text == null || *t.text != *word { return false }
+    return token_tail(t, word)
+}
+
+// The first byte matches. Strings and byte literals must never turn into
+// operators or keywords, even if they have the same decoded spelling.
+fn token_tail(t: *Token, word: *u8) -> bool {
+    if t.kind != TK_NAME && t.kind != TK_PUNCT { return false }
+    if word[1] == 0 { return t.size == 1 }
+    return equal(t.text + 1, word + 1)
+}
+
+// A token's starting line belongs to its diagnostic. Only a raw string
+// can span several lines, so use its otherwise unused number for the end.
+fn same_line(left: *Token, right: *Token) -> bool {
+    if left.src != right.src { return false }
+    if left.kind == TK_STR && left.number != 0 { return left.number == right.line }
+    return left.line == right.line
+}
+
+fn read_source(a: *Arena, path: *u8) -> *Source {
+    read_source_hint(a, path, 0)
+}
+
+fn read_source_hint(a: *Arena, path: *u8, hint: i64) -> *Source {
+    let fd = os_open(path)
+    if fd < 0 {
+        put(2, path)
+        put(2, ": cannot open source\n")
+        exit(1)
+    }
+    let s = source_from_fd(a, path, fd, hint)
+    os_close(fd)
+    return s
+}
+
+fn read_source_fd(a: *Arena, path: *u8, fd: i64) -> *Source {
+    source_from_fd(a, path, fd, 0)
+}
+
+const SOURCE_LIMIT: i64 = 0x1000000
+
+// Generated entry points and command-line snippets need the same padding
+// as file and pipe inputs for lexer lookahead.
+fn inline_source(a: *Arena, path: *u8, code: *u8) -> *Source {
+    let s = alloc_one(Source, a)
+    s.path = path
+    s.line = 1
+    s.len = length(code)
+    if s.len > SOURCE_LIMIT { fatal("source exceeds 16 MiB") }
+    s.data = alloc(a, s.len + 8)
+    copy_bytes(s.data, code, s.len)
+    s
+}
+
+// Borrow a finished, append-only buffer. A comment can contain an embedded
+// zero, so scan the full byte count even when the source came from an edit.
+fn source_from_buffer(a: *Arena, path: *u8, b: *Buffer) -> *Source {
+    if b.len > SOURCE_LIMIT { fatal(join(a, path, " exceeds 16 MiB")) }
+    reserve(b, 8)
+    let s = alloc_one(Source, a)
+    s.path = path
+    s.data = b.data
+    s.len = b.len
+    s.line = 1
+    s
+}
+
+// A file can change between stat and read. Use its reported size only
+// for the first allocation, then read through EOF as for a pipe.
+fn source_from_fd(a: *Arena, path: *u8, fd: i64, hint: i64) -> *Source {
+    let b = buffer(a)
+    if hint > 0 && hint <= SOURCE_LIMIT {
+        b.cap = hint + 8
+        b.data = alloc(a, b.cap)
+    } else { reserve(b, 4096) }
+    while true {
+        // Use the spare capacity for the EOF read. Growing by another
+        // page after a short read would copy even a tiny source file.
+        let room = b.cap - b.len
+        let n = os_read(fd, b.data + b.len, if room < 4096 { room } else { 4096 })
+        if n == -4 { continue }
+        if n < 0 { fatal("cannot read source") }
+        if n == 0 { break }
+        b.len = b.len + n
+        if b.len > SOURCE_LIMIT { fatal("source exceeds 16 MiB") }
+        // Keep zero padding for the scanner's lookahead and escapes.
+        reserve(b, 8)
+    }
+    source_from_buffer(a, path, b)
+}
+
+fn at(s: *Source) -> i64 { return s.data[s.pos] as i64 }
+
+fn advance(s: *Source) {
+    if at(s) == 10 {
+        s.line = s.line + 1
+        s.start = s.pos + 1
+    }
+    s.pos = s.pos + 1
+}
+
+fn mark(a: *Arena, s: *Source) -> *Token {
+    mark_at(a, s, null)
+}
+
+fn mark_at(a: *Arena, s: *Source, slot: *Token) -> *Token {
+    let t = if slot != null { slot } else { alloc_one(Token, a) }
+    t.src = s
+    t.line = s.line
+    t.col = s.pos - s.start + 1
+    t.line_start = s.start
+    return t
+}
+
+fn letter(ch: i64) -> bool {
+    let lower = ch | 32
+    return ch == 95 || (lower >= 97 && lower <= 122)
+}
+
+// Keep letter() ASCII-only for C, package names and the common path here.
+fn name_scalar(a: *Arena, s: *Source, first: bool) {
+    let n = identifier_chars.non_ascii_width(s.data + s.pos, s.len - s.pos, first)
+    if n < 0 { error(mark(a, s), "invalid UTF-8 in identifier") }
+    if n == 0 {
+        // Name the scalar even if it cannot be seen in the excerpt.
+        let scalar = utf8.decode(s.data + s.pos, s.len - s.pos)
+        let message = buffer(a)
+        append_string(message, "invalid identifier character U+")
+        let hex = "0123456789ABCDEF"
+        var shift = 20
+        while shift > 12 && (scalar.code >> shift) == 0 { shift -= 4 }
+        while shift >= 0 {
+            push(message, hex[(scalar.code >> shift) & 15])
+            shift -= 4
+        }
+        append_string(message, if first { " (start a name with a letter or _)" } else { " (remove it from the name)" })
+        error(mark(a, s), message.data)
+    }
+    s.pos += n
+}
+
+fn digit(ch: i64) -> i64 {
+    if ch >= 48 && ch <= 57 { return ch - 48 }
+    if ch >= 65 && ch <= 70 { return ch - 55 }
+    if ch >= 97 && ch <= 102 { return ch - 87 }
+    return 99
+}
+
+// Keep the original bytes available to the formatter, including nested
+// comments. Normal token consumers discard all trivia as before.
+const TK_COMMENT: i64 = 9
+
+fn skip_trivia(a: *Arena, s: *Source, comments: bool) -> *Token {
+    let data = s.data
+    var pos = s.pos
+    while pos < s.len {
+        let ch = data[pos]
+        if ch == 32 || ch == 9 || ch == 13 { pos += 1; continue }
+        if ch == 10 {
+            pos += 1
+            s.line += 1
+            s.start = pos
+            continue
+        }
+        // Permit a Unix interpreter line only at byte zero. Keep it in
+        // the formatter's token stream and count the newline normally.
+        let shebang = pos == 0 && ch == '#' && data[pos + 1] == '!'
+        if !shebang && (ch != 47 || (data[pos + 1] != '/' && data[pos + 1] != '*')) { break }
+        var open: *Token = null
+        let block_comment = data[pos + 1] == '*'
+        if comments || block_comment {
+            s.pos = pos
+            open = mark(a, s)
+        }
+        let start = pos
+        pos += 2
+        if !block_comment {
+            while pos < s.len && data[pos] != 10 { pos += 1 }
+        } else {
+            var nesting = 1
+            while nesting > 0 {
+                if pos == s.len { error(open, "unterminated block comment") }
+                if data[pos] == '/' && data[pos + 1] == '*' {
+                    nesting += 1
+                    pos += 2
+                } else if data[pos] == '*' && data[pos + 1] == '/' {
+                    nesting -= 1
+                    pos += 2
+                } else {
+                    if data[pos] == 10 { s.line += 1; s.start = pos + 1 }
+                    pos += 1
+                }
+            }
+        }
+        if comments {
+            s.pos = pos
+            open.kind = TK_COMMENT
+            open.size = pos - start
+            open.text = data + start
+            return open
+        }
+    }
+    s.pos = pos
+    return null
+}
+
+fn skip_space(a: *Arena, s: *Source) { skip_trivia(a, s, false); }
+
+// Decimal fractions and exponents are scanned here and rounded at the
+// point of use, once the destination precision is known.
+fn decimal_run(t: *Token, s: *Source) {
+    var any = false
+    while s.pos < s.len {
+        let x = at(s)
+        if digit(x) < 10 { any = true }
+        else if x == 95 && any { any = false }
+        else { break }
+        s.pos += 1
+    }
+    if !any { error(t, "expected a decimal digit") }
+}
+
+fn integer(t: *Token, s: *Source) {
+    var base = 10
+    if at(s) == 48 {
+        if s.data[s.pos + 1] == 120 { base = 16 }
+        if s.data[s.pos + 1] == 98 { base = 2 }
+        if s.data[s.pos + 1] == 111 { base = 8 }
+        if base != 10 { s.pos += 2 }
+    }
+    // The quotient and remainder of UINT64_MAX by each possible base.
+    var high = 1844674407370955161
+    var low = 5
+    if base != 10 {
+        high = 9223372036854775807 / (base / 2)
+        low = base - 1
+    }
+    var any = false
+    var value = 0
+    var overflow = false
+    while s.pos < s.len {
+        let x = at(s)
+        if x == 95 && any { any = false }
+        else {
+            let d = digit(x)
+            if d >= base { break }
+            if value < 0 || value > high || (value == high && d > low) { overflow = true }
+            value = value * base + d
+            any = true
+        }
+        s.pos += 1
+    }
+    if !any { error(t, "expected a digit") }
+    t.kind = TK_NUM
+    if base == 10 {
+        if at(s) == 46 && digit(s.data[s.pos + 1] as i64) < 10 {
+            t.kind = TK_FLOAT
+            s.pos += 1
+            decimal_run(t, s)
+        }
+        if at(s) == 101 || at(s) == 69 {
+            t.kind = TK_FLOAT
+            s.pos += 1
+            if at(s) == 43 || at(s) == 45 { s.pos += 1 }
+            decimal_run(t, s)
+        }
+        if at(s) == 102 {
+            t.kind = TK_FLOAT
+            s.pos += 1
+            if at(s) == 51 && s.data[s.pos + 1] == '2' { t.number = 4 }
+            else if at(s) == 54 && s.data[s.pos + 1] == '4' { t.number = 8 }
+            else { error(t, "invalid float suffix") }
+            s.pos += 2
+        }
+    }
+    if t.kind == TK_NUM {
+        if at(s) == 117 || at(s) == 105 {
+            t.kind = TK_SIZED
+            let signed = at(s) == 105
+            s.pos += 1
+            if at(s) == 56 { s.pos += 1 }
+            else if (at(s) == 49 && s.data[s.pos + 1] == '6') ||
+                (at(s) == 51 && s.data[s.pos + 1] == '2') ||
+                (at(s) == 54 && s.data[s.pos + 1] == '4') { s.pos += 2 }
+            else { error(t, "invalid integer suffix") }
+            if overflow || (signed && value < 0 && value != -9223372036854775808) {
+                error(t, "integer does not fit suffix type")
+            }
+        } else if overflow {
+            error(t, "integer does not fit i64 or u64")
+        } else if value < 0 && value != -9223372036854775808 {
+            // Only a u64 destination can accept this unsuffixed magnitude.
+            t.kind = TK_WIDE
+        }
+        t.number = value
+    }
+    if at(s) >= 128 || letter(at(s)) || digit(at(s)) < 10 { error(t, "invalid digit in integer or float") }
+}
+
+fn escape(t: *Token, s: *Source) -> i64 {
+    if s.pos == s.len { error(t, "unfinished escape") }
+    let x = at(s)
+    advance(s)
+    if x == 110 { return 10 }
+    if x == 114 { return 13 }
+    if x == 116 { return 9 }
+    if x == 48 { return 0 }
+    if x == 92 || x == 34 || x == 39 { return x }
+    if x == 120 {
+        let hi = digit(at(s))
+        let lo = digit(s.data[s.pos + 1] as i64)
+        if hi > 15 || lo > 15 { error(t, "expected two hex digits after \\x") }
+        s.pos = s.pos + 2
+        return hi * 16 + lo
+    }
+    error(t, "unknown escape sequence")
+    return 0
+}
+
+fn quoted(a: *Arena, t: *Token, s: *Source, byte_literal: bool) {
+    let quote = at(s)
+    advance(s)
+    var start = s.pos
+    var end = start
+    while end < s.len && s.data[end] != 10 && s.data[end] as i64 != quote {
+        if s.data[end] == 92 && end + 1 < s.len { end = end + 1 }
+        end = end + 1
+    }
+    if end == s.len || s.data[end] as i64 != quote {
+        if s.format_depth != 0 && !byte_literal {
+            error(t, "unterminated string inside formatted output. Check the closing } and quotes")
+        }
+        error(t, "unterminated literal")
+    }
+    t.text = alloc(a, end - start + 1)
+    while s.pos < end {
+        var x = at(s)
+        advance(s)
+        if x == 92 { x = escape(t, s) }
+        t.text[t.size] = x as u8
+        t.size = t.size + 1
+    }
+    advance(s)
+    t.kind = TK_STR
+    if byte_literal {
+        if t.size != 1 { error(t, "expected one byte between single quotes") }
+        t.number = t.text[0] as i64
+        t.kind = TK_BYTE
+    }
+}
+
+fn paired(x: i64, y: i64) -> bool {
+    if y == 61 {
+        let ch = x as u8
+        return ch == '=' || ch == '!' || ch == '<' || ch == '>' || ch == '+' || ch == '-' ||
+            ch == '*' || ch == '/' || ch == '%' || ch == '&' || ch == '|' || ch == '^'
+    }
+    if y == 62 && (x == 45 || x == 61 || x == 124) { return true }
+    return x == y && (x == 38 || x == 124 || x == 60 || x == 62 || x == 46)
+}
+
+fn peek_token(a: *Arena, s: *Source) -> *Token {
+    if s.pending == null { s.pending = lex(a, s) }
+    return s.pending
+}
+
+fn lex(a: *Arena, s: *Source) -> *Token {
+    lex_into(a, s, null)
+}
+
+// A module scanner can supply a fresh zeroed slot. A token already
+// consumed by lookahead has its own storage and leaves the slot unused.
+fn lex_into(a: *Arena, s: *Source, slot: *Token) -> *Token {
+    if s.pending != null {
+        let t = s.pending
+        s.pending = null
+        return t
+    }
+    let data = s.data
+    if s.pos < s.len && (data[s.pos] <= 32 || data[s.pos] == '/' || s.pos == 0) { skip_trivia(a, s, false); }
+    let t = mark_at(a, s, slot)
+    if s.pos == s.len {
+        t.text = "<end of file>"
+        return t
+    }
+    var start = s.pos
+    let x = data[start] as i64
+    if x == 102 && data[start + 1] == 34 {
+        lex_formatted(a, t, s)
+        return t
+    }
+    if letter(x) || x >= 128 {
+        t.kind = TK_NAME
+        if x < 128 { s.pos += 1 } else { name_scalar(a, s, true) }
+        // Keep the ASCII cursor local. The Unicode checker reads the
+        // source position to report malformed or disallowed scalars.
+        var pos = s.pos
+        while true {
+            let ch = data[pos] as i64
+            let lower = ch | 32
+            if (lower >= 97 && lower <= 122) || ch == 95 || (ch >= 48 && ch <= 57) { pos += 1 }
+            else if ch >= 128 {
+                s.pos = pos
+                name_scalar(a, s, false)
+                pos = s.pos
+            } else { break }
+        }
+        s.pos = pos
+    } else if x >= 48 && x <= 57 {
+        integer(t, s)
+        t.size = s.pos - start
+        t.text = substring(a, s.data + start, t.size)
+        return t
+    } else if x == 34 || x == 39 {
+        quoted(a, t, s, x == 39)
+        return t
+    } else if x == 96 {
+        // A backtick string keeps newlines and backslashes literally.
+        advance(s)
+        start = s.pos
+        while s.pos < s.len && at(s) != 96 { advance(s) }
+        if s.pos == s.len { error(t, "unterminated raw string") }
+        t.kind = TK_STR
+        t.number = s.line
+        t.size = s.pos - start
+        t.text = substring(a, s.data + start, t.size)
+        advance(s)
+        return t
+    } else {
+        if x < 33 || x > 126 { error(t, "unexpected source byte") }
+        t.kind = TK_PUNCT
+        s.pos += 1
+        if paired(x, at(s)) {
+            s.pos += 1
+            // Only a repeated prefix can start ..=, <<= or >>=.
+            if (x == 46 || x == 60 || x == 62) && data[start + 1] == data[start] && at(s) == 61 {
+                s.pos += 1
+            }
+        }
+    }
+    t.size = s.pos - start
+    // Names and punctuation never carry a numeric value. Short spellings
+    // fit in that zeroed word, including the terminating zero byte.
+    if t.size < 8 {
+        t.text = (&t.number) as *u8
+        if t.size == 1 { t.text[0] = s.data[start] }
+        else { copy_bytes(t.text, s.data + start, t.size) }
+    } else {
+        t.text = substring(a, s.data + start, t.size)
+    }
+    return t
+}

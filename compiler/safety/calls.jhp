@@ -1,0 +1,757 @@
+// Owed resources are local to a path. An argument released by a helper is
+// an obligation on its caller. Fresh results travel in the opposite direction.
+fn life_reachable(s: *LifeScan, i: *Ins, owner: i64) -> bool {
+    var n = 0
+    while n < s.state.count {
+        let j = s.state.touched[n]
+        let v = s.state.words[j]
+        if life_live(s, j, i.position) && life_address(v) && v.kind != LIFE_LOCAL &&
+            v.owner == owner && v.expired == null { return true }
+        n += 1
+    }
+    false
+}
+
+// A loop can build the next object while the previous one is still in
+// use. Give the two distinct identities and recycle only spent ones.
+fn life_grant(s: *LifeScan, i: *Ins, kind: i64, slot: i64) -> *LifeWord {
+    var owner = slot
+    while true {
+        var prior = s.state.owed
+        while prior != null && prior.owner != owner { prior = prior.next }
+        if prior == null { break }
+        if !life_reachable(s, i, owner) {
+            error(i.token, "allocation still live on the next iteration. Release it before repeating")
+        }
+        owner += s.width
+    }
+    let debt = alloc_one(LifeDebt, s.mem)
+    debt.owner = owner
+    debt.kind = kind
+    debt.site = i.token
+    debt.next = s.state.owed
+    s.state.owed = debt
+    let word = life_word(s, kind, owner)
+    if kind == LIFE_CELL { word.extent = 8 }
+    word
+}
+
+fn life_spend(s: *LifeScan, owner: i64) {
+    var d = s.state.owed
+    var first: *LifeDebt = null
+    var link = &first
+    while d != null && d.owner != owner {
+        *link = alloc_one(LifeDebt, s.mem)
+        **link = *d
+        link = &(*link).next
+        d = d.next
+    }
+    if d == null { return }
+    *link = d.next
+    s.state.owed = first
+}
+
+fn life_revoke(s: *LifeScan, v: *LifeWord, owner: i64, reset: bool, target: *LifeWord, site: *Token) -> *LifeWord {
+    if !life_address(v) || v.owner != owner || v.kind == LIFE_LOCAL || v.expired != null { return v }
+    if reset && v.kind != LIFE_STORAGE { return v }
+    let next = life_copy(s, v)
+    if target == null { next.expired = site }
+    else { next.owner = target.owner; next.origin = target.origin }
+    next
+}
+
+fn life_end(s: *LifeScan, site: *Token, op: i64, owner: *LifeWord, target: *LifeWord) {
+    life_use(site, owner)
+    let reset = op == ARENA_RESET || op == ARENA_ABSORB
+    if op == DROP_LIST || op == DROP_TREE || op == RELEASE_LIST || op == RELEASE_TREE {
+        life_node_base(site, owner, op == DROP_LIST || op == RELEASE_LIST)
+        if (op == DROP_LIST || op == DROP_TREE) && life_folded(owner) {
+            error(site, "a shallow free cannot discharge a folded structure. Use drop_list or drop_tree")
+        }
+    } else if op == HEAP_FREE {
+        if owner == null || (owner.kind != LIFE_CELL && owner.kind != LIFE_INPUT) ||
+            owner.offset != 0 || owner.dynamic {
+            error(site, "free_cell requires the base of a live dynamic cell")
+        }
+    } else {
+        // An arena in a foreign record may have no local provenance.
+        if owner == null { return }
+        if (owner.kind != LIFE_ARENA && owner.kind != LIFE_INPUT) || owner.offset != 0 || owner.dynamic {
+            error(site, "expected a live arena handle")
+        }
+    }
+    if op == ARENA_ABSORB {
+        life_use(site, target)
+        if target == null || (target.kind != LIFE_ARENA && target.kind != LIFE_INPUT) ||
+            target.offset != 0 || target.dynamic { error(site, "expected a live destination arena") }
+        if owner.owner == target.owner { return }
+    }
+    if owner.kind == LIFE_INPUT {
+        var effect = s.state.effects
+        while effect != null && effect.input != owner.owner { effect = effect.next }
+        // Repeated replacements of one external field in a loop describe
+        // the same input effect. A reset followed by a release still has
+        // to record the stronger operation.
+        if effect == null || (!reset && effect.operation != op) ||
+            (target != null && effect.target != target.owner) {
+            effect = alloc_one(LifeEffect, s.mem)
+            effect.input = owner.owner
+            effect.origin = owner.origin
+            effect.operation = op
+            if target != null {
+                if target.kind == LIFE_INPUT {
+                    effect.target = target.owner
+                    effect.destination = target.origin
+                } else { effect.operation = ARENA_RESET }
+            }
+            effect.next = s.state.effects
+            s.state.effects = effect
+        }
+    } else if !reset { life_spend(s, owner.owner) }
+    if life_node(owner) { life_forget_object(s, owner.object, -1) }
+    var j = 0
+    while j < s.state.count {
+        let slot = s.state.touched[j]
+        s.state.words[slot] = life_revoke(s, s.state.words[slot], owner.owner, reset, target, site)
+        j += 1
+    }
+    var source = s.state.stores
+    var link = &s.state.stores
+    while source != null {
+        // A released record no longer owns any fields. Keep invalidated
+        // aliases in surviving objects, including the caller's records.
+        let host = life_revoke(s, source.storage, owner.owner, reset, target, site)
+        if host != null && host.expired != null {
+            source = source.next
+            continue
+        }
+        let stored = alloc_one(LifeStore, s.mem)
+        *stored = *source
+        stored.storage = host
+        stored.value = life_revoke(s, source.value, owner.owner, reset, target, site)
+        *link = stored
+        link = &stored.next
+        source = source.next
+    }
+    *link = null
+}
+
+fn life_allocate(s: *LifeScan, i: *Ins, op: i64, base: i64, ty: *Ty) {
+    let slots = s.state.words
+    if op == HEAP_NEW || op == ARENA_NEW {
+        life_set_word(s, i.dst, life_grant(s, i, if op == HEAP_NEW { LIFE_CELL } else { LIFE_ARENA }, i.dst))
+        return
+    }
+    let owner = slots[base]
+    if op == NEW_LIST || op == NEW_TREE {
+        let right = if op == NEW_TREE { slots[base + 2] } else { null }
+        life_construct(s, i, ty, op == NEW_LIST, owner, slots[base + 1], right)
+        return
+    }
+    if op == ARENA_ABSORB {
+        life_end(s, i.token, op, slots[base + 1], owner)
+        return
+    }
+    if op == HEAP_FREE || op == ARENA_RELEASE || op == ARENA_RESET || op == DROP_LIST || op == DROP_TREE {
+        life_end(s, i.token, op, owner, null)
+        return
+    }
+    slots[i.dst] = null
+    if owner != null && owner.kind != LIFE_ARENA && owner.kind != LIFE_INPUT {
+        error(i.token, "expected a live arena handle")
+    }
+    if owner != null && owner.kind == LIFE_INPUT && owner.owner >= 0 {
+        life_describe_span(s, owner, s.compiler.pointer_bytes, 0, false)
+    }
+    let data = life_word(s, LIFE_STORAGE, if owner != null { owner.owner } else { -1 })
+    if owner != null { data.origin = owner.origin }
+    data.object = i.dst
+    if op == ARENA_ONE { data.extent = ty.base.size }
+    else if life_constant(slots[base + 1]) {
+        let n = slots[base + 1].offset
+        let width = ty.base.size
+        if n < 0 || (width > 0 && n > ARENA_ALLOC_LIMIT / width) {
+            error(i.token, "arena allocation size is out of range")
+        }
+        data.extent = n * width
+    } else if op == ARENA_ARRAY && integer_allocation(s.compiler, ty) {
+        // Call arguments are snapshots. A later write to the original
+        // variable cannot increase this allocation's capacity.
+        data.capacity = base + 1
+    }
+    if ty.kind == TY_WRITABLE_SLICE {
+        data.view = true
+        life_set_word(s, i.dst + 1, slots[base + 1])
+    }
+    life_forget_object(s, data.object, -1)
+    life_set_word(s, i.dst, data)
+}
+
+fn life_same_outputs(a: *LifeOutput, b: *LifeOutput) -> bool {
+    var left = a
+    var right = b
+    while left != right {
+        if left == null || right == null || left.index != right.index || left.fresh != right.fresh ||
+            left.handle != right.handle || left.write != right.write || left.nested != right.nested ||
+            left.indexed != right.indexed || left.borrowed != right.borrowed ||
+            left.target != right.target ||
+            left.count_input != right.count_input || left.step_input != right.step_input ||
+            left.subtract != right.subtract ||
+            left.destination != right.destination || left.nodes != right.nodes ||
+            !life_compatible(&left.value, &right.value) || left.value.offset != right.value.offset ||
+            left.value.dynamic != right.value.dynamic || left.value.extent != right.value.extent { return false }
+        left = left.next
+        right = right.next
+    }
+    true
+}
+
+fn life_record_exit(s: *LifeScan, outputs: *LifeOutput) {
+    let summary = s.body.lifetimes
+    s.state.facts.local_null = 0
+    // The caller gives a storage result its own object number. Only
+    // aliases across multiple outputs depend on this local identity.
+    if outputs != null && outputs.next == null && outputs.value.kind == LIFE_STORAGE {
+        outputs.value.object = 0
+    }
+    var exit = summary.exits
+    while exit != null {
+        if exit.facts == s.state.facts && life_same_effects(exit.effects, s.state.effects) &&
+            life_same_outputs(exit.outputs, outputs) { return }
+        exit = exit.next
+    }
+    exit = alloc_one(LifeExit, s.graph)
+    exit.facts = s.state.facts
+    exit.next = summary.exits
+    summary.exits = exit
+    var effect = s.state.effects
+    var effect_link = &exit.effects
+    while effect != null {
+        *effect_link = alloc_one(LifeEffect, s.graph)
+        **effect_link = *effect
+        effect_link = &(*effect_link).next
+        effect = effect.next
+    }
+    var output = outputs
+    var output_link = &exit.outputs
+    while output != null {
+        *output_link = alloc_one(LifeOutput, s.graph)
+        **output_link = *output
+        output_link = &(*output_link).next
+        output = output.next
+    }
+}
+
+// A returned object may embed its own arena handle. A bare pointer to
+// arena storage does not carry authority to release its owner.
+fn life_arena_field(s: *LifeScan, v: *LifeWord) -> i64 {
+    if v.kind != LIFE_STORAGE || v.dynamic { return -1 }
+    var field = s.state.stores
+    while field != null {
+        let h = field.value
+        if field.object == v.object && (h.kind == LIFE_ARENA || h.kind == LIFE_INPUT) &&
+            h.owner == v.owner && h.expired == null { return field.offset }
+        field = field.next
+    }
+    -1
+}
+
+fn life_handle(s: *LifeScan, v: *LifeWord) -> i64 {
+    let field = life_arena_field(s, v)
+    if field < 0 || field < v.offset { return -1 }
+    field - v.offset
+}
+
+fn life_output(s: *LifeScan, site: *Token, v: *LifeWord, index: i64, outputs: *LifeOutput) -> *LifeOutput {
+    let result = alloc_one(LifeOutput, s.mem)
+    result.index = index
+    result.value = *v
+    if v.capacity > 0 {
+        result.count_input = life_input_number(s, v.capacity)
+        result.value.capacity = -1
+    }
+    if v.step.site != null {
+        result.step_input = life_input_number(s, v.step.slot)
+        result.subtract = v.step.subtract
+        if result.step_input != 0 { result.value.dynamic = false }
+        else if !v.element { result.step_input = -1 }
+        result.value.step = zeroed(LifeStep)
+    }
+    if index == 0 && slice_kind(s.body.func.result) && v.kind == LIFE_INPUT && v.origin != null {
+        result.value.view = true
+    }
+    result.handle = life_handle(s, v)
+    result.fresh = v.owner >= s.body.inputs
+    if result.fresh && life_node(v) { result.nodes = life_export_nodes(s, site, v) }
+    else if result.fresh && (v.kind != LIFE_STORAGE || result.handle >= 0) { life_spend(s, v.owner) }
+    result.next = outputs
+    result
+}
+
+fn life_return(s: *LifeScan, i: *Ins) {
+    let f = s.body.func
+    let on_entry = s.state.owed
+    var outputs: *LifeOutput = null
+    // On a failed open the caller gets no resource. Keep the success
+    // flag with each ownership outcome instead of taking both branches.
+    if f.result == s.compiler.bool_ty && s.demand == null && life_constant(s.state.words[i.x]) {
+        outputs = alloc_one(LifeOutput, s.mem)
+        outputs.value = *s.state.words[i.x]
+        outputs.handle = -1
+    }
+    if f.result.has_address {
+        var n = 0
+        while n < f.result.size {
+            let v = s.state.words[life_at(s, i.x, n)]
+            life_check_callback(i.token, v)
+            // A cancelled request can dispose of its item and return null.
+            // Keep that result with the release so a success check excludes it.
+            let cancelled = f.result.kind == TY_PTR && s.state.effects != null && life_empty(v)
+            if n == 0 && life_constant(v) && (f.result.kind == TY_SUM ||
+                life_node_result(s.compiler, f.result) || cancelled) {
+                let tag = alloc_one(LifeOutput, s.mem)
+                tag.value = *v
+                tag.handle = -1
+                tag.next = outputs
+                outputs = tag
+            } else if life_address(v) && v.owner != -1 && life_pointer_at(f.result, n) {
+                life_use(i.token, v)
+                if v.kind == LIFE_LOCAL { error(i.token, "cannot return a pointer to local storage") }
+                outputs = life_output(s, i.token, v, n, outputs)
+            }
+            n += s.compiler.pointer_bytes
+        }
+    }
+    var stored = s.state.stores
+    while stored != null {
+        outputs = life_writes(s, i.token, stored, outputs)
+        stored = stored.next
+    }
+    if outputs != null { life_children(s, i.token, outputs) }
+    // Adding a record to an external table can return a borrowed pointer
+    // to that same record. Do not grant the caller a second obligation.
+    var output = outputs
+    while output != null {
+        if output.fresh && output.nodes == null {
+            var debt = on_entry
+            while debt != null && debt.owner != output.value.owner { debt = debt.next }
+            output.borrowed = debt == null
+        }
+        output = output.next
+    }
+    var d = s.state.owed
+    while d != null {
+        if d.kind == LIFE_CELL {
+            life_error(i.token, "dynamic cell still live at return. Free it or return ownership",
+                d.site, "cell acquired here. Consider defer free_cell(p)")
+        }
+        if d.kind >= LIFE_LIST {
+            life_error(i.token, "heap node still live at return. Free it or return ownership",
+                d.site, "node acquired here. A shallow free leaves its children live")
+        }
+        life_error(i.token, "arena still live at return. Release it or return ownership",
+            d.site, "arena acquired here. Consider defer release(mem)")
+        d = d.next
+    }
+    life_record_exit(s, outputs)
+}
+
+fn life_effects(s: *LifeScan, i: *Ins, base: i64, effect: *LifeEffect) {
+    if effect == null { return }
+    life_effects(s, i, base, effect.next)
+    let input = life_resolve(s, base, effect.input, effect.origin,
+        effect.operation == ARENA_RELEASE || effect.operation == HEAP_FREE)
+    // A loop may operate on a succession of objects through the same
+    // external field. Only a resolved handle identifies a fixed object.
+    if s.changing && i.func != null && (i.func.code.lifetimes.writes || i.func.code.lifetimes.updates) &&
+        input != null && input.kind == LIFE_INPUT && input.origin != null &&
+        !input.shape_input && (effect.operation == ARENA_RELEASE || effect.operation == ARENA_RESET) { return }
+    if effect.operation == OBSERVE_NODE {
+        life_use(i.token, input)
+        life_observe_node(s, input)
+        return
+    }
+    if effect.shape != null || effect.field != null {
+        life_apply_shape_effect(s, i, base, effect, input)
+        return
+    }
+    if effect.operation == RELEASE_LIST || effect.operation == RELEASE_TREE {
+        let list = effect.operation == RELEASE_LIST
+        life_release_nodes(s, i.token, life_collect(s, i.token, input, list, null, 0), list)
+        return
+    }
+    var target: *LifeWord = null
+    if effect.operation == ARENA_ABSORB {
+        target = life_actual(s, base, effect.target, effect.destination)
+    }
+    life_end(s, i.token, effect.operation, input, target)
+}
+
+// Resolve every result against the same input state. Writing a record
+// can overwrite a pointer that is also the source of another result.
+struct LifeResolved {
+    output: *LifeOutput
+    target: *LifeWord
+    value: *LifeWord
+    external: bool
+    next: *LifeResolved
+}
+
+fn life_inherit(s: *LifeScan, i: *Ins, base: i64, exit: *LifeExit) {
+    s.incoming = s.state.stores
+    s.invoking = i
+    life_effects(s, i, base, exit.effects)
+    var resolved: *LifeResolved = null
+    var nodes: *LifeNodeMap = null
+    var node_index = 0
+    var ordinal = 0
+    var output = exit.outputs
+    while output != null {
+        let result = alloc_one(LifeResolved, s.mem)
+        result.output = output
+        var index = life_at(s, i.dst, output.index)
+        if output.write {
+            if output.nested {
+                var parent = resolved
+                while parent != null && (parent.output.value.kind != LIFE_STORAGE ||
+                    parent.output.value.object != output.target) { parent = parent.next }
+                if parent != null {
+                    result.target = parent.value
+                    result.external = parent.external
+                }
+            } else {
+                let dest = life_actual(s, base, output.target, output.destination)
+                result.target = dest
+                // Keep a known field through a replacement. For an unknown
+                // slot managed inside a loop, the external record retains
+                // the object and the handles in its child records.
+                result.external = s.changing && dest != null && !dest.shape_input && !output.indexed &&
+                    (dest.kind == LIFE_INPUT || life_handle(s, dest) >= 0) &&
+                    life_load_word(s, dest, output.index) == null
+            }
+            // Unit calls have no result slot. Use a distinct logical
+            // identity for each field written through an input.
+            index = (i.position + 1) * s.width + ordinal
+            ordinal += 1
+        }
+        let original = &output.value
+        if original.expired != null || life_constant(original) || original.kind == LIFE_LITERAL {
+            result.value = original
+        } else if output.nodes != null {
+            result.value = life_import_nodes(s, i, base, output, &nodes, &node_index)
+        } else if output.fresh {
+            var alias = resolved
+            while alias != null && (!alias.output.fresh || alias.output.value.owner != original.owner) {
+                alias = alias.next
+            }
+            let ptr = life_copy(s, original)
+            if alias == null {
+                let kind = if original.kind == LIFE_CELL { LIFE_CELL } else { LIFE_ARENA }
+                ptr.owner = life_grant(s, i, kind, index).owner
+                if output.borrowed { life_spend(s, ptr.owner) }
+            } else { ptr.owner = alias.value.owner }
+            ptr.object = if ptr.kind == LIFE_STORAGE { index } else { ptr.owner }
+            result.value = ptr
+        } else {
+            let source = life_actual(s, base, original.owner, original.origin)
+            if original.shape_input && life_empty(source) && original.offset == 0 && !original.dynamic {
+                result.value = source
+            }
+            if life_address(source) {
+                var ptr = life_copy(s, source)
+                if original.kind == LIFE_STORAGE {
+                    ptr = life_copy(s, original)
+                    ptr.owner = source.owner
+                    ptr.origin = source.origin
+                    ptr.object = index
+                } else {
+                    ptr.offset += original.offset
+                    if original.offset != 0 { ptr.element = false }
+                    if original.dynamic {
+                        ptr.step = zeroed(LifeStep)
+                        ptr.dynamic = true
+                        ptr.element = original.element
+                    }
+                    // A typed view obtained from an arena-backed container
+                    // carries its owner's lifetime. Its representation
+                    // invariant is a premise, never a separation proof.
+                    if ptr.indirect && original.view { ptr.view = true }
+                }
+                result.value = ptr
+            }
+        }
+        let ptr = result.value
+        if original.kind == LIFE_STORAGE && original.expired == null && ptr != null {
+            if output.count_input > 0 {
+                let count = base + output.count_input - 1
+                let n = s.state.words[count]
+                if life_constant(n) && n.offset >= 0 && n.offset <= ARENA_ALLOC_LIMIT / 8 {
+                    ptr.capacity = 0
+                    ptr.extent = n.offset * 8
+                } else { ptr.capacity = count }
+            }
+            var other = resolved
+            while other != null {
+                if other.output.value.kind == LIFE_STORAGE && other.output.value.object == original.object &&
+                    other.value != null {
+                    ptr.object = other.value.object
+                    break
+                }
+                other = other.next
+            }
+            // As with a direct allocation, reusing a result slot on a
+            // loop back edge must not revive fields from the last object.
+            // Install the new fields only after all aliases are resolved.
+            if other == null { life_forget_object(s, ptr.object, -1) }
+        }
+        if life_address(ptr) && output.step_input != 0 {
+            if output.step_input > 0 {
+                life_shift(s, i, ptr, base + output.step_input - 1, output.subtract)
+                if life_buffer(ptr) { life_check_buffer(s, i, ptr, 0) }
+            } else {
+                ptr.step.site = i
+                ptr.step.slot = -1
+            }
+        }
+        result.next = resolved
+        resolved = result
+        output = output.next
+    }
+    var run = zeroed(LifeRun)
+    while resolved != null {
+        output = resolved.output
+        let ptr = resolved.value
+        if output.write {
+            let dest = resolved.target
+            // Output fields describe a surviving record. A destructor
+            // may have released that record after clearing the fields.
+            if dest != null && dest.expired == i.token {
+                resolved = resolved.next
+                continue
+            }
+            life_use(i.token, dest)
+            if life_constant(dest) { error(i.token, "output parameter requires writable storage") }
+            if output.borrowed && !output.nested && life_address(dest) && dest.kind != LIFE_LOCAL {
+                // An alias of an indexed item can change without a write
+                // to this field. Retain no fixed table entry for it.
+                if !dest.dynamic { life_forget_object(s, dest.object, dest.offset + output.index) }
+                resolved = resolved.next
+                continue
+            }
+            if resolved.external && ptr != null && ptr.kind != LIFE_LOCAL && !life_node(ptr) {
+                if output.fresh && (ptr.kind != LIFE_STORAGE || output.handle >= 0) {
+                    life_spend(s, ptr.owner)
+                } else if ptr.kind == LIFE_STORAGE && ptr.owner < s.body.inputs {
+                    life_transfer(s, i.token, ptr)
+                }
+                resolved = resolved.next
+                continue
+            }
+            if output.indexed {
+                life_table_store(s, i.token, dest, ptr)
+            } else if life_address(dest) && !dest.dynamic {
+                let offset = dest.offset + output.index
+                life_check_span(i.token, dest, output.index + s.compiler.pointer_bytes)
+                let slot = life_stack_slot(s, dest, offset)
+                if slot >= 0 { life_set_word(s, slot, ptr) }
+                else if life_node(dest) || dest.shape_input { life_node_store(s, i.token, dest, offset, ptr) }
+                else { life_store_field(s, dest, offset, ptr, &run) }
+            } else if (dest == null || dest.kind == LIFE_INPUT) && output.fresh &&
+                (ptr.kind != LIFE_STORAGE || output.handle >= 0) {
+                // The caller's dynamic table owns the handle. Its
+                // individual elements have no fixed slot in this frame.
+                life_spend(s, ptr.owner)
+            }
+        } else { life_set_word(s, life_at(s, i.dst, output.index), ptr) }
+        if output.handle >= 0 && life_address(ptr) {
+            let h = life_word(s, if ptr.owner < s.body.inputs { LIFE_INPUT } else { LIFE_ARENA }, ptr.owner)
+            h.origin = ptr.origin
+            life_store_pointer(s, ptr, ptr.offset + output.handle, h)
+        }
+        resolved = resolved.next
+    }
+}
+
+// At a call to a verified routine, the callee may use the entire
+// footprint. Two offsets into one allocation are allowed if their
+// half-open byte ranges are disjoint.
+fn life_width(s: *LifeScan, site: *Token, law: *IntContract, r: *Resource, base: i64) -> i64 {
+    if law.buffer == null { return 8 }
+    let length = s.state.words[base + r.length]
+    if !life_constant(length) { return -1 }
+    if length.offset < 0 || length.offset > buffer_extent_limit(s.compiler) {
+        error(site, "invalid length for a verified buffer")
+    }
+    length.offset * 8
+}
+
+fn life_disjoint(a: *LifeWord, size: i64, b: *LifeWord, count: i64) -> bool {
+    if size == 0 || count == 0 { return true }
+    if !life_address(a) || !life_address(b) || a.indirect || b.indirect { return false }
+    if a.kind == LIFE_INPUT || b.kind == LIFE_INPUT { return false }
+    if a.kind != b.kind { return true }
+    if a.kind != LIFE_LOCAL && a.object != b.object { return true }
+    if a.dynamic || b.dynamic || size < 0 || count < 0 { return false }
+    var x = a.offset
+    var y = b.offset
+    if a.kind == LIFE_LOCAL { x += 8 * a.owner; y += 8 * b.owner }
+    x + size <= y || y + count <= x
+}
+
+fn life_footprint(s: *LifeScan, i: *Ins, law: *IntContract, base: i64) {
+    let site = i.token
+    var r = law.resources
+    while r != null {
+        let ptr = s.state.words[base + r.slot]
+        let size = life_width(s, site, law, r, base)
+        if size != 0 {
+            if !life_address(ptr) || ptr.kind == LIFE_ARENA || (ptr.indirect && !(r.view && ptr.view)) {
+                error(site, "verified access requires live storage")
+            }
+            if !ptr.dynamic && (ptr.offset & 7) != 0 {
+                error(site, "verified access requires aligned storage")
+            }
+            if !(r.view && ptr.view) {
+                life_extent_available(i, ptr)
+                if ptr.kind == LIFE_INPUT || ptr.dynamic || (ptr.extent < 0 && ptr.capacity == 0) {
+                    error(site, "cannot prove the extent of a raw pointer. Pass a slice or declare a spatial precondition")
+                }
+                if ptr.capacity != 0 && law.buffer != null {
+                    if ptr.offset < 0 { error(site, "memory access precedes the allocation") }
+                    life_bound(s, i, base + r.length, ptr.capacity, -(ptr.offset / 8))
+                } else if ptr.capacity != 0 {
+                    if ptr.offset < 0 { error(site, "memory access precedes the allocation") }
+                    life_bound(s, i, -1, ptr.capacity, -(ptr.offset / 8) - 1)
+                } else if size < 0 {
+                    life_check_span(site, ptr, 0)
+                    life_bound(s, i, base + r.length, 0, (ptr.extent - ptr.offset) / 8)
+                }
+            }
+            if size > 0 { life_check_span(site, ptr, size) }
+            if life_node(ptr) {
+                if ptr.offset != 0 || size > 8 {
+                    error(site, "a verified integer access may only use the heap node payload")
+                }
+                if size < 0 { life_bound(s, i, base + r.length, 0, 1) }
+                if r.writable { life_node_store(s, site, ptr, 0, null) }
+            }
+            var prior = law.resources
+            while prior != r {
+                if law.buffer == null || declared_disjoint(law, prior, r) {
+                    let other = s.state.words[base + prior.slot]
+                    let count = life_width(s, site, law, prior, base)
+                    if !life_disjoint(ptr, size, other, count) {
+                        error(site, "could not prove disjoint storage for verified call")
+                    }
+                }
+                prior = prior.next
+            }
+        }
+        r = r.next
+    }
+}
+
+// Function types have no place to carry an allocation or release effect.
+// A local, known target can be analyzed at an indirect call. An escaping
+// callback must retain that target through comptime specialization.
+fn life_manages_memory(f: *Function) -> bool {
+    if f != null && symbolic_function(f) {
+        let law = f.contract_item.contract.integer
+        return law.shape != 0 || law.transform != 0
+    }
+    if f == null || f.code == null || f.code.lifetimes == null { return false }
+    let summary = f.code.lifetimes
+    if summary.operation != 0 { return true }
+    var exit = summary.exits
+    while exit != null {
+        if exit.effects != null { return true }
+        var out = exit.outputs
+        while out != null {
+            if out.fresh { return true }
+            out = out.next
+        }
+        exit = exit.next
+    }
+    false
+}
+
+fn life_callback_error(site: *Token) {
+    error(site, "a function pointer would lose memory effects. Use a direct call or a comptime callback")
+}
+
+fn life_check_callback(site: *Token, v: *LifeWord) {
+    if v != null && v.kind == LIFE_FUNCTION && life_manages_memory(v.function) { life_callback_error(site) }
+}
+
+// Return true if the successor is already queued for each possible effect.
+fn life_call(s: *LifeScan, i: *Ins) -> bool {
+    let words = s.state.words
+    var base = i.x
+    var f = i.func
+    if i.kind == OP_INVOKE {
+        let target = words[base]
+        if target != null { f = target.function }
+        base += 1
+    }
+    var exposed_node = false
+    var j = base
+    while j < i.x + i.y {
+        if life_node(words[j]) || (words[j] != null && words[j].shape_input) { exposed_node = true }
+        life_use(i.token, words[j])
+        life_check_callback(i.token, words[j])
+        life_expose(s, words[j])
+        if s.compiler.pointer_bytes == 4 {
+            let upper = words[s.body.slots + j]
+            life_use(i.token, upper)
+            life_expose(s, upper)
+        }
+        j += 1
+    }
+    let width = written(i)
+    life_clear(s, i.dst, width)
+    if exposed_node && f != null && !symbolic_function(f) { life_expose_nodes(s, i.token, f, base) }
+    if f == null || f.code == null { return false }
+    if symbolic_function(f) {
+        let law = f.contract_item.contract.integer
+        if law.shape != 0 || law.transform != 0 { life_structure(s, i, f, base) }
+        else { life_footprint(s, i, law, base) }
+        return false
+    }
+    let summary = f.code.lifetimes
+    if summary == null { return false }
+    if summary.updates { s.changing = true }
+    if summary.operation != 0 {
+        life_allocate(s, i, summary.operation, base, f.result)
+        return false
+    }
+    var span = summary.spans
+    while span != null {
+        if life_nulls(s, base, span.nulls) { life_check_argument(s, i, base, span) }
+        span = span.next
+    }
+    var exit = summary.exits
+    // A helper can return only on a null input and terminate the process
+    // otherwise. Even a single exit with no writes can carry that guard.
+    if exit == null || (exit.next == null && exit.effects == null && exit.outputs == null &&
+        exit.facts.known == 0) { return false }
+    if !summary.writes && !life_needed(s, i.dst, width) { return false }
+    s.incoming = s.state.stores
+    s.invoking = i
+    if exit.next == null {
+        if !life_accept(s, base, f.code, exit.facts) { return true }
+        life_inherit(s, i, base, exit)
+        return false
+    }
+    if i.next == null { return false }
+    s.conditional = true
+    let saved = life_snapshot(s, i)
+    while exit != null {
+        if life_accept(s, base, f.code, exit.facts) {
+            life_inherit(s, i, base, exit)
+            life_follow(s, i.next)
+        }
+        exit = exit.next
+        if exit != null { life_restore(s, saved) }
+    }
+    true
+}

@@ -1,0 +1,795 @@
+// The check process is disposable. A syntax/type error still returns all
+// name resolutions reached before the diagnostic, then exits normally for
+// the compiler. Only this process ever sees compiler tokens or symbol tables.
+import "lsp/facts.jhp" as facts
+import "source_docs.jhp" as output_info
+import "lsp/host.jhp" as editor_host
+import "../lib/std/env.jhp" as editor_env
+include "editor_lex.jhp"
+
+// Projects embedding the compiler import types both through @jihoop/lib
+// and @std. Match the toolchain pinned by the project so those imports
+// have one file identity, even when the server runs from another install.
+fn editor_libraries(pr: *Project) {
+    if pr.root == null || editor_env.nonempty(pr.env, "JIHOOP_LIB") != null { return }
+    let core = dependency(pr.root, "jihoop")
+    if core == null { return }
+    prepare_imports(pr)
+    let a = pr.mem
+    let dir = core.resolved.dir
+    if regular_file(a, file_at(a, dir, "compiler/driver.jhp")) &&
+        regular_file(a, file_at(a, dir, "lib/std/arena.jhp")) &&
+        regular_file(a, file_at(a, dir, "lib/libjihoop/platform.jhp")) {
+        pr.libraries = file_at(a, dir, "lib")
+    }
+}
+
+// Check the declaration being edited, even if its saved version is broken.
+// A parser error emits spans for this snapshot. On success the full language
+// check emits its own index, as for any other Jihoop library module.
+fn editor_manifest(doc: *Source) -> bool {
+    if !equal(final_component(doc.path), "project.jhp") { return false }
+    let a = arena()
+    let s = inline_source(a, doc.path, doc.data)
+    s.index = facts.output(a)
+    s.file_id = facts.add_source(s.index, s.path, s.data, s.len)
+    let manifest = project_header(a, s)
+    if manifest { parse_manifest(a, dir_name(a, s.path), s); }
+    release(a)
+    manifest
+}
+
+fn editor_options(a: *Arena, path: *u8, env: **u8, project: bool) -> *Options {
+    let opt = alloc_one(Options, a)
+    opt.path = path
+    opt.target = HOST_TARGET
+    opt.library = true
+    opt.default_static_safety = true
+    opt.offline = true
+    let data = buffer(a)
+    while true {
+        reserve(data, 16384)
+        let n = os_read(0, data.data + data.len, 16384)
+        if n == -4 { continue }
+        if n < 0 || data.len + n > facts.LIMIT { fatal("cannot read editor documents") }
+        if n == 0 { break }
+        data.len += n
+    }
+    var r = facts.reader(data.data, data.len)
+    let index = facts.output(a)
+    var record = zeroed(facts.Record)
+    var count = 0
+    var overlay: *Source = null
+    var document: *Source = null
+    while facts.next(&r, &record) {
+        count += 1
+        if count > 256 || record.tag != facts.SOURCE || record.name[0] == 0 ||
+            record.site.size > SOURCE_LIMIT || length(record.detail) != record.site.size {
+            fatal("invalid editor document")
+        }
+        let s = alloc_one(Source, a)
+        s.index = index
+        s.editor_open = true
+        s.path = record.name
+        s.line = 1
+        s.data = record.detail
+        s.len = record.site.size
+        s.next = overlay
+        overlay = s
+        if equal(s.path, path) { document = s }
+    }
+    if r.failed || document == null { fatal("missing editor document") }
+    if editor_manifest(document) { opt.project = new_project(a, env, true) }
+    else if !prepare_input(a, opt, env, null) { fatal("expected editor document") }
+    opt.project.overlay = overlay
+    if has_suffix(path, ".jhp") { editor_libraries(opt.project) }
+    let root = opt.project.root
+    if root != null && has_suffix(root.entry, ".jhp") && has_suffix(path, ".jhp") {
+        let entry = editor_host.canonical(a, file_at(a, root.dir, root.entry))
+        if !equal(entry, path) {
+            if project { opt.path = entry; opt.editor_fragment = path }
+            else {
+                var candidate = zeroed(facts.Record)
+                candidate.tag = facts.PROJECT
+                facts.emit(index, &candidate)
+            }
+        }
+    }
+    opt
+}
+
+// Ask the actual loader after declarations, including any implicit output
+// helpers. A standalone import has its own module and cannot supply private
+// names to the requested buffer.
+fn skip_editor_project(src: *Input, path: *u8) -> bool {
+    var s = src.sources
+    while s != null {
+        if s.editor_open && s.scope != null && s.scope.source != s &&
+            equal(path, editor_host.canonical(src.mem, s.path)) { return false }
+        s = s.next
+    }
+    // Leave a valid, empty index instead of lowering an unrelated entry.
+    src.project.overlay.index = facts.output(src.mem)
+    true
+}
+
+fn overlay_file(pr: *Project, path: *u8) -> *Source {
+    named_overlay(pr, path, editor_host.canonical(pr.mem, path))
+}
+
+fn named_overlay(pr: *Project, path: *u8, name: *u8) -> *Source {
+    var s = pr.overlay
+    while s != null {
+        if equal(s.path, name) || equal(s.path, path) { return s }
+        s = s.next
+    }
+    null
+}
+
+fn index_absent_variant(pr: *Project, name: *u8) {
+    var record = zeroed(facts.Record)
+    record.tag = facts.ABSENT_VARIANT
+    record.name = name
+    facts.emit(pr.overlay.index, &record)
+}
+
+fn project_identity(a: *Arena, pr: *Project, path: *u8, site: *Token) -> SourceIdentity {
+    if site == null && pr.snippet != null {
+        var id = zeroed(SourceIdentity)
+        id.key = path
+        return id
+    }
+    if pr.overlay != null {
+        let s = overlay_file(pr, path)
+        if s != null { return source_identity(a, s.path, null) }
+    }
+    source_identity(a, path, site)
+}
+
+fn project_source(a: *Arena, pr: *Project, path: *u8, site: *Token, size_hint: i64) -> *Source {
+    if site == null && pr.snippet != null { return pr.snippet }
+    if pr.overlay == null { return read_source_hint(a, path, size_hint) }
+    let snapshot = overlay_file(pr, path)
+    var s: *Source = null
+    if snapshot != null {
+        s = alloc_one(Source, a)
+        *s = *snapshot
+        s.next = null
+        s.path = path
+    } else {
+        let info = os_file_info(path, true)
+        if info.status != 0 || info.kind != REGULAR_FILE {
+            if site != null { report(site, "cannot open source ", path) }
+            fatal("cannot open editor source")
+        }
+        s = read_source_hint(a, path, info.size)
+    }
+    if length(s.data) != s.len { fatal("editor sources must not contain NUL") }
+    s.index = pr.overlay.index
+    s.file_id = facts.add_source(s.index, editor_host.canonical(a, path), s.data, s.len)
+    s
+}
+
+fn index_offset(t: *Token) -> i64 { t.line_start + t.col - 1 }
+
+fn index_span(t: *Token) -> facts.Span {
+    var pos = zeroed(facts.Span)
+    if t == null || t.src == null || t.src.file_id == 0 { return pos }
+    pos.file = t.src.file_id
+    pos.start = index_offset(t)
+    if pos.start < 0 || pos.start > t.src.len { return zeroed(facts.Span) }
+    pos.size = source_token_size(t)
+    pos
+}
+
+// A string token stores the decoded size. Reading a signature needs the
+// original size, even when no language server is recording source spans.
+fn source_token_size(t: *Token) -> i64 {
+    let s = t.src
+    let start = index_offset(t)
+    var size = t.size
+    if (t.kind == TK_STR || t.kind == TK_BYTE) && start < s.len {
+        let ch = s.data[start]
+        if ch == 34 || ch == 39 || ch == 96 {
+            var end = start + 1
+            while end < s.len && s.data[end] != ch {
+                if ch != 96 && s.data[end] == 92 && end + 1 < s.len { end += 1 }
+                end += 1
+            }
+            size = end - start + 1
+        } else {
+            // Dotted imports expand into synthetic @alias/path strings.
+            size = 0
+            while start + size < s.len {
+                let c = s.data[start + size]
+                // The lexer has already validated every non-ASCII name byte.
+                if c < 128 && !letter(c as i64) && !ascii_digit(c) { break }
+                size += 1
+            }
+        }
+    }
+    if size > s.len - start { size = s.len - start }
+    size
+}
+
+// Exclude invented names from elaboration, startup and generated bridges.
+fn index_name(t: *Token) -> bool {
+    if t == null || t.src == null || t.src.index == null || t.kind != TK_NAME { return false }
+    index_token(t)
+}
+
+fn index_token(t: *Token) -> bool {
+    if t.text == null || t.size != length(t.text) { return false }
+    let i = index_offset(t)
+    i >= 0 && t.size > 0 && i + t.size <= t.src.len && equal_bytes(t.src.data + i, t.text, t.size)
+}
+
+include "diagnostics.jhp"
+
+// Keep the underline and the optional correction separate. For example,
+// an assignment points at += but its correction edits an earlier let.
+fn index_diagnostic(t: *Token, id: i64, info: *DiagnosticInfo) {
+    if t.src.diagnostics_json { emit_diagnostic(t, id, info) }
+    if t.src.index == null { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.DIAGNOSTIC
+    r.kind = id
+    r.site = index_span(t)
+    if info != null && info.edit != null && info.replacement != null && info.edit.src == t.src && index_token(info.edit) {
+        r.target = index_span(info.edit)
+        r.scope = info.mode
+        r.name = info.replacement
+    }
+    r.finish = editor_host.error_offset()
+    facts.emit(t.src.index, &r)
+    var frame = t.src.checking
+    var depth = 0
+    while frame != null {
+        if index_name(frame.site) {
+            var note = zeroed(facts.Record)
+            note.tag = facts.INSTANTIATION
+            note.site = index_span(frame.site)
+            note.detail = instance_label(t.src.index.mem, frame.func)
+            facts.emit(t.src.index, &note)
+        }
+        depth += 1
+        frame = next_instance(frame, depth)
+    }
+    facts.finish(t.src.index)
+}
+
+fn index_goal(site: *Token, stop: *Token, start: i64) {
+    if site.src.index == null { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.GOAL
+    r.site = index_span(site)
+    r.target = index_span(stop)
+    r.scope = start
+    r.finish = editor_host.error_offset()
+    facts.emit(site.src.index, &r)
+}
+
+// Only the resolved fallback is a builtin. A local, imported or declared
+// print function keeps its own definition, signature and references.
+fn index_output(t: *Token, piped: bool) {
+    if !index_name(t) { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.BUILTIN
+    r.kind = facts.FUNCTION
+    r.site = index_span(t)
+    if piped { r.scope = 1 }
+    r.name = t.text
+    r.detail = output_info.output_label(t.text)
+    facts.emit(t.src.index, &r)
+}
+
+// A signature belongs to this use and its resolved declaration, never to
+// the declaration alone. In particular, two uses can share an instance.
+fn index_signature(site: *Token, decl: *Token, detail: *u8, first: i64, last: i64) {
+    var r = zeroed(facts.Record)
+    r.tag = facts.SIGNATURE
+    r.site = index_span(site)
+    r.target = index_span(decl)
+    r.detail = detail
+    r.scope = first
+    r.finish = last
+    facts.emit(site.src.index, &r)
+}
+
+fn index_supplied_types(types: *TypeBinding) -> i64 {
+    var count = 0
+    var t = types
+    while t != null && t.ty != null { count += 1; t = t.next }
+    count
+}
+
+// Type names can grow to 1 MiB. A long signature falls back to the
+// original declaration instead of copying an unbounded label per call.
+fn index_signature_text(b: *Buffer, text: *u8) -> bool {
+    if text == null || b.len + length(text) > 2048 { return false }
+    append_string(b, text)
+    true
+}
+
+fn index_callback_modifier(b: *Buffer, site: *Token) {
+    if site != null {
+        append_string(b, site.text)
+        push(b, ' ')
+    }
+}
+
+fn index_signature_type(b: *Buffer, f: *Function, named: bool, supplied: i64) -> bool {
+    push(b, '(')
+    var t = f.type_args
+    var i = 0
+    while i < supplied {
+        if i > 0 { append_string(b, ", ") }
+        append_string(b, "comptime ")
+        if t == null || !index_signature_text(b, t.param.name) { return false }
+        append_string(b, ": type")
+        t = t.next
+        i += 1
+    }
+    var p = f.args
+    while p != null {
+        if i > 0 { append_string(b, ", ") }
+        if named {
+            if p.name == null || !index_signature_text(b, p.name.text) { return false }
+            append_string(b, ": ")
+        }
+        if !index_signature_text(b, p.ty.name) { return false }
+        p = p.next
+        i += 1
+    }
+    // Bound functions follow the ordinary values. Their public type
+    // does not include the caller's local parameter names.
+    var cb = f.bound
+    while named && cb != null {
+        if i > 0 { append_string(b, ", ") }
+        append_string(b, "comptime ")
+        if !index_signature_text(b, cb.parameter.name.text) { return false }
+        append_string(b, ": ")
+        index_callback_modifier(b, cb.parameter.effect_site)
+        append_string(b, "fn")
+        if !index_signature_type(b, cb.target, false, 0) { return false }
+        cb = cb.next
+        i += 1
+    }
+    push(b, ')')
+    if f.result == null { return false }
+    if f.result.kind != TY_UNIT {
+        append_string(b, " -> ")
+        if !index_signature_text(b, f.result.name) { return false }
+    }
+    b.len <= 2048
+}
+
+// Signature help also indexes function values and incomplete calls. Record
+// actual invocations separately, keeping the bound target of a comptime
+// callback even when ordinary navigation points to the parameter.
+fn index_invocation(c: *Compiler, site: *Token, f: *Function) {
+    if !index_name(site) || c.body == null || c.body.func == null { return }
+    let caller = c.body.func.name
+    if caller == null || caller.src != site.src { return }
+    var rec = zeroed(facts.Record)
+    if index_name(caller) { rec.scope = index_offset(caller) + 1 }
+    else if caller.size != 0 || caller.text == null || !equal(caller.text, "main") { return }
+    rec.tag = facts.CALL
+    rec.site = index_span(site)
+    if index_name(f.name) { rec.target = index_span(f.name) }
+    facts.emit(site.src.index, &rec)
+}
+
+fn index_call(c: *Compiler, site: *Token, f: *Function, piped: bool, supplied: i64) {
+    if !index_name(site) { return }
+    var decl = f.name
+    var effect = f.effect_site
+    var named = true
+    if c.active != null && site.resolved == null {
+        var cb = c.active.bound
+        while cb != null {
+            if cb.target == f && equal(cb.parameter.name.text, site.text) {
+                decl = cb.parameter.name
+                effect = cb.parameter.effect_site
+                index_reference(site, decl)
+                named = false
+                break
+            }
+            cb = cb.next
+        }
+    }
+    if named && (f.start == null || (!piped && !f.infer_result && f.instantiation == null)) { return }
+    if !index_name(decl) || site.size > 2048 { return }
+    let b = buffer(site.src.index.mem)
+    if named {
+        index_callback_modifier(b, effect)
+        append_string(b, "fn ")
+    }
+    append_string(b, site.text)
+    if !named {
+        append_string(b, ": ")
+        index_callback_modifier(b, effect)
+        append_string(b, "fn")
+    }
+    if index_signature_type(b, f, named, supplied) {
+        index_signature(site, decl, as_c_string(b), if piped { supplied + 1 } else { 0 }, 0)
+    }
+}
+
+// The first value commits the prefix of explicit type arguments. Even
+// before the rest of the arguments are written, the checker knows which
+// parameters of the original declaration are already supplied implicitly.
+fn index_missing_argument(c: *Compiler, site: *Token, f: *Function, piped: bool, supplied: i64) {
+    if !index_name(site) { return }
+    if site.resolved == null && bound_function(c, site) == f {
+        index_call(c, site, f, piped, supplied)
+        return
+    }
+    if !index_name(f.name) { return }
+    var last = if piped { 1 } else { 0 }
+    var t = f.params
+    while t != null && !t.inferred { last += 1; t = t.next }
+    if last > supplied { index_signature(site, f.name, null, supplied + 1, last) }
+}
+
+fn index_indirect(site: *Token, local: *Local) {
+    if !callable_type(local.ty) || !index_name(site) || !index_name(local.name) { return }
+    let b = buffer(site.src.index.mem)
+    if !index_signature_text(b, site.text) { return }
+    append_string(b, ": ")
+    if index_signature_text(b, local.ty.name) { index_signature(site, local.name, as_c_string(b), 0, 0) }
+}
+
+// Keep the dot even before there is a valid member token. The compiler
+// already knows the type of a receiver such as matrix[i] or make_view().
+fn index_receiver(dot: *Token, member: *Token, receiver: *Value) {
+    var ty = receiver.ty
+    if ty.kind == TY_PTR { ty = ty.base }
+    let out = dot.src.index
+    var r = zeroed(facts.Record)
+    if ty.kind == TY_RECORD {
+        // Only open documents can request completion. Avoid recording
+        // every field access in the transitive imports of each check.
+        if !dot.src.editor_open { return }
+        let owner = index_owner(ty)
+        if !index_name(owner) || !index_token(dot) { return }
+        r.tag = facts.RECEIVER
+        r.site = index_span(dot)
+        r.target = index_span(owner)
+        if inside_module(dot, scope_of(owner)) { r.scope = 1 }
+        facts.emit(out, &r)
+        return
+    }
+    if receiver.quoted == null && !fixed_sequence(ty) && !slice_kind(ty) { return }
+    r.tag = facts.BUILTIN
+    r.kind = facts.FIELD
+    r.target = index_span(dot)
+    r.site.file = r.target.file
+    if member.src == dot.src && index_name(member) && spelled(member, "len") { r.site = index_span(member) }
+    r.name = "len"
+    r.detail = "len: i64"
+    if receiver.quoted != null {
+        r.detail = join(out.mem, "len: i64 = ", int_string(out.mem, receiver.quoted.size))
+    } else if fixed_sequence(ty) { r.detail = join(out.mem, "len: i64 = ", int_string(out.mem, ty.count)) }
+    facts.emit(out, &r)
+}
+
+fn index_reference(t: *Token, decl: *Token) {
+    if !index_name(t) || !index_name(decl) || t == decl { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.REFERENCE
+    r.site = index_span(t)
+    r.target = index_span(decl)
+    if r.site.file == r.target.file && r.site.start == r.target.start { return }
+    facts.emit(t.src.index, &r)
+}
+
+fn index_directive(t: *Token, target: *Source, tag: i64) {
+    if t == null || t.src.index == null || target == null || target.file_id == 0 { return }
+    var r = zeroed(facts.Record)
+    r.tag = tag
+    r.site = index_span(t)
+    r.target.file = target.file_id
+    facts.emit(t.src.index, &r)
+}
+
+fn index_include(t: *Token, s: *Source, module_source: *Source) {
+    if t == null || t.src.index == null { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.INCLUDE
+    r.site = index_span(t)
+    r.target.file = s.file_id
+    r.scope = module_source.file_id
+    facts.emit(t.src.index, &r)
+}
+
+// A title is the original signature, with a single space across lines.
+// Source text and local type names come from the front end, never a second
+// lexer in the language server.
+fn index_title(a: *Arena, s: *Source, start: i64, end: i64) -> *u8 {
+    let b = buffer(a)
+    var i = start
+    var gap = false
+    while i < end && i < s.len && i - start < 2048 {
+        let ch = s.data[i]
+        if ascii_space(ch) { gap = true }
+        else {
+            if gap && b.len > 0 { push(b, 32) }
+            push(b, ch as i64)
+            gap = false
+        }
+        i += 1
+    }
+    as_c_string(b)
+}
+
+fn index_declaration(t: *Token, kind: i64, detail: *u8, finish: i64, scope: i64, owner: *Token) {
+    if !index_name(t) { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.DECLARATION
+    r.site = index_span(t)
+    r.kind = kind
+    r.finish = finish
+    r.scope = scope
+    r.name = t.text
+    r.detail = detail
+    r.target = index_span(owner)
+    facts.emit(t.src.index, &r)
+}
+
+fn index_kind(t: *Token) -> i64 {
+    if spelled(t, "struct") || spelled(t, "union") { return facts.STRUCT }
+    if spelled(t, "type") || spelled(t, "hit") { return facts.ENUM }
+    if spelled(t, "const") { return facts.CONSTANT }
+    if spelled(t, "signature") { return facts.INTERFACE }
+    if spelled(t, "module") { return facts.MODULE }
+    facts.FUNCTION
+}
+
+fn source_signature(a: *Arena, item: *Item, name: *Token, end: *Token, last: *i64) -> *u8 {
+    let s = name.src
+    let kind = index_kind(item.keyword)
+    var header = index_offset(name) + name.size
+    var finish = header
+    var t = name.next
+    var body = false
+    let expression = spelled(item.keyword, "fn") || spelled(item.keyword, "def")
+    var close: *Token = null
+    while t != null && t != end && t.src == s && t.kind != TK_EOF {
+        if t == close { close = null }
+        else if !body && close == null {
+            if expression && spelled(t, "=") { body = true }
+            if spelled(t, "{") && t.close != null && t.close.next == end { body = true }
+            if spelled(t, "{") && (kind == facts.STRUCT || kind == facts.MODULE) { body = true }
+            close = t.close
+        }
+        finish = index_offset(t) + t.size
+        if (!body || t.next == end) && (t.kind == TK_STR || t.kind == TK_BYTE) {
+            finish = index_offset(t) + source_token_size(t)
+        }
+        if !body { header = finish }
+        t = t.next
+    }
+    *last = finish
+    index_title(a, s, index_offset(item.keyword), header)
+}
+
+fn index_item(item: *Item, name: *Token, end: *Token) {
+    if !index_name(name) { return }
+    let s = name.src
+    let a = s.index.mem
+    let kind = index_kind(item.keyword)
+    var finish = 0
+    let title = source_signature(a, item, name, end, &finish)
+    var owner: *Token = null
+    if scope_of(name) != null { owner = scope_of(name).name }
+    index_declaration(name, kind, title, finish, 0, owner)
+}
+
+// A constant is indexed before its initializer has been checked. Refine
+// that entry after inference, preserving the source and the symbol range.
+fn index_constant(g: *Global, last: *Token) {
+    let t = g.token
+    if !index_name(t) { return }
+    // An open file may refer to a constant in a closed import.
+    if index_owner(g.ty) != null { index_type(t, g.ty) }
+    if !spelled(g.definition.signature, "=") { return }
+    let a = t.src.index.mem
+    let b = buffer(a)
+    append_string(b, "const ")
+    if !index_signature_text(b, t.text) { return }
+    append_string(b, ": ")
+    if !index_signature_text(b, g.ty.name) { return }
+    if last != null && last.src == t.src && g.init.src == t.src {
+        let end = index_span(last)
+        let init = index_title(a, t.src, index_offset(g.init), end.start + end.size)
+        if b.len + 3 + length(init) <= 2048 {
+            append_string(b, " = ")
+            append_string(b, init)
+        }
+    }
+    index_declaration(t, facts.CONSTANT, as_c_string(b), 0, 0, null)
+}
+
+fn index_owner(ty: *Ty) -> *Token {
+    var base = ty
+    while base.kind == TY_PTR { base = base.base }
+    if base.family != null { base = base.family }
+    if base.symbol != null { return base.symbol.token }
+    null
+}
+
+// A type destination is separate from the reference used to find or
+// rename the callee or field. Keep scalar results too, since another
+// specialization of the same expression can have a named result.
+fn index_type(site: *Token, ty: *Ty) {
+    if !index_name(site) { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.TYPE_DEFINITION
+    r.site = index_span(site)
+    let owner = index_owner(ty)
+    if index_name(owner) { r.target = index_span(owner) }
+    facts.emit(site.src.index, &r)
+}
+
+// An expression ends with its last token. The next declaration, including
+// any blank lines before it, is outside this scope.
+fn index_scope(start: *Token, end: *Token) -> i64 {
+    var last = start
+    while last.next != null && last.next != end && last.next.src == start.src && last.next.kind != TK_EOF {
+        last = last.next
+        if last.close != null && last.close.src == start.src { last = last.close }
+    }
+    if spelled(last, "}") { return index_offset(last) }
+    let span = index_span(last)
+    span.start + span.size
+}
+
+// Collect parameter names even before a template has its first call.
+fn index_parameters(f: *Function) {
+    if (f.args == null && f.callbacks == null) || (!spelled(f.start, "=") && !is_template(f)) { return }
+    let s = f.name.src
+    let first = if f.contract_item != null { index_offset(f.contract_item.contract.site) } else { index_offset(f.start) + 1 }
+    let scope = index_scope(f.name, f.finish)
+    let a = s.index.mem
+    var p = f.args
+    while p != null {
+        if p.name.src == s {
+            let name = p.name.text
+            let ty = p.ty.name
+            let inferred = ty == null || (p.ty.kind == TY_PARAM && equal(name, ty))
+            let title = if inferred { join(a, name, " (inferred at each call)") } else { join(a, name, join(a, ": ", ty)) }
+            index_declaration(p.name, facts.PARAMETER, title, first, scope, index_owner(p.ty))
+        }
+        p = p.next
+    }
+    p = f.callbacks
+    while p != null {
+        if p.name.src == s {
+            var ty = p.ty.name
+            if p.effect_site != null { ty = join(a, p.effect_site.text, join(a, " ", ty)) }
+            let title = join(a, "comptime ", join(a, p.name.text, join(a, ": ", ty)))
+            index_declaration(p.name, facts.PARAMETER, title, first, scope, null)
+        }
+        p = p.next
+    }
+}
+
+// A later binder or a result can refer to an earlier parameter. Preserve
+// its written type, including nested commas in Path and other families.
+fn index_binders(s: *Source, first: *Syntax, scope: i64) {
+    var p = first
+    while p != null {
+        let name = p.name
+        if name.src == s && !spelled(name, "_") {
+            var last = name
+            var t = name.next
+            while t != null && t.src == s && t.kind != TK_EOF && (p.next == null || t != p.next.name) &&
+                !spelled(t, ",") && !spelled(t, ")") && !spelled(t, "]") {
+                if t.close != null && t.close.src == s { t = t.close }
+                last = t
+                t = t.next
+            }
+            let span = index_span(last)
+            let finish = span.start + span.size
+            let detail = index_title(s.index.mem, s, index_offset(name), finish)
+            let kind = if p.a == null { facts.PARAMETER } else { facts.VARIABLE }
+            index_declaration(name, kind, detail, finish, scope, null)
+        }
+        p = p.next
+    }
+}
+
+// Replace the bare name in a proof signature with the checked domain
+// on hover. Keep references, rename ranges and source text unchanged.
+fn index_inferred_binder(g: *Global, name: *Token, dom: *Term) {
+    let a = name.src.index.mem
+    var label = "i64"
+    if dom.kind == K_DATA || dom.kind == K_BITS_TYPE { label = dom.data.name }
+    else if dom.kind == K_MATH_TYPE { label = "MathInt" }
+    else if dom.kind == K_SIGMA { label = join(a, "[", join(a, int_string(a, word_array_width(dom, true)), "]i64")) }
+    let detail = join(a, name.text, join(a, ": ", label))
+    let scope = index_scope(g.token, g.definition.end)
+    index_declaration(name, facts.VARIABLE, detail, index_offset(name) + name.size, scope, null)
+}
+
+fn index_proof_parameters(item: *Item) {
+    let d = item.symbol.logic
+    if d.hidden == null && d.params == null { return }
+    let name = item.symbol.token
+    let scope = index_scope(name, item.end)
+    index_binders(name.src, d.hidden, scope)
+    index_binders(name.src, d.params, scope)
+}
+
+fn index_local(t: *Token, ty: *Ty, writable: bool, start: *Token, end: *Token) {
+    if !index_name(t) { return }
+    index_local_scope(t, ty, writable, start, local_end(t, end), facts.VARIABLE)
+}
+
+fn local_end(t: *Token, end: *Token) -> i64 {
+    if end != null && end.src == t.src { return index_offset(end) }
+    t.src.len + 1
+}
+
+// Preserve the source type in the editor after lowering it to a word
+// or a slice. The result binder is visible only inside its property.
+fn index_dependent_binder(name: *Token, last: *Token, scope: i64, argument: bool) {
+    if !index_name(name) || last.src != name.src { return }
+    let a = name.src.index.mem
+    let end = index_offset(last) + last.size
+    var detail = index_title(a, name.src, index_offset(name), end)
+    if argument { detail = join(a, "let ", detail) }
+    let kind = if argument && name.src.editor_open { facts.ARGUMENT } else { facts.VARIABLE }
+    index_declaration(name, kind, detail, end, scope, null)
+}
+
+fn index_argument(t: *Token, ty: *Ty, start: *Token, scope: i64) {
+    let kind = if t.src.editor_open { facts.ARGUMENT } else { facts.VARIABLE }
+    index_local_scope(t, ty, false, start, scope, kind)
+}
+
+fn index_local_scope(t: *Token, ty: *Ty, writable: bool, start: *Token, scope: i64, kind: i64) {
+    let a = t.src.index.mem
+    let label = if writable { "var " } else { "let " }
+    var type_name = ty.name
+    if type_name == null { type_name = "?" }
+    let title = join(a, label, join(a, t.text, join(a, ": ", type_name)))
+    // A for binder takes effect after the iterable expression.
+    var finish = 0
+    if start != null && start.src == t.src { finish = index_offset(start) }
+    index_declaration(t, kind, title, finish, scope, index_owner(ty))
+}
+
+fn index_field(f: *Field, owner: *Token) {
+    if !index_name(f.name) { return }
+    if f.name.src.editor_open { index_type(f.name, f.ty) }
+    let a = f.name.src.index.mem
+    let name = f.name.text
+    let detail = if f.ty.name == null { name } else { join(a, name, join(a, ": ", f.ty.name)) }
+    index_declaration(f.name, facts.FIELD, detail, 0, if f.hidden { 1 } else { 0 }, owner)
+}
+
+fn index_import(site: *Token, prefix: *u8, name: *u8, target: *Token, stop: *Token) {
+    if site == null || site.src.index == null || !index_name(target) { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.IMPORT
+    r.site = index_span(site)
+    r.target = index_span(target)
+    r.name = name
+    r.detail = prefix
+    if stop != null && stop.src == site.src { r.scope = index_offset(stop) }
+    facts.emit(site.src.index, &r)
+}
+
+fn index_alias(site: *Token, name: *u8, m: *Module) {
+    if site == null || site.src.index == null || m == null { return }
+    if m.name != null { index_reference(site, m.name) }
+    else { index_directive(site, m.source, facts.MODULE_ALIAS) }
+    var b = m.exports
+    while b != null {
+        if b.global != null { index_import(site, name, b.name, b.global.token, null) }
+        else if b.alias != null { index_import(site, name, b.name, b.site, null) }
+        b = b.exported
+    }
+}

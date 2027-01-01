@@ -1,0 +1,61 @@
+// Lookup belongs to the record's defining module. An import or a local
+// variable named next at the loop must not redirect this call.
+fn iterator_function(c: *Compiler, site: *Token, ty: *Ty) -> *Function {
+    let base = if ty.family != null { ty.family } else { ty }
+    if base.symbol == null || base.overlap || base.c_record != null { return null }
+    let owner = scope_of(base.symbol.token)
+    if owner == null || owner.names == null { return null }
+    let member = binding(owner, "next")
+    if member == null || member.global == null || member.global.func == null ||
+        scope_of(member.global.token) != owner || (!member.public && !inside_module(site, owner)) { return null }
+    let item = member.global.definition
+    if item == null || !spelled(item.keyword, "fn") { return null }
+    let proto = member.global.func
+    if proto.args == null || proto.args.next != null || proto.callbacks != null ||
+        proto.args.ty.kind != TY_PTR || proto.c_format != null || proto.startup { return null }
+    let state = proto.args.ty.base
+    if state != ty && (proto.params == null || ty.family == null || state.family != ty.family) { return null }
+    if proto.params == null { return proto }
+    let types = fresh_args(c, proto.params)
+    infer(types, state, ty)
+    default_types(c, proto, types)
+    if substitute(c, state, types) != ty { return null }
+    instance(c, proto, types, null, site)
+}
+
+// Lower directly to a loop over next(&cursor), stopping before the
+// body on None. A fresh cursor keeps even a named, immutable source
+// unchanged. No table lookup or function pointer survives in Core.
+fn iterator_loop(c: *Compiler, site: *Token, items: *Value, name: *Token, counter: *ForCounter) {
+    if symbolic_function(c.body.func) {
+        error(site, "a verified loop needs a range or an indexed collection")
+    }
+    let f = iterator_function(c, site, items.ty)
+    if f == null {
+        error_guided(site, advice.ITERATION, "an iterator needs fn next(cursor: *State) -> Option(Item) in its record's module")
+    }
+    let output = function_result(c, f, site)
+    layout(c, output, site, 0)
+    let some = option_payload(output)
+    if some == null { error(site, "next must return a sum with Some(value) and None") }
+    let source = freeze(c, items)
+    let cursor = value(c, items.ty, slots(c, words(items.ty)))
+    cursor.mode = LOCAL
+    copy_slots(c, cursor.pos, source.pos, words(items.ty))
+    let ptr = value(c, pointer(c, cursor.ty), address(c, cursor, site))
+    let arg = argument(c, site, ptr)
+    let saved = c.body.locals
+    let index = counter.index_name
+    if index != null {
+        counter.slot = immediate(c, 0)
+        push_local(c, index, c.int_ty, counter.slot, false)
+        if index.src.index != null { index_local(index, c.int_ty, false, c.tok, c.tok.close) }
+    }
+    let l = begin_loop(c, if index == null { null } else { counter })
+    let step = emit_core_call(c, site, f, arg, f.args, output, 1, OP_CALL, false)
+    branch(c, OP_FALSE, binary(c, OP_EQ, step.pos, immediate(c, some.index)), l.after)
+    push_local(c, name, some.payload.ty, step.pos + some.payload.offset / 8, false)
+    if name.src.index != null { index_local(name, some.payload.ty, false, c.tok, c.tok.close) }
+    loop_body(c, l)
+    restore_locals(c.body, saved)
+}

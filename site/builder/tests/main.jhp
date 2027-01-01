@@ -1,0 +1,222 @@
+// The same checks exercise the public site and its archive-free preview.
+import std.task { Context, Output, cd, files, output, read, run, write }
+import std.testing { expect, expect_equal, fail }
+import std.input { parse_int }
+import std.json as json
+import std.option { value_or }
+import std.path { file_path }
+import std.result { result_or }
+import std.string { from_c, to_c }
+import std.text { contains, ends_with, index_of, lines, next, replace, split, starts_with, words }
+import libjihoop.platform { os_file_info, OS_DIRECTORY, OS_REGULAR }
+
+fn site(ctx: *Context) -> str {
+    cd(ctx, "../..")
+    let args = ctx.args
+    if args.len < 1 { return "out/jihoop-site/dist" }
+    args[0]
+}
+
+fn check(ctx: *Context, command: []str, stdout: str) {
+    let result = output(ctx, command)
+    if result.code != 0 { println(command) }
+    expect_equal(result, Output { code: 0, stdout, stderr: "" })
+}
+
+// Read a downloadable certificate with the WASI checker.
+pub fn test_checker(ctx: *Context) {
+    let root = site(ctx)
+    check(ctx, ["node", "--no-warnings", "scripts/wasi.cjs", "--dir", ".",
+            format(ctx.mem, f"{root}/jproof.wasm"), format(ctx.mem, f"{root}/proofs/binary_search.jpc")],
+        "checked linear proofs: 303\nchecked heap paths: 0\n")
+}
+
+// Reproduce the lower bound proof in WASI and replay it against the downloadable Core.
+pub fn test_vc(ctx: *Context) {
+    let root = site(ctx)
+    let proofs = format(ctx.mem, f"{root}/proofs")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bounds.jhp"), read(ctx, "lib/std/verified/bounds.jhp"))
+    run(ctx, ["node", "--no-warnings", "scripts/wasi.cjs", "--dir", ctx.tmp,
+            format(ctx.mem, f"{root}/jihoop.wasm"), "check", "--offline", "--target", "wasm32",
+            "--vc-proof", "bounds.jvc", "bounds.jhp"])
+    expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/bounds.jvc")), read(ctx, format(ctx.mem, f"{proofs}/lower_bound.jvc")))
+    check(ctx, ["node", "--no-warnings", "scripts/wasi.cjs", "--dir", proofs,
+            format(ctx.mem, f"{root}/jproof.wasm"), "lower_bound.jvc", "lower_bound.jvir"],
+        "checked VC functions: 1\nrequired obligations: 341\nchecked refutations: 360\nexplored branches: 46\nmatched expected Core\n")
+}
+
+// Replay the original playground certificates independently.
+pub fn test_proofs(ctx: *Context) {
+    let root = site(ctx)
+    check(ctx, ["out/jproof", format(ctx.mem, f"{root}/proofs/verified_increment.jpc")],
+        "checked linear proofs: 3\nchecked heap paths: 0\n")
+    check(ctx, ["out/jproof", format(ctx.mem, f"{root}/proofs/binary_search.jpc")],
+        "checked linear proofs: 303\nchecked heap paths: 0\n")
+}
+
+// Check the browser worker, proof downloads and project imports.
+pub fn test_playground(ctx: *Context) {
+    let root = site(ctx)
+    run(ctx, ["node", "tests/playground.mjs", root])
+}
+
+// Compile the first program with the WASI compiler and run the resulting module.
+pub fn test_hello(ctx: *Context) {
+    let root = site(ctx)
+    let file = format(ctx.mem, f"{ctx.tmp}/hello.wasm")
+    run(ctx, ["cp", "-R", "lib", ctx.tmp])
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/hello.jhp"), read(ctx, "site/hello.jhp"))
+    run(ctx, ["node", "--no-warnings", "scripts/wasi.cjs", "--dir", ctx.tmp,
+            format(ctx.mem, f"{root}/jihoop.wasm"), "build", "hello.jhp", "-o", "hello.wasm"])
+    check(ctx, ["node", "--no-warnings", "scripts/wasi.cjs", file], "Hello, jihoop!\n")
+}
+
+// Folio verifies local links and the search index. Check the published
+// repository links and playground URLs here.
+const PROJECT: str = "https://jihoop-lang.github.io/jihoop/"
+const REPO: str = "https://github.com/jihoop-lang/jihoop/"
+
+fn before(text: str, delimiter: str) -> str {
+    var fields = split(text, delimiter)
+    next(&fields) |> value_or(text)
+}
+
+fn decode(ctx: *Context, text: str) -> str {
+    if !contains(text, "%") { return text }
+    let uri = format(ctx.mem, f"file:///{text}")
+    let path = file_path(ctx.mem, to_c(ctx.mem, uri))
+    if path == null { fail(format(ctx.mem, f"invalid link {text}")) }
+    str(from_c(path + 1))
+}
+
+fn source_link(ctx: *Context, href: str, page: str) {
+    if href.len < REPO.len { fail(href) }
+    let route = href[REPO.len..]
+    if route.len < 10 { return }
+    let file = starts_with(route, "blob/main/")
+    if !file && !starts_with(route, "tree/main/") { return }
+    let source = decode(ctx, before(before(route[10..], "#"), "?"))
+    let kind = if file { OS_REGULAR } else { OS_DIRECTORY }
+    if os_file_info(to_c(ctx.mem, source), true).kind != kind {
+        fail(format(ctx.mem, f"{page} links to missing source {source}"))
+    }
+}
+
+// Numbered practice links target a step in the published course and a
+// section on the homepage. Keep ordinary fragments as literal HTML IDs.
+fn home_anchor(ctx: *Context, root: str, id: str) -> str {
+    let section = before(id, "/")
+    if section == id || (section != "learn" && section != "challenges") { return id }
+    if section.len >= id.len { return id }
+    let digits = id[section.len + 1..]
+    for c in digits { if c < '0' || c > '9' { return id } }
+    let step = parse_int(digits) |> result_or(0)
+    if step < 1 { return id }
+    let file = if section == "learn" { "lessons.json" } else { "challenges.json" }
+    let course = json.decode(ctx.mem, read(ctx, format(ctx.mem, f"{root}/{file}")))
+    let lesson = json.at(course, step - 1)
+    if lesson == null || lesson.kind != json.OBJECT { return id }
+    section
+}
+
+// Only existing steps in the selected course resolve to a section.
+pub fn test_practice_links(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/lessons.json"), "[{},{}]")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/challenges.json"), "[{}]")
+    expect_equal(home_anchor(ctx, ctx.tmp, "learn/2"), "learn")
+    expect_equal(home_anchor(ctx, ctx.tmp, "challenges/1"), "challenges")
+    for id in ["learn", "learn/", "learn/0", "learn/3", "learn/+1", "learn/1/2", "learn%2F1", "challenges/2", "other/1"] {
+        expect_equal(home_anchor(ctx, ctx.tmp, str(id)), str(id))
+    }
+}
+
+fn published_link(ctx: *Context, root: str, examples: *json.Value, url: str) {
+    if url.len < PROJECT.len { fail(url) }
+    let route = url[PROJECT.len..]
+    let name = decode(ctx, before(before(route, "#"), "?"))
+    let file = if name == "" || ends_with(name, "/") {
+        format(ctx.mem, f"{root}/{name}index.html")
+    } else { format(ctx.mem, f"{root}/{name}") }
+    if os_file_info(to_c(ctx.mem, file), true).kind != OS_REGULAR {
+        fail(format(ctx.mem, f"missing published destination {url}"))
+    }
+    let hash = value_or(index_of(route, "#"), route.len)
+    if hash < 0 || hash > route.len { fail(url) }
+    if hash < route.len - 1 {
+        let fragment = str(route[hash + 1..])
+        let target = if name == "" || name == "index.html" { home_anchor(ctx, root, fragment) } else { fragment }
+        let id = decode(ctx, target)
+        let anchor = format(ctx.mem, f"id=\"{id}\"")
+        if !contains(read(ctx, file), anchor) { fail(format(ctx.mem, f"missing anchor {url}")) }
+    }
+    let query = value_or(index_of(route, "?"), route.len)
+    if query < 0 || query >= hash { return }
+    for arg in split(route[query + 1..hash], "&") {
+        if arg.len < 8 || !starts_with(arg, "example=") { continue }
+        let example = decode(ctx, arg[8..])
+        let key = format(ctx.mem, f"examples/{example}.jhp")
+        if json.field(examples, to_c(ctx.mem, key)) == null {
+            fail(format(ctx.mem, f"missing playground example {key}"))
+        }
+    }
+}
+
+fn check_links(ctx: *Context, root: str, examples: *json.Value, page: str, html: str) {
+    for attribute in [` href="`, ` src="`, ` data-ko-href="`] {
+        for i, part in split(html, attribute) {
+            if i == 0 || !starts_with(part, "https://") { continue }
+            let href = replace(ctx.mem, before(part, "\""), "&amp;", "&")
+            if starts_with(href, REPO) { source_link(ctx, href, page) }
+            else if starts_with(href, PROJECT) { published_link(ctx, root, examples, href) }
+            else if starts_with(href, "https://jihoop-lang.github.io/") &&
+                href != "https://jihoop-lang.github.io/" && !starts_with(href, "https://jihoop-lang.github.io/libmath/") {
+                fail(format(ctx.mem, f"unexpected sibling project link {href} on {page}"))
+            }
+        }
+    }
+}
+
+fn redirect(ctx: *Context, file: str, destination: str) {
+    let html = read(ctx, file)
+    expect(contains(html, `name="robots" content="noindex"`))
+    expect(contains(html, format(ctx.mem, f"rel=\"canonical\" href=\"{destination}\"")))
+    expect(contains(html, format(ctx.mem, f"location.replace(\"{destination}\" + location.search + location.hash)")))
+    expect(contains(html, format(ctx.mem, f"content=\"0;url={destination}\"")))
+    expect(contains(html, format(ctx.mem, f"<a href=\"{destination}\">")))
+}
+
+fn redirects(ctx: *Context, root: str, locale: str) {
+    let dir = format(ctx.mem, f"{root}/docs/{locale}")
+    let chapter = read(ctx, format(ctx.mem, f"{dir}script/index.html"))
+    expect(contains(chapter, `data-page="script.md"`))
+    expect(!contains(chapter, `name="robots" content="noindex"`))
+    let script = format(ctx.mem, f"{PROJECT}docs/{locale}script/")
+    for line in lines(read(ctx, "site/legacy-api.txt")) {
+        var parts = words(line)
+        let section = value_or(next(&parts), "")
+        for name in parts {
+            let slug = format(ctx.mem, f"api/{section}/{name}/")
+            let destination = if starts_with(section, "libmath") {
+                format(ctx.mem, f"https://jihoop-lang.github.io/libmath/docs/{locale}{slug}")
+            } else { script }
+            redirect(ctx, format(ctx.mem, f"{dir}{slug}index.html"), destination)
+        }
+    }
+    for name in words("affine algebra bundles cardinal derham derived differential eight geometry gluing math monad projective quotients twists yoneda") {
+        let destination = format(ctx.mem, f"https://jihoop-lang.github.io/libmath/docs/{locale}{name}/")
+        redirect(ctx, format(ctx.mem, f"{dir}{name}/index.html"), destination)
+    }
+}
+
+// Verify repository links and retired API bookmarks.
+pub fn test_manual(ctx: *Context) {
+    let root = site(ctx)
+    let examples = json.decode(ctx.mem, read(ctx, format(ctx.mem, f"{root}/examples.json")))
+    expect(examples != null && examples.kind == json.OBJECT)
+    for locale in ["", "ko/"] { redirects(ctx, root, locale) }
+    for page in files(ctx, root) {
+        if !ends_with(page, "/index.html") { continue }
+        let html = read(ctx, page)
+        check_links(ctx, root, examples, page, html)
+    }
+}

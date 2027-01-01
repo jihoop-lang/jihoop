@@ -1,0 +1,911 @@
+include "returns.jhp"
+include "iterator.jhp"
+include "defer.jhp"
+
+// A Core call can end a path even if its caller returns an ordinary
+// value on other paths. Only a checked result type or a trap can do so.
+fn never_returns(i: *Ins) -> bool {
+    if i.kind == OP_CALL { return i.func.result.kind == TY_NEVER }
+    if i.kind == OP_INVOKE { return i.signature.base.kind == TY_NEVER }
+    if i.kind == OP_ASM { return i.assembly.terminal }
+    i.kind == OP_HOST && host_builtin(i.token.text) == WASI_EXIT
+}
+
+// Join expression results in a fresh slot. A path that has returned or
+// jumped out of the block contributes no value and imposes no result type.
+fn merge(c: *Compiler, t: *Token, previous: *Value, input: *Value, infer_text: bool) -> *Value {
+    if input.ty == c.never { return previous }
+    var prior = previous
+    var arm = input
+    if arm.ty.kind == TY_HINT {
+        if prior.ty == c.never { return arm }
+        if prior.ty.kind == TY_HINT { return join_choices(c, prior, arm) }
+        arm = complete_choice(c, arm, prior.ty)
+    }
+    if prior.ty.kind == TY_HINT { prior = complete_choice(c, prior, arm.ty) }
+    var quotes = false
+    if prior.text_choice || (infer_text && prior.ty == c.never) {
+        if arm.text_choice || (arm.ty.kind == TY_PTR && arm.quoted != null) {
+            arm = quoted_view(c, arm)
+            quotes = true
+        } else if prior.text_choice && (arm.ty == c.null_ty || arm.ty == pointer(c, c.byte_ty)) {
+            // Earlier quotes have stored an address followed by a length.
+            // A raw pointer or null forces an address-only result. Its
+            // first word already has the correct representation.
+            prior.ty = pointer(c, c.byte_ty)
+        }
+    }
+    var result = prior
+    if prior.ty == c.int_ty && arm.ty.kind == TY_FLOAT { float_context(arm.ty, prior) }
+    if prior.ty == c.never {
+        result = value(c, arm.ty, slots(c, words(arm.ty)))
+        if arm.mode == FITS_BYTE { result.mode = FITS_BYTE }
+        result.has_range = arm.has_range
+        if arm.has_range { result.literals = arm.literals }
+        result.number = arm.number
+        result.upper = arm.upper
+    } else if (prior.mode == FITS_BYTE && arm.ty == c.byte_ty) ||
+        (prior.has_range && fixed_integer(arm.ty) && assignable(arm.ty, prior)) {
+        result.ty = arm.ty
+        result.has_range = false
+        result.literals = null
+        result.mode = VAL
+    } else if prefer_read_only_slice(prior.ty, arm.ty) {
+        result.ty = arm.ty
+    } else if prior.ty == c.null_ty && (arm.ty.kind == TY_PTR || function_pointer_type(arm.ty)) {
+        result.ty = arm.ty
+    } else {
+        require_type(t, prior.ty, arm)
+        if arm.mode != FITS_BYTE { result.mode = VAL }
+        if !arm.has_range { result.has_range = false }
+        if result.literals != null {
+            if arm.literals == null { result.literals = null }
+            else {
+                // Prepend the incoming arm, not the growing list of prior
+                // arms. A long flat match therefore takes linear time.
+                var last = arm.literals
+                while last.next != null { last = last.next }
+                last.next = result.literals
+                result.literals = arm.literals
+            }
+        }
+        if result.has_range {
+            if arm.number < result.number { result.number = arm.number }
+            if arm.upper > result.upper { result.upper = arm.upper }
+        }
+    }
+    result.text_choice = quotes
+    copy_slots(c, result.pos, freeze(c, arm).pos, words(result.ty))
+    return result
+}
+
+fn condition(c: *Compiler, t: *Token) -> *Value {
+    let test = freeze(c, expr(c, 1))
+    if spelled(c.tok, "=") {
+        if !equality_type(test.ty) { equality_error(c.tok, test.ty) }
+        comparison_error(c.tok)
+    }
+    require_type(t, c.bool_ty, test)
+    return test
+}
+
+// Parse a constructor and skip its bindings until the subject has been
+// evaluated. An outer name in the subject must keep its old meaning.
+// A loop invariant is also outside the scope of the successful pattern.
+// In a comprehension the scope ends at ] instead of the end of a block.
+fn branch_condition(c: *Compiler, t: *Token, other: *Ins, loop: *Loop, frontier: i64, end: *Token) {
+    if !eat(c, "let") {
+        let test = condition(c, t)
+        branch(c, OP_FALSE, test.pos, other)
+        if loop != null { loop_contract(c, loop, t, frontier) }
+        return
+    }
+    let name = reference(c, identifier(c))
+    let bindings = c.tok
+    if spelled(bindings, "(") && bindings.close != null {
+        c.prev = bindings.close
+        c.tok = bindings.close.next
+    }
+    let equals = c.tok
+    if !eat(c, "=") { error(equals, "use one = in a pattern, as in if let Some(n) = item") }
+    let site = c.tok
+    let subject = freeze(c, expr(c, 1))
+    let ty = subject.ty
+    if ty.kind != TY_SUM { report_guided(site, advice.LET_CONDITION, "a let condition needs a sum type, found ", ty.name) }
+    let v = pattern_variant(ty, lookup(c, name))
+    if v == null { unknown_pattern(c, name, ty, null, "unknown constructor in pattern: ") }
+    let ok = binary(c, OP_EQ, subject.pos, immediate(c, v.index))
+    branch(c, OP_FALSE, ok, other)
+    if loop != null { loop_contract(c, loop, t, frontier) }
+    if v.payload == null {
+        if bindings != equals { report(bindings, "this constructor has no payload: ", name.text) }
+        return
+    }
+    if bindings == equals { report(equals, "bind the payload or use _ inside parentheses after ", name.text) }
+    let start = c.tok
+    let last = c.prev
+    c.tok = bindings
+    c.prev = name
+    bind_payload(c, subject, v, start, if end == null { start.close } else { end })
+    if c.tok != equals { error(c.tok, "expected = after the pattern") }
+    c.tok = start
+    c.prev = last
+}
+
+// In a specialization a type parameter already denotes its concrete
+// type. A comparison against another type selects one block before
+// lowering. Ordinary "if comptime expression" remains a value test.
+fn type_condition(c: *Compiler) -> bool {
+    if c.bindings == null || !spelled(c.tok, "comptime") { return false }
+    let name = c.tok.next
+    name.kind == TK_NAME && (spelled(name.next, "==") || spelled(name.next, "!=")) &&
+        bound_type(c.bindings, name.text) != null && !has_local_value(c, name)
+}
+
+fn skip_type_branch(c: *Compiler) {
+    if !spelled(c.tok, "{") || c.tok.close == null || !spelled(c.tok.close, "}") {
+        error(c.tok, "expected a block after a compile-time type test")
+    }
+    c.prev = c.tok.close
+    c.tok = c.prev.next
+}
+
+fn type_branch(c: *Compiler, expected: *Ty) -> *Value {
+    take(c)
+    let parameter = take(c)
+    let equal_types = spelled(take(c), "==")
+    let left = bound_type(c.bindings, parameter.text)
+    let right = type_ref(c)
+    let selected = (left == right) == equal_types
+    var result: *Value = null
+    if selected { result = choice_block(c, expected) }
+    else { skip_type_branch(c) }
+    if eat(c, "else") {
+        if eat(c, "if") {
+            if !selected {
+                c.depth += 1
+                if c.depth > 128 { error(c.prev, "expression nesting too deep") }
+                result = if_expr(c, c.prev, expected)
+                c.depth -= 1
+            } else {
+                let end = operand_end(c.prev, 0)
+                if !spelled(end, "}") || end == c.body.scope_end { error(c.prev, "expected a complete else if branch") }
+                c.prev = end
+                c.tok = end.next
+            }
+        } else if selected { skip_type_branch(c) }
+        else { result = choice_block(c, expected) }
+    } else if !selected || result.ty != c.never {
+        if selected && result.ty.kind == TY_HINT { missing_constructor_type(result.ty.choices.name, result.ty.type_args) }
+        return value(c, c.unit, 0)
+    }
+    result.read_only = null
+    check_choice(c, result)
+}
+
+// An unsuffixed integer arm leaves room for a decimal or a magnitude
+// above i64 in another arm. A resolved arm can supply its own type.
+fn branch_hint(c: *Compiler, expected: *Ty, previous: *Value) -> *Ty {
+    if previous.has_range && precision_only(expected) { return expected }
+    if expected == null || (expected.kind == TY_HINT && previous.ty != c.never) { return previous.ty }
+    expected
+}
+
+fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
+    if type_condition(c) { return type_branch(c, expected) }
+    let other = label(c)
+    let saved = c.body.locals
+    branch_condition(c, t, other, null, 0, null)
+    let yes = choice_block(c, expected)
+    restore_locals(c.body, saved)
+    if !eat(c, "else") {
+        if yes.ty.kind == TY_HINT { missing_constructor_type(yes.ty.choices.name, yes.ty.type_args) }
+        add_ins(c, other)
+        return value(c, c.unit, 0)
+    }
+    let infer_text = expected == null || expected == c.never || precision_only(expected)
+    let result = merge(c, t, value(c, c.never, 0), yes, infer_text)
+    if c.body.tail == t { c.body.base_case = result }
+    let done = label(c)
+    branch(c, OP_JUMP, 0, done)
+    add_ins(c, other)
+    var pos = c.tok
+    var no: *Value = null
+    var hint = branch_hint(c, expected, yes)
+    if result.text_choice { hint = null }
+    if eat(c, "if") {
+        // The suffix following the last brace belongs to the whole chain.
+        c.depth += 1
+        if c.depth > 128 { error(pos, "expression nesting too deep") }
+        no = if_expr(c, pos, hint)
+        c.depth = c.depth - 1
+    } else {
+        no = choice_block(c, hint)
+    }
+    let joined = merge(c, pos, result, no, infer_text)
+    add_ins(c, done)
+    return check_choice(c, joined)
+}
+
+fn bind_payload(c: *Compiler, subject: *Value, v: *Field, start: *Token, end: *Token) {
+    var p = v.payload
+    if p == null { return }
+    expect(c, "(")
+    var outer = c.body.locals
+    while p != null {
+        let name = identifier(c)
+        if !spelled(name, "_") {
+            let prior = lookup_local(c, name.text)
+            if prior != null && (outer == null || prior.depth > outer.depth) {
+                report(name, "duplicate binding ", name.text)
+            }
+            push_local(c, name, p.ty, subject.pos + p.offset / 8, false)
+            if name.src.index != null && start != null { index_local(name, p.ty, false, start, end) }
+        }
+        p = p.next
+        separator(c, ")")
+    }
+    expect(c, ")")
+}
+
+fn pattern_variant(ty: *Ty, g: *Global) -> *Field {
+    if g == null || g.variant == null || (g.ty != ty && g.ty != ty.family) { return null }
+    return find_field(ty.fields, g.variant.name.text)
+}
+
+import "../lib/std/hashmap.jhp" as patterns
+
+fn pattern_hash(n: i64) -> i64 {
+    let mixed = (n ^ (n >> 29)) * 0x5bd1e995
+    mixed ^ (mixed >> 27)
+}
+
+fn pattern_equal(a: i64, b: i64) -> bool { a == b }
+
+// Parse only literal patterns. The same range and suffix checks as a
+// normal operand apply, and duplicate detection uses the value, not the
+// original spelling (so 10 and 0xa are the same pattern).
+fn integer_pattern(c: *Compiler, ty: *Ty, cases: *patterns.Map(i64, bool)) -> i64 {
+    let site = c.tok
+    let negative = eat(c, "-")
+    let t = take(c)
+    let n = if negative { -t.number } else { t.number }
+    var v: *Value = null
+    if t.kind == TK_SIZED { v = sized_literal(c, t, negative) }
+    else if t.kind == TK_BYTE && !negative { v = value(c, c.byte_ty, immediate(c, n)) }
+    else if t.kind == TK_NUM || t.kind == TK_WIDE {
+        if t.number < 0 && !negative && wide_unsigned(ty) { v = value(c, ty, immediate(c, n)) }
+        else {
+            if (t.number < 0 && !negative) || (negative && t.kind == TK_WIDE) {
+                report(site, "pattern does not fit ", ty.name)
+            }
+            v = literal(c, n)
+            if !assignable(ty, v) { report(site, "pattern does not fit ", ty.name) }
+        }
+    } else { error(site, "expected an integer literal or _ in this match") }
+    require_type(site, ty, v)
+    if !patterns.put(cases, n, true) { error(site, "duplicate integer pattern") }
+    return v.pos
+}
+
+fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
+    let subject = quoted_view(c, freeze(c, expr(c, 1)))
+    let ty = subject.ty
+    var total = ty.count
+    var texts: *patterns.Map(*Token, bool) = null
+    var numbers: *patterns.Map(i64, bool) = null
+    var seen: *u8 = null
+    if ty == c.bool_ty { total = 2 }
+    else if numeric(ty) {
+        numbers = patterns.new(i64, bool, c.mem, pattern_hash, pattern_equal)
+        // Larger domains always need a default within the source size limit.
+        total = if ty.size <= 2 { 1 << (ty.size * 8) } else { 0 }
+    } else if ty == c.str_ty {
+        texts = patterns.new(*Token, bool, c.mem, text_hash, same_literal)
+    } else if ty == pointer(c, c.byte_ty) {
+        error(t, "match a str value. For a NUL-terminated pointer use match str(p) { ... }")
+    } else if ty.kind != TY_SUM { error(t, "match expects a sum type, bool or integer, or str") }
+    if numbers == null && texts == null { seen = alloc(c.mem, total) }
+    expect(c, "{")
+    var count = 0
+    var complete = false
+    let done = label(c)
+    var result = value(c, c.never, 0)
+    while !eat(c, "}") {
+        var outer = c.body.locals
+        if complete { error(c.tok, "unreachable match arm") }
+        let before = c.body.last
+        let next = label(c)
+        if eat(c, "_") {
+            complete = true
+        } else if texts != null {
+            let token = c.tok
+            if token.kind != TK_STR { error(token, "expected a string literal or _ in this match") }
+            if !patterns.put(texts, token, true) { error(token, "duplicate string pattern") }
+            let test = literal_test(c, subject, take(c))
+            branch(c, OP_FALSE, test, next)
+        } else {
+            var tag = 0
+            var v: *Field = null
+            if numbers != null {
+                tag = integer_pattern(c, ty, numbers)
+            } else {
+                var name = c.tok
+                var index = 0
+                if ty == c.bool_ty {
+                    if eat(c, "true") { index = 1 }
+                    else if !eat(c, "false") {
+                        if name.kind == TK_NAME { unknown_pattern(c, name, ty, seen, "expected true, false or _, found ") }
+                        error(name, "expected true, false or _ in this match")
+                    }
+                } else {
+                    name = reference(c, identifier(c))
+                    v = pattern_variant(ty, lookup(c, name))
+                    if v == null { unknown_pattern(c, name, ty, seen, "unknown constructor in pattern: ") }
+                    index = v.index
+                }
+                if seen[index] != 0 { report(name, "duplicate pattern for ", name.text) }
+                seen[index] = 1
+                tag = immediate(c, index)
+            }
+            count += 1
+            complete = count == total
+            let ok = binary(c, OP_EQ, subject.pos, tag)
+            branch(c, OP_FALSE, ok, next)
+            if v != null { bind_payload(c, subject, v, null, null) }
+        }
+        if c.body.debug != null && c.body.last != before { debug_dispatch(c, before, t) }
+        expect(c, "=>")
+        var arm = c.tok
+        var hint = branch_hint(c, expected, result)
+        if result.text_choice { hint = null }
+        let output = match_arm(c, hint)
+        if arm.src.index != null && c.body.locals != outer {
+            let end = index_scope(arm, c.tok)
+            var l = c.body.locals
+            while l != outer {
+                if index_name(l.name) { index_local_scope(l.name, l.ty, false, arm, end, facts.VARIABLE) }
+                l = l.next
+            }
+        }
+        result = merge(c, arm, result, output, expected == null || expected == c.never || precision_only(expected))
+        if c.body.tail == t { c.body.base_case = result }
+        branch(c, OP_JUMP, 0, done)
+        add_ins(c, next)
+        restore_locals(c.body, outer)
+        separator(c, "}")
+    }
+    if !complete {
+        if seen == null {
+            if texts != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive string match, add a final _ => ... arm") }
+            error_guided(t, advice.MISSING_CASE, "non-exhaustive integer match, add a final _ => ... arm")
+        }
+        if ty == c.bool_ty { report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", if seen[0] == 0 { "false" } else { "true" }) }
+        var missing = ty.fields
+        while seen[missing.index] != 0 { missing = missing.next }
+        report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", missing.name.text)
+    }
+    add_ins(c, done)
+    return check_choice(c, result)
+}
+
+fn begin_loop(c: *Compiler, counter: *ForCounter) -> *Loop {
+    let l = alloc_one(Loop, c.mem)
+    l.outer = c.body.loops
+    l.cleanups = c.body.cleanups
+    l.counter = counter
+    l.before = label(c)
+    l.after = label(c)
+    // Keep the lexical extent of each loop for structured backends.
+    l.before.target = l.after
+    // The back edge of a closed range already establishes i <= last.
+    // Check it just once at entry. Leave the explicit header comparison
+    // in verified loops so infer_for and replay see the normal Core shape.
+    if counter != null && counter.inclusive && !symbolic_function(c.body.func) {
+        branch(c, OP_FALSE, binary(c, OP_LE, counter.slot, counter.stop), l.after)
+    }
+    add_ins(c, l.before)
+    return l
+}
+
+// Every back edge advances the counter, including an explicit continue.
+// A closed range can end at the largest i64. Test before incrementing
+// on every exit from the body, including a continue at the last value.
+fn next_iteration(c: *Compiler, l: *Loop) {
+    if l.counter != null {
+        let i = l.counter.slot
+        if l.counter.inclusive { branch(c, OP_FALSE, binary(c, OP_LT, i, l.counter.stop), l.after) }
+        emit(c, OP_ADD, i, i, immediate(c, 1))
+    }
+    branch(c, OP_JUMP, 0, l.before)
+}
+
+fn loop_body(c: *Compiler, l: *Loop) {
+    c.body.loops = l
+    c.depth = c.depth + 1
+    block(c, null)
+    c.depth = c.depth - 1
+    next_iteration(c, l)
+    add_ins(c, l.after)
+    c.body.loops = l.outer
+}
+
+// A constant true condition with no break cannot fall through. Count
+// breaks at their actual target, even with nested loops or match arms.
+fn while_loop(c: *Compiler, t: *Token) -> bool {
+    let l = begin_loop(c, null)
+    let saved = c.body.locals
+    branch_condition(c, t, l.after, l, c.body.slots, null)
+    let test = l.before.next
+    let forever = test.kind == OP_IMM && test.x == 1 && test.next == c.body.last &&
+        test.next.kind == OP_FALSE && test.next.x == test.dst
+    loop_body(c, l)
+    restore_locals(c.body, saved)
+    forever && !l.has_break
+}
+
+// As with open, keep calls, fields and local variables named for or in.
+fn begins_for(t: *Token) -> bool {
+    spelled(t, "for") && t.next != null && t.next.kind == TK_NAME &&
+        same_line(t, t.next) && !spelled(t.next, "as")
+}
+
+fn for_names(c: *Compiler, counter: *ForCounter) -> *Token {
+    var name = identifier(c)
+    if eat(c, ",") {
+        counter.index_name = name
+        name = identifier(c)
+        if equal(name.text, counter.index_name.text) { error(name, "use different names for the index and element") }
+    }
+    expect(c, "in")
+    return name
+}
+
+fn range_marker(t: *Token) -> bool { spelled(t, "..") || spelled(t, "..=") }
+
+// Return the collection or iterator to traverse, or null for a numeric range.
+fn for_source(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> *Value {
+    let site = c.tok
+    if range_marker(site) { error(site, "provide a start, as in 0..n") }
+    let before = c.body.last
+    let source = quoted_view(c, expr(c, 1))
+    if range_marker(c.tok) {
+        if counter.index_name != null {
+            error(counter.index_name, "use one name for a range, as in for n in 1..4")
+        }
+        counter.inclusive = spelled(take(c), "..=")
+        require_type(site, c.int_ty, source)
+        counter.start = freeze(c, source)
+        let end = c.tok
+        if spelled(end, "=") || spelled(end, ".") { error(end, "use start..stop or start..=last") }
+        // A block can itself produce a bound, as in 0..{ n } { ... }.
+        var after = end
+        if spelled(end, "{") && end.close != null { after = end.close.next }
+        if after == null || after.kind == TK_EOF || spelled(after, "}") || spelled(after, ";") {
+            error(end, "provide a stop, as in 0..n")
+        }
+        let middle = c.body.last
+        let stop = freeze(c, expr(c, 1))
+        require_type(end, c.int_ty, stop)
+        if range_marker(c.tok) { error(c.tok, "a for range takes just two endpoints, as in 0..n") }
+        counter.stop = stop.pos
+        if fixed != null {
+            let a = fixed_endpoint(site, counter.start, before, middle)
+            let b = fixed_endpoint(end, stop, middle, c.body.last)
+            if a > b || (a == b && !counter.inclusive) { error(site, "an array comprehension needs a nonempty range") }
+            fixed.count = b - a
+            if counter.inclusive { fixed.count += 1 }
+            if fixed.count <= 0 || fixed.count > 0x100000 { error(site, "array comprehension is too large") }
+            // Always fill 0..count. Reconstruct the original induction
+            // value inside the loop, even for an inclusive maximum.
+            if a != 0 {
+                fixed.offset = counter.start
+                counter.start = literal(c, 0)
+            }
+            if a != 0 || counter.inclusive { counter.stop = immediate(c, fixed.count) }
+            counter.inclusive = false
+        } else if counter.inclusive && stop.is_literal && stop.number < 9223372036854775807 &&
+            !symbolic_function(c.body.func) {
+            // A representable exclusive endpoint needs just one test.
+            counter.stop = immediate(c, stop.number + 1)
+            counter.inclusive = false
+        }
+        return null
+    }
+    if source.ty.kind == TY_RECORD {
+        if fixed != null { error(site, "an array comprehension needs a fixed length. Use a for loop for an iterator") }
+        return source
+    }
+    if !fixed_sequence(source.ty) && !slice_kind(source.ty) {
+        error_guided(site, advice.ITERATION, "for expects a range such as 0..n, an array, a slice or a SIMD vector, or text")
+    }
+    if fixed != null {
+        if !fixed_sequence(source.ty) {
+            error(site, "an array comprehension needs a fixed length. Use a for loop for a slice")
+        }
+        fixed.count = source.ty.count
+    }
+    return collection_counter(c, counter, source)
+}
+
+// Borrow the array or vector storage, or capture the slice descriptor once.
+fn collection_counter(c: *Compiler, counter: *ForCounter, source: *Value) -> *Value {
+    counter.start = literal(c, 0)
+    if fixed_sequence(source.ty) {
+        counter.stop = immediate(c, source.ty.count)
+        return source
+    }
+    let items = freeze(c, source)
+    counter.stop = items.pos + 1
+    return items
+}
+
+fn start_iteration(c: *Compiler, counter: *ForCounter) -> *Loop {
+    counter.slot = slots(c, 1)
+    copy_slots(c, counter.slot, counter.start.pos, 1)
+    let l = begin_loop(c, counter)
+    if !counter.inclusive || symbolic_function(c.body.func) {
+        let test = if counter.inclusive { OP_LE } else { OP_LT }
+        branch(c, OP_FALSE, binary(c, test, counter.slot, counter.stop), l.after)
+    }
+    return l
+}
+
+fn iteration_value(c: *Compiler, items: *Value, site: *Token, i: *Value) -> *Value {
+    freeze(c, if slice_kind(items.ty) { index_slice(c, items, site, i) }
+        else { index_array(c, items, site, i) })
+}
+
+fn for_loop(c: *Compiler, t: *Token) {
+    take(c)
+    let counter = alloc_one(ForCounter, c.mem)
+    let name = for_names(c, counter)
+    let site = c.tok
+    let items = for_source(c, counter, null)
+    if items != null && items.ty.kind == TY_RECORD {
+        iterator_loop(c, site, items, name, counter)
+        return
+    }
+    let l = start_iteration(c, counter)
+    // Slots through the counter exist before the loop's comparison.
+    let frontier = counter.slot + 1
+    let saved = c.body.locals
+    // The index is in scope for loop invariants. An element exists only
+    // in the body, after the test and the ordinary checked subscript.
+    let i = value(c, c.int_ty, counter.slot)
+    let scope_start = c.tok
+    let index = if items == null { name } else { counter.index_name }
+    if index != null { push_local(c, index, i.ty, i.pos, false) }
+    loop_contract(c, l, t, frontier)
+    if index != null && index.src.index != null { index_local(index, i.ty, false, scope_start, c.tok.close) }
+    if items != null {
+        let item = iteration_value(c, items, site, i)
+        push_local(c, name, item.ty, item.pos, false)
+        if name.src.index != null { index_local(name, item.ty, false, c.tok, c.tok.close) }
+    }
+    loop_body(c, l)
+    restore_locals(c.body, saved)
+}
+
+// A fresh array or record initialized with zeros can become the mutable
+// binding directly. Require all its slots to be new and every instruction
+// to be a zero fill, so no other name or pointer can refer to the result.
+fn fresh_zero_aggregate(body: *Body, before: *Ins, start: i64, value: *Value) -> bool {
+    if value.pos != start || (value.ty.kind != TY_ARRAY && value.ty.kind != TY_RECORD) { return false }
+    var i = if before == null { body.first } else { before.next }
+    var slot = value.pos
+    while i != null {
+        if i.kind != OP_IMM || i.x != 0 || i.dst != slot { return false }
+        slot += 1
+        i = i.next
+    }
+    slot == value.pos + words(value.ty)
+}
+
+fn bind_local(c: *Compiler, keyword: *Token) {
+    let writable = spelled(keyword, "var")
+    let name = identifier(c)
+    var ty: *Ty = null
+    if eat(c, ":") { ty = concrete_type(c) }
+    expect(c, "=")
+    let init = c.tok
+    let inferred = ty == null
+    let before = c.body.last
+    let start = c.body.slots
+    var v = freeze(c, typed_expr(c, ty))
+    // An unannotated mutable C string may be assigned an arbitrary
+    // pointer later. Keep its address-only layout. Use var s: str for
+    // checked text with a length that can change.
+    if writable && inferred && v.text_choice { v = value(c, pointer(c, c.byte_ty), v.pos) }
+    if ty == null { ty = v.ty } else { require_value(init, ty, v) }
+    if ty == c.unit || ty == c.never || ty == c.null_ty {
+        error(name, "binding needs a value with a concrete type")
+    }
+    var slot = v.pos
+    if writable && !fresh_zero_aggregate(c.body, before, start, v) {
+        slot = slots(c, words(ty))
+        copy_slots(c, slot, v.pos, words(ty))
+    }
+    local(c, name, ty, slot, writable)
+    if !writable {
+        c.body.locals.let_site = keyword
+        if inferred {
+            c.body.locals.quoted = v.quoted
+            c.body.locals.text_choice = v.text_choice
+        }
+    }
+}
+
+fn return_value(c: *Compiler, start: *Token, ty: *Ty, v: *Value) {
+    if v.ty == c.never { return }
+    if ty == c.never { error(start, "a function declared -> never cannot return or reach the end of its body") }
+    require_value(start, ty, v)
+    let x = freeze(c, v)
+    emit_cleanups(c, null)
+    emit(c, OP_RETURN, 0, x.pos, words(ty));
+}
+
+// Either a statement or a single match arm can leave its enclosing
+// loop or function. Such a path contributes no value to a join.
+fn transfer_control(c: *Compiler) -> *Value {
+    var t = c.tok
+    if eat(c, "break") || eat(c, "continue") {
+        let l = c.body.loops
+        if l == null { error(t, "loop control outside a loop") }
+        emit_cleanups(c, l.cleanups)
+        if spelled(t, "break") {
+            l.has_break = true
+            branch(c, OP_JUMP, 0, l.after)
+        } else { next_iteration(c, l) }
+        return value(c, c.never, 0)
+    }
+    if eat(c, "return") {
+        if c.body.func == null { error(t, "return outside a function") }
+        var v = value(c, c.unit, 0)
+        if has_return_value(t) {
+            t = c.tok
+            if c.body.func.result == null {
+                let outer = c.body.call_choice
+                c.body.call_choice = false
+                v = result_expr(c, return_hint(c), null)
+                c.body.call_choice = outer
+            } else { v = typed_expr(c, c.body.func.result) }
+        }
+        if c.body.func.result == null { inferred_exit(c, t, v) }
+        else {
+            if c.body.func.infer_result && v.ty != c.never {
+                if c.body.func.result == c.unit {
+                    if v.ty != c.unit { recursive_result_error(t, c.body.func) }
+                } else if v.ty == c.unit { missing_result(t) }
+            }
+            return_value(c, t, c.body.func.result, v)
+        }
+        return value(c, c.never, 0)
+    }
+    return null
+}
+
+// An assignment has a unit result and is allowed only at a statement
+// boundary. Freeze the old value before evaluating a compound update.
+fn assignment(c: *Compiler, dst: *Value) -> *Value {
+    let k = assignment_operator(c.tok)
+    if k == 0 || new_line(c) { return dst }
+    let op = take(c)
+    if k == OP_COPY {
+        store_value(c, op, dst, typed_expr(c, dst.ty))
+    } else {
+        let old = freeze(c, dst)
+        let rhs = freeze(c, typed_expr(c, dst.ty))
+        store_value(c, op, dst, combine(c, op, k, old, rhs))
+    }
+    return value(c, c.unit, 0)
+}
+
+fn match_arm(c: *Compiler, hint: *Ty) -> *Value {
+    if begins_defer(c.tok) { error(c.tok, "put a defer statement in a braced match arm") }
+    let exit = transfer_control(c)
+    if exit != null { return exit }
+    return assignment(c, choice_expr(c, hint, null))
+}
+
+fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
+    let t = c.tok
+    if spelled(t, "fn") && t.next.kind == TK_NAME && spelled(t.next.next, "(") {
+        error(t, "a named function belongs at file scope. Pass local values as parameters")
+    }
+    if eat(c, "let") || eat(c, "var") {
+        bind_local(c, t)
+        c.body.locals.outer_block = c.body.func != null && start == c.body.func.start
+    } else if begins_defer(t) {
+        defer_call(c)
+    } else if eat(c, "while") {
+        if while_loop(c, t) { return value(c, c.never, 0) }
+    } else if begins_for(t) {
+        for_loop(c, t)
+    } else {
+        let exit = transfer_control(c)
+        if exit != null { return exit }
+        if c.body.choice_end != null && start.close == c.body.choice_end {
+            let f = c.body.func
+            if f != null && f.start == start && f.result == null {
+                return assignment(c, result_expr(c, expected, start.close))
+            }
+            return assignment(c, choice_expr(c, expected, start.close))
+        }
+        return assignment(c, contextual_expr(c, expected, false, start.close, 0))
+    }
+    return value(c, c.unit, 0)
+}
+
+fn function_block(body: *Body, start: *Token) -> bool {
+    if body.func == null || body.func.start == null { return false }
+    let function = body.func.start
+    function == start || (function.next == start && (spelled(function, "=") || spelled(function, "=>")))
+}
+
+// Older sources may have fallback returns after calls whose result is
+// now inferred as never. Diagnose explicit transfers and contracts at
+// the point of use, and every dead statement in a declared never body.
+fn explicit_exit(c: *Compiler, site: *Token) -> bool {
+    if c.body.func != null && c.body.func.result == c.never { return true }
+    if spelled(site, "return") || spelled(site, "break") || spelled(site, "continue") { return true }
+    let i = c.body.last
+    i != null && never_returns(i) && (i.kind != OP_CALL || !i.func.infer_result)
+}
+
+fn block(c: *Compiler, expected: *Ty) -> *Value {
+    expect(c, "{")
+    let start = c.prev
+    let outer_end = c.body.scope_end
+    c.body.scope_end = start.close
+    let cleanups = c.body.cleanups
+    let scope = c.scope
+    var saved = c.body.locals
+    var last = value(c, c.unit, 0)
+    var site = c.tok
+    var exits = false
+    var unreachable = false
+    while !eat(c, "}") {
+        if eat(c, ";") { continue }
+        if unreachable { error(c.tok, "unreachable statement") }
+        if begins_open(c) {
+            open_module(c, start, false)
+            last = value(c, c.unit, 0)
+            continue
+        }
+        site = c.tok
+        var hint = expected
+        if hint == null && c.body.returns != null && function_block(c.body, start) {
+            hint = return_hint(c)
+        }
+        last = statement(c, hint, start)
+        if last.ty == c.never {
+            exits = true
+            unreachable = explicit_exit(c, site)
+        }
+        if eat(c, ";") {
+            last = value(c, c.unit, 0)
+            site = c.prev
+        } else if !new_line(c) && !spelled(c.tok, "}") {
+            error_guided(c.tok, advice.STATEMENT, "expected newline, semicolon or closing brace")
+        }
+    }
+    // Save the block result before a cleanup can mutate or release it.
+    // Explicit transfers already emitted their own cleanups.
+    if !exits {
+        last = freeze(c, last)
+        emit_cleanups(c, cleanups)
+    }
+    c.body.cleanups = cleanups
+    // Keep outer bindings visible through the implicit return, which
+    // lower_function emits after the final expression has been checked.
+    if c.body.debug != null && function_block(c.body, start) { pop_locals(c.body, saved) }
+    else { restore_locals(c.body, saved) }
+    c.body.scope_end = outer_end
+    c.scope = scope
+    c.body.result_site = site
+    if exits { return value(c, c.never, 0) }
+    return last
+}
+
+fn lower_function(c: *Compiler, f: *Function) {
+    let body = alloc_one(Body, c.mem)
+    body.func = f
+    if f.result != null { layout(c, f.result, f.name, 0) }
+    let lambda = spelled(f.start, "=>")
+    if lambda { body.enclosing = c.body }
+    c.body = body
+    body.scope_end = if spelled(f.start, "=") { f.finish } else { f.start.close }
+    c.tok = f.start
+    c.prev = f.name
+    var p = f.args
+    while p != null {
+        layout(c, p.ty, p.name, 0)
+        let slot = slots(c, words(p.ty))
+        if lambda {
+            if !spelled(p.name, "_") { push_local(c, p.name, p.ty, slot, false) }
+        } else {
+            if p.name.src != null && p.name.src.index != null && index_name(p.name) {
+                let scope = local_end(p.name, body.scope_end)
+                let r = field_refinement(f, p)
+                if r == null { index_argument(p.name, p.ty, null, scope) }
+                else { index_dependent_binder(p.name, r.site.next.close, scope, true) }
+            }
+            push_local(c, p.name, p.ty, slot, false)
+        }
+        p = p.next
+    }
+    if !lambda && f.captures != null { capture_inputs(c, f.captures) }
+    if lambda && f.captures != null && f.captures.closure != null {
+        slots(c, closure_words(f.captures.closure));
+    }
+    body.inputs = body.slots
+    debug_bindings(c)
+    var result: *Value = null
+    if eat(c, "=") || eat(c, "=>") {
+        let site = c.tok
+        let input = if f.result == null { result_expr(c, null, null) } else { typed_expr(c, f.result) }
+        result = freeze(c, input)
+        body.result_site = site
+        if lambda {
+            f.finish = c.tok
+            body.enclosing = null
+            if site.src.index != null {
+                let scope = index_scope(site, f.finish)
+                p = f.args
+                while p != null {
+                    if !spelled(p.name, "_") && index_name(p.name) { index_argument(p.name, p.ty, site, scope) }
+                    p = p.next
+                }
+            }
+        }
+    } else if c.evaluation != null && f.name == c.evaluation.name {
+        result = evaluate_block(c, f)
+    } else if f.result == null { result = choice_block(c, null) }
+    else { result = block(c, f.result) }
+    if c.tok != f.finish { error(c.tok, "extra tokens after function body") }
+    if f.result == null || (f.infer_result && f.result != c.unit) {
+        result = quoted_view(c, result)
+        result = finish_result(c, f, result)
+    } else if f.infer_result {
+        procedure_exits(c, body)
+        if result.ty != c.unit && result.ty != c.never { recursive_result_error(body.result_site, f) }
+    }
+    if f.result == c.unit {
+        if f.contract_item != null && f.contract_item.contract.implicit_unit && result.ty != c.unit && result.ty != c.never {
+            error(body.result_site, "write the result type for a value returned inside a verified module")
+        }
+        if result.ty != c.never { emit(c, OP_RETURN, 0, 0, 0); }
+    } else {
+        return_value(c, body.result_site, f.result, result)
+    }
+    if body.failures != null { failure_returns(c, f.result) }
+    // These lowering-only lists and the buffer slot refer to Values.
+    body.returns = null
+    body.failures = null
+    body.output_buffer = null
+    f.code = body
+}
+
+fn lower(c: *Compiler) {
+    let first = alloc_one(ValuePage, c.mem)
+    var pool = zeroed(ValuePool)
+    c.temporary_values = &pool
+    var item = c.items
+    while item != null {
+        if item.space != null { item = item.next; continue }
+        // Never recycle a caller's live arguments during nested resolution.
+        pool.page = first
+        pool.used = 0
+        let g = item.symbol
+        if g.init != null {
+            resolve(c, null, g)
+        } else if g.func != null && !is_template(g.func) {
+            resolve_function(c, g.func)
+        }
+        item = item.next
+    }
+    c.temporary_values = null
+    check_pending_members(c)
+    check_views(c)
+}

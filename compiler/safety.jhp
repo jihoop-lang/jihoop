@@ -1,0 +1,524 @@
+// Memory obligations on ordinary Core. Each allocation introduces a fresh
+// logical identity. Copies preserve it. Spending an identity invalidates
+// all its aliases, including addresses derived before a reset. Nothing in
+// this pass changes the instructions that reach the backends.
+include "safety/flow.jhp"
+include "safety/calls.jhp"
+include "safety/storage.jhp"
+include "safety/records.jhp"
+include "safety/shapes.jhp"
+include "safety/closed.jhp"
+
+const LIFE_NUMBER = 1
+const LIFE_INPUT = 2
+const LIFE_LOCAL = 3
+const LIFE_CELL = 4
+const LIFE_ARENA = 5
+const LIFE_STORAGE = 6
+const LIFE_FUNCTION = 7
+const LIFE_FLAG = 8
+const LIFE_LIST = 9
+const LIFE_TREE = 10
+const LIFE_FOLDED_LIST = 11
+const LIFE_FOLDED_TREE = 12
+const LIFE_PAYLOAD = 13
+const LIFE_LITERAL = 14
+const LIFE_TAG = 15
+
+// The saved index is in elements, before scaling. After a call the site
+// and slot belong to the caller. No temporary from the callee escapes.
+struct LifeStep {
+    site: *Ins
+    slot: i64
+    subtract: bool
+}
+
+// Immutable words. owner names a frame slot, object distinguishes two
+// allocations of the same arena. A missing word carries no information.
+struct LifeWord {
+    kind: i64
+    owner: i64
+    object: i64
+    offset: i64
+    dynamic: bool
+    indirect: bool
+    view: bool
+    // A saved displacement refers to a snapshot in the current body.
+    // An index check already justifies one element at that address.
+    step: LifeStep
+    element: bool
+    extent: i64
+    // A positive slot names the saved allocation count. A negative
+    // value marks an extent whose defining instruction can run again.
+    capacity: i64
+    expired: *Token
+    function: *Function
+    origin: *LifeOrigin
+    keys: *LifeKey
+    predicate: *IntExpr
+    shape_input: bool
+}
+
+struct LifeEffect {
+    input: i64
+    origin: *LifeOrigin
+    target: i64
+    destination: *LifeOrigin
+    operation: i64
+    shape: *IntContract
+    field: *LifeStore
+    shape_steps: i64
+    next: *LifeEffect
+}
+
+struct LifeOutput {
+    // A write goes to the caller's object. Other outputs occupy the
+    // return value. Both can convey the same allocation.
+    write: bool
+    // A nested write targets a returned allocation, not an input.
+    nested: bool
+    indexed: bool
+    target: i64
+    destination: *LifeOrigin
+    index: i64
+    value: LifeWord
+    count_input: i64
+    step_input: i64
+    subtract: bool
+    nodes: *LifeShape
+    fresh: bool
+    // A table can take ownership before the inserted item is returned.
+    borrowed: bool
+    handle: i64
+    next: *LifeOutput
+}
+
+struct LifeExit {
+    facts: LifeFacts
+    effects: *LifeEffect
+    outputs: *LifeOutput
+    next: *LifeExit
+}
+
+struct LifeSummary {
+    operation: i64
+    writes: bool
+    spans: *LifeSpan
+    visiting: bool
+    complete: bool
+    exits: *LifeExit
+    guards: *LifeGuard
+    resources: i64
+    // Calls that can both acquire and retire fields of a caller-owned
+    // object may replace the object behind a projection.
+    updates: bool
+}
+
+struct LifeDebt {
+    kind: i64
+    owner: i64
+    site: *Token
+    next: *LifeDebt
+}
+
+struct LifeState {
+    facts: LifeFacts
+    words: **LifeWord
+    touched: *i64
+    marked: *bool
+    count: i64
+    owed: *LifeDebt
+    effects: *LifeEffect
+    stores: *LifeStore
+}
+
+struct LifeScan {
+    compiler: *Compiler
+    graph: *Arena
+    mem: *Arena
+    body: *Body
+    state: LifeState
+    width: i64
+    slots: *Slot
+    positions: *i64
+    in_loop: *bool
+    labels: **LifePath
+    todo: *LifePath
+    budget: i64
+    releases: bool
+    conditional: bool
+    changing: bool
+    origins: *LifeOrigin
+    incoming: *LifeStore
+    invoking: *Ins
+    demand: *bool
+}
+
+fn life_word(s: *LifeScan, kind: i64, owner: i64) -> *LifeWord {
+    let value = alloc_one(LifeWord, s.mem)
+    value.kind = kind
+    value.owner = owner
+    value.object = owner
+    value.extent = -1
+    value
+}
+
+fn life_copy(s: *LifeScan, source: *LifeWord) -> *LifeWord {
+    let value = alloc_one(LifeWord, s.mem)
+    *value = *source
+    value
+}
+
+fn life_number(s: *LifeScan, n: i64) -> *LifeWord {
+    let value = life_word(s, LIFE_NUMBER, 0)
+    value.offset = n
+    value
+}
+
+fn life_address(v: *LifeWord) -> bool {
+    v != null && ((v.kind >= LIFE_INPUT && v.kind <= LIFE_STORAGE) || life_node(v))
+}
+
+fn life_constant(v: *LifeWord) -> bool { v != null && v.kind == LIFE_NUMBER }
+
+fn life_error(site: *Token, message: *u8, related: *Token, note: *u8) {
+    error_with_note(site, message, related, note)
+}
+
+fn life_use(site: *Token, v: *LifeWord) {
+    if v == null || v.expired == null { return }
+    var message = "use of released cell"
+    if v.kind == LIFE_STORAGE { message = "use of arena storage after reset or release" }
+    if v.kind == LIFE_ARENA { message = "use of released arena" }
+    if life_node(v) || v.shape_input { message = "use of released or consumed heap node" }
+    life_error(site, message, v.expired, "this operation invalidated the pointer")
+}
+
+// Core arguments consume whole words. Within arrays and records a wasm32
+// pointer may also occupy the upper four bytes of one of those words.
+fn life_pointer_at(ty: *Ty, offset: i64) -> bool {
+    if !ty.has_address || offset < 0 || offset >= ty.size { return false }
+    if ty.kind == TY_PTR || slice_kind(ty) { return offset == 0 }
+    if ty.kind == TY_BORROWED { return offset >= 8 && offset % 8 == 0 }
+    if callable_type(ty) { return false }
+    if ty.kind == TY_ARRAY {
+        let width = ty.base.size
+        if width <= 0 { fatal("invalid pointer array layout") }
+        return life_pointer_at(ty.base, offset % width)
+    }
+    if ty.by_offset != null {
+        var lo = 0
+        var hi = ty.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let field = ty.by_offset[mid]
+            if offset < field.offset { hi = mid }
+            else if offset - field.offset >= field.ty.size { lo = mid + 1 }
+            else { return life_pointer_at(field.ty, offset - field.offset) }
+        }
+        return false
+    }
+    var f = ty.fields
+    while f != null {
+        if ty.kind == TY_RECORD {
+            if f.ty.has_address && offset >= f.offset && offset - f.offset < f.ty.size &&
+                life_pointer_at(f.ty, offset - f.offset) { return true }
+        } else {
+            var p = f.payload
+            while p != null {
+                if life_pointer_at(p.ty, offset - p.offset) { return true }
+                p = p.next
+            }
+        }
+        f = f.next
+    }
+    false
+}
+
+fn life_at(s: *LifeScan, base: i64, offset: i64) -> i64 {
+    let low = base + offset / 8
+    if (offset & 4) != 0 && s.compiler.pointer_bytes == 4 { return low + s.body.slots }
+    low
+}
+
+// A branch usually writes only a few of the function's slots. Keep every
+// slot assigned a word since the last restore, including both halves on
+// wasm32. Clearing a word can leave its index here until the next restore.
+fn life_set_word(s: *LifeScan, slot: i64, word: *LifeWord) {
+    let state = &s.state
+    if word != null && !state.marked[slot] {
+        state.marked[slot] = true
+        state.touched[state.count] = slot
+        state.count += 1
+    }
+    state.words[slot] = word
+}
+
+fn life_copy_words(s: *LifeScan, dst: i64, src: i64, count: i64) {
+    var j = 0
+    while j < count {
+        life_set_word(s, dst + j, s.state.words[src + j])
+        j += 1
+    }
+}
+
+fn life_clear(s: *LifeScan, first: i64, count: i64) {
+    var j = first
+    while j < first + count {
+        s.state.words[j] = null
+        if s.compiler.pointer_bytes == 4 { s.state.words[s.body.slots + j] = null }
+        j += 1
+    }
+}
+
+// A cast to i64 can hide a pointer from the capture type check while
+// leaving its provenance intact in Core. Check every saved word, including
+// aliases packed into an aggregate and effectful function pointers.
+fn life_closure_words(s: *LifeScan, i: *Ins) {
+    var n = 0
+    while n < i.y * 8 {
+        let word = s.state.words[life_at(s, i.x, n)]
+        if life_address(word) {
+            if i.kind == OP_RETURN { error(i.token, "a runtime closure cannot return an address cast to an integer") }
+            error(i.token, "a runtime closure cannot capture an address cast to an integer")
+        }
+        life_check_callback(i.token, word)
+        n += s.compiler.pointer_bytes
+    }
+}
+
+fn life_instructions(s: *LifeScan, start: *Ins) {
+    let slots = s.state.words
+    var literal: *LifeWord = null
+    var i = start
+    while i != null {
+        s.budget -= 1
+        if s.budget < 0 { error(i.token, "memory proof exceeds the control flow budget") }
+        let k = i.kind
+        s.changing = s.in_loop[i.position / 2]
+        if k == OP_LABEL {
+            s.conditional = true
+            if i != start { life_follow(s, i); return }
+        } else if k == OP_JUMP {
+            life_follow(s, i.target)
+            return
+        } else if k == OP_FALSE {
+            s.conditional = true
+            let flag = slots[i.x]
+            let saved = s.state.facts
+            let condition = if flag == null { life_condition(s, i.x) } else { -1 }
+            if condition >= 0 { life_set_word(s, condition, life_number(s, 0)) }
+            if life_branch(s, flag, false) { life_follow(s, i.target) }
+            s.state.facts = saved
+            if condition >= 0 { life_set_word(s, condition, life_number(s, 1)) }
+            if !life_branch(s, flag, true) { return }
+        } else if k == OP_RETURN {
+            let env = s.body.func.captures
+            if env != null && env.closure != null { life_closure_words(s, i) }
+            life_return(s, i)
+            return
+        } else if k == OP_CALL || k == OP_INVOKE {
+            if life_call(s, i) || never_returns(i) { return }
+        } else if k == OP_IMM {
+            // Literal words are immutable once installed. A large zero
+            // fill can share one value while each slot keeps its binding.
+            if literal == null || literal.offset != i.x { literal = life_number(s, i.x) }
+            life_set_word(s, i.dst, literal)
+            if s.compiler.pointer_bytes == 4 { slots[s.body.slots + i.dst] = null }
+        } else if k == OP_STRING {
+            life_clear(s, i.dst, written(i))
+            life_set_word(s, i.dst, life_word(s, LIFE_LITERAL, 0))
+        } else if k == OP_FUNCTION {
+            let v = life_word(s, LIFE_FUNCTION, i.dst)
+            v.function = i.func
+            life_set_word(s, i.dst, v)
+        } else if k == OP_COPY {
+            if i.signature != null { life_closure_words(s, i) }
+            life_copy_words(s, i.dst, i.x, i.y)
+            if i.memory != null && slice_kind(i.memory) {
+                let ptr = slots[i.dst]
+                if life_address(ptr) && !ptr.dynamic && (ptr.extent >= 0 || ptr.capacity > 0) {
+                    let view = life_copy(s, ptr)
+                    view.view = true
+                    life_set_word(s, i.dst, view)
+                }
+            }
+            if s.compiler.pointer_bytes == 4 {
+                life_copy_words(s, s.body.slots + i.dst, s.body.slots + i.x, i.y)
+            }
+        } else if k == OP_ADDR {
+            if i.signature != null { life_closure_words(s, i) }
+            let ref = life_word(s, LIFE_LOCAL, i.x)
+            ref.extent = if i.memory == null { i.y * 8 } else { i.memory.size }
+            life_set_word(s, i.dst, ref)
+        } else if k == OP_LOAD || k == OP_STORE {
+            life_access(s, i)
+        } else if k == OP_EXTRACT || k == OP_INSERT {
+            life_field(s, i)
+        } else if alu(k) {
+            if i.slice_from != null { life_slice(s, i) }
+            if i.subscript > 0 { life_subscript(s, i) }
+            life_set_word(s, i.dst, life_alu(s, i))
+        } else {
+            if never_returns(i) { return }
+            life_clear(s, i.dst, written(i))
+        }
+        i = i.next
+    }
+}
+
+fn life_body(c: *Compiler, graph: *Arena, mem: *Arena, body: *Body, releases: bool, precise: bool) {
+    var s = zeroed(LifeScan)
+    s.compiler = c
+    s.graph = graph
+    s.mem = mem
+    s.body = body
+    s.releases = releases
+    s.budget = 1000000
+    s.width = if c.pointer_bytes == 4 { body.slots * 2 } else { body.slots }
+    s.state.words = alloc_array(*LifeWord, mem, s.width)
+    s.state.marked = alloc_array(bool, mem, s.width)
+    s.state.touched = alloc_array(i64, mem, s.width)
+    life_index(&s)
+    if !precise { life_demand(&s) }
+    var p = body.func.args
+    var n = 0
+    while p != null {
+        if p.ty == c.bool_ty && n < 64 {
+            life_set_word(&s, n, life_word(&s, LIFE_FLAG, n))
+        } else if p.ty.kind == TY_SUM && p.ty.has_address {
+            life_set_word(&s, n, life_word(&s, LIFE_TAG, n))
+        }
+        var j = 0
+        while j < words(p.ty) {
+            if life_pointer_at(p.ty, j * 8) {
+                let input = life_word(&s, LIFE_INPUT, n + j)
+                input.view = slice_kind(p.ty)
+                input.shape_input = life_node_result(c, p.ty)
+                life_set_word(&s, n + j, input)
+            }
+            if c.pointer_bytes == 4 && life_pointer_at(p.ty, j * 8 + 4) {
+                let low = life_word(&s, LIFE_INPUT, n + j)
+                life_set_word(&s, body.slots + n + j, life_project(&s, low, -1, false))
+            }
+            j += 1
+        }
+        n += words(p.ty)
+        p = p.next
+    }
+    life_instructions(&s, body.first)
+    while s.todo != null {
+        let path = s.todo
+        s.todo = path.todo
+        path.queued = false
+        life_restore(&s, path)
+        life_instructions(&s, path.start)
+    }
+    life_resource_inputs(body.lifetimes)
+    var i = body.first
+    while i != null {
+        i.position = s.positions[i.position / 2]
+        i = i.next
+    }
+    reset_arena(mem)
+}
+
+fn life_summary(c: *Compiler, graph: *Arena, mem: *Arena, f: *Function, depth: i64) {
+    let body = f.code
+    if body == null || body.lifetimes == null { return }
+    let summary = body.lifetimes
+    if summary.complete || summary.visiting { return }
+    if depth > 512 { error(f.name, "memory proof call graph too deep") }
+    summary.visiting = true
+    var relevant = f.result.has_address
+    var releases = false
+    var param = f.args
+    while param != null {
+        if life_node_result(c, param.ty) { relevant = true; releases = true }
+        param = param.next
+    }
+    // A take operation can move a guarded handle out of a slot without
+    // allocating or releasing anything itself.
+    var precise = life_owner_type(c, f.result)
+    if f.captures != null && f.captures.closure != null { relevant = true; precise = true }
+    var allocated = false
+    var i = body.first
+    while i != null {
+        if i.kind == OP_LOAD || i.kind == OP_STORE || never_returns(i) { relevant = true }
+        if (i.kind == OP_COPY || i.kind == OP_ADDR) && i.signature != null { relevant = true; precise = true }
+        if (i.kind == OP_CALL || i.kind == OP_FUNCTION) && i.func != null && i.func.code != null {
+            let callee = i.func
+            life_summary(c, graph, mem, callee, depth + 1)
+            let child = callee.code.lifetimes
+            if child != null {
+                if child.updates && i.kind == OP_CALL { summary.updates = true }
+                if child.operation != 0 || child.writes || child.spans != null { relevant = true }
+                if child.operation >= NEW_LIST && child.operation <= DROP_TREE { releases = true }
+                if child.operation == HEAP_NEW || child.operation == ARENA_NEW { precise = true; allocated = true }
+                if child.operation == ARENA_RELEASE || child.operation == ARENA_RESET ||
+                    child.operation == ARENA_ABSORB || child.operation == HEAP_FREE {
+                    releases = true
+                }
+                var exit = child.exits
+                while exit != null {
+                    if exit.effects != null { relevant = true; releases = true }
+                    var result = exit.outputs
+                    while result != null {
+                        if result.fresh { relevant = true; precise = true }
+                        result = result.next
+                    }
+                    exit = exit.next
+                }
+            }
+            if symbolic_function(callee) {
+                let law = callee.contract_item.contract.integer
+                if law.resources != null || law.shape != 0 || law.transform != 0 {
+                    relevant = true
+                    precise = true
+                }
+                if law.shape != 0 || law.transform != 0 { releases = true }
+            }
+        }
+        i = i.next
+    }
+    if allocated && closed_memory(c, f) {
+        prove_closed_memory(c, f)
+    } else if relevant {
+        life_body(c, graph, mem, body, releases, precise || releases)
+    }
+    summary.complete = true
+    summary.visiting = false
+}
+
+fn check_lifetimes(c: *Compiler) {
+    let graph = arena()
+    let mem = arena()
+    var f = c.funcs
+    while f != null {
+        if f.code != null && f.contract_item == null && !f.code.c_adapter {
+            let summary = alloc_one(LifeSummary, graph)
+            f.code.lifetimes = summary
+            summary.operation = arena_operation(c, f)
+            if summary.operation == 0 { summary.operation = heap_operation(c, f) }
+            summary.complete = summary.operation != 0
+        }
+        f = f.next
+    }
+    f = c.funcs
+    while f != null {
+        life_summary(c, graph, mem, f, 0)
+        f = f.next
+    }
+    var address = c.static_functions
+    while address != null {
+        if life_manages_memory(address.func) { life_callback_error(address.func.name) }
+        address = address.next
+    }
+    f = c.funcs
+    while f != null {
+        if f.code != null { f.code.lifetimes = null }
+        f = f.next
+    }
+    release(mem)
+    release(graph)
+}

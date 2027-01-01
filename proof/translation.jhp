@@ -1,0 +1,221 @@
+// A second, read-only interpretation of the dispatch stubs. This code
+// consumes emitted bytes. It never invokes the assembler or uses its
+// offsets to locate the table. Container and import validation remains
+// the responsibility of the canonical image check.
+fn word(data: *u8, offset: i64) -> i64 {
+    number(data + offset) & 4294967295
+}
+
+fn dispatch(image: *Buffer, arch: i64) -> *u8 {
+    let data = image.data
+    var offset = 0
+    if arch == 3 {
+        if image.len < 424 || data[132] != 10 || data[133] != 24 ||
+            data[134] != 1 || data[135] != 22 || data[136] != 0 ||
+            !equal_bytes(data + 137, "\x41\x00\x41\x04\x10\x00\x04\x40\x00\x0b", 10) ||
+            !equal_bytes(data + 147, "\x41\x00\x2d\x00\x00\x2d\x00", 7) ||
+            !equal_bytes(data + 155, "\x10\x01\x0b\x0b\x87\x02\x01\x00\x41", 9) ||
+            !equal_bytes(data + 165, "\x0b\x80\x02", 3) {
+            fatal("invalid WASI dispatch")
+        }
+        // The first load reads the byte written by args_sizes_get.
+        // The second must index the active data segment, outside both outputs.
+        if data[154] != data[164] || data[164] < 8 || data[164] >= 64 { fatal("invalid WASI table base") }
+        offset = 168
+    } else {
+        if image.len < 396 { fatal("short dispatch segment") }
+        let base = number(data + 80)
+        if base != 4194304 || number(data + 24) != base + 120 ||
+            number(data + 72) != 0 || number(data + 96) != 396 { fatal("invalid PCC load mapping") }
+        let code = data + 120
+        if arch == 1 {
+            // Zero extend stack byte, then load from [rdi + disp32].
+            if !equal_bytes(code, "\x0f\xb6\x3c\x24\x0f\xb6\xbf", 7) ||
+                !equal_bytes(code + 11, "\xb8\xe7\x00\x00\x00\x0f\x05\x0f\x0b", 9) {
+                fatal("invalid x86 dispatch")
+            }
+            offset = word(code, 7) - base
+        } else {
+            // ADR uses the address of its own instruction. Restrict to
+            // nonnegative offsets and decode immhi and immlo independently.
+            let adr = word(code, 4)
+            if word(code, 0) != 0x394003e0 || (adr & 0x9f80001f) != 0x10000001 ||
+                word(code, 8) != 0x38606820 || word(code, 12) != 0x52800bc8 ||
+                word(code, 16) != 0xd4000001 { fatal("invalid arm dispatch") }
+            offset = 124 + ((adr >> 5) & 262143) * 4 + ((adr >> 29) & 3)
+        }
+        if offset != 140 { fatal("dispatch table outside load segment") }
+    }
+    data + offset
+}
+
+// Check the comparison operand, unsigned branch destination and high
+// table bit as well as the low-byte extraction and the exit sequence.
+fn ranged_dispatch(image: *Buffer, arch: i64) -> *u8 {
+    let data = image.data
+    if arch == 3 {
+        if image.len < 693 || data[132] != 10 || data[133] != 37 ||
+            data[134] != 1 || data[135] != 35 || data[136] != 0 ||
+            !equal_bytes(data + 137, "\x41\x00\x41\x04\x10\x00\x04\x40\x00\x0b", 10) ||
+            !equal_bytes(data + 147, "\x41\x00\x2d\x00\x00\x41\x00\x28\x02\x00", 10) ||
+            !equal_bytes(data + 157, "\x41\x80\x02\x4f\x41\x08\x74\x6a\x2d\x00", 10) ||
+            !equal_bytes(data + 168, "\x10\x01\x0b\x0b\x87\x04\x01\x00\x41", 9) ||
+            !equal_bytes(data + 178, "\x0b\x80\x04", 3) ||
+            data[167] != data[177] || data[177] < 8 || data[177] >= 64 {
+            fatal("invalid WASI range dispatch")
+        }
+        return data + 181
+    }
+    if image.len < 668 || number(data + 80) != 4194304 || number(data + 24) != 4194424 ||
+        number(data + 72) != 0 || number(data + 96) != 668 { fatal("invalid PCC range load mapping") }
+    let code = data + 120
+    var offset = 0
+    if arch == 1 {
+        if !equal_bytes(code, "\x8b\x3c\x24\x40\x0f\xb6\xc7\x81\xff", 9) || word(code, 9) != 256 ||
+            !equal_bytes(code + 13, "\x72\x05\x05", 3) || word(code, 16) != 256 ||
+            !equal_bytes(code + 20, "\x0f\xb6\xb8", 3) ||
+            !equal_bytes(code + 27, "\xb8\xe7\x00\x00\x00\x0f\x05\x0f\x0b", 9) { fatal("invalid x86 range dispatch") }
+        offset = word(code, 23) - 4194304
+    } else {
+        let adr = word(code, 20)
+        if word(code, 0) != 0xb94003e0 || word(code, 4) != 0x12001c02 ||
+            word(code, 8) != (0x7100001f | (256 << 10)) || word(code, 12) != (0x54000003 | (2 << 5)) ||
+            word(code, 16) != (0x11000042 | (256 << 10)) || (adr & 0x9f80001f) != 0x10000001 ||
+            word(code, 24) != 0x38626820 || word(code, 28) != 0x52800bc8 || word(code, 32) != 0xd4000001 {
+            fatal("invalid arm range dispatch")
+        }
+        offset = 140 + ((adr >> 5) & 262143) * 4 + ((adr >> 29) & 3)
+    }
+    if offset != 156 { fatal("invalid PCC range table base") }
+    data + offset
+}
+
+// A nine-bit index is a residue modulo 512, independent of sign or range.
+fn quadratic_dispatch(image: *Buffer, arch: i64) -> *u8 {
+    let data = image.data
+    if arch == 3 {
+        if image.len < 684 || data[132] != 10 || data[133] != 28 ||
+            data[134] != 1 || data[135] != 26 || data[136] != 0 ||
+            !equal_bytes(data + 137, "\x41\x00\x41\x04\x10\x00\x04\x40\x00\x0b", 10) ||
+            !equal_bytes(data + 147, "\x41\x00\x28\x02\x00\x41\xff\x03\x71\x2d\x00", 11) ||
+            !equal_bytes(data + 159, "\x10\x01\x0b\x0b\x87\x04\x01\x00\x41", 9) ||
+            !equal_bytes(data + 169, "\x0b\x80\x04", 3) ||
+            data[158] != data[168] || data[168] < 8 || data[168] >= 64 {
+            fatal("invalid WASI quadratic dispatch")
+        }
+        return data + 172
+    }
+    if image.len < 656 || number(data + 80) != 4194304 || number(data + 24) != 4194424 ||
+        number(data + 72) != 0 || number(data + 96) != 656 { fatal("invalid PCC quadratic load mapping") }
+    let code = data + 120
+    var offset = 0
+    if arch == 1 {
+        if !equal_bytes(code, "\x8b\x04\x24\x25", 4) || word(code, 4) != 511 ||
+            !equal_bytes(code + 8, "\x0f\xb6\xb8", 3) ||
+            !equal_bytes(code + 15, "\xb8\xe7\x00\x00\x00\x0f\x05\x0f\x0b", 9) {
+            fatal("invalid x86 quadratic dispatch")
+        }
+        offset = word(code, 11) - 4194304
+    } else {
+        let adr = word(code, 8)
+        if word(code, 0) != 0xb94003e0 || word(code, 4) != (0x12000000 | (8 << 10)) ||
+            (adr & 0x9f80001f) != 0x10000001 || word(code, 12) != 0x38606820 ||
+            word(code, 16) != 0x52800bc8 || word(code, 20) != 0xd4000001 {
+            fatal("invalid arm quadratic dispatch")
+        }
+        offset = 128 + ((adr >> 5) & 262143) * 4 + ((adr >> 29) & 3)
+    }
+    if offset != 144 { fatal("invalid PCC quadratic table base") }
+    data + offset
+}
+
+fn validate_result(image: *Buffer, arch: i64, value: Affine) {
+    if value.second != 0 {
+        let actual = quadratic_dispatch(image, arch)
+        var i = 0
+        while i < 512 {
+            // Check the closed form, independent of the emitter's recurrence.
+            let expected = value.b + i * value.k + (i * (i - 1) / 2) * value.second
+            if (actual[i] as i64) != (expected & 255) { fatal("quadratic dispatch disagrees with Core") }
+            i += 1
+        }
+    } else if value.table != null { validate_dispatch(image, arch, value.table, value.split) }
+    else { validate_affine(image, arch, value) }
+}
+
+fn validate_dispatch(image: *Buffer, arch: i64, expected: *u8, split: bool) {
+    let actual = if split { ranged_dispatch(image, arch) } else { dispatch(image, arch) }
+    let entries = if split { 512 } else { 256 }
+    var i = 0
+    while i < entries {
+        if actual[i] != expected[i] { fatal("dispatch disagrees with checked Core") }
+        i += 1
+    }
+}
+
+// Decode immediates in the affine stubs instead of asking the emitter
+// which coefficients went into the instructions.
+struct Cursor { data: *u8, pos: i64 }
+
+fn byte(c: *Cursor) -> i64 {
+    let b = c.data[c.pos]
+    c.pos += 1
+    b as i64
+}
+
+fn wasm_const(c: *Cursor) -> i64 {
+    if byte(c) != 65 { fatal("expected WASI i32.const") }
+    let low = byte(c)
+    if low < 64 { return low }
+    if low < 128 { fatal("negative WASI coefficient") }
+    let high = byte(c)
+    if high > 1 { fatal("oversized WASI coefficient") }
+    (high << 7) + (low & 127)
+}
+
+fn validate_affine(image: *Buffer, arch: i64, value: Affine) {
+    let data = image.data
+    var k = 0
+    var b = 0
+    if arch == 3 {
+        if image.len < 168 || data[132] != 10 || data[134] != 1 || data[136] != 0 ||
+            !equal_bytes(data + 137, "\x41\x00\x41\x04\x10\x00\x04\x40\x00\x0b\x41\x00\x28\x02\x00", 15) {
+            fatal("invalid WASI affine entry")
+        }
+        var c = zeroed(Cursor)
+        c.data = data
+        c.pos = 152
+        k = wasm_const(&c)
+        if byte(&c) != 108 { fatal("expected WASI multiply") }
+        b = wasm_const(&c)
+        if !equal_bytes(data + c.pos, "\x6a\x41\xff\x01\x71\x10\x01\x0b", 8) ||
+            (data[135] as i64) != c.pos + 8 - 136 || (data[133] as i64) != c.pos + 8 - 134 {
+            fatal("invalid WASI affine exit")
+        }
+    } else {
+        if image.len < 148 || number(data + 24) != 4194424 || number(data + 80) != 4194304 ||
+            number(data + 72) != 0 || number(data + 96) != (if arch == 1 { 142 } else { 144 }) {
+            fatal("invalid affine load mapping")
+        }
+        let code = data + 120
+        if arch == 1 {
+            if !equal_bytes(code, "\x69\x3c\x24", 3) || !equal_bytes(code + 7, "\x81\xc7", 2) ||
+                !equal_bytes(code + 13, "\xb8\xe7\x00\x00\x00\x0f\x05\x0f\x0b", 9) {
+                fatal("invalid x86 affine stub")
+            }
+            k = word(code, 3)
+            b = word(code, 9)
+        } else {
+            let mul = word(code, 4)
+            let add = word(code, 8)
+            if word(code, 0) != 0xb94003e0 || (mul & 0xffe0001f) != 0x52800001 ||
+                (add & 0xffe0001f) != 0x52800002 || word(code, 12) != 0x1b010800 ||
+                word(code, 16) != 0x52800bc8 || word(code, 20) != 0xd4000001 {
+                fatal("invalid arm affine stub")
+            }
+            k = (mul >> 5) & 65535
+            b = (add >> 5) & 65535
+        }
+    }
+    if k != (value.k & 255) || b != (value.b & 255) { fatal("affine stub disagrees with Core") }
+}

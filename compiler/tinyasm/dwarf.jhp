@@ -1,0 +1,369 @@
+// A DWARF 4 compilation unit describes the code emitted in this invocation.
+// Section offsets use DWARF32. Addresses follow the target pointer size.
+struct DwarfFile { name: *u8, id: i64, next: *DwarfFile }
+struct DwarfFiles { table: *Buffer, first: *DwarfFile, count: i64 }
+
+fn dwarf_string(b: *Buffer, text: *u8) {
+    append_string(b, text)
+    push(b, 0)
+}
+
+// The line program and subprogram declarations share one file table.
+// Move a repeated file to the front so adjacent rows take constant time.
+fn dwarf_file(files: *DwarfFiles, path: *u8) -> i64 {
+    var link = &files.first
+    while *link != null {
+        let f = *link
+        if f.name == path || equal(f.name, path) {
+            *link = f.next
+            f.next = files.first
+            files.first = f
+            return f.id
+        }
+        link = &f.next
+    }
+    let f = alloc_one(DwarfFile, files.table.arena)
+    files.count += 1
+    f.id = files.count
+    f.name = path
+    f.next = files.first
+    files.first = f
+    dwarf_string(files.table, path)
+    le(files.table, 0, 3) // compilation directory, unknown timestamp and size
+    f.id
+}
+
+fn dwarf_length(b: *Buffer, at: i64) {
+    let end = b.len
+    b.len = at
+    le(b, end - at - 4, 4)
+    b.len = end
+}
+
+fn dwarf_attribute(b: *Buffer, key: i64, form: i64) {
+    uleb(b, key)
+    uleb(b, form)
+}
+
+fn dwarf_abbreviation(b: *Buffer, code: i64, tag: i64, children: bool) {
+    if b.len != 0 { le(b, 0, 2) } // end previous attribute list
+    uleb(b, code)
+    uleb(b, tag)
+    push(b, children as i64)
+}
+
+fn dwarf_subprogram(b: *Buffer, code: i64, children: bool) {
+    dwarf_abbreviation(b, code, 0x2e, children) // DW_TAG_subprogram
+    dwarf_attribute(b, 0x03, 8) // name: string
+    dwarf_attribute(b, 0x3a, 0x0f) // decl_file: udata
+    dwarf_attribute(b, 0x3b, 0x0f) // decl_line: udata
+    dwarf_attribute(b, 0x11, 1) // low_pc: addr
+    dwarf_attribute(b, 0x12, 6) // high_pc: data4 offset from low_pc
+    dwarf_attribute(b, 0x40, 0x18) // frame_base: exprloc
+}
+
+fn dwarf_abbrev(a: *Arena) -> *Buffer {
+    let b = buffer(a)
+    dwarf_abbreviation(b, 1, 0x11, true) // DW_TAG_compile_unit
+    dwarf_attribute(b, 0x25, 8) // producer: string
+    dwarf_attribute(b, 0x03, 8) // name: string
+    dwarf_attribute(b, 0x1b, 8) // comp_dir: string
+    dwarf_attribute(b, 0x10, 0x17) // stmt_list: sec_offset
+    dwarf_attribute(b, 0x11, 1) // low_pc: addr
+    dwarf_attribute(b, 0x12, 6) // high_pc: data4 offset from low_pc
+    dwarf_subprogram(b, 2, false)
+    dwarf_abbreviation(b, 3, 0x2e, false) // generated startup functions and C adapters
+    dwarf_attribute(b, 0x03, 8)
+    dwarf_attribute(b, 0x34, 0x19) // artificial: flag_present
+    dwarf_attribute(b, 0x11, 1)
+    dwarf_attribute(b, 0x12, 6)
+    dwarf_subprogram(b, 4, true)
+    dwarf_abbreviation(b, 5, 0x05, false) // DW_TAG_formal_parameter
+    dwarf_attribute(b, 0x03, 8)
+    dwarf_attribute(b, 0x49, 0x13) // type: ref4 into this compilation unit
+    dwarf_attribute(b, 0x02, 0x17) // location: sec_offset into .debug_loc
+    dwarf_type_abbreviations(b)
+    dwarf_abbreviation(b, DW_LOCAL, 0x34, false) // DW_TAG_variable
+    dwarf_attribute(b, 0x03, 8)
+    dwarf_attribute(b, 0x3a, 0x0f)
+    dwarf_attribute(b, 0x3b, 0x0f)
+    dwarf_attribute(b, 0x49, 0x13)
+    dwarf_attribute(b, 0x02, 0x17)
+    dwarf_abbreviation(b, DW_SCOPE, 0x0b, true) // DW_TAG_lexical_block
+    dwarf_attribute(b, 0x11, 1)
+    dwarf_attribute(b, 0x12, 6)
+    le(b, 0, 3) // end of attributes and abbreviations
+    b
+}
+
+include "dwarf_types.jhp"
+include "dwarf_frame.jhp"
+
+// DWARF 4 location list entries use offsets from the unit's low_pc.
+// The CFA is stable across stack arguments and the restored FP at RET.
+fn dwarf_location(t: *DwarfTypes, start: i64, end: i64, displacement: i64) {
+    let loc = t.locations
+    le(t.info, loc.len, 4)
+    le(loc, start, t.c.pointer_bytes)
+    le(loc, end, t.c.pointer_bytes)
+    let at = loc.len
+    le(loc, 0, 2)
+    push(loc, 0x91) // DW_OP_fbreg
+    sleb(loc, displacement)
+    let next = loc.len
+    loc.len = at
+    le(loc, next - at - 2, 2)
+    loc.len = next
+    le(loc, 0, 2 * t.c.pointer_bytes)
+}
+
+fn dwarf_parameter(p: *Field) -> bool {
+    p.name != null && !spelled(p.name, "_") && p.ty.size > 0
+}
+
+// Functions and bindings arrive in address order. Record the furthest
+// active end of each name. An inner scope can hide a name temporarily
+// without changing the end of the enclosing declaration.
+struct DwarfName { text: *u8, end: i64, next: *DwarfName }
+
+fn dwarf_shadowed(t: *DwarfTypes, name: *u8, start: i64, end: i64) -> bool {
+    if t.names == null { t.names = alloc_array(*DwarfName, t.c.mem, NAME_BUCKETS) }
+    let bucket = hash_name(name)
+    var entry = t.names[bucket]
+    while entry != null {
+        if equal(entry.text, name) {
+            let shadowed = entry.end > start
+            if entry.end < end { entry.end = end }
+            return shadowed
+        }
+        entry = entry.next
+    }
+    entry = alloc_one(DwarfName, t.c.mem)
+    entry.text = name
+    entry.end = end
+    entry.next = t.names[bucket]
+    t.names[bucket] = entry
+    false
+}
+
+fn dwarf_arguments(t: *DwarfTypes, r: *DebugRange) {
+    if r.function == null || r.body >= r.end { return }
+    var p = r.function.args
+    var slot = 0
+    while p != null {
+        if dwarf_parameter(p) {
+            dwarf_shadowed(t, p.name.text, r.body, r.end);
+            push(t.info, 5)
+            dwarf_string(t.info, p.name.text)
+            dwarf_ref(t, p.ty)
+            dwarf_location(t, r.body, r.end, r.frame + slot * 8)
+        }
+        slot += words(p.ty)
+        p = p.next
+    }
+}
+
+const DW_LOCAL = 20
+const DW_SCOPE = 21
+struct DwarfScope { end: i64, outer: *DwarfScope }
+
+// Group bindings in the same scope. A shadowing declaration gets its own
+// nested block so that the outer name resolves again on leaving the block.
+// The location itself only becomes valid after the initializer has run.
+fn dwarf_locals(t: *DwarfTypes, r: *DebugRange, files: *DwarfFiles, base: i64) {
+    if r.function == null || r.function.code.debug == null { return }
+    let b = t.info
+    var root = DwarfScope { end: r.end, outer: null }
+    var scope = &root
+    var next = r.function.code.debug.first
+    while next != null {
+        let item = next
+        next = item.next
+        if item.ty == null || item.ty.size == 0 || !debug_source(item.name) || spelled(item.name, "_") { continue }
+        let start = if item.start == null { r.body } else { item.start.position }
+        let end = if item.end == null { r.end } else { item.end.position }
+        if start < r.body || start >= end || end > r.end { continue }
+        while start >= scope.end {
+            push(b, 0)
+            scope = scope.outer
+        }
+        let shadowed = dwarf_shadowed(t, item.name.text, start, end)
+        if end < scope.end || shadowed {
+            let block = alloc_one(DwarfScope, t.c.mem)
+            block.end = end
+            block.outer = scope
+            scope = block
+            push(b, DW_SCOPE)
+            le(b, base + start, t.c.pointer_bytes)
+            le(b, end - start, 4)
+        }
+        push(b, DW_LOCAL)
+        dwarf_string(b, item.name.text)
+        uleb(b, dwarf_file(files, item.name.src.path))
+        uleb(b, item.name.line)
+        dwarf_ref(t, item.ty)
+        dwarf_location(t, start, end, r.frame + item.slot * 8)
+    }
+    while scope.outer != null {
+        push(b, 0)
+        scope = scope.outer
+    }
+}
+
+fn dwarf_frame_base(b: *Buffer, r: *DebugRange, target: i64) {
+    if target == WASM32 {
+        // DW_OP_WASM_location names the i32 base of this invocation's
+        // frame in linear memory, immediately after the parameters.
+        uleb(b, 4)
+        push(b, 0xed)
+        uleb(b, 0)
+        uleb(b, r.wasm_base)
+        push(b, 0x9f) // DW_OP_stack_value
+        return
+    }
+    uleb(b, 1)
+    if r.unwind.startup {
+        // No caller CFA. Use DW_OP_reg29 (X29) or reg6 (RBP).
+        push(b, if target == AARCH64 { 0x6d } else { 0x56 })
+    } else { push(b, 0x9c) } // DW_OP_call_frame_cfa
+}
+
+fn dwarf_info(d: *DebugInfo, files: *DwarfFiles, base: i64, locations: *Buffer) -> *Buffer {
+    let b = buffer(d.mem)
+    var types = zeroed(DwarfTypes)
+    types.c = d.compiler
+    types.info = b
+    types.locations = locations
+    le(b, 0, 4)
+    le(b, 4, 2) // version
+    le(b, 0, 4) // abbreviation table offset
+    push(b, d.compiler.pointer_bytes)
+    push(b, 1)
+    dwarf_string(b, "Jihoop")
+    dwarf_string(b, d.path)
+    dwarf_string(b, compilation_directory(d.mem))
+    le(b, 0, 4) // line table offset
+    le(b, base, d.compiler.pointer_bytes)
+    le(b, d.compiled, 4)
+    var r = d.first
+    while r != null && r.start < d.compiled {
+        if r.end > r.start {
+            let entry = b.len
+            push(b, if r.decl == null { 3 } else { 2 })
+            dwarf_string(b, r.name)
+            if r.decl != null {
+                uleb(b, dwarf_file(files, r.decl.src.path))
+                uleb(b, r.decl.line)
+            }
+            le(b, base + r.start, d.compiler.pointer_bytes)
+            le(b, r.end - r.start, 4)
+            if r.decl != null { dwarf_frame_base(b, r, d.compiler.target) }
+            let children = b.len
+            dwarf_arguments(&types, r)
+            dwarf_locals(&types, r, files, base)
+            if b.len != children {
+                b.data[entry] = 4
+                push(b, 0)
+            }
+        }
+        r = r.next
+    }
+    dwarf_types(&types)
+    push(b, 0) // end of children
+    dwarf_length(b, 0)
+    b
+}
+
+struct DwarfState { pc: i64, file: i64, line: i64 }
+
+fn dwarf_row(b: *Buffer, state: *DwarfState, site: *Token, file: i64, pc: i64) {
+    if file != state.file {
+        push(b, 4) // DW_LNS_set_file
+        uleb(b, file)
+        state.file = file
+    }
+    let step = pc - state.pc
+    let delta = site.line - state.line
+    // Special opcodes combine a short advance and a copy into one byte.
+    let op = 13 + step * 14 + delta + 5
+    if delta >= -5 && delta < 9 && op <= 255 { push(b, op) }
+    else {
+        if step != 0 { push(b, 2); uleb(b, step) } // DW_LNS_advance_pc
+        if delta != 0 { push(b, 3); sleb(b, delta) } // DW_LNS_advance_line
+        push(b, 1) // DW_LNS_copy
+    }
+    state.pc = pc
+    state.line = site.line
+}
+
+// End each function's sequence at the first byte after its body. Padding,
+// callback adapters and other linked objects must not inherit its last line.
+fn dwarf_sequence(b: *Buffer, files: *DwarfFiles, base: i64, width: i64, r: *DebugRange) {
+    if r.end <= r.start || (r.decl == null && r.first == null) { return }
+    var state = DwarfState { pc: r.start, file: 1, line: 1 }
+    push(b, 0)
+    push(b, 1 + width)
+    push(b, 2) // DW_LNE_set_address
+    le(b, base + r.start, width)
+    var row = r.first
+    if r.decl != null && (row == null || row.pc > r.start) {
+        dwarf_row(b, &state, r.decl, dwarf_file(files, r.decl.src.path), r.start)
+    }
+    if row != null { push(b, 10) } // DW_LNS_set_prologue_end
+    while row != null {
+        dwarf_row(b, &state, row.site, dwarf_file(files, row.site.src.path), row.pc)
+        row = row.next
+    }
+    push(b, 2)
+    uleb(b, r.end - state.pc)
+    le(b, 0x010100, 3) // DW_LNE_end_sequence
+}
+
+fn dwarf_lines(d: *DebugInfo, files: *DwarfFiles, base: i64) -> *Buffer {
+    let program = buffer(d.mem)
+    var r = d.first
+    while r != null {
+        dwarf_sequence(program, files, base, d.compiler.pointer_bytes, r)
+        r = r.next
+    }
+    let b = buffer(d.mem)
+    le(b, 0, 4)
+    le(b, 4, 2)
+    le(b, 0, 4) // header length
+    push(b, 1) // one byte per instruction unit
+    push(b, 1) // one operation per instruction
+    push(b, 1) // default is_stmt
+    push(b, -5) // line base
+    push(b, 14) // line range
+    push(b, 13) // first special opcode
+    // Number of operands of each standard opcode from copy to set_isa.
+    append(b, "\x00\x01\x01\x01\x01\x00\x00\x00\x01\x00\x00\x01", 12)
+    push(b, 0) // no include directories
+    append(b, files.table.data, files.table.len)
+    push(b, 0)
+    dwarf_length(b, 6)
+    append(b, program.data, program.len)
+    dwarf_length(b, 0)
+    b
+}
+
+struct DwarfTables { abbrev: *Buffer, info: *Buffer, lines: *Buffer, locations: *Buffer }
+
+fn dwarf_tables(d: *DebugInfo, base: i64) -> DwarfTables {
+    var files = zeroed(DwarfFiles)
+    files.table = buffer(d.mem)
+    dwarf_file(&files, d.path)
+    let locations = buffer(d.mem)
+    let info = dwarf_info(d, &files, base, locations)
+    let lines = dwarf_lines(d, &files, base)
+    DwarfTables { abbrev: dwarf_abbrev(d.mem), info: info, lines: lines, locations: locations }
+}
+
+fn dwarf_sections(d: *DebugInfo, t: *SectionTable, base: i64) {
+    let tables = dwarf_tables(d, base)
+    object_section(t, ".debug_abbrev", tables.abbrev, 1, 0, 1, 0, 0, 0)
+    object_section(t, ".debug_info", tables.info, 1, 0, 1, 0, 0, 0)
+    object_section(t, ".debug_line", tables.lines, 1, 0, 1, 0, 0, 0)
+    object_section(t, ".debug_frame", dwarf_frames(d, base), 1, 0, 8, 0, 0, 0)
+    if tables.locations.len != 0 { object_section(t, ".debug_loc", tables.locations, 1, 0, 1, 0, 0, 0) }
+}

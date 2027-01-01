@@ -1,311 +1,381 @@
-# File modules in Jihoop 0.32
+# Modules and visibility
 
-[한국어](modules.ko.md) · [Getting started](../README.md) · [Language guide](language.md)
+Each file has its own scope. Use `.` to select a public declaration
+and `as` to rename a module. In this program the local function
+`map` and the library's `map` have different jobs.
 
-The [compass](../examples/modules/compass.jhl) exports a direction type
-and a theorem. The [route](../examples/modules/route.jhl) re-exports
-the theorem and gives the turn function a local name. The
-[program](../examples/modules/main.jhl) uses both modules to prove its
-destination and print `south`.
+```jihoop run
+import std.io
+import std.option as opt
 
-Run these shell commands from the repository root with the compiler in
-`out`. On Windows the executable is `out/jihoop.exe`.
+fn map(n: i64) -> i64 { n * 2 }
 
-```sh
-out/jihoop check examples/modules/main.jhl
-out/jihoop prove examples/modules/main.jhl
-out/jihoop run examples/modules/main.jhl
+fn main() {
+    let answer: opt.Option(i64) = opt.Some(21) |> opt.map(map)
+    io.print_int(opt.value_or(answer, 0))
+    io.println("")
+}
 ```
 
-`check` succeeds silently. `prove` reports `proved 2 theorems in 3 files`.
-It counts both `theorem` and `lemma` and requires at least one.
+The output is `42`. No library names are in scope until you import them.
+You can use the same syntax with a file next to yours or a
+[package dependency](packages.md).
 
-## Start from a single file
+## Import a package or a file
 
-```sh
-out/jihoop build -o out/direction examples/modules/main.jhl
-out/direction
-out/jihoop run examples/modules/main.jhl -- "two words" ""
-```
+`import std.io` finds `@std/io.jhp` and binds the last component, `io`.
+`import std` finds [@std/mod.jhp](../lib/std/mod.jhp). This entry point
+re-exports portable submodules. Call `std.io.println` or `std.option.map` through
+the root. The quoted spelling `import "@std" as std` selects the same file.
 
-Give Jihoop the entry file. It reads the local files named in its imports
-and follows their imports in turn. A dependency with the same normalized
-name is checked once, even if several files import it. Unreferenced files
-in the directory are ignored.
-
-`run` compiles for the current host, passes the arguments after `--` to
-the program, leaves stdin available and returns the program's exit status.
-In the example, the program gets two arguments, including an empty string.
-This program ignores them. See [targets](targets.md) for the execution
-method on each system.
-
-Use `--target TARGET` with `build` or `object` to generate
-code for a different platform. `out/jihoop targets` lists the hosts.
-Use `out/jihoop targets kernel` for bootable targets.
-With an explicit entry, output goes to stdout unless you specify `-o NEW`.
-Choose a new filename. On Windows use `-o out/direction.exe` for the first
-example.
-
-## Project settings
-
-Jihoop reads `jihoop.project` in the working directory. A project can
-declare a default entry file, an output name, test directories and local
-package directories. For example, this project would use the compass
-program as its default entry.
+To choose several files without loading a package's entry point, group
+their paths under the package name. A group expands to individual imports.
+Separate paths with a comma or a newline. Each path can have its own
+alias, name list or `*`.
 
 ```text
-entry "examples/modules/main.jhl"
-output "out/direction"
-tests "tests"
-tests "tests/regression"
-package libmath "../libmath"
+import std {
+    io { println, print_int }
+    option as opt
+    bytes { length }
+}
 ```
 
-With no file argument, `check`, `prove`, `run`, `lock` and the code
-generation commands use the project entry. Only `build` using
-that default entry also uses the project's output name for a hosted target. An explicit
-`-o` takes precedence. With no project entry or file argument, `check`,
-`prove` and `build` read `.jhl` from stdin.
-Use `-` for source on stdin even with a project. `run -` consumes stdin
-to compile the program. To keep stdin for the program itself, run a
-named entry. Source locks require files on disk.
+Use quotes for relative files and package aliases containing hyphens.
+Both forms follow [package resolution](packages.md) and select the
+implementation for the current target.
 
-`out/jihoop lock` checks the selected sources and records their paths
-and SHA-256 digests in `jihoop.lock`. Use `--locked` with `check`, `prove`,
-`build` or `run` to require the same source snapshot. Keep the same entries
-in the same order. Use `out/jihoop lock -o NEW` to inspect an updated
-lock without overwriting the old one.
+## Choose the names you need
 
-## Local packages
-
-Use `--package NAME DIR` to resolve `@NAME/` imports under a local directory.
-For example, put [libmath at 830b61f](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af)
-next to the Jihoop checkout. The [`.jhl` client](../examples/libmath.jhl)
-can then import `@libmath/algebra/f2.jhp` directly.
-
-```sh
-out/jihoop check --package libmath ../libmath examples/libmath.jhl
-printf '1\n' | out/jihoop run --package libmath ../libmath examples/libmath.jhl
-out/jihoop run --package libmath ../libmath ../libmath/examples/switches.jhp
-```
-
-The client prints `0 1`. The original libmath example prints
-`false true false`. See [pure `.jhp` sources](pure.md) for the supported syntax.
-
-Repeat `--package` for additional names. Each name starts with an ASCII
-letter or `_` and can also contain digits and `-`. Quote a name containing
-`-` in the project file. Each name must be unique within the project file
-and within the command line. A command-line mapping overrides the project
-mapping. Jihoop also supplies `@std/` from the installed library when
-neither specifies `std`. Run `out/jihoop path std` to see its location.
-The compiler uses local files only. It never downloads dependencies or
-runs build scripts.
-
-Relative package directories start at the working directory. The path after
-`@NAME/` must stay within the mapped directory after lexical normalization.
-Subsequent relative imports use the importing file's own directory. Errors
-show the paths that were read.
-
-## Visibility
-
-```jhl
-pub data Direction = North | East | South | West
-
-def right(d: Direction): Direction =
-    match d with North => East, East => South, South => West, West => North end
-
-pub def reverse(d: Direction): Direction = right(right(d))
-```
-
-A `.jhl` file with an `import`, `pub`, `private`, `module` or `mutual` declaration
-has its own scope. Every braced `.jhp` file has its own scope. Declarations in these files are
-private unless marked `pub`. A public `data` declaration exports its
-constructors, and a public record exposes its fields. The helper `right`
-above is visible only in the compass. A client can still compute with
-`reverse`. Use `pub opaque` to export a checked definition whose body must
-stay hidden during conversion.
-
-Put imports before the first declaration. File names are quoted byte strings.
-Use `as` for a namespace, braces for a selection, and `*` for all public names.
-
-| Import | Result |
+| Import | Names you can use here |
 | --- | --- |
-| `import "compass.jhl" as c` | Use `c.Direction`, `c.reverse(c.North)` and `c.West` in patterns. |
-| `import "compass.jhl" { Direction, North, reverse as turnBack }` | Use `turnBack(North)`. Select constructors explicitly if needed. |
-| `import "compass.jhl" *` | Use all public declarations with their original names. |
-| `pub import "compass.jhl" as c` | Clients importing this file as `m` can write `m.c.reverse(m.c.North)`. |
+| `import "@std/io.jhp" as io` | `io.println`, `io.print_int` and other public members |
+| `import "@std/io.jhp" { println, print_int as number }` | `println` and `number` |
+| `import "@std/io.jhp" *` | Every public name from this module |
 
-Any import can be re-exported with `pub`. A second path to the same
-declaration preserves its identity. Two different declarations sharing
-one local name cause an error. Use separate aliases to disambiguate.
-A local parameter can shadow a namespace. In `def read(c: Box): U64 = c.x`,
-the dot projects a field of the parameter.
+A list can span lines and end with a trailing comma. Import a constructor
+by name to use it in a pattern. A local variable takes precedence over a
+module alias in an expression, so `p.x` still accesses a field when `p` is
+a record. Importing two different declarations under the same name
+reports both sites. Select one, rename it or use separate module aliases.
 
-In braced `.jhp` files, declarations, imports and local binders can take
-precedence over built-in names such as `List`, `nil`, `cons` and `same`.
-For example, `List(A)` can refer to a user-defined family. In a `.jhl` client,
-qualify those names as `l.List(A)` and `l.nil(A)` or give them aliases
-with `import "list.jhp" { List as Seq, nil as Nil, cons as Cons }`.
-This leaves `List[A]` and `nil[A]()` available for native lists.
-
-## Source inputs
-
-To supply the entire set of sources yourself, put `--` before the first
-filename. The following commands pass the three modules explicitly.
+For example, [decimal](../examples/modules/decimal.jhp) and
+[binary](../examples/modules/binary.jhp) both export `bytes`. Their
+private `SCALE` constants have different values. The
+[complete program](../examples/modules/main.jhp) uses both conversions.
 
 ```sh
-out/jihoop check -- examples/modules/*.jhl
-out/jihoop build -o out/compass-app -- examples/modules/*.jhl
+out/jihoop run examples/modules/main.jhp
 ```
 
-This form skips project settings, automatic package mappings and import
-discovery. Use `--package` before `--` if needed. Supply each source once.
-For file modules the order is arbitrary. Jihoop checks every supplied
-declaration, including private definitions and unrelated theorems.
-In `run` the separator instead introduces program arguments.
+## Publish an interface
 
-## Choosing the program entry
+Declarations are private by default. In `decimal.jhp` only `bytes` is
+visible to another module.
 
-Jihoop selects a file-level `def` by name, then checks its type. Private
-definitions count. Two definitions with the chosen name are ambiguous.
+```text
+const SCALE = 1000
 
-| Command | Entry |
-| --- | --- |
-| `build` for a host, `run` | `main` if present. Otherwise exactly one of `step` and `driver`. |
-| `build --target x86_64-multiboot`, `build --target aarch64-virt` | `kernel` if present, otherwise `main` |
-| `object` | `main` |
-
-A host `main` can return `Process` for interactive I/O or
-`Transition` for a byte stream. For example, the [line reader](../examples/tool.jhl)
-and the [newline converter](../examples/stream.jhl) each define `main`. Both work with `run` directly.
-
-```sh
-printf 'one\ntwo\n' | out/jihoop run examples/tool.jhl
-printf 'left\r\nright\r' | out/jihoop run examples/stream.jhl
+pub fn bytes(kB: i64) -> i64 { kB * SCALE }
 ```
 
-The first command prints `one`. The second prints `left` and `right`
-on separate lines with LF endings.
+Use `pub` on functions, constants, types, modules, signatures and proof
+declarations. You can also publish an entire `mutual` block. A public sum
+or higher inductive type exports its constructors too. The body of a
+public `opaque` declaration stays sealed during conversion.
 
-## Resolving import paths
+Fields of a `struct` or `union` are public by default. Mark a field
+`private` to limit its use to the defining module, its included files
+and its nested modules. Clients cannot read, write, take the address
+of, initialize or ask for the offset of that field. Give clients a
+constructor function for records with private fields. They can still
+copy the whole value, use `zeroed(T)` and inspect its size. Field
+visibility leaves the memory layout and raw pointer operations unchanged.
 
-A relative import starts at the importing file's directory. Write `/` in
-import paths on all platforms. An import beginning with `/` or an unmapped
-`@NAME/` is used directly. For instance, without a package named `math`,
-`import "@math/field.jhl" as field` looks for a local `@math` directory
-under the working directory. With an explicit source list you must include
-`@math/field.jhl` yourself.
+An ordinary import is private to the importing module. A third module,
+`units.jhp`, can explicitly give clients a single interface to both
+conversions.
 
-The compiler normalizes repeated slashes, `.` and `..` lexically. It does
-not resolve symlinks when comparing paths or equate absolute names with
-relative ones. Missing modules, duplicate normalized module paths in an
-explicit list and import cycles are rejected.
+```text
+pub import "decimal.jhp" { bytes as kilobytes }
+pub import "binary.jhp" { bytes as kibibytes }
+```
 
-Use `out/jihoop imports examples/modules/main.jhl` to inspect just the
-direct imports without checking bodies. The command uses the compiler's
-import parser and emits one record per input in order. Each record contains
-the normalized source name, its normalized direct imports in declaration
-order and one empty field. Every field ends with a NUL byte. Even a source
-with no imports ends in two NULs.
+Now `import "units.jhp" as units` provides `units.kilobytes` and
+`units.kibibytes`. Use `pub import "file.jhp" *` to forward a whole
+interface, as the [standard prelude](../lib/std/prelude.jhp) does.
 
-## Existing programs
+To keep both original names, [units.jhp](../examples/modules/units.jhp)
+publishes the modules themselves.
 
-Plain `.jhl` files without imports, visibility markers, `module` blocks or
-`mutual` groups share a scope. When every file is plain, the compiler
-joins them with a newline between each pair,
-just as when building the compiler itself. In a mixed build, each plain
-file must contain complete declarations. It can see the other plain files,
-and modules may import its own declarations by name. To keep *all* names
-in a file private, mark at least one declaration `private`. Adding `pub`
-to the first exported declaration also opts into file scope.
-If a plain file depends on another without an import, supply both with
-`out/jihoop check -- FILE1 FILE2` or import both from the entry file.
+```text
+pub import "decimal.jhp" as decimal
+pub import "binary.jhp" as binary
+```
 
-## Nested namespaces
+After `import "units.jhp" as units`, call `units.decimal.bytes(2)` and
+`units.binary.bytes(2)`. Every step after the first alias must be public.
+You can also select a namespace with `import "units.jhp" { binary as bin }`.
+An ordinary `import` keeps its alias private.
 
-A `module` block groups definitions in one source file. A member can
-use the file's imports, other members of the block and declarations in
-enclosing scopes. The block and each member have their own visibility.
-Here a client can call `Offset.Example.read(2)`. Only code inside
-`Offset` and its children can use `base`.
+## Check every function in a module
 
-```jhl
-pub module Offset {
-    def base(): U64 = 40
-    pub module Example {
-        pub def read(n: U64): U64 = base() + n
+Use `verified module` when every new helper must pass verification.
+The rule covers private and unused functions and follows ordinary modules
+nested inside the block. Use `pub verified module` to export the namespace.
+Each member you want to expose still needs `pub`.
+
+```jihoop run
+pub verified module Tickets {
+    fn price(n: i64) -> i64
+        requires 1 <= n <= 6
+        ensures result == n * 7
+    = n * 7
+
+    pub fn quote(n: i64) -> i64 {
+        if 1 <= n <= 6 { price(n) } else { 0 }
     }
 }
 
-theorem answer(): Path(U64, Offset.Example.read(2), 42) = refl
+println(Tickets.quote(0), Tickets.quote(6))
 ```
 
-An importing file may select the namespace using
-`import "offset.jhl" { Offset as O }`, then call `O.Example.read(2)`.
-A public import can re-export it under the same name or an alias.
-Sibling namespaces can each declare their own type with the same
-spelling. The types retain distinct identities. A `main` inside a
-namespace cannot serve as the program entry. Private members and unused
-proofs go through the usual checker.
+The program prints `0 42`. The branch in `quote` establishes the
+precondition of `price`. Change the upper bound in that branch to `7`
+and the compiler rejects the call. Adding a private helper that computes
+`n + 1` for every `i64` also fails because the largest input would overflow.
 
-The [store](../examples/namespaces/store.jhl) puts a `pub mutual` group
-inside a namespace. The [client](../examples/namespaces/main.jhl) matches
-on qualified constructors. The two families use explicit return clauses
-and induction hypotheses for their fields and indices.
+A plain function with no clauses gets the same body checks as one with
+`ensures true`. Write a stronger `ensures` when callers need a fact about
+the result. Explicit contracts and `verified fn` keep their usual rules.
+Calls must have a contract the verifier can use, including calls in
+`const` initializers and `comptime` expressions.
 
-```sh
-out/jihoop check examples/namespaces/main.jhl
-out/jihoop run examples/namespaces/main.jhl
+Give parameters explicit types and write the result type for functions
+that return a value. You can use a declared `comptime T: type` in those
+annotations. The checker verifies each concrete instance on first use.
+See [verified specializations](symbolic.md#verify-a-generic-function).
+A procedure such as `fn idle() {}` returns
+`()`. The supported signatures include signed words and fixed arrays of
+`i64`, unsigned words and finite types. Each proof engine checks its own
+domain. Use `--vc-proof` for signed programs that call a unit procedure
+without a writable buffer. Cubical export cannot model that procedure.
+
+You can declare types, records, definitions and theorems alongside the
+functions. Only plain module blocks can carry this rule. Module parameters,
+templates and instances are unsupported inside such a block.
+
+To apply the same rule to an entire source file and its `include` files,
+run `jihoop check --verified --lib numbers.jhp`. For an executable, declare
+`fn main()` and leave out `--lib`. Top-level statements would create an
+implicit entry point, so the compiler rejects them in this mode. Imports
+keep their own verification rules.
+
+## Open names inside a block
+
+Use `open` at the start of a statement in a function, a pure expression
+block or a tactic script. It brings public names into scope from that
+point to the end of the block. A list can select and rename members.
+
+```text
+import std
+
+fn show(n: i64) {
+    open std.io { print_int as number, println }
+    number(n)
+    println("")
+}
 ```
 
-The program prints `42`. Native `.jhl` and pure `.jhp` files both accept
-plain module blocks and `mutual` groups. A block retains its source
-file's expression and binder syntax. Put file imports before the first
-declaration.
+Local variables take precedence. An inner block can open a different
+module under the same names. Two opens in one block must agree on each
+name they share. Put a selection list on the same line as the module
+name. Use a newline or semicolon before the next expression.
+
+## Module signatures
+
+A `signature` lists the public types and functions that a module must
+provide. In [reader.jhp](../examples/modules/reader.jhp), `Pairs` reads
+twice from any module with a `Cursor` type and a matching `read` function.
+Each implementation chooses its own cursor representation.
+
+```jihoop run
+import std.io
+
+signature Reader {
+    type Cursor
+    fn read(c: *Cursor) -> i64
+}
+
+module Pairs(comptime R: Reader) {
+    pub fn sum(c: *R.Cursor) -> i64 {
+        let first = R.read(c)
+        first + R.read(c)
+    }
+}
+
+module Counter {
+    pub struct Cursor { private n: i64 }
+    pub fn read(c: *Cursor) -> i64 {
+        c.n += 1
+        c.n
+    }
+}
+
+module Repeat {
+    pub struct Cursor { value: i64 }
+    pub fn read(c: *Cursor) -> i64 { c.value }
+}
+
+module Counting = Pairs(Counter)
+module Fixed = Pairs(Repeat)
+
+fn main() {
+    var a = zeroed(Counter.Cursor)
+    var b = Repeat.Cursor { value: 21 }
+    io.print_int(Counting.sum(&a))
+    io.println("")
+    io.print_int(Fixed.sum(&b))
+    io.println("")
+}
+```
+
+The output is `3` and then `42`. The first cursor advances from zero on
+each read. The second returns 21 twice. The compiler checks each argument
+and generates direct calls to the chosen functions.
+
+Use `implements Reader` inside an implementation or `implements Reader for
+Counter` alongside it to check the interface even without an application.
+For example, [std.terminal](../lib/std/terminal.jhp) checks the driver
+selected for each native target. Re-exports count. An implementation may
+provide extra names, but only the listed names are available through
+`R`. Each type member stands for a concrete type with its own identity
+and public fields. Function types must match exactly after substituting
+these types. Generic declarations cannot satisfy a member directly.
+
+Publish the signature and template with `pub signature` and `pub module`.
+A template can take several arguments, as in
+`module Copy(comptime In: Source, comptime Out: Sink)`. Its body contains
+`fn` declarations, including private helpers. Each application checks
+the functions in the scope where the template was defined. Use
+`pub module Counting = Pairs(Counter)` to export an instance.
 
 ## Parameterized modules
 
-A module can share a dependent list of parameters across several
-definitions and proofs. Each parameter can mention the preceding ones.
-The [choice module](../examples/namespaces/choice.jhl) takes two values
-of one type. A shortened version looks like this.
+A `module` block has its own private names and can read the enclosing
+scope. Use `pub module` to export the namespace. An ordinary block can
+contain nested modules and runtime declarations. A proof module with parameters
+can share a dependent context across `def`, `theorem` and `opaque` members.
+Place file imports at the top level. A member can use them directly or
+open one inside its body.
 
-```jhl
-pub module Choice[A: Type](yes: A, no: A) {
-    def pick(b: Bool): A = if b then yes else no
-    pub def read(b: Bool): A = pick(b)
-    pub theorem whenFalse(): Path(A, read(false), no) = refl
+In [switch.jhp](../examples/modules/switch.jhp), `Switch` selects one of
+two values. Prove once that an input of `false` picks the second value.
+
+```jihoop run
+import std.io
+
+// A single proof works for either choice of values, at any type.
+module Switch[A: Type](on: A, off: A) {
+    pub def read(b: Bool) -> A { if b { on } else { off } }
+    pub theorem initial : Path(A, read(false), off) { refl }
 }
 
-module Invert = Choice(false, true)
-module Label = Choice[Bytes]("urgent", "normal")
-theorem defaultLabel(): Path(Bytes, Label.read(false), "normal") = Label.whenFalse()
+type Color = Red | Green
+module Signal = Switch(Green, Red)
+module Invert = Switch(false, true)
+
+theorem stopped : Path(Color, Signal.read(false), Red) { Signal.initial }
+theorem lit : Path(Bool, Invert.read(false), true) { Invert.initial }
+
+fn main() {
+    open Signal
+    match read(false) { Red => io.println("red"), Green => io.println("green") }
+    io.println(if Invert.read(false) { "on" } else { "off" })
+}
 ```
 
-`Choice(false, true)` infers `A = Bool`. Use brackets to supply an argument
-explicitly. A module with only bracketed arguments still requires the
-final parentheses, as in `module Text = Identity[Bytes]()`. Both a module
-and its members can have their own universe parameters and implicit
-arguments. In the [example](../examples/choices.jhl) the member `Queue.map`
-infers the result type of a formatting function.
+`Signal` and `Invert` share the proof `initial`. One returns colors and
+the other returns booleans. The program prints `red` and `on` on separate
+lines. Only public members are available through an instance. The checker
+checks every member, including unused proofs. The module itself produces
+no runtime object.
 
-```sh
-printf '!hello\n' | out/jihoop run examples/choices.jhl
+As in a [function call](cubical.md), an argument that exposes a bracketed
+parameter can supply a type for an earlier lambda, pair or `refl`.
+In `Switch(Green, Red)`, `Green` determines the type. A family
+`Pair.{u, v}[A: Type.{u}, B: Type.{v}](x: A, y: B)` can infer both types
+and levels from `Pair(true, Type)`.
+Supply it explicitly with `Switch[Color](Green, Red)` if inference fails.
+Module parameters can depend on earlier ones. Universe parameters can
+appear on the family and on individual members.
+
+```jihoop check
+module Pointed.{u}[A: Type.{u}](x: A) {
+    pub def point : A { x }
+    pub opaque seal : A { x }
+}
+
+module Left = Pointed(true)
+module Right = Pointed[Bool](true)
+module Types = Pointed.{1}[Type](Bool)
+
+theorem same : Path(Bool, Left.seal, Right.seal) { refl }
+theorem large : Path(Type, Types.point, Bool) { refl }
 ```
 
-The output is `!urgent !hello` followed by a newline. The executable
-uses ordinary functions. It needs no module object at run time.
+Two applications of the same family to equal arguments share the same
+opaque head. Changing `Right` to `Pointed(false)` makes `same` fail.
+Use `pub module` on an instance to export it, or on a family to let
+another file choose the arguments.
 
-Only an instance such as `Label` exposes the public members. The helper
-`pick` stays private. To let another file supply the arguments, export
-the family with `pub module Choice...`. To expose a fixed instance,
-use `pub module Label = Choice(...)`. Two instances share an opaque
-member when their family and all arguments, including levels, agree.
-An opaque member still hides its body during conversion.
+Module arguments can include proofs. The [functor example](functors.md)
+passes a map with its identity and composition laws to a module that
+derives a round trip for every container.
 
-The checker validates every parameter, every instance and every member,
-including unused proofs. Parameterized bodies accept `def`, `theorem`
-and `opaque`, plus `lemma` in native files. Define data, nested modules
-and recursive helpers in an enclosing scope. Cycles through instances
-or members are rejected. File imports stay at the top level. [`out/jihoop port`](port.md)
-preserves module headers and instances and checks the generated tree.
+## Share a declaration across proofs
+
+A re-export refers to the original declaration. Importing it twice does
+not create a second type or duplicate the work of checking the proof.
+A module can refer to a type in another module by its qualified name.
+
+```jihoop check
+module Colors {
+    pub type Light = Red | Green
+}
+module Panel {
+    pub def initial : Colors.Light { Colors.Red }
+}
+theorem one : Path(Colors.Light, Panel.initial, Colors.Red) { refl }
+```
+
+Two independent declarations can have identical spelling and still
+define different types. For example, an argument of type `a.Box` cannot
+receive an unrelated `b.Box` with identical fields. Diagnostics and
+`emit-core` show the source paths for ambiguous names.
+
+## Check edits incrementally
+
+On Linux, run `jihoop check --watch demo.jhp` and edit the file or an
+import. Each check reports how many modules were reused. For an editor
+that can write to standard input, use `jihoop check --incremental demo.jhp`
+and send a newline after saving. See [check sessions](compiler.md#check-sessions)
+for cache lifetime, error recovery and WASI support.
+
+## Split an implementation with include
+
+Use `include "part.jhp"` to share one private scope across files. A
+fragment can call helpers declared later in its owner and the owner can
+call the fragment's helpers. The [compiler](../compiler/main.jhp) uses
+this for mutually recursive passes. The [native example](../examples/native/start.jhp)
+uses it to select architecture-specific assembly.
+
+A fragment cannot declare `pub` names at file scope. A file can belong to only one
+module in a build. Repeated includes in that module are harmless, but
+mixing `import` and `include` for the same file or forming a cycle is an
+error. Only the root module supplies `main` or a custom `_start`.
+
+Both directives resolve relative paths from the file containing the
+directive and use [target-specific siblings](targets.md#source-selection-and-validation).
+The compiler checks every reachable module, including unused proofs.
+For a module without an entry point, use `jihoop check --lib file.jhp`.

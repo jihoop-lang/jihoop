@@ -1,0 +1,443 @@
+// Let ordinary propagation and register allocation see the words of small
+// records and sums. Wasm has memory.copy for larger transfers, so keep
+// its block copies above two words. Never split overlapping ranges.
+fn split_small_copies(c: *Compiler, body: *Body) {
+    let limit = if c.target == WASM32 { 2 } else { 4 }
+    var i = body.first
+    while i != null {
+        let next = i.next
+        if i.kind == OP_COPY && i.y > 1 && i.y <= limit &&
+            (i.x + i.y <= i.dst || i.dst + i.y <= i.x) {
+            var n = i.y - 1
+            while n > 0 {
+                let word = instruction(c, OP_COPY, i.dst + n, i.x + n, 1)
+                word.token = i.token
+                word.next = i.next
+                if word.next == null { body.last = word }
+                i.next = word
+                n -= 1
+            }
+            i.y = 1
+        }
+        i = next
+    }
+}
+
+// A snapshot of a mutable place can be forwarded only when the source
+// stays unchanged from the copy to the use. Join points end that proof.
+fn unchanged(s: *Slot, slot: i64, from_ins: *Ins, use_ins: *Ins) -> bool {
+    let source = s + slot
+    if !scalar(source) { return false }
+    if source.writes == 1 { return true }
+    var i = from_ins.next
+    var count = 0
+    while i != use_ins {
+        if i == null || count >= 64 || i.kind == OP_LABEL { return false }
+        if i.dst == slot && written(i) != 0 { return false }
+        count = count + 1
+        i = i.next
+    }
+    return true
+}
+
+fn forwarded(s: *Slot, slot: i64, use_ins: *Ins) -> i64 {
+    var pos = slot
+    var limit = 16
+    while limit > 0 {
+        let source = s + pos
+        let d = source.definition
+        if d == null || d.kind != OP_COPY || single_def(source) == null || !unchanged(s, d.x, d, use_ins) { break }
+        pos = d.x
+        limit = limit - 1
+    }
+    return pos
+}
+
+fn make_immediate(i: *Ins, n: i64) {
+    i.kind = OP_IMM
+    i.x = n
+    i.y = 0
+}
+
+fn make_copy(i: *Ins, slot: i64) {
+    i.kind = OP_COPY
+    i.x = slot
+    i.y = 1
+}
+
+fn commutative(k: i64) -> bool {
+    return k == OP_ADD || k == OP_MUL || k == OP_AND || k == OP_OR || k == OP_XOR || k == OP_EQ || k == OP_NE
+}
+
+fn opposite(k: i64) -> i64 {
+    if k == OP_EQ { return OP_NE }
+    if k == OP_NE { return OP_EQ }
+    if k == OP_LT { return OP_GE }
+    if k == OP_GE { return OP_LT }
+    if k == OP_LE { return OP_GT }
+    return OP_LE
+}
+
+fn same_operand(s: *Slot, a: i64, b: i64) -> bool {
+    a == b || (known(s + a) && known(s + b) && s[a].definition.x == s[b].definition.x)
+}
+
+// Inlining can produce two definitions of the same literal, as in
+// decode(encode(x)) = (x + 42) - 42. Only that fresh literal may
+// intervene. Preserve the snapshots of both operands, even for mutable
+// slots. Each identity holds on all 64 bits, including wraparound.
+fn cancel_pair(s: *Slot, i: *Ins, right: bool) -> bool {
+    let temp = if right { i.y } else { i.x }
+    let other = if right { i.x } else { i.y }
+    let inner = single_def(s + temp)
+    if inner == null || !alu(inner.kind) || inner.subscript != 0 ||
+        inner.x == temp || inner.y == temp { return false }
+    if inner.next != i {
+        let literal = inner.next
+        if literal == null || literal.next != i || !known(s + other) || s[other].definition != literal ||
+            other == inner.x || other == inner.y { return false }
+    }
+    let k = i.kind
+    let op = inner.kind
+    if (k == OP_SUB && !right && op == OP_ADD) || (k == OP_XOR && op == OP_XOR) {
+        if same_operand(s, inner.y, other) { make_copy(i, inner.x) }
+        else if same_operand(s, inner.x, other) { make_copy(i, inner.y) }
+        else { return false }
+    } else if k == OP_ADD && op == OP_SUB && same_operand(s, inner.y, other) {
+        make_copy(i, inner.x)
+    } else if k == OP_SUB && right && op == OP_SUB && same_operand(s, inner.x, other) {
+        make_copy(i, inner.y)
+    } else if ((k == OP_AND && op == OP_OR) || (k == OP_OR && op == OP_AND)) &&
+        (same_operand(s, inner.x, other) || same_operand(s, inner.y, other)) {
+        make_copy(i, other)
+    } else { return false }
+    true
+}
+
+fn simplify_operation(s: *Slot, i: *Ins) {
+    let k = i.kind
+    if known(s + i.x) && known(s + i.y) {
+        let x = s[i.x].definition.x
+        let y = s[i.y].definition.x
+        // Preserve runtime traps, even when the result is unused.
+        if k == OP_DIV || k == OP_MOD {
+            if y == 0 || (x == -9223372036854775807 - 1 && y == -1) { return }
+        }
+        make_immediate(i, eval_binary(i, x, y))
+        return
+    }
+    if i.subscript == 0 && (k == OP_ADD || k == OP_SUB || k == OP_XOR || k == OP_AND || k == OP_OR) {
+        if cancel_pair(s, i, false) || cancel_pair(s, i, true) { return }
+    }
+    if known(s + i.x) && commutative(k) {
+        var tmp = i.x
+        i.x = i.y
+        i.y = tmp
+    }
+    if known(s + i.y) {
+        let y = s[i.y].definition.x
+        if y == 0 && k == OP_EQ {
+            // The operands of the original comparison can be mutable.
+            // Allow only the zero literal between it and the negation.
+            let cmp = single_def(s + i.x)
+            let zero = s[i.y].definition
+            if cmp != null && cmp.kind >= OP_EQ && cmp.kind <= OP_GE && s[i.x].reads == 1 &&
+                (cmp.next == i || (cmp.next == zero && zero.next == i)) {
+                i.kind = opposite(cmp.kind)
+                i.x = cmp.x
+                i.y = cmp.y
+            }
+        } else if y == 0 && (k == OP_MUL || k == OP_AND) { make_immediate(i, 0) }
+        else if y == 0 && (k == OP_ADD || k == OP_SUB || k == OP_OR || k == OP_XOR) { make_copy(i, i.x) }
+        else if y == 1 && (k == OP_MUL || k == OP_DIV) { make_copy(i, i.x) }
+        else if y == 1 && k == OP_MOD { make_immediate(i, 0) }
+        else if y == -1 && k == OP_AND { make_copy(i, i.x) }
+        else if (y & 63) == 0 && (k == OP_SHL || k == OP_SHR) { make_copy(i, i.x) }
+    }
+}
+
+fn propagate(s: *Slot, i: *Ins) -> bool {
+    let k = i.kind
+    if k == OP_IMM || k == OP_LABEL || k == OP_JUMP || k == OP_STRING { return false }
+    let old_x = i.x
+    let old_y = i.y
+    let old_dst = i.dst
+    if alu(k) {
+        i.x = forwarded(s, i.x, i)
+        i.y = forwarded(s, i.y, i)
+        simplify_operation(s, i)
+    } else if k == OP_INDEX || k == OP_END {
+        i.x = forwarded(s, i.x, i)
+        i.y = forwarded(s, i.y, i)
+    } else if k == OP_LOAD || k == OP_STORE || k == OP_FALSE || k == OP_BOUNDS {
+        i.x = forwarded(s, i.x, i)
+        if k == OP_STORE && scalar_width(i.y) { i.dst = forwarded(s, i.dst, i) }
+    } else if (k == OP_COPY || k == OP_RETURN || k == OP_CALL || k == OP_ASM) && i.y == 1 {
+        i.x = forwarded(s, i.x, i)
+        if k == OP_COPY && known(s + i.x) { make_immediate(i, s[i.x].definition.x) }
+    } else { return false }
+    if i.kind == k && old_x == i.x && old_y == i.y && old_dst == i.dst { return false }
+    // Only scalar reads change here. A store reads its dst operand too.
+    // Defer the adjustments so simplify_operation sees the original counts
+    // throughout the pass. Definitions, grouping and control edges stay put.
+    s[old_x].scratch -= 1
+    if i.kind != OP_IMM { s[i.x].scratch += 1 }
+    if alu(k) || k == OP_INDEX || k == OP_END {
+        s[old_y].scratch -= 1
+        if i.kind != OP_IMM && i.kind != OP_COPY { s[i.y].scratch += 1 }
+    } else if k == OP_STORE && old_dst != i.dst {
+        s[old_dst].scratch -= 1
+        s[i.dst].scratch += 1
+    }
+    return true
+}
+
+fn unused(s: *Slot, i: *Ins) -> bool {
+    // Only copies can write several words among the removable operations.
+    // Preserve possible division traps even if no instruction uses the result.
+    let k = i.kind
+    var count = 1
+    if k == OP_COPY { count = i.y }
+    else if k != OP_IMM && k != OP_STRING && k != OP_SYMBOL && k != OP_ADDR {
+        if !alu(k) || k == OP_DIV || k == OP_MOD { return false }
+    }
+    var n = 0
+    while n < count {
+        let part = s + i.dst + n
+        if part.addressable || part.reads != 0 { return false }
+        n = n + 1
+    }
+    return true
+}
+
+fn feeds_copy(s: *Slot, i: *Ins) -> bool {
+    let next = i.next
+    if next == null || next.kind != OP_COPY || next.y != 1 || next.x != i.dst { return false }
+    if written(i) != 1 || next.dst == i.dst { return false }
+    let tmp = s + i.dst
+    return tmp.reads == 1 && single_def(tmp) == i
+}
+
+// Recognize "unless value" and "unless !value". If the latter test
+// moves across a label, its two temporaries must have no other users.
+fn truth_test(s: *Slot, first: *Ins, pos: i64) -> *Ins {
+    if first == null { return null }
+    if first.kind == OP_FALSE && first.x == pos { return first }
+    if first.kind != OP_IMM || first.x != 0 || !transient(s, first) { return null }
+    let cmp = first.next
+    if cmp == null || cmp.kind != OP_EQ || cmp.x != pos || cmp.y != first.dst { return null }
+    if !compare_branch(s, cmp) { return null }
+    return cmp.next
+}
+
+// A short-circuit edge retains either the left value (C) or its known
+// truth value (Jihoop). When the only consumer is another test, redirect
+// that edge to the outcome and keep the right operand on its own path.
+fn thread_condition(s: *Slot, init: *Ins) -> bool {
+    let result = s + init.dst
+    if !scalar(result) { return false }
+    var first = init.next
+    var zero = init.x == 0
+    if init.kind == OP_COPY {
+        first = truth_test(s, init.next, init.x)
+        zero = first == init.next
+    } else if first != null && first.kind != OP_FALSE {
+        if first.kind != OP_IMM || first.next == null || first.next.kind != OP_EQ { return false }
+        first = truth_test(s, first, first.next.x)
+    }
+    if first == null { return false }
+    let join_point = first.target
+    if join_point.boundary || join_point.target != null || join_point.label.incoming != 1 { return false }
+    let right = result.definition
+    if right == null || right.position <= first.position || right.next != join_point { return false }
+    let last = truth_test(s, join_point.next, init.dst)
+    if last == null { return false }
+    // The final test may negate its input. Match the known value to
+    // its taken edge, otherwise use the join as a fall-through target.
+    let taken = zero == (last == join_point.next)
+    right.next = join_point.next
+    if taken {
+        first.target = last.target
+        last.target.label.incoming += 1
+    } else {
+        join_point.next = last.next
+        last.next = join_point
+    }
+    return true
+}
+
+struct PendingCondition { link: **Ins, next: *PendingCondition }
+
+// Work backwards: removing the last initializer in x || y || z exposes
+// the test after the preceding join. A rewrite only touches instructions
+// after its incoming link. Earlier links remain valid for the next test.
+fn thread_conditions(a: *Arena, body: *Body, s: *Slot) -> bool {
+    var conditions: *PendingCondition = null
+    var link = &body.first
+    while *link != null {
+        let i = *link
+        if (i.kind == OP_IMM || (i.kind == OP_COPY && i.y == 1)) && !i.boundary &&
+            s[i.dst].writes == 2 && s[i.dst].reads == 1 && s[i.dst].definition != i {
+            let pending = alloc_one(PendingCondition, a)
+            pending.link = link
+            pending.next = conditions
+            conditions = pending
+        }
+        link = &i.next
+    }
+    var changed = false
+    while conditions != null {
+        link = conditions.link
+        conditions = conditions.next
+        let i = *link
+        if thread_condition(s, i) {
+            *link = i.next
+            changed = true
+        }
+    }
+    changed
+}
+
+include "bounds.jhp"
+
+fn prune(body: *Body, s: *Slot, check_edges: *bool) -> bool {
+    var tests = zeroed(BoundTests)
+    var changed = false
+    var link = &body.first
+    body.last = null
+    while *link != null {
+        let i = *link
+        var drop = unused(s, i)
+        if i.kind == OP_LABEL { tests = zeroed(BoundTests) }
+        if bounds_check(i) {
+            drop = implied_bound(&tests, s, i)
+            if !drop { tests.checked = i }
+        }
+        if i.kind == OP_FALSE && known(s + i.x) {
+            if s[i.x].definition.x == 0 { i.kind = OP_JUMP }
+            else { drop = true }
+            *check_edges = true
+            changed = true
+        }
+        if (i.kind == OP_JUMP || i.kind == OP_FALSE) && i.next == i.target {
+            drop = true
+            *check_edges = true
+        }
+        if drop {
+            *link = i.next
+            changed = true
+        } else {
+            // Only a retained branch establishes a fact. The comparison
+            // must be the instruction immediately before that branch.
+            if i.kind == OP_FALSE && body.last != null && ordered_comparison(body.last.kind) &&
+                body.last.dst == i.x {
+                tests.earlier = tests.later
+                tests.later = body.last
+            }
+            if feeds_copy(s, i) && scalar(s + i.next.dst) {
+                i.dst = i.next.dst
+                i.next = i.next.next
+                changed = true
+            }
+            body.last = i
+            link = &i.next
+        }
+    }
+    return changed
+}
+
+// Follow the remaining edges after folding branches. A lexical loop end
+// delimits a Wasm region even when control can never reach the exit.
+// Keep that label without treating the following code as executable.
+fn prune_unreachable(a: *Arena, body: *Body) -> bool {
+    var i = body.first
+    var forks = 0
+    var straight = true
+    while i != null {
+        if i.kind == OP_LABEL {
+            i.label.incoming = 0
+            straight = false
+        }
+        if i.kind == OP_FALSE { forks += 1 }
+        if (i.kind == OP_RETURN || never_returns(i)) && i.next != null { straight = false }
+        i = i.next
+    }
+    if straight { return false }
+    let pending = alloc_array(*Ins, a, forks)
+    var count = 0
+    i = body.first
+    // rewrite_facts assigned positive positions. Negate each once to mark it.
+    while true {
+        if i == null || i.position < 0 {
+            if count == 0 { break }
+            count -= 1
+            i = pending[count]
+            continue
+        }
+        i.position = -i.position
+        if i.kind == OP_FALSE {
+            i.target.label.incoming += 1
+            pending[count] = i.target
+            count += 1
+        }
+        if i.kind == OP_RETURN || never_returns(i) { i = null }
+        else if i.kind == OP_JUMP {
+            i.target.label.incoming += 1
+            i = i.target
+        } else { i = i.next }
+    }
+    var changed = false
+    var link = &body.first
+    body.last = null
+    while *link != null {
+        i = *link
+        var keep = i.position < 0
+        if i.kind == OP_LABEL {
+            keep = i.label.incoming != 0
+            if keep && i.target != null { i.target.label.incoming += 1 }
+        }
+        if keep {
+            if i.position < 0 { i.position = -i.position }
+            body.last = i
+            link = &i.next
+        } else {
+            *link = i.next
+            changed = true
+        }
+    }
+    return changed
+}
+
+fn simplify(a: *Arena, body: *Body) {
+    var pass = 0
+    var changed = true
+    var check_edges = true
+    while changed && pass < 6 {
+        changed = false
+        reset_arena(a)
+        let s = rewrite_facts(a, body)
+        var i = body.first
+        // rewrite_facts cleared every label. Count incoming edges on the
+        // way to pruning, the first operation that needs them.
+        while i != null {
+            if i.kind == OP_JUMP || i.kind == OP_FALSE { i.target.label.incoming += 1 }
+            if propagate(s, i) { changed = true }
+            i = i.next
+        }
+        if changed {
+            var n = 0
+            while n < body.slots {
+                s[n].reads += s[n].scratch
+                n += 1
+            }
+        }
+        if thread_conditions(a, body, s) { changed = true; check_edges = true }
+        if prune(body, s, &check_edges) { changed = true }
+        // Once reachability is stable, scalar rewrites cannot invalidate it.
+        if check_edges {
+            check_edges = prune_unreachable(a, body)
+            if check_edges { changed = true }
+        }
+        pass = pass + 1
+    }
+}

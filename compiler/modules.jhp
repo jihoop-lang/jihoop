@@ -1,0 +1,852 @@
+struct SourceIdentity {
+    key: *u8
+    device: i64
+    inode: i64
+    size_hint: i64
+}
+
+struct Source {
+    local_source: bool
+    editor_open: bool
+    path: *u8
+    index: *facts.Output
+    file_id: i64
+    identity: SourceIdentity
+    data: *u8
+    len: i64
+    pos: i64
+    line: i64
+    start: i64
+    next: *Source
+    next_part: *Source
+    scope: *Module
+    active: bool
+    builtin: bool
+    format_depth: u8
+    pending: *Token
+    checking: *Instantiation
+    guidance: i64
+    diagnostics_json: bool
+}
+
+// Retain the source spelling of a preprocessing token when it differs
+// from its value, together with any space before it.
+struct TokenForm { raw: *u8, separated: bool }
+
+struct Token {
+    src: *Source
+    line: i64
+    col: i64
+    line_start: i64
+    kind: i64
+    text: *u8
+    size: i64
+    number: i64
+    next: *Token
+    close: *Token
+    // A qualified reference denotes the same declaration through every alias.
+    resolved: *Global
+    // An inline namespace or a block-local open overrides the file scope.
+    scope: *Module
+    form: *TokenForm
+}
+
+struct Input {
+    target: i64
+    proof_required: bool
+    diagnostics_json: bool
+    mem: *Arena
+    project: *Project
+    sources: *Source
+    root: *Module
+    modules: *Module
+    last: *Module
+    previous: *Module
+    output: *Module
+    output_site: *Token
+    failures: *Module
+    failure_site: *Token
+    allow_headers: bool
+    // A project catalog reads one module's declarations and import names.
+    // It must not resolve package aliases or read imported code.
+    catalog_only: bool
+    headers: *HeaderImport
+}
+
+// Defer C preprocessing until all import paths and command-line options are
+// known. The C driver fills the same Import used for .jhp dependencies.
+struct HeaderImport {
+    path: *u8
+    checkout: *u8
+    request: *Import
+    next: *HeaderImport
+}
+
+fn spelled(t: *Token, word: *u8) -> bool {
+    // A member such as m.refl is a resolved declaration, even when its
+    // spelling would denote a contextual keyword without the qualifier.
+    // Reject first-byte mismatches before calling the shared matcher.
+    let text = t.text
+    if text == null { return false }
+    if *text != *word { return false }
+    if t.resolved != null { return false }
+    return token_tail(t, word)
+}
+
+// A module has its own token stream and name table. Only include joins
+// streams. Imports are checked in dependency order, at most once per file.
+struct Module {
+    // A verified namespace and each of its lexical children check every fn.
+    proof_required: bool
+    audit: *Trust
+    source: *Source
+    c_header: bool
+    outer: *Module
+    template: *ModuleTemplate
+    lexical: *Module
+    name: *Token
+    block: *Token
+    family: *ModuleFamily
+    instance: *ModuleInstance
+    head: *Token
+    tail: *Token
+    imports: *Import
+    last_import: *Import
+    output_sites: *OutputSite
+    last_output: *OutputSite
+    names: **Binding
+    exports: *Binding
+    parts: *Source
+    symbols: *Global
+    reused: *Module
+    cacheable: bool
+    first_item: *Item
+    last_item: *Item
+    next: *Module
+}
+
+struct Import {
+    site: *Token
+    target: *Module
+    public: bool
+    alias: *Token
+    picks: *Pick
+    next: *Import
+}
+
+struct Pick {
+    original: *Token
+    local_name: *Token
+    next: *Pick
+}
+
+// Aliases and unqualified names share one namespace. Each imported name
+// refers to a declaration, never a copy of a function, type or proof.
+struct Binding {
+    name: *u8
+    site: *Token
+    global: *Global
+    alias: *Module
+    public: bool
+    exported: *Binding
+    next: *Binding
+}
+
+fn check_source_name(name: *Token) {
+    if name.kind != TK_STR || name.size == 0 || length(name.text) != name.size {
+        error(name, "expected a nonempty source path")
+    }
+}
+
+fn source_path(pr: *Project, owner: **Package, path: *u8, name: *Token) -> *u8 {
+    check_source_name(name)
+    if name.text[0] == '@' { return package_path(pr, owner, name) }
+    let dir = dir_name(pr.mem, path)
+    if *owner != null && (*owner).checkout != null {
+        let file = path_below(pr.mem, (*owner).checkout, dir, name.text)
+        if file == null { error(name, "source path must stay inside its Git checkout") }
+        return file
+    }
+    return file_at(pr.mem, dir, name.text)
+}
+
+// Look for a per-target implementation beside the portable source.
+// The root path is always exact. Only a missing sibling permits fallback.
+fn select_source(src: *Input, path: *u8) -> *u8 {
+    var dot = length(path)
+    while dot > 0 && path[dot] != '.' { dot -= 1 }
+    let ext = path + dot
+    // Dependencies pinned to 0.3.0 still need their own platform.ARCH.jp.
+    if !equal(ext, ".jhp") && !equal(ext, ".jp") { return path }
+    let prefix = substring(src.mem, path, dot + 1)
+    let variant = join(src.mem, prefix, join(src.mem, arch_name(src.target), ext))
+    var candidate: *u8 = null
+    if src.project.overlay != null {
+        candidate = editor_host.canonical(src.mem, variant)
+        if named_overlay(src.project, variant, candidate) != null { return variant }
+    }
+    if src.project.watch != null { watch_file(src.project.watch, src.mem, variant) }
+    let fd = os_open(variant)
+    if fd == -2 {
+        // A successful fallback depends on this file remaining absent.
+        if candidate != null { index_absent_variant(src.project, candidate) }
+        return path
+    }
+    if fd < 0 {
+        if HOST_TARGET == WASM32 && has_prefix(path, "lib/") { fatal(join(src.mem, "preopen lib/ to inspect ", path)) }
+        fatal(join(src.mem, "cannot inspect target source ", variant))
+    }
+    os_close(fd)
+    return variant
+}
+
+fn import_name(t: *Token) -> *Token {
+    if t.kind != TK_NAME || keyword(t) { error(t, "expected a name in import") }
+    return t
+}
+
+// Return the last token consumed, for newline separation in a group.
+fn read_import(a: *Arena, s: *Source, imp: *Import, default_name: *Token) -> *Token {
+    let form = peek_token(a, s)
+    if spelled(form, "as") {
+        lex(a, s);
+        imp.alias = import_name(lex(a, s))
+        return imp.alias
+    } else if spelled(form, "{") {
+        lex(a, s);
+        var link = &imp.picks
+        var t = lex(a, s)
+        while !spelled(t, "}") {
+            let pick = alloc_one(Pick, a)
+            // C can declare a symbol whose spelling is a Jihoop keyword.
+            // Give such a selection a usable local name with `as`.
+            if t.kind == TK_NAME && keyword(t) && imp.site != null && has_suffix(imp.site.text, ".h") &&
+                spelled(peek_token(a, s), "as") { pick.original = t }
+            else { pick.original = import_name(t) }
+            pick.local_name = t
+            t = lex(a, s)
+            if spelled(t, "as") {
+                pick.local_name = import_name(lex(a, s))
+                t = lex(a, s)
+            }
+            *link = pick
+            link = &pick.next
+            if spelled(t, "}") { break }
+            if !spelled(t, ",") { error(t, "expected , or } in import list") }
+            t = lex(a, s)
+        }
+        if imp.picks == null { error(t, "empty import list") }
+        return t
+    } else if spelled(form, "*") {
+        return lex(a, s)
+    } else if default_name != null {
+        imp.alias = default_name
+        return imp.alias
+    }
+    error(form, "expected as NAME, { names } or * after import path")
+    return null
+}
+
+// Dotted imports expand to exactly one package path each. Keep the source
+// position of the user's spelling, including inside a grouped import.
+fn import_path(a: *Arena, site: *Token, path: *u8) -> *Token {
+    let t = alloc_one(Token, a)
+    *t = *site
+    t.kind = TK_STR
+    t.text = path
+    t.size = length(path)
+    t.number = 0
+    return t
+}
+
+fn load_import(src: *Input, owner: *Package, s: *Source, depth: i64, public: bool,
+    name: *Token, default_name: *Token) -> *Token {
+    var child = owner
+    var file: *u8 = null
+    if src.catalog_only { check_source_name(name) }
+    else { file = source_path(src.project, &child, s.path, name) }
+    let imp = alloc_one(Import, src.mem)
+    imp.site = name
+    imp.public = public
+    let end = read_import(src.mem, s, imp, default_name)
+    let m = s.scope
+    if m.last_import == null { m.imports = imp } else { m.last_import.next = imp }
+    m.last_import = imp
+    if src.catalog_only { return end }
+    if has_suffix(file, ".h") {
+        if !src.allow_headers {
+            error(name, "C header imports do not support verification or incremental checking")
+        }
+        let h = alloc_one(HeaderImport, src.mem)
+        h.path = file
+        if child != null { h.checkout = child.checkout }
+        h.request = imp
+        h.next = src.headers
+        src.headers = h
+    } else {
+        imp.target = load(src, child, select_source(src, file), name, null, depth + 1)
+        // Preserve this path even if a later import fails before name binding.
+        if s.index != null { index_directive(name, imp.target.source, facts.DIRECTIVE) }
+    }
+    return end
+}
+
+fn dotted_import(src: *Input, owner: *Package, s: *Source, depth: i64, public: bool,
+    root: *Token, grouped: bool) -> *Token {
+    let a = src.mem
+    let path = buffer(a)
+    push(path, '@' as i64)
+    append_string(path, root.text)
+    var last = root
+    if grouped || spelled(peek_token(a, s), ".") {
+        while true {
+            if !grouped || last != root { lex(a, s); }
+            last = import_name(lex(a, s))
+            push(path, '/' as i64)
+            append_string(path, last.text)
+            if !spelled(peek_token(a, s), ".") { break }
+        }
+    } else {
+        append_string(path, "/mod")
+    }
+    append_string(path, ".jhp")
+    return load_import(src, owner, s, depth, public, import_path(a, last, as_c_string(path)), last)
+}
+
+fn import_source(src: *Input, owner: *Package, s: *Source, depth: i64, public: bool) {
+    let a = src.mem
+    var name = lex(a, s)
+    if name.kind != TK_NAME {
+        if name.kind == TK_STR && name.text[0] == '@' && name.size == length(name.text) &&
+            (valid_alias(name.text + 1) || equal(name.text, "@std")) {
+            name = import_path(a, name, join(a, name.text, "/mod.jhp"))
+        }
+        load_import(src, owner, s, depth, public, name, null);
+        return
+    }
+    import_name(name);
+    if !spelled(peek_token(a, s), "{") {
+        dotted_import(src, owner, s, depth, public, name, false);
+        return
+    }
+    lex(a, s);
+    if spelled(peek_token(a, s), "}") { error(s.pending, "empty import group") }
+    while true {
+        let end = dotted_import(src, owner, s, depth, public, name, true)
+        let sep = peek_token(a, s)
+        if spelled(sep, ",") { lex(a, s); }
+        else if !spelled(sep, "}") {
+            if sep.kind != TK_NAME || keyword(sep) { error(sep, "expected a module or } in import group") }
+            if same_line(end, sep) { error(sep, "expected comma or newline in import group") }
+        }
+        if spelled(peek_token(a, s), "}") { lex(a, s); break }
+    }
+}
+
+fn append_token(m: *Module, t: *Token) {
+    if m.tail == null { m.head = t } else { m.tail.next = t }
+    m.tail = t
+}
+
+// Use the same file identity for native and Script imports. A package alias
+// and a relative path can refer to the same file. Normalize WASI names
+// even when the host supplies inodes. Directory policy also uses the key.
+// Diagnostics keep the path as the user wrote it.
+fn source_identity(a: *Arena, path: *u8, site: *Token) -> SourceIdentity {
+    let info = os_file_info(path, true)
+    if site != null && site.text[0] == '@' && (info.status != 0 || info.kind != REGULAR_FILE) {
+        if has_prefix(site.text, "@std/") {
+            if HOST_TARGET == WASM32 { report(site, "preopen lib/ to use ", site.text) }
+            report(site, "standard library file unavailable. Install from https://jihoop-lang.github.io/jihoop/#install or set JIHOOP_LIB to use ", site.text)
+        }
+        report(site, "cannot open package file ", site.text)
+    }
+    var id = zeroed(SourceIdentity)
+    id.key = path
+    if info.status == 0 && info.kind == REGULAR_FILE { id.size_hint = info.size }
+    if info.status == 0 && info.inode != 0 {
+        id.device = info.device
+        id.inode = info.inode
+    }
+    if HOST_TARGET == WASM32 {
+        let normalized = path_below(a, ".", ".", path)
+        if normalized != null { id.key = normalized }
+    }
+    return id
+}
+
+fn same_source(left: SourceIdentity, right: SourceIdentity) -> bool {
+    return equal(left.key, right.key) ||
+        (left.inode != 0 && left.device == right.device && left.inode == right.inode)
+}
+
+// Resolve verification paths only when a package supplies source code.
+// A directory must match at a component boundary. A file also covers a
+// target-specific implementation chosen by the ordinary import resolver.
+fn verified_source(src: *Input, owner: *Package, id: SourceIdentity) -> bool {
+    if owner == null || owner.verified == null { return false }
+    var item = owner.verified
+    var name: *u8 = null
+    var required = false
+    while item != null {
+        if item.resolved == null {
+            let path = file_at(src.project.mem, owner.dir, item.path)
+            let kind = stat_kind(src.mem, path, true)
+            if kind == DIRECTORY {
+                item.directory = true
+                item.resolved = project_directory(src.project.mem, path)
+            } else if kind == REGULAR_FILE || (src.project.overlay != null && overlay_file(src.project, path) != null) {
+                if !has_suffix(path, ".jhp") { error(item.site, "verified() expects a Jihoop source file or directory") }
+                item.resolved = path
+            }
+            if item.resolved == null { report(item.site, "cannot resolve verified source path ", item.path) }
+        }
+        if item.directory {
+            if name == null { name = editor_host.canonical(src.mem, id.key) }
+            if has_prefix(name, item.resolved) && path_separator(name[length(item.resolved)]) { required = true }
+        } else {
+            let path = item.resolved
+            if same_source(id, source_identity(src.mem, path, null)) ||
+                same_source(id, source_identity(src.mem, select_source(src, path), null)) { required = true }
+        }
+        item = item.next
+    }
+    required
+}
+
+fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module, depth: i64) -> *Module {
+    if depth > 48 { fatal("too many levels of source inclusion or import") }
+    if src.project.watch != null { watch_file(src.project.watch, src.mem, path) }
+    let id = project_identity(src.mem, src.project, path, site)
+    let required = verified_source(src, owner, id) || (depth == 0 && src.proof_required)
+    var prior = src.sources
+    while prior != null {
+        if same_source(id, prior.identity) {
+            if prior.active { error(site, "cyclic source inclusion or import") }
+            if fragment != null && prior.scope != fragment {
+                error(site, "source belongs to a different module, use import")
+            }
+            if fragment == null && prior.scope.source != prior {
+                error(site, "cannot import a source fragment, import its module")
+            }
+            if required && !prior.scope.proof_required {
+                if prior.scope.reused != null { error(site, "inconsistent verification scope for the same source") }
+                prior.scope.proof_required = true
+            }
+            if fragment != null && prior.index != null { index_include(site, prior, fragment.source) }
+            return prior.scope
+        }
+        prior = prior.next
+    }
+    let s = project_source(src.mem, src.project, path, site, id.size_hint)
+    s.identity = id
+    s.local_source = site == null || (site.text[0] != '@' && site.src != null && site.src.local_source)
+    s.next = src.sources
+    src.sources = s
+    s.active = true
+    var m = fragment
+    if m == null {
+        m = alloc_one(Module, src.mem)
+        m.source = s
+    } else {
+        if s.index != null { index_include(site, s, m.source) }
+        s.next_part = m.parts
+        m.parts = s
+    }
+    if required { m.proof_required = true }
+    s.scope = m
+    var old: *Module = null
+    if fragment == null { old = previous_module(src, s) }
+    if old != null && old.parts == null && old.proof_required == m.proof_required &&
+        same_imports(src, owner, old, depth) {
+        m.reused = old
+        m.head = old.head
+        m.imports = old.imports
+    } else {
+        scan_source(src, owner, s, site, fragment != null, depth)
+        if old != null && old.parts != null && same_fragment_module(m, old) { m.reused = old }
+    }
+    s.active = false
+    if fragment == null {
+        if src.last == null { src.modules = m } else { src.last.next = m }
+        src.last = m
+    }
+    return m
+}
+
+fn scan_source(src: *Input, owner: *Package, s: *Source, site: *Token, fragment: bool, depth: i64) {
+    s.guidance = src.project.guidance
+    s.diagnostics_json = src.diagnostics_json
+    let m = s.scope
+    var braces = 0
+    // Keep nearby tokens together in the arena. Cap the batch and
+    // shrink it near EOF so short files leave few unused slots.
+    var batch: *Token = null
+    var left = 0
+    while true {
+        if left == 0 {
+            left = (s.len - s.pos) / 4 + 1
+            if left > 64 { left = 64 }
+            batch = alloc_array(Token, src.mem, left)
+        }
+        var t = lex_into(src.mem, s, batch)
+        if t == batch { batch += 1; left -= 1 }
+        if t.kind == TK_EOF {
+            if !fragment { append_token(m, t) }
+            break
+        }
+        if braces == 0 && t.kind == TK_NAME {
+            var modifier: *Token = null
+            if spelled(t, "pub") {
+                if fragment { error(site, "cannot include a module with public declarations, use import") }
+                modifier = t
+                t = lex(src.mem, s)
+                if t.kind == TK_EOF { error(t, "expected a declaration after pub") }
+            }
+            if spelled(t, "import") {
+                import_source(src, owner, s, depth, modifier != null)
+                continue
+            }
+            if spelled(t, "include") {
+                if modifier != null { error(t, "use pub import to re-export names") }
+                let name = lex(src.mem, s)
+                if src.catalog_only { check_source_name(name); continue }
+                var child = owner
+                let file = source_path(src.project, &child, s.path, name)
+                load(src, child, select_source(src, file), name, m, depth + 1);
+                continue
+            }
+            if modifier != null { append_token(m, modifier) }
+        }
+        if t.kind == TK_PUNCT {
+            if t.text[0] == '{' { braces += 1 }
+            if t.text[0] == '}' { braces -= 1 }
+        }
+        if t.kind == TK_NAME && (t.text[0] == 'p' || (t.text[0] == 'f' && t.size == 6)) && output_name_token(t) {
+            note_output(m, s, src.mem, t)
+        }
+        append_token(m, t)
+        // Interpolations include balanced groups of expression tokens.
+        // None of their names can introduce a file-level import.
+        if t.kind == TK_FORMAT {
+            while m.tail.next != null {
+                let inner = m.tail.next
+                if inner.kind == TK_NAME && output_name_token(inner) && !spelled(m.tail, ".") &&
+                    (spelled(m.tail, "|>") || (inner.next != null && spelled(inner.next, "("))) {
+                    append_output_site(m, src.mem, inner)
+                }
+                m.tail = inner
+            }
+        }
+    }
+}
+
+// Ordinary, mixed and incremental checks share the same source policy.
+// It must be active before deciding whether an old module can be reused.
+fn input(a: *Arena, opt: *Options, allow_headers: bool, standalone: bool) -> *Input {
+    let src = alloc_one(Input, a)
+    src.proof_required = opt.proof_required
+    src.diagnostics_json = opt.diagnostics_json
+    src.mem = a
+    src.target = opt.target
+    src.project = opt.project
+    src.allow_headers = allow_headers
+    let prior = opt.prior
+    if prior != null && prior.target == opt.target { src.previous = prior.src.modules }
+    if !standalone { src.root = load(src, opt.project.root, opt.path, null, null, 0) }
+    return src
+}
+
+// Root declarations and imported declarations use the same lookup rules.
+// A module's table is never searched on behalf of a caller except through
+// its public interface. A diamond may re-export the very same symbol.
+fn binding(m: *Module, name: *u8) -> *Binding {
+    var b = m.names[hash_name(name)]
+    while b != null {
+        if equal(b.name, name) { return b }
+        b = b.next
+    }
+    return null
+}
+
+fn scope_of(t: *Token) -> *Module {
+    if t.scope != null { return t.scope }
+    return t.src.scope
+}
+
+// An application is named in the caller's module, but the template body
+// can only see the parameter bindings and the scope where it was written.
+fn enclosing_module(m: *Module) -> *Module {
+    if m.lexical != null { return m.lexical }
+    m.outer
+}
+
+// A comptime expression has a fresh Core body. Its enclosing declaration
+// stays active through nested evaluations, including direct fn contracts.
+fn proof_scope(c: *Compiler, t: *Token) -> bool {
+    if c.active != null && c.active.contract_item != null { return true }
+    if t == null || t.src == null { return false }
+    // A local open can add a scope inside a proof-required namespace.
+    var m = scope_of(t)
+    while m != null {
+        if m.proof_required { return true }
+        m = enclosing_module(m)
+    }
+    false
+}
+
+// Lexical lookup can see the enclosing module. Member selection and
+// re-export must use the selected module's own public table exclusively.
+fn visible_name(t: *Token) -> *Binding {
+    var m = scope_of(t)
+    while m != null {
+        let b = binding(m, t.text)
+        if b != null { return b }
+        m = enclosing_module(m)
+    }
+    return null
+}
+
+fn runtime_name(name: *u8) -> bool {
+    equal(name, "__jihoop_exit") || equal(name, "__jihoop_syscall6") || equal(name, "__jihoop_clone")
+}
+
+fn reserved_builtin(c: *Compiler, name: *u8) -> bool {
+    (c.target == WASM32 && host_builtin(name) != 0) || equal(name, "syscall") ||
+        equal(name, "slice_from") || equal(name, "c_callback") || equal(name, "c_call") ||
+        equal(name, "c_loader") || equal(name, "__jihoop_import") ||
+        equal(name, "offset_of") || equal(name, "float_sqrt") ||
+        equal(name, "size_of") || equal(name, "zeroed") || equal(name, "align_of")
+}
+
+fn bind_name(c: *Compiler, m: *Module, name: *u8, site: *Token, g: *Global, alias: *Module, public: bool) {
+    if site != null && !m.c_header {
+        if reserved_builtin(c, name) { report(site, "cannot redefine builtin ", name) }
+        if binding(c.builtins, name) != null { report(site, "duplicate declaration of ", name) }
+        if c.target != WASM32 && !site.src.builtin && runtime_name(name) {
+            report(site, "name reserved by libjihoop: ", name)
+        }
+    }
+    var b = binding(m, name)
+    // Multiple opens in one block must agree. A nested block may shadow
+    // its parent. Earlier references retain their own immutable scope.
+    var prior = m.outer
+    while b == null && m.block != null && prior != null && prior.block == m.block {
+        b = binding(prior, name)
+        prior = prior.outer
+    }
+    if b != null {
+        if b.global != g || b.alias != alias {
+            // Builtins have no source span to print.
+            if site == null { fatal("duplicate builtin declaration") }
+            if b.site == null { report(site, "duplicate declaration of ", name) }
+            let message = "duplicate declaration of "
+            related_prefix(site, message, name, b.site, "previous declaration")
+            put(2, message)
+            put(2, name)
+            put(2, " (previously bound at ")
+            put(2, b.site.src.path)
+            put(2, ":")
+            put_int(2, b.site.line)
+            put(2, ")\n")
+            finish_error(site)
+        }
+    } else {
+        b = alloc_one(Binding, c.mem)
+        b.name = name
+        b.site = site
+        b.global = g
+        b.alias = alias
+        let hash = hash_name(name)
+        b.next = m.names[hash]
+        m.names[hash] = b
+    }
+    if public && !b.public {
+        b.public = true
+        b.exported = m.exports
+        m.exports = b
+    }
+}
+
+fn exported_name(m: *Module, t: *Token) -> *Binding {
+    require_instance(m, t)
+    let b = binding(m, t.text)
+    if b != null && b.public { return b }
+    var hint = zeroed(Spelling)
+    if b == null {
+        var member = m.exports
+        while member != null && !hint.ambiguous {
+            if one_edit(t, member.name) { add_spelling(&hint, member.name) }
+            member = member.exported
+        }
+        spelling_error(t, 0, "module does not export ", m.source.path, &hint)
+    }
+    spelling_error(t, 0, "private module name ", m.source.path, &hint)
+    return null
+}
+
+// Selective imports and block-local opens obey the same visibility,
+// renaming and duplicate-name rules. A null list selects every export.
+fn bind_exports(c: *Compiler, m: *Module, target: *Module, site: *Token, picks: *Pick, public: bool) {
+    require_instance(target, site)
+    var stop: *Token = null
+    if m.block != null { stop = m.block.close }
+    if picks == null {
+        var b = target.exports
+        while b != null {
+            bind_name(c, m, b.name, site, b.global, b.alias, public)
+            if site != null && site.src != null && site.src.index != null && b.global != null {
+                index_import(site, "", b.name, b.global.token, stop)
+            }
+            b = b.exported
+        }
+        return
+    }
+    var pick = picks
+    while pick != null {
+        let b = exported_name(target, pick.original)
+        let name = pick.local_name
+        if cubical_keyword(name) && b.global != null && !equal(name.text, b.global.name) {
+            report(name, "reserved cubical name ", name.text)
+        }
+        bind_name(c, m, name.text, name, b.global, b.alias, public)
+        if name.src.index != null && b.global != null {
+            index_import(name, "", name.text, b.global.token, stop)
+            index_reference(pick.original, b.global.token)
+            if name != pick.original { index_reference(name, b.global.token) }
+        }
+        pick = pick.next
+    }
+}
+
+fn bind_imports(c: *Compiler, m: *Module) {
+    var imp = m.imports
+    while imp != null {
+        if imp.alias != null {
+            bind_name(c, m, imp.alias.text, imp.alias, null, imp.target, imp.public)
+            if index_name(imp.alias) { index_alias(imp.alias, imp.alias.text, imp.target) }
+        } else {
+            bind_exports(c, m, imp.target, imp.site, imp.picks, imp.public)
+        }
+        imp = imp.next
+    }
+}
+
+fn root_symbol(c: *Compiler, name: *u8) -> *Global {
+    let b = binding(c.src.root, name)
+    if b == null || b.global == null || scope_of(b.global.token) != c.src.root { return null }
+    return b.global
+}
+
+fn lookup(c: *Compiler, t: *Token) -> *Global {
+    if t.resolved != null {
+        index_reference(t, t.resolved.token)
+        return t.resolved
+    }
+    var b = visible_name(t)
+    if b == null { b = binding(c.builtins, t.text) }
+    if b != null {
+        if b.global != null { index_reference(t, b.global.token) }
+        return b.global
+    }
+    if c.target != WASM32 && runtime_name(t.text) {
+        if c.runtime != null {
+            let runtime = binding(c.runtime, t.text)
+            if runtime != null { return runtime.global }
+        }
+    }
+    return null
+}
+
+// Resolve a module prefix only in a reference position. This leaves field
+// names, type constructors and universe arguments (f.{u}) to their parsers.
+// The final token keeps the file, line and column of the member.
+fn member_name(c: *Compiler, t: *Token) -> *Token {
+    if c.scope != null { t.scope = c.scope }
+    if t.kind != TK_NAME || !spelled(t.next, ".") || t.next.next.kind != TK_NAME { return t }
+    var b = visible_name(t)
+    if b == null || b.alias == null { return t }
+    var member = t
+    while b.alias != null {
+        if index_name(member) { index_reference(member, b.site) }
+        if !spelled(member.next, ".") || member.next.next.kind != TK_NAME {
+            report(member, "expected a member of module ", member.text)
+        }
+        member = member.next.next
+        b = exported_name(b.alias, member)
+    }
+    member.resolved = b.global
+    return member
+}
+
+fn reference(c: *Compiler, t: *Token) -> *Token {
+    let member = member_name(c, t)
+    var part = t
+    while part != member {
+        expect(c, ".")
+        part = take(c)
+    }
+    return member
+}
+
+// Disambiguate diagnostics and Core output only where a spelling belongs
+// to more than one declaration. Never use this index to resolve a name.
+fn record_spelling(c: *Compiler, g: *Global) {
+    let hash = hash_name(g.name)
+    var other = c.spellings[hash]
+    while other != null {
+        if equal(g.name, other.name) {
+            other.ambiguous = true
+            g.ambiguous = true
+            return
+        }
+        other = other.same_hash
+    }
+    g.same_hash = c.spellings[hash]
+    c.spellings[hash] = g
+}
+
+fn put_global(fd: i64, g: *Global) {
+    if g.ambiguous {
+        let m = scope_of(g.token)
+        if m.instance != null || m.lexical != null { put(fd, m.source.path) }
+        else { put(fd, g.token.src.path) }
+        put(fd, "::")
+        put_scope(fd, m)
+    }
+    put(fd, g.name)
+}
+
+fn put_declaration(fd: i64, t: *Token) {
+    let b = binding(scope_of(t), t.text)
+    if b == null { put(fd, t.text) }
+    else { put_global(fd, b.global) }
+}
+
+fn symbol(c: *Compiler, name: *u8, t: *Token, public: bool) -> *Global {
+    let g = alloc_one(Global, c.mem)
+    g.name = name
+    g.token = t
+    g.public = public
+    var m = c.builtins
+    if t != null { m = scope_of(t) }
+    bind_name(c, m, name, t, g, null, public)
+    if t != null && m.template == null {
+        record_spelling(c, g)
+        if c.incremental {
+            while m.outer != null { m = m.outer }
+            g.next_symbol = m.symbols
+            m.symbols = g
+        }
+    }
+    return g
+}
+
+// Header imports and built-in startup modules already know these values.
+fn integer_binding(c: *Compiler, name: *Token, ty: *Ty, n: i64, public: bool) {
+    let g = symbol(c, name.text, name, public)
+    g.init = name
+    g.ty = ty
+    g.value = alloc_one(i64, c.mem)
+    g.value[0] = n
+}

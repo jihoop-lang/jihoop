@@ -1,0 +1,89 @@
+// Run the ordinary Jihoop lexer in a disposable process. One buffer is
+// enough, even for an include fragment with a broken project or imports.
+// A diagnostic flushes the tokens before the bad literal or expression.
+fn editor_lex(a: *Arena) {
+    let s = read_source_fd(a, "<editor>", 0)
+    var pos = 0
+    while pos < s.len {
+        let ch = s.data[pos]
+        if ch == 0 { fatal("editor sources must not contain NUL") }
+        if ch < 128 { pos += 1; continue }
+        let cp = utf8.decode(s.data + pos, s.len - pos)
+        if !cp.valid { fatal("invalid UTF-8 in editor source") }
+        pos += cp.width
+    }
+    s.index = facts.output(a)
+    s.file_id = 1
+    // Use the same table of scalar and vector types as the checker.
+    var input = zeroed(Input)
+    input.target = HOST_TARGET
+    let c = compiler(a, &input)
+    let tmp = arena()
+    var count = 0
+    while s.pos < s.len {
+        let comment = skip_trivia(tmp, s, true)
+        if comment != null {
+            facts.lexeme(s.index, facts.LEX_COMMENT, index_offset(comment), s.pos)
+        } else {
+            let t = lex(tmp, s)
+            if t.kind == TK_EOF { break }
+            if t.kind == TK_FORMAT { editor_interpolation(tmp, c, t) }
+            else { editor_lexeme(c, t, s.pos) }
+        }
+        count += 1
+        if count == 256 { reset_arena(tmp); count = 0 }
+    }
+    release(tmp)
+    facts.finish(s.index)
+}
+
+fn editor_lexeme(c: *Compiler, t: *Token, end: i64) {
+    var tag = facts.LEX_NUMBER
+    if t.kind == TK_NAME {
+        tag = facts.LEX_NAME
+        // Some keywords are contextual. The checked role of a function,
+        // field or local with the same spelling wins over this fallback.
+        if keyword(t) || contract_clause(t) || effect_word(t) || spelled(t, "verified") || spelled(t, "module") || spelled(t, "defer") ||
+            spelled(t, "result") || spelled(t, "invariant") { tag = facts.LEX_KEYWORD }
+        else if binding(c.builtins, t.text) != null { tag = facts.LEX_TYPE }
+        else if reserved_builtin(c, t.text) { tag = facts.LEX_PRIMITIVE }
+    } else if t.kind == TK_PUNCT {
+        let ch = t.text[0]
+        if ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}' ||
+            ch == ',' || ch == ';' || ch == ':' || (ch == '.' && t.size == 1) { return }
+        tag = facts.LEX_OPERATOR
+    } else if t.kind == TK_BYTE || t.kind == TK_STR { tag = facts.LEX_STRING }
+    facts.lexeme(t.src.index, tag, index_offset(t), end)
+}
+
+// Formatted strings include the expression tokens in source order.
+// Decoded text lengths omit escapes and doubled braces. Use the start of
+// the next token for literal pieces, leaving expressions to the lexer.
+fn editor_interpolation(a: *Arena, c: *Compiler, first: *Token) {
+    let s = first.src
+    var t = first
+    var pos = index_offset(first)
+    while t != null {
+        let start = index_offset(t)
+        if pos < start {
+            // The only gaps in a checked interpolation hole are trivia.
+            var gap = *s
+            gap.pos = pos
+            while gap.pos < start {
+                let comment = skip_trivia(a, &gap, true)
+                if comment == null { break }
+                facts.lexeme(s.index, facts.LEX_COMMENT, index_offset(comment), gap.pos)
+            }
+        }
+        if t.kind == TK_FORMAT || t.kind == TK_TEXT || t.kind == TK_FORMAT_END {
+            if t.kind == TK_FORMAT && t.next.kind == TK_TEXT { t = t.next }
+            if t.kind == TK_TEXT && t.next.kind == TK_FORMAT_END { t = t.next }
+            pos = if t.kind == TK_TEXT { index_offset(t.next) } else { index_offset(t) + t.size }
+            facts.lexeme(s.index, facts.LEX_STRING, start, pos)
+        } else {
+            pos = start + source_token_size(t)
+            editor_lexeme(c, t, pos)
+        }
+        t = t.next
+    }
+}

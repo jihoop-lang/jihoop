@@ -1,0 +1,202 @@
+// The same source tree builds one compiler per host. Each one must then
+// reproduce the three images and the native diagnostics byte for byte.
+import "fixtures.jhp" *
+import "driver.jhp" { silent, diagnostic, isolated }
+import "targets.jhp" { NAMES, LINUX, runner, tool, verify, execute }
+import "native_os.jhp" { live }
+import "samples.jhp" { rejections }
+import "docs.jhp" as docs
+import "packages.jhp" as packages
+import std.build { mkdir }
+import std.testing { project_dir }
+import std.text { contains, count }
+
+const VECTORS = ["bench/kernels.jhp", "bench/throughput.jhp"]
+
+struct Reference {
+    compilers: [3]str
+    starts: [2]str
+    vectors: [2]str
+}
+
+struct Host {
+    name: str
+    dir: str
+    exe: str
+    runner: []str
+    command: []str
+    build: []str
+}
+
+fn compiler(ctx: *Context, target: str) -> str { format(ctx.mem, f"{ctx.tmp}/jihoop-{target}") }
+
+fn vector_args(ctx: *Context, source: str, out: str) -> []str {
+    arguments(ctx, ["--target", "x86_64", "-march=x86-64-v4"], [source, "-o", out])
+}
+
+fn image(ctx: *Context, path: str, target: str) -> str {
+    verify(ctx, path, target)
+    read(ctx, path)
+}
+
+fn compare(ctx: *Context, path: str, target: str, expected: str) {
+    if image(ctx, path, target) != expected {
+        fail(format(ctx.mem, f"{path} differs from the reference image for {target}"))
+    }
+}
+
+fn reference(ctx: *Context, opts: []str) -> Reference {
+    var result = zeroed(Reference)
+    let build = arguments(ctx, [ctx.compiler, "build"], opts)
+    for i, target in NAMES {
+        let dest = compiler(ctx, target)
+        silent(ctx, arguments(ctx, build, ["--target", target, "compiler/main.jhp", "-o", dest]))
+        result.compilers[i] = image(ctx, dest, target)
+    }
+    for i, target in LINUX {
+        let dest = format(ctx.mem, f"{ctx.tmp}/start-{target}")
+        silent(ctx, arguments(ctx, build, ["--target", target, "examples/native/start.jhp", "-o", dest]))
+        result.starts[i] = image(ctx, dest, target)
+    }
+    if opts.len > 0 {
+        for i, source in VECTORS {
+            let dest = format(ctx.mem, f"{ctx.tmp}/vector-{i}")
+            silent(ctx, arguments(ctx, build, vector_args(ctx, source, dest)))
+            result.vectors[i] = image(ctx, dest, "x86_64")
+        }
+    }
+    result
+}
+
+fn host(ctx: *Context, name: str, opts: []str) -> Host {
+    // Only the WASI compiler needs outputs below the preopened checkout.
+    let dir = if name == "wasm32" { project_dir(ctx) } else { format(ctx.mem, f"{ctx.tmp}/{name}") }
+    mkdir(ctx, dir)
+    let exe = compiler(ctx, name)
+    let command = arguments(ctx, runner(ctx, name, true), [exe])
+    let build = arguments(ctx, command, arguments(ctx, ["build"], opts))
+    Host { name, dir, exe, runner: runner(ctx, name, false), command, build }
+}
+
+fn bootstrap(ctx: *Context, h: Host, expected: str) {
+    let work = format(ctx.mem, f"{h.dir}/bootstrap")
+    mkdir(ctx, work)
+    let stage1 = format(ctx.mem, f"{work}/stage1")
+    let stage2 = format(ctx.mem, f"{work}/stage2")
+    let seed = arguments(ctx, ["bootstrap/stage1", h.name, work], h.runner)
+    expect_command(ctx, seed, 0, exact(""), exact(""))
+    silent(ctx, arguments(ctx, h.runner, [stage1, "build", "compiler/main.jhp", "-o", stage2]))
+    compare(ctx, stage2, h.name, expected)
+}
+
+fn host_features(ctx: *Context, h: Host) {
+    if h.name == "wasm32" {
+        let words = arguments(ctx, h.runner, ["--dir", "examples/packages", h.exe, "path", "math"])
+        execute(ctx, words, 0, "arithmetic\n")
+        silent(ctx, [tool(ctx, "NODE", "node"), "--no-warnings", "tests/module_identity.mjs", h.exe])
+        let watch = arguments(ctx, h.command, ["check", "--watch", "tests/modules.jhp"])
+        expect(contains(diagnostic(ctx, watch), "--watch requires Linux"))
+    } else {
+        cd(ctx, "examples/packages")
+        let expected = format(ctx.mem, f"{ctx.root}/examples/packages/arithmetic\n")
+        execute(ctx, arguments(ctx, h.command, ["path", "math"]), 0, expected)
+        cd(ctx, ctx.root)
+        live(ctx, format(ctx.mem, f"{h.dir}/watch"), "watch", h.command)
+    }
+    let incremental = arguments(ctx, h.command, ["check", "--incremental", "--offline", "--cubical-stats",
+            "tests/parameterized.jhp"])
+    var child = isolated(ctx)
+    set_env(&child, "JIHOOP_LIB", "lib")
+    let hot = feed(&child, incremental, "\n")
+    expect_equal(hot.code, 0)
+    expect_equal(hot.stdout, "")
+    expect_equal(count(hot.stderr, "check passed"), 2)
+    expect_equal(count(hot.stderr, ", 0 reused"), 1)
+    expect(contains(hot.stderr, "cubical total work=0 nodes=0 "))
+    for file in ["examples/packages/arithmetic/double.jhp", "lib/std/prelude.jhp", "lib/libjihoop/crt.jhp"] {
+        silent(ctx, arguments(ctx, h.command, ["check", "--lib", "--offline", file]))
+    }
+    docs.check_reader(ctx, h.command)
+    packages.cross(ctx, format(ctx.mem, f"{h.dir}/packages"), h.command, h.name, h.runner)
+    if h.name != "wasm32" {
+        docs.local_manual(ctx, format(ctx.mem, f"{h.dir}/docs"), h.exe, h.runner)
+    }
+}
+
+fn programs(ctx: *Context, h: Host, expected: *Reference) {
+    for i, target in LINUX {
+        let flags: [6]str = ["check", "--target", target, "--lib", "--offline", "lib/libjihoop/linux.jhp"]
+        silent(ctx, arguments(ctx, h.command, flags))
+        let dest = format(ctx.mem, f"{h.dir}/entry-{target}")
+        silent(ctx, arguments(ctx, h.build, ["--target", target, "examples/native/start.jhp", "-o", dest]))
+        compare(ctx, dest, target, expected.starts[i])
+    }
+    for name in ["modules", "parameterized", "multi", "record_eval", "pipe_types", "constructor_hints",
+        "float", "fixed", "indirect", "simd", "kernel", "levels"] {
+        let source = format(ctx.mem, f"tests/{name}.jhp")
+        let dest = format(ctx.mem, f"{h.dir}/{name}")
+        silent(ctx, arguments(ctx, h.build, [source, "-o", dest]))
+        execute(ctx, arguments(ctx, h.runner, [dest]), 42, "")
+    }
+    let proof = format(ctx.mem, f"{h.dir}/univalence")
+    silent(ctx, arguments(ctx, h.build, ["examples/univalence.jhp", "-o", proof]))
+    execute(ctx, arguments(ctx, h.runner, [proof, "on"]), 0, "On\ntrue\n")
+}
+
+fn diagnostics(ctx: *Context, h: Host, flags: []str, status: i64, message: str) {
+    var child = isolated(ctx)
+    let reference = output(&child, arguments(ctx, [ctx.compiler], flags))
+    expect_equal(reference.code, status)
+    expect_equal(reference.stdout, "")
+    expect(contains(reference.stderr, message))
+    expect_command(&child, arguments(ctx, h.command, flags), status, exact(""), exact(reference.stderr))
+}
+
+fn check_diagnostics(ctx: *Context, h: Host, opts: []str) {
+    diagnostics(ctx, h, ["check", "--cubical-stats", "--cubical-budget", "50000", "--cubical-total", "100000",
+            "tests/kernel.jhp"], 0, "replayed=")
+    diagnostics(ctx, h, ["check", "--cubical-budget", "2", "tests/kernel.jhp"], 1, "cubical normalization budget exceeded")
+    let check = arguments(ctx, ["check"], opts)
+    for row in rejections(ctx.mem) {
+        let flags = arguments(ctx, check, ["--target", "x86_64", row.source])
+        diagnostics(ctx, h, flags, 1, row.diagnostic)
+    }
+    let alias = format(ctx.mem, f"{h.dir}/alias.jhp")
+    write(ctx, alias, "fn main() {}")
+    let error = diagnostic(ctx, arguments(ctx, h.command, ["build", alias, "-o", alias]))
+    expect(contains(error, "replace an input"))
+    expect_equal(read(ctx, alias), "fn main() {}")
+}
+
+fn rebuild(ctx: *Context, h: Host, expected: *Reference, optimized: bool) {
+    for i, target in NAMES {
+        let dest = format(ctx.mem, f"{h.dir}/rebuilt-{target}")
+        let flags = if target == h.name { zeroed([]str) } else { arguments(ctx, ["--target"], [target]) }
+        let command = arguments(ctx, h.build, ["compiler/main.jhp"])
+        let words = arguments(ctx, command, arguments(ctx, flags, ["-o", dest]))
+        silent(ctx, words)
+        compare(ctx, dest, target, expected.compilers[i])
+    }
+    if optimized {
+        for i, source in VECTORS {
+            let dest = format(ctx.mem, f"{h.dir}/vector-{i}")
+            silent(ctx, arguments(ctx, h.build, vector_args(ctx, source, dest)))
+            compare(ctx, dest, "x86_64", expected.vectors[i])
+        }
+    }
+}
+
+pub fn matrix(ctx: *Context, opts: []str) {
+    var expected = reference(ctx, opts)
+    var child = *ctx
+    set_env(&child, "JIHOOP_LIB", "lib")
+    for i, name in NAMES {
+        let h = host(ctx, name, opts)
+        if name != "wasm32" && opts.len == 0 { bootstrap(&child, h, expected.compilers[i]) }
+        host_features(&child, h)
+        programs(&child, h, &expected)
+        check_diagnostics(&child, h, opts)
+        rebuild(&child, h, &expected, opts.len > 0)
+        println(name, "reproduced all three compiler images and matched diagnostics")
+    }
+}

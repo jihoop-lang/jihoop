@@ -1,0 +1,369 @@
+// Grouped words must stay contiguous in memory. An address escapes as
+// soon as addr takes it, even if all later uses look like scalar copies.
+struct Slot {
+    begin: i64
+    end: i64
+    reads: i64
+    writes: i64
+    definition: *Ins
+    addressable: bool
+    grouped: bool
+    loop_def: bool
+    pointer_read: bool
+    reg: i64
+    frame: i64
+    // Analyses have disjoint lifetimes. Use the same word for deferred
+    // read counts, span counts, recurrence bases and register preferences.
+    scratch: i64
+    next_interval: i64
+}
+
+// Bucket intervals once by the first position needing the value. Zero
+// denotes an empty bucket, leaving all actual slot numbers available.
+fn queue_interval(starts: [var]i64, slot: *Slot, n: i64) {
+    let start = slot.begin
+    if start < 1 || start >= starts.len { fatal("invalid register interval") }
+    slot.next_interval = starts[start]
+    starts[start] = n + 1
+}
+
+fn scalar(s: *Slot) -> bool { return !s.addressable && !s.grouped }
+
+// At -O0, inputs and named locals keep stable frame slots. Only
+// anonymous scalar temporaries can move into registers.
+fn keep_stack_bindings(body: *Body, s: *Slot) {
+    var n = 0
+    while n < body.inputs {
+        s[n].addressable = true
+        n += 1
+    }
+    if body.debug == null { return }
+    var item = body.debug.first
+    while item != null {
+        if item.ty != null {
+            if item.start != null { item.start.boundary = true }
+            if item.end != null { item.end.boundary = true }
+            let end = item.slot + words(item.ty)
+            n = item.slot
+            while n >= 0 && n < end && n < body.slots {
+                s[n].addressable = true
+                // An unused, uninitialized C local still has a DWARF
+                // location. Reserve its words even without a Core use.
+                if s[n].begin == 0 { s[n].begin = 1; s[n].end = 1 }
+                n += 1
+            }
+        }
+        item = item.next
+    }
+    var test = body.debug.tests
+    while test != null {
+        test.first.boundary = true
+        test.last.boundary = true
+        test = test.next
+    }
+}
+
+fn same_source_line(i: *Ins, j: *Ins) -> bool {
+    return i.token == j.token || (i.token != null && j.token != null && same_line(i.token, j.token))
+}
+
+// Keep the default Core dump and verification input unchanged. At
+// emission we can branch directly on an anonymous short-circuit result
+// and write a single-use expression straight to its destination. Preserve
+// each binding or dispatch boundary used by the source debugger.
+fn direct_temporaries(a: *Arena, body: *Body, s: *Slot) -> bool {
+    var changed = thread_conditions(a, body, s)
+    var i = body.first
+    while i != null {
+        let next = i.next
+        if next != null && !i.boundary && !next.boundary && same_source_line(i, next) {
+            if feeds_copy(s, i) {
+                i.dst = next.dst
+                i.next = next.next
+                changed = true
+            } else if i.kind >= OP_EQ && i.kind <= OP_GE && transient(s, i) &&
+                next.kind == OP_IMM && next.x == 0 && transient(s, next) {
+                let test = next.next
+                if test != null && !test.boundary && same_source_line(i, test) &&
+                    test.kind == OP_EQ && test.x == i.dst && test.y == next.dst {
+                    i.kind = opposite(i.kind)
+                    i.dst = test.dst
+                    i.next = test.next
+                    changed = true
+                }
+            }
+        }
+        if i.next == null { body.last = i }
+        i = i.next
+    }
+    changed
+}
+
+fn allocation_facts(a: *Arena, body: *Body, optimize: bool, wasm: bool) -> *Slot {
+    var s = analyze_layout(a, body, wasm)
+    if !optimize {
+        keep_stack_bindings(body, s)
+        if direct_temporaries(a, body, s) {
+            s = analyze_layout(a, body, wasm)
+            keep_stack_bindings(body, s)
+        }
+        // A non-adjacent literal may still feed an argument snapshot.
+        var i = body.first
+        while i != null {
+            if i.kind == OP_COPY && i.y == 1 && s[i.x].reads == 1 && known(s + i.x) {
+                make_immediate(i, s[i.x].definition.x)
+            }
+            i = i.next
+        }
+    }
+    s
+}
+
+// Combine stores only at emission, after Core verification and slot placement.
+struct ZeroRun { first: *Ins, last: *Ins }
+
+fn stack_zero(i: *Ins, slots: *Slot) -> bool {
+    if i.kind != OP_IMM || i.x != 0 { return false }
+    if slots == null { return true }
+    let s = slots + i.dst
+    return !scalar(s) && s.reg == 0
+}
+
+// A label, a gap in the frame, or a possible register value ends the run.
+// Advance once over each stretch, including those too short to combine.
+fn next_zero_run(start: *Ins, slots: *Slot, minimum: i64) -> ZeroRun {
+    var i = start
+    while i != null {
+        if stack_zero(i, slots) {
+            let first = i
+            while i.next != null && stack_zero(i.next, slots) && i.next.dst == i.dst + 1 {
+                if !same_source_line(i, i.next) { break }
+                if slots != null && slots[i.next.dst].frame != slots[i.dst].frame + 1 { break }
+                i = i.next
+            }
+            if i.dst - first.dst + 1 >= minimum { return ZeroRun { first: first, last: i } }
+        }
+        i = i.next
+    }
+    zeroed(ZeroRun)
+}
+
+fn first_zero_run(body: *Body, slots: *Slot, minimum: i64) -> ZeroRun {
+    if body.slots < minimum { return zeroed(ZeroRun) }
+    next_zero_run(body.first, slots, minimum)
+}
+
+// A tail call can write a call result straight into an unused parameter.
+// That result still needs a destination even when the original argument
+// need not be loaded on entry.
+fn needs_location(slot: *Slot, pos: i64, inputs: i64) -> bool {
+    return slot.begin != 0 && (pos >= inputs || slot.reads != 0 || slot.writes > 1)
+}
+
+fn single_def(s: *Slot) -> *Ins {
+    if s.writes == 1 && scalar(s) { return s.definition }
+    return null
+}
+
+fn known(s: *Slot) -> bool {
+    let d = s.definition
+    return d != null && d.kind == OP_IMM && single_def(s) != null
+}
+
+// integer_operation lowers an unsigned comparison to two sign-bit
+// flips followed by a signed comparison. Require the exact adjacent
+// sequence so both original operands are still available at its start.
+fn unsigned_pair(s: *Slot, cmp: *Ins) -> *Ins {
+    if cmp == null || !ordered_comparison(cmp.kind) { return null }
+    let left = single_def(s + cmp.x)
+    let right = single_def(s + cmp.y)
+    if left == null || right == null || left.kind != OP_XOR || right.kind != OP_XOR ||
+        left.next != right || right.next != cmp || left.dst != cmp.x || right.dst != cmp.y ||
+        right.x == left.dst || left.y != right.y || !fixed_value(s, left.y, -9223372036854775808) {
+        return null
+    }
+    left
+}
+
+// Only the five-instruction form with private temporaries may become
+// one native unsigned comparison and a branch on its complement.
+fn unsigned_test(s: *Slot, mask: *Ins) -> *Ins {
+    if s == null || mask.kind != OP_IMM || mask.x != -9223372036854775808 ||
+        s[mask.dst].reads != 2 || s[mask.dst].loop_def { return null }
+    let left = mask.next
+    if left == null || left.kind != OP_XOR || left.y != mask.dst || !transient(s, left) { return null }
+    let right = left.next
+    if right == null || right.kind != OP_XOR || !transient(s, right) { return null }
+    let cmp = right.next
+    if unsigned_pair(s, cmp) != left || !compare_branch(s, cmp) { return null }
+    cmp
+}
+
+fn alu(k: i64) -> bool { return k >= OP_ADD && k <= OP_GE }
+
+fn written(i: *Ins) -> i64 {
+    let k = i.kind
+    if k == OP_COPY { return i.y }
+    if k == OP_IMM || (k >= OP_ADD && k <= OP_GE) { return 1 }
+    if k == OP_LOAD { return (i.y + 7) / 8 }
+    if k == OP_CALL { return words(i.func.result) }
+    if k == OP_LABEL || k == OP_FALSE || k == OP_RETURN || k == OP_STORE || k == OP_JUMP || k == OP_BOUNDS { return 0 }
+    if k == OP_INDEX || k == OP_END { return 0 }
+    if k == OP_VECTOR { return 2 }
+    if k == OP_INVOKE { return words(i.signature.base) }
+    if k == OP_ASM && i.assembly.output < 0 { return 0 }
+    if k == OP_HOST && never_returns(i) { return 0 }
+    return 1
+}
+
+// Read at position p, write at p + 1. A value live on entry to a loop
+// must survive every back edge, including those from nested loops.
+fn touch(s: *Slot, pos: i64, loop_in: *Loop) {
+    if s.begin == 0 { s.begin = pos }
+    if s.end < pos { s.end = pos }
+    var l = loop_in
+    while l != null && s.begin < l.before.position {
+        if s.end < l.after.position { s.end = l.after.position }
+        l = l.outer
+    }
+}
+
+fn uses_slot(s: *Slot, i: *Ins, l: *Loop) {
+    s.reads = s.reads + 1
+    touch(s, i.position, l)
+}
+
+fn uses_range(s: *Slot, first: i64, count: i64, grouped: bool, i: *Ins, l: *Loop) {
+    var n = 0
+    while n < count {
+        let part = s + first + n
+        uses_slot(part, i, l)
+        if grouped { part.grouped = true }
+        if i.kind == OP_ADDR { part.addressable = true }
+        n = n + 1
+    }
+}
+
+// Every backend has a scalar instruction for these widths.
+fn scalar_width(bytes: i64) -> bool {
+    return bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8
+}
+
+fn collect_uses(s: *Slot, i: *Ins, l: *Loop, wasm: bool) {
+    let k = i.kind
+    if k == OP_LABEL || k == OP_JUMP { return }
+    let memory_call = wasm && k == OP_CALL && !i.func.wasm_values
+    if wasm && (k == OP_LOAD || k == OP_STORE) { s[i.x].pointer_read = true }
+    if k == OP_COPY && i.y == 1 {
+        uses_slot(s + i.x, i, l)
+    } else if k == OP_VECTOR {
+        uses_range(s, i.x, 2, true, i, l)
+        uses_range(s, i.y, 2, true, i, l)
+    } else if alu(k) || unsigned_op(k) || k == OP_FLOAT || k == OP_INDEX || k == OP_END {
+        uses_slot(s + i.x, i, l)
+        uses_slot(s + i.y, i, l)
+    } else if k == OP_LOAD || k == OP_FALSE || k == OP_BOUNDS {
+        uses_slot(s + i.x, i, l)
+    } else if k == OP_STORE {
+        uses_slot(s + i.x, i, l)
+        uses_range(s, i.dst, (i.y + 7) / 8, !scalar_width(i.y), i, l)
+    } else if k == OP_COPY || k == OP_RETURN || k == OP_ADDR {
+        uses_range(s, i.x, i.y, i.y > 1, i, l)
+    } else if k == OP_INVOKE {
+        uses_range(s, i.x, i.y, true, i, l)
+    } else if k == OP_CALL || k == OP_ASM || k == OP_HOST {
+        uses_range(s, i.x, i.y, memory_call, i, l)
+    }
+    let count = written(i)
+    var n = 0
+    while n < count {
+        let part = s + i.dst + n
+        touch(part, i.position + 1, l)
+        part.writes = part.writes + 1
+        part.definition = i
+        if l != null { part.loop_def = true }
+        if count > 1 || k == OP_INVOKE || memory_call || (k == OP_LOAD && !scalar_width(i.y)) {
+            part.grouped = true
+        }
+        n = n + 1
+    }
+}
+
+fn analyze(a: *Arena, body: *Body) -> *Slot {
+    return analyze_layout(a, body, false)
+}
+
+fn analyze_layout(a: *Arena, body: *Body, wasm: bool) -> *Slot {
+    let s = alloc_array(Slot, a, body.slots)
+    var n = 0
+    while n < body.inputs {
+        s[n].begin = 1
+        s[n].end = 1
+        s[n].writes = 1
+        n = n + 1
+    }
+    var i = body.first
+    var pos = 2
+    while i != null {
+        i.position = pos
+        if i.kind == OP_LABEL { i.label.incoming = 0 }
+        pos = pos + 2
+        i = i.next
+    }
+    i = body.first
+    var l: *Loop = null
+    while i != null {
+        if i.kind == OP_JUMP || i.kind == OP_FALSE { i.target.label.incoming += 1 }
+        if i.kind == OP_LABEL {
+            if l != null && l.after == i { l = l.outer }
+            if i.target != null {
+                let inner = alloc_one(Loop, a)
+                inner.before = i
+                inner.after = i.target
+                inner.outer = l
+                l = inner
+            }
+        }
+        collect_uses(s, i, l, wasm)
+        i = i.next
+    }
+    return s
+}
+
+// Simplification needs counts, grouping, escapes and the last definition.
+// Count scalar uses while assigning positions for branch threading. Leave
+// loops and live intervals to layout, but share its rules for aggregates,
+// calls, unusual load widths and escaping addresses.
+fn rewrite_facts(a: *Arena, body: *Body) -> *Slot {
+    let s = alloc_array(Slot, a, body.slots)
+    var n = 0
+    while n < body.inputs {
+        s[n].writes = 1
+        n += 1
+    }
+    var next = body.first
+    var pos = 2
+    while next != null {
+        let i = next
+        next = i.next
+        i.position = pos
+        pos += 2
+        let k = i.kind
+        if k == OP_LABEL { i.label.incoming = 0; continue }
+        if k == OP_JUMP { continue }
+        if k == OP_FALSE { s[i.x].reads += 1; continue }
+        if (k == OP_COPY && i.y == 1) || (k == OP_LOAD && scalar_width(i.y)) {
+            s[i.x].reads += 1
+        } else if alu(k) {
+            s[i.x].reads += 1
+            s[i.y].reads += 1
+        } else if k != OP_IMM && k != OP_STRING {
+            collect_uses(s, i, null, false)
+            continue
+        }
+        let dst = s + i.dst
+        dst.writes += 1
+        dst.definition = i
+    }
+    return s
+}

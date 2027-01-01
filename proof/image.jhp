@@ -1,0 +1,255 @@
+// The only observation of a PCC command is its eight-bit process status.
+// Use a fixed instruction template, including startup and OS interfaces.
+// No linker, dynamic imports beyond WASI, relocations or unverified suffix.
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" *
+import "../lib/std/io.jhp" *
+import "core.jhp" { Affine, emit, number, replay }
+
+fn elf(mem: *Arena, arch: i64, value: Affine, table: *u8) -> *Buffer {
+    let image = buffer(mem)
+    let k = value.k & 255
+    let b = value.b & 255
+    let base = 0x400000
+    let size = if value.second != 0 { 144 + 512 } else if value.split { 156 + 512 }
+    else if table != null { 140 + 256 } else { 120 + (if arch == 1 { 22 } else { 24 }) }
+    emit(image, 0x00010102464c457f, 8)
+    emit(image, 0, 8)
+    emit(image, 2, 2)
+    emit(image, if arch == 1 { 62 } else { 183 }, 2)
+    emit(image, 1, 4)
+    emit(image, base + 120, 8)
+    emit(image, 64, 8)
+    emit(image, 0, 8)
+    emit(image, 0, 4)
+    emit(image, 64, 2)
+    emit(image, 56, 2)
+    emit(image, 1, 2)
+    emit(image, 0, 6)
+    emit(image, 1, 4)
+    emit(image, 5, 4)
+    emit(image, 0, 8)
+    emit(image, base, 8)
+    emit(image, base, 8)
+    emit(image, size, 8)
+    emit(image, size, 8)
+    emit(image, 65536, 8)
+    if value.second != 0 {
+        if arch == 1 {
+            emit(image, 0x2524048b, 4) // mov eax,[rsp], and eax,511
+            emit(image, 511, 4)
+            emit(image, 0xb8b60f, 3) // movzx edi,[rax+table]
+            emit(image, base + 144, 4)
+            emit(image, 0xe7b8, 5)
+            emit(image, 0x0b0f050f, 4)
+        } else {
+            emit(image, 0xb94003e0, 4) // ldr w0,[sp]
+            emit(image, 0x12002000, 4) // and w0,w0,511
+            emit(image, 0x10000081, 4) // adr x1,.+16
+            emit(image, 0x38606820, 4) // ldrb w0,[x1,x0]
+            emit(image, 0x52800bc8, 4)
+            emit(image, 0xd4000001, 4)
+        }
+        append(image, table, 512)
+    } else if value.split {
+        // Index the second bank exactly when the process argc is >=256.
+        if arch == 1 {
+            append_string(image, "\x8b\x3c\x24\x40\x0f\xb6\xc7") // mov edi,[rsp], movzx eax,dil
+            emit(image, 0x0100ff81, 6) // cmp edi,256
+            emit(image, 0x0572, 2) // jb past the add
+            emit(image, 0x010005, 5) // add eax,256
+            emit(image, 0xb8b60f, 3) // movzx edi,[rax+table]
+            emit(image, base + 156, 4)
+            emit(image, 0xe7b8, 5)
+            emit(image, 0x0b0f050f, 4)
+        } else {
+            emit(image, 0xb94003e0, 4) // ldr w0,[sp]
+            emit(image, 0x12001c02, 4) // and w2,w0,255
+            emit(image, 0x7104001f, 4) // cmp w0,256
+            emit(image, 0x54000043, 4) // b.lo .+8
+            emit(image, 0x11040042, 4) // add w2,w2,256
+            emit(image, 0x10000081, 4) // adr x1,.+16
+            emit(image, 0x38626820, 4) // ldrb w0,[x1,x2]
+            emit(image, 0x52800bc8, 4)
+            emit(image, 0xd4000001, 4)
+        }
+        append(image, table, 512)
+    } else if table != null {
+        // Both entry sequences are exactly 20 bytes.
+        if arch == 1 {
+            emit(image, 0x243cb60f, 4) // movzx edi,byte [rsp]
+            emit(image, 0xbfb60f, 3)   // movzx edi,byte [rdi+table]
+            emit(image, base + 140, 4)
+            emit(image, 0xe7b8, 5)
+            emit(image, 0x0b0f050f, 4)
+        } else {
+            emit(image, 0x394003e0, 4) // ldrb w0,[sp]
+            emit(image, 0x10000081, 4) // adr x1,.+16
+            emit(image, 0x38606820, 4) // ldrb w0,[x1,x0]
+            emit(image, 0x52800bc8, 4)
+            emit(image, 0xd4000001, 4)
+        }
+        append(image, table, 256)
+    } else if arch == 1 {
+        emit(image, 0x243c69, 3) // imul edi,[rsp],k
+        emit(image, k, 4)
+        emit(image, 0xc781, 2) // add edi,b
+        emit(image, b, 4)
+        emit(image, 0xe7b8, 5) // exit_group
+        emit(image, 0x0b0f050f, 4)
+    } else {
+        emit(image, 0xb94003e0, 4) // ldr w0,[sp]
+        emit(image, 0x52800001 | (k << 5), 4)
+        emit(image, 0x52800002 | (b << 5), 4)
+        emit(image, 0x1b010800, 4) // madd w0,w0,w1,w2
+        emit(image, 0x52800bc8, 4) // exit_group
+        emit(image, 0xd4000001, 4)
+    }
+    if image.len != size { fatal("invalid PCC template length") }
+    return image
+}
+
+fn leb(b: *Buffer, value: i64) {
+    var n = value
+    while n > 127 { push(b, n | 128); n = n >> 7 }
+    push(b, n)
+}
+
+fn section(image: *Buffer, id: i64, contents: *Buffer) {
+    push(image, id)
+    leb(image, contents.len)
+    append(image, contents.data, contents.len)
+    contents.len = 0
+}
+
+fn name(b: *Buffer, s: *u8) {
+    leb(b, length(s))
+    append_string(b, s)
+}
+
+fn constant(b: *Buffer, n: i64) {
+    push(b, 0x41)
+    if n >= 64 { push(b, n | 128); push(b, n >> 7) }
+    else { push(b, n) }
+}
+
+fn wasm(mem: *Arena, value: Affine, size: i64, table: *u8) -> *Buffer {
+    let image = buffer(mem)
+    let part = buffer(mem)
+    emit(image, 0x000000016d736100, 8)
+    push(part, 3)
+    emit(part, 0x7f017f7f0260, 6)
+    emit(part, 0x007f0160, 4)
+    emit(part, 0x000060, 3)
+    section(image, 1, part)
+    push(part, 2)
+    name(part, "wasi_snapshot_preview1")
+    name(part, "args_sizes_get")
+    emit(part, 0, 2)
+    name(part, "wasi_snapshot_preview1")
+    name(part, "proc_exit")
+    emit(part, 0x0100, 2)
+    section(image, 2, part)
+    emit(part, 0x0201, 2)
+    section(image, 3, part)
+    emit(part, 0x010001, 3)
+    section(image, 5, part)
+    push(part, 2)
+    name(part, "memory")
+    emit(part, 2, 2)
+    name(part, "_start")
+    emit(part, 0x0200, 2)
+    section(image, 7, part)
+    let code = buffer(mem)
+    push(code, 0)
+    constant(code, 0)
+    constant(code, 4)
+    emit(code, 0x0b0040040010, 6) // if args_sizes_get fails, trap
+    constant(code, 0)
+    if table != null {
+        if value.second != 0 {
+            emit(code, 0x000228, 3) // i32.load argc
+            constant(code, 511)
+            push(code, 0x71) // i32.and
+        } else { emit(code, 0x00002d, 3) } // low byte of argc
+        if value.split {
+            constant(code, 0)
+            emit(code, 0x000228, 3) // i32.load argc
+            constant(code, 256)
+            push(code, 0x4f) // i32.ge_u
+            constant(code, 8)
+            emit(code, 0x6a74, 2) // shift left, add to the residue
+        }
+        emit(code, 0x08002d, 3) // lookup at offset 8
+    } else {
+        emit(code, 0x000228, 3)
+        constant(code, value.k & 255)
+        push(code, 0x6c)
+        constant(code, value.b & 255)
+        push(code, 0x6a)
+        constant(code, 255)
+        push(code, 0x71)
+    }
+    emit(code, 0x0b0110, 3)
+    push(part, 1)
+    leb(part, code.len)
+    append(part, code.data, code.len)
+    section(image, 10, part)
+    if table != null {
+        emit(part, 0x0b08410001, 5) // active data segment at address 8
+        let entries = if value.split || value.second != 0 { 512 } else { 256 }
+        leb(part, entries)
+        append(part, table, entries)
+        section(image, 11, part)
+    }
+    push(image, 0)
+    leb(image, 6 + size + 16)
+    name(image, "proof")
+    return image
+}
+
+include "translation.jhp"
+
+pub fn build(mem: *Arena, arch: i64, cert: *Buffer, value: Affine) -> *Buffer {
+    if value.wasm_mask && arch != 3 { fatal("PCC pointer width disagrees with target") }
+    var table = value.table
+    if value.second != 0 {
+        // C(n+512,2) - C(n,2) = 512*n + 256*511. A shift by 256
+        // alone changes the low byte by 128 for odd second differences.
+        table = alloc_array(u8, mem, 512)
+        var x = value.b
+        var delta = value.k
+        var i = 0
+        while i < 512 {
+            table[i] = x as u8
+            x += delta
+            delta += value.second
+            i += 1
+        }
+    }
+    let image = if arch == 3 { wasm(mem, value, cert.len, table) } else { elf(mem, arch, value, table) }
+    append(image, cert.data, cert.len)
+    validate_result(image, arch, value)
+    emit(image, cert.len, 8)
+    push(image, arch)
+    append_string(image, "JPCCv1\n")
+    return image
+}
+
+pub fn verify(mem: *Arena, file: *Buffer, show: bool) -> Affine {
+    if file.len < 16 { fatal("missing PCC footer") }
+    let footer = file.data + (file.len - 16)
+    if !equal_bytes(footer + 9, "JPCCv1\n", 7) { fatal("invalid PCC footer") }
+    let size = number(footer)
+    let arch = footer[8] as i64
+    if arch < 1 || arch > 3 || size <= 0 || size > file.len - 16 { fatal("invalid PCC envelope") }
+    let cert = buffer(mem)
+    append(cert, file.data + (file.len - 16 - size), size)
+    let value = replay(mem, cert.data, size, show)
+    let expected = build(mem, arch, cert, value)
+    if expected.len != file.len || !equal_bytes(expected.data, file.data, file.len) {
+        fatal("executable does not match checked Core")
+    }
+    validate_result(file, arch, value)
+    return value
+}

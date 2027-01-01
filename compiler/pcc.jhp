@@ -1,0 +1,160 @@
+fn pcc_parameter(c: *Compiler, site: *Token, ty: *Ty, flow: bool) {
+    if ty == c.int_ty { return }
+    if flow {
+        if (ty.kind == TY_ARRAY || slice_kind(ty)) && ty.base == c.int_ty { return }
+        error(site, "PCC flow requires i64, i64 array or i64 slice parameters")
+    }
+    if !cell_type(c, ty) { error(site, "unsupported PCC parameter") }
+}
+
+fn pcc_parameters(c: *Compiler, f: *Function, flow: bool) {
+    var arg = f.args
+    while arg != null {
+        pcc_parameter(c, arg.name, arg.ty, flow)
+        arg = arg.next
+    }
+    if f.captures == null { return }
+    var p = f.captures.first
+    while p != null {
+        pcc_parameter(c, p.local.name, p.local.ty, flow)
+        p = p.next
+    }
+}
+
+// Freeze the entire call tree of the user entry. Calls carry the actual
+// callee body inline in the certificate, never an unchecked name or summary.
+fn pcc_body(c: *Compiler, b: *Buffer, f: *Function, depth: i64) {
+    if depth > 32 { error(f.name, "PCC requires bounded nonrecursive calls") }
+    if f.code == null { error(f.name, "PCC requires a Core body") }
+    if f.result != c.int_ty || f.code.slots > 1024 { error(f.name, "PCC requires i64 results and at most 1024 slots") }
+    pcc_parameters(c, f, false)
+    le(b, f.code.inputs, 8)
+    le(b, f.code.slots, 8)
+    var i = f.code.first
+    while i != null {
+        if b.len > 524288 { error(f.name, "PCC call tree too large") }
+        let k = i.kind
+        if k != OP_IMM && k != OP_COPY && k != OP_ADDR && k != OP_LOAD && k != OP_STORE &&
+            k != OP_CALL && k != OP_RETURN && k != OP_ADD && k != OP_SUB && k != OP_MUL {
+            report(i.token, "unsupported PCC operation: ", opcode(k))
+        }
+        le(b, k, 8)
+        le(b, if k == OP_RETURN { 0 } else { i.dst }, 8)
+        le(b, i.x, 8)
+        le(b, if k == OP_IMM { 0 } else { i.y }, 8)
+        if k == OP_CALL { pcc_body(c, b, i.func, depth + 1) }
+        if k == OP_RETURN {
+            if i.next != null { error(i.token, "PCC needs one final return") }
+            return
+        }
+        i = i.next
+    }
+    error(f.name, "missing PCC return")
+}
+
+fn pcc_snapshot(c: *Compiler, force_flow: bool) -> *Buffer {
+    let g = root_symbol(c, "main")
+    if g == null || g.func == null || g.func.code == null || main_arity(c, g.func) > 1 ||
+        (c.target != WASM32 && !c.entry.name.src.builtin) {
+        fatal("PCC needs main() or main(argc: i64) and standard startup")
+    }
+    let b = buffer(c.mem)
+    if flow_graph(c, g.func, b, force_flow) { return b }
+    pcc_body(c, b, g.func, 0)
+    return b
+}
+
+// Graph certificates use a function table so recursive calls have finite
+// encodings. Discover only callees reachable from the user entry.
+struct Graph { functions: [128]*Function, count: i64 }
+
+fn graph_size(graph: *Graph) -> i64 {
+    let n = graph.count
+    if n < 0 || n > graph.functions.len { fatal("PCC function limit") }
+    n
+}
+
+// The proof reader reports indices into the original function table.
+fn graph_function(graph: *Graph, id: i64) -> *Function {
+    let count = graph_size(graph)
+    if id < 0 || id >= count { fatal("invalid certificate function index") }
+    graph.functions[id]
+}
+
+fn function_id(graph: *Graph, f: *Function) -> i64 {
+    var j = 0
+    let count = graph_size(graph)
+    while j < count {
+        if graph.functions[j] == f { return j }
+        j += 1
+    }
+    if j >= graph.functions.len { fatal("PCC function limit") }
+    graph.functions[j] = f
+    graph.count += 1
+    j
+}
+
+fn graph_position(f: *Function, target: *Ins) -> i64 {
+    var i = f.code.first
+    var pc = 0
+    while i != target {
+        if i == null || pc >= 8192 { error(f.name, "invalid PCC control graph") }
+        pc += 1
+        i = i.next
+    }
+    pc
+}
+
+fn flow_graph(c: *Compiler, entry: *Function, b: *Buffer, force: bool) -> bool {
+    let graph = alloc_one(Graph, c.mem)
+    function_id(graph, entry)
+    var flow = force
+    var j = 0
+    // Discovery can append functions as it visits a caller.
+    while j < graph.functions.len && j < graph.count {
+        let f = graph.functions[j]
+        if f.code == null { error(f.name, "missing PCC body") }
+        var i = f.code.first
+        while i != null {
+            let k = i.kind
+            if k == OP_LABEL || k == OP_JUMP || k == OP_FALSE || k == OP_AND ||
+                k == OP_BOUNDS || k == OP_INDEX || k == OP_END ||
+                ((k == OP_ADDR || k == OP_COPY) && i.y > 1) { flow = true }
+            if i.kind == OP_CALL { function_id(graph, i.func) }
+            i = i.next
+        }
+        j += 1
+    }
+    if !flow { return false }
+    le(b, -1, 8)
+    let count = graph_size(graph)
+    le(b, count, 8)
+    j = 0
+    while j < count {
+        let f = graph.functions[j]
+        if f.result != c.int_ty { error(f.name, "PCC flow requires i64 results") }
+        pcc_parameters(c, f, true)
+        le(b, f.code.inputs, 8)
+        le(b, f.code.slots, 8)
+        le(b, graph_position(f, null), 8)
+        var i = f.code.first
+        while i != null {
+            let k = i.kind
+            var edge = 0
+            // The Wasm backend masks pointer additions to 32 bits.
+            if k == OP_AND && c.target == WASM32 { edge = 4 }
+            if k == OP_CALL { edge = function_id(graph, i.func) }
+            if k == OP_JUMP || k == OP_FALSE { edge = graph_position(f, i.target) }
+            le(b, k, 8)
+            let control = k == OP_LABEL || k == OP_JUMP || k == OP_FALSE
+            le(b, if control || k == OP_RETURN { 0 } else { i.dst }, 8)
+            le(b, if k == OP_LABEL || k == OP_JUMP { 0 } else { i.x }, 8)
+            le(b, if control || k == OP_IMM { 0 } else { i.y }, 8)
+            le(b, edge, 8)
+            if b.len > 524288 { fatal("PCC graph too large") }
+            i = i.next
+        }
+        j += 1
+    }
+    true
+}

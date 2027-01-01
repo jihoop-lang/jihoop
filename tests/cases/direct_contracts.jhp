@@ -1,0 +1,202 @@
+import "../../testing/fixtures.jhp" *
+import std.text { replace }
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Check folded calls and signed operations before a contract sees only their final literal.
+pub fn test_comptime(ctx: *Context) {
+    let source: str = `fn keep(n: i64) -> i64 ensures result == n = n
+verified fn value() -> i64 ensures result == 42 = comptime (42 |> keep)
+fn tick() -> u8 ensures result == 0 = comptime (255u8 + 1)
+println(value(), tick())`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact("42 0\n"), exact(""))
+    reject(ctx, "fn raw(n: i64) -> i64 = n\nfn f() -> i64 ensures true = comptime (42 |> raw)",
+        "direct calls to verified functions")
+    reject(ctx, "fn raw(n: i64) -> i64 = n\nfn f(n: i64) -> i64 requires n > 0 = comptime raw(42)",
+        "direct calls to verified functions")
+    reject(ctx, "fn raw(b: bool) -> bool = b\nverified fn f() -> bool ensures true = comptime raw(true)",
+        "direct calls to verified functions")
+    reject(ctx, "verified fn f() -> i64 ensures true = comptime (9223372036854775807 + 1)",
+        "i64 overflow in constant expression")
+    reject(ctx, "fn f() -> i64 ensures true = -(-9223372036854775808)", "i64 overflow in constant negation")
+    reject(ctx, "fn f() -> i64 ensures true = comptime ((42 as *i64) as i64)",
+        "pointer operations are unavailable in verified constant expressions")
+    reject(ctx, "fn f() -> u64 ensures true = ((42 as *i64) as i64) as u64", "pointer casts are unavailable")
+}
+
+// Nested evaluation, callbacks and implicit cleanup calls all need checked callees.
+pub fn test_callbacks(ctx: *Context) {
+    let apply: str = "fn apply(n: i64, comptime f: fn(i64) -> i64) -> i64 = f(n)"
+    let message: str = "direct calls to verified functions"
+    reject(ctx, format(ctx.mem, f"{apply}\nverified fn f() -> i64 ensures true = comptime apply(1, fn x => x + 1)"), message)
+    reject(ctx, `fn raw(n: i64) -> i64 = n
+fn f() -> i64 ensures true = comptime {
+    let g: fn(i64) -> i64 = raw
+    g(42)
+}`, message)
+    reject(ctx, `fn raw() {}
+fn f() -> i64 ensures true = comptime {
+    defer raw()
+    42
+}`, message)
+    reject(ctx, `fn raw(n: i64) -> i64 = n
+fn f() -> i64 ensures true = comptime {
+    let n = comptime raw(42)
+    n
+}`, message)
+}
+
+// Replay a direct contract against the Core of the explicitly verified declaration.
+pub fn test_postconditions(ctx: *Context) {
+    let source: str = `fn reserve(seats: i64) -> i64
+    ghost before = seats
+    requires 1 <= seats <= 50
+    ensures result == before - 1
+    ensures result >= 0
+= seats - 1
+theorem example: reserve(43) == 42 by refl
+println(reserve(1), reserve(43))`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact("0 42\n"), exact(""))
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let core = format(ctx.mem, f"{ctx.tmp}/core")
+    jihoop(ctx, ["check", "--vc-proof", proof, "-e", source])
+    jihoop(ctx, ["check", "--vc-core", core, "-e", replace(ctx.mem, source, "fn reserve", "verified fn reserve")])
+    expect_command(ctx, [proof_checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+    reject(ctx, "fn wrong(x: i64) -> i64 ensures result == x { 0 }", "counterexample: wrong(")
+    reject(ctx, "fn wrong(x: u8) -> u8 ensures result > x = x + 1", "counterexample")
+}
+
+// Local ghost names can be clause words. A shared ghost ends before the next statement.
+pub fn test_ghosts(ctx: *Context) {
+    let source: str = `fn keep(ghost: i64) -> i64
+    ghost requires = ghost
+    ghost valid(n): Prop = n > 0
+    requires valid(ghost)
+    ensures result == requires
+= ghost
+ghost positive(n): Prop = n > 0
+println(keep(42))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("42\n"), exact(""))
+    reject(ctx, "fn bad(x: i64) -> i64 ghost saved = x ensures result == saved = saved", "unknown name saved")
+    reject(ctx, "fn bad(x: i64) -> i64 ghost x = x ensures true = x", "ghost shadows a contract name")
+}
+
+// Both a transparent specification and an inline equation yield replayable finite proofs.
+pub fn test_finite(ctx: *Context) {
+    let source: str = `def invert(x: Bool) = !x
+fn flip(x: bool) -> bool
+    implements invert
+= !x
+fn keep(x: bool) -> bool ensures result == x { x }
+theorem off: flip(true) == false by refl
+theorem on: keep(true) == true by refl
+println(flip(true), keep(true))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("false true\n"), exact(""))
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    jihoop(ctx, ["check", "--cubical-proof", proof, "-e", source])
+    jihoop(ctx, ["check", "--cubical-goals", goals, "-e", replace(ctx.mem, source, "fn ", "verified fn ")])
+    expect_command(ctx, [proof_checker(ctx), proof, goals], 0, includes("matched expected cubical goals"), exact(""))
+    reject(ctx, `def invert(x: Bool) = !x
+fn flip(x: bool) -> bool implements invert = x`, "expected true, got false")
+    reject(ctx, "fn bad(x: i64) -> i64 implements other = x", "implements needs a finite specification")
+}
+
+// Unfold the predicate on a list and prove that a node still meets its guard on exit.
+pub fn test_predicate(ctx: *Context) {
+    let source: str = `import std.heap { ListNode }
+fn head(p: *ListNode) -> i64
+    predicate Pos(x) = node(x, value > 0) ** Pos(x.next)
+    requires Pos(p)
+    ensures Pos(p)
+    ensures result > 0
+{
+    if p == null { return 1 }
+    p.value
+}`
+    let proof = format(ctx.mem, f"{ctx.tmp}/heap")
+    jihoop(ctx, ["check", "--lib", "--proof", proof, "-e", source])
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked heap paths: 2"), exact(""))
+    reject(ctx, replace(ctx.mem, source, "    p.value", "    p.value = 0\n    1"), "node guard not established")
+    reject(ctx, replace(ctx.mem, source, "    ensures Pos(p)\n    ensures result > 0", ""), "expected ensures")
+}
+
+// A direct contract in a module constrains callers and even an unused implementation.
+pub fn test_module(ctx: *Context) {
+    let source: str = `module Counter {
+    pub fn add(n: i64) -> i64
+        requires 0 <= n < 100
+        ensures result == n + 1
+    = n + 1
+}`
+    expect_command(ctx, [ctx.compiler, "run", "-e", format(ctx.mem, f"{source}\nprintln(Counter.add(41))")],
+        0, exact("42\n"), exact(""))
+    reject(ctx, format(ctx.mem, f"{source}\nfn bad() = Counter.add(100)"), "could not prove precondition of add")
+    reject(ctx, replace(ctx.mem, source, "    = n + 1", "    = n"), "could not prove integer postcondition")
+}
+
+// A clause word can still be a type, an ordinary function or a call in an expression body.
+pub fn test_names(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/names.jhp")
+    write(ctx, path, `struct ghost { n: i64 }
+fn make(n: i64) -> ghost = ghost { n: n }
+fn requires(n: i64) = make(n).n
+fn ensures(n: i64) = requires(n)
+fn predicate(n: i64) = ensures(n)
+fn implements(n: i64) = predicate(n)
+fn verified(n: i64) = implements(n)
+println(verified(42))
+`)
+    jihoop(ctx, ["fmt", "--check", path])
+    expect_command(ctx, [ctx.compiler, "run", path], 0, exact("42\n"), exact(""))
+}
+
+// Indent each contract clause and keep spatial conjunction distinct from multiplication.
+pub fn test_format(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/contracts.jhp")
+    write(ctx, path, `import std.heap{ListNode}
+def invert(x:Bool)=!x
+fn flip(x:bool)->bool
+implements invert
+=!x
+fn head(p:*ListNode)->i64
+predicate Pos(x)=node(x,value>0)* *Pos(x.next)
+requires Pos(p)
+ensures Pos(p)
+{1}
+fn read(p:*i64)->i64
+requires reads(p)
+ensures result==(1)* *p
+=*p`)
+    jihoop(ctx, ["fmt", "--write", path])
+    expect_equal(read(ctx, path), `import std.heap { ListNode }
+def invert(x: Bool) = !x
+fn flip(x: bool) -> bool
+    implements invert
+= !x
+fn head(p: *ListNode) -> i64
+    predicate Pos(x) = node(x, value > 0) ** Pos(x.next)
+    requires Pos(p)
+    ensures Pos(p)
+{ 1 }
+fn read(p: *i64) -> i64
+    requires reads(p)
+    ensures result == (1) * *p
+= *p
+`)
+    jihoop(ctx, ["fmt", "--check", path])
+    jihoop(ctx, ["check", "--lib", path])
+}
+
+// Incomplete signatures, missing bodies and misplaced clauses fail during checking.
+pub fn test_invalid(ctx: *Context) {
+    reject(ctx, "fn f(n: i64) ensures result == n = n", "write the result type")
+    reject(ctx, "fn f(n) -> i64 ensures result == n = n", "needs concrete parameter types")
+    reject(ctx, "fn f(n: i64) -> () requires n > 0 {}", "needs a slice parameter")
+    reject(ctx, "fn f(n: i64) -> i64 ensures = n", "expected an i64 contract expression")
+    reject(ctx, "fn f(n: i64) -> i64 ensures true", "expected a function body after the contract")
+    reject(ctx, "fn f(n: i64) -> i64 ensures true requires n > 0 = n", "requires clauses before ensures")
+    reject(ctx, "fn f(n: i64) -> i64 ensures true ghost old = n = n", "put contract definitions before requires")
+}

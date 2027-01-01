@@ -1,0 +1,598 @@
+const COMPLETION_LIMIT = 0x800000
+const DRAFT_ANSWER_LIMIT = 0x80000
+
+struct Choices {
+    output: *Buffer, prefix: *u8, seen: *map.Map(*u8, bool), count: i64, limit: i64
+    range: *u8
+}
+
+fn completion_kind(kind: i64) -> i64 {
+    if kind == facts.FUNCTION { return 3 }
+    if kind == facts.STRUCT { return 22 }
+    if kind == facts.MODULE { return 9 }
+    if kind == facts.FIELD { return 5 }
+    if kind == facts.CONSTANT { return 21 }
+    if kind == facts.MEMBER { return 20 }
+    if kind == facts.ENUM { return 13 }
+    if kind == facts.INTERFACE { return 8 }
+    if kind == 0 { return 14 }
+    6
+}
+
+fn offer(c: *Choices, name: *u8, detail: *u8, kind: i64) {
+    let b = c.output
+    if c.count >= 4096 || b.len > c.limit || !has_prefix(name, c.prefix) ||
+        !map.put(c.seen, name, true) { return }
+    if c.count > 0 { push(b, 44) }
+    c.count += 1
+    append_string(b, "{\"label\":")
+    json.quote(b, name)
+    append_string(b, ",\"kind\":")
+    append_int(b, completion_kind(kind))
+    if detail != null && detail[0] != 0 {
+        append_string(b, ",\"detail\":")
+        json.quote(b, detail)
+    }
+    if c.range != null {
+        append_string(b, `,"textEdit":{"range":`)
+        append_string(b, c.range)
+        append_string(b, `,"newText":`)
+        json.quote(b, name)
+        push(b, 125)
+    }
+    push(b, 125)
+}
+
+fn words(c: *Choices, list: str) {
+    var i = 0
+    while i >= 0 && i < list.len {
+        let start = i
+        while i >= 0 && i < list.len && list[i] != ' ' { i += 1 }
+        if i < start || i > list.len { break }
+        offer(c, strings.to_c(c.output.arena, list[start..i]), null, 0)
+        i += 1
+    }
+}
+
+fn word_start(data: *u8, at: i64) -> i64 {
+    var i = at
+    while i > 0 && name_byte(data[i - 1]) { i -= 1 }
+    i
+}
+
+fn before_space(data: *u8, pos: i64) -> i64 {
+    var i = pos
+    while i > 0 && ascii_space(data[i - 1]) { i -= 1 }
+    i
+}
+
+// Statements can surround a declaration. Its body has an independent
+// scope even if a local in the implicit main extends to the end of file.
+// Use checked declaration spans, including expression bodies.
+fn declaration_start(f: *File, at: i64) -> i64 {
+    if !has_suffix(f.path, ".jhp") { return 0 }
+    var start = 0
+    var item = f.first
+    while item != null {
+        let r = &item.record
+        if r.scope == 0 && r.site.start <= at && at <= r.finish && r.site.start > start &&
+            (r.kind == facts.FUNCTION || r.kind == facts.STRUCT || r.kind == facts.CONSTANT ||
+            r.kind == facts.ENUM || r.kind == facts.MODULE || r.kind == facts.INTERFACE) {
+            start = r.site.start
+        }
+        item = item.next
+    }
+    start
+}
+
+fn visible(r: *facts.Record, at: i64, start: i64) -> bool {
+    let local = r.kind == facts.VARIABLE || r.kind == facts.PARAMETER
+    r.scope == 0 || (start <= r.site.start && r.site.start < at && at <= r.scope && (!local || at >= r.finish))
+}
+
+fn local_owner(f: *File, name: *u8, at: i64) -> *facts.Span {
+    var e = f.first
+    var owner: *facts.Span = null
+    let start = declaration_start(f, at)
+    while e != null {
+        let r = &e.record
+        if equal(r.name, name) && visible(r, at, start) {
+            if r.kind == facts.VARIABLE || r.kind == facts.PARAMETER { owner = &r.target }
+            else if r.kind == facts.ENUM { owner = &r.site }
+        }
+        e = e.next
+    }
+    owner
+}
+
+fn complete_members(c: *Choices, owner: facts.Span, type_file: *File, private_fields: bool) {
+    var field = type_file.first
+    while field != null {
+        let r = &field.record
+        if (r.kind == facts.FIELD || r.kind == facts.MEMBER) && r.target.start == owner.start &&
+            r.target.file == owner.file && (r.scope == 0 || private_fields) {
+            offer(c, r.name, r.detail, r.kind)
+        }
+        field = field.next
+    }
+}
+
+fn complete_file(c: *Choices, f: *File, at: i64, qualifier: *u8) {
+    let qualified = qualifier[0] != 0
+    let start = declaration_start(f, at)
+    if qualified {
+        let owner = local_owner(f, qualifier, at)
+        if owner != null {
+            // A scalar or an unresolved parameter still shadows an import.
+            if !valid(f.graph, *owner) { return }
+            let type_file = f.graph.files[owner.file]
+            // Without a checked dot, the owner could be in a sibling
+            // module even when both declarations share one file.
+            complete_members(c, *owner, type_file, false)
+            return
+        }
+    } else {
+        // Bindings closest to the cursor take precedence over top-level
+        // declarations, imports and builtins.
+        var locals: *Entry = null
+        var item = f.first
+        while item != null {
+            let r = &item.record
+            if r.scope != 0 && r.kind != facts.FIELD && visible(r, at, start) { attach(c.output.arena, &locals, r) }
+            item = item.next
+        }
+        while locals != null {
+            let r = &locals.record
+            offer(c, r.name, r.detail, r.kind)
+            locals = locals.next
+        }
+    }
+    var i = 1
+    while i <= f.graph.count && c.count < 4096 {
+        let part = f.graph.files[i]
+        if part.module_id == f.module_id { complete_module(c, f, part, at, qualifier, start) }
+        i += 1
+    }
+    if qualified { return }
+    var builtin = f.graph.builtins
+    while builtin != null {
+        let r = &builtin.record
+        offer(c, r.name, r.detail, r.kind)
+        builtin = builtin.next
+    }
+}
+
+fn complete_module(c: *Choices, f: *File, part: *File, at: i64, qualifier: *u8, start: i64) {
+    let qualified = qualifier[0] != 0
+    if !qualified {
+        var item = part.first
+        while item != null {
+            let r = &item.record
+            if r.scope == 0 && r.kind != facts.FIELD && (r.target.file == 0 || r.kind == facts.MEMBER) {
+                offer(c, r.name, r.detail, r.kind)
+            }
+            item = item.next
+        }
+    }
+    var imp = part.imports
+    while imp != null && c.count < 4096 {
+        let r = &imp.record
+        imp = imp.next
+        if (part != f && r.scope != 0) || !visible(r, at, start) { continue }
+        if !qualified && r.detail[0] != 0 {
+            offer(c, r.detail, "module", facts.MODULE)
+        } else if equal(r.detail, qualifier) && has_prefix(r.name, c.prefix) {
+            let def = declaration(f.graph.files[r.target.file], r.target.start)
+            if def != null { offer(c, r.name, def.detail, def.kind) }
+            else { offer(c, r.name, null, facts.MODULE) }
+        }
+    }
+}
+
+fn access_dot(data: *u8, end: i64) -> bool {
+    end > 0 && data[end - 1] == '.' && (end < 2 || data[end - 2] != '.')
+}
+
+fn qualifier_at(a: *Arena, data: *u8, start: i64) -> *u8 {
+    let end = before_space(data, start)
+    if access_dot(data, end) {
+        let stop = before_space(data, end - 1)
+        let name = word_start(data, stop)
+        // In row.child. the last field is not a standalone import alias.
+        if access_dot(data, before_space(data, name)) { return "" }
+        return substring(a, data + name, stop - name)
+    }
+    ""
+}
+
+fn completions(w: *Server, b: *Buffer, d: *Document, at: i64, limit: i64) {
+    let data = d.text.data
+    let start = word_start(data, at)
+    let qualifier = qualifier_at(b.arena, data, start)
+    var c = zeroed(Choices)
+    c.output = b
+    c.limit = limit
+    c.prefix = substring(b.arena, data + start, at - start)
+    c.seen = map.new(*u8, bool, b.arena, hash_name, equal)
+    // Use the whole identifier at the cursor, even when a client has
+    // different word boundaries for non-ASCII names. Encode it only once.
+    var end = at
+    while end - start <= 256 && end < d.text.size && name_byte(data[end]) { end += 1 }
+    if end > start && end - start <= 256 && identifier(substring(b.arena, data + start, end - start)) {
+        let range = buffer(b.arena)
+        wire.range(range, &d.text, start, end, w.encoding)
+        c.range = as_c_string(range)
+    }
+    push(b, 91)
+    let left = before_space(data, start)
+    let dot = access_dot(data, left)
+    var receiver: *facts.Record = null
+    if d.graph.root != null && dot {
+        let detail = details_at(b.arena, w, d.graph.root, left - 1)
+        if detail != null { receiver = &detail.record }
+    }
+    if receiver != null && receiver.tag == facts.BUILTIN {
+        offer(&c, "len", receiver.detail, facts.FIELD)
+    } else if receiver != null && receiver.tag == facts.RECEIVER {
+        complete_members(&c, receiver.target, d.graph.files[receiver.target.file], receiver.scope != 0)
+    } else if d.graph.root != null && (!dot || qualifier[0] != 0) {
+        complete_file(&c, d.graph.root, at, qualifier)
+    }
+    if !dot && qualifier[0] == 0 {
+        if left >= 2 && data[left - 2] == '-' && data[left - 1] == '>' {
+            offer(&c, "never", "The function cannot return to its caller", 0)
+        }
+        words(&c, prompt.KEYWORDS)
+        words(&c, prompt.VALUES)
+        offer(&c, "print", source_docs.output_label("print"), facts.FUNCTION)
+        offer(&c, "println", source_docs.output_label("println"), facts.FUNCTION)
+        offer(&c, "format", source_docs.output_label("format"), facts.FUNCTION)
+        words(&c, prompt.BUILTINS)
+    }
+    push(b, 93)
+}
+
+struct Group {
+    // before points just past the previous token, ignoring space and comments.
+    open: i64, before: i64, arg: i64, close: u8, interpolation: bool
+}
+
+struct Cursor {
+    inner: Group, call: Group, in_text: bool, in_hole: bool
+}
+
+// Find the innermost call at the cursor even when its ')' is still
+// missing. Do not count commas inside comments, strings or nested groups.
+fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
+    var cursor = zeroed(Cursor)
+    var stack = zeroed([128]Group)
+    var depth = 0
+    var comments = 0
+    var quote: u8 = 0
+    var formatted = false
+    var holes = 0
+    var token = 0
+    var i = 0
+    while i < end {
+        let c = data[i]
+        i += 1
+        if quote != 0 {
+            if c == 92 && quote != 96 && i < end { i += 1 }
+            else if c == quote { quote = 0; formatted = false }
+            else if formatted && c == '{' {
+                if i < end && data[i] == '{' { i += 1; continue }
+                if holes == 32 { return cursor }
+                if depth >= stack.len { return cursor }
+                stack[depth] = Group { open: i - 1, before: 0, arg: 0, close: '}', interpolation: true }
+                depth += 1
+                holes += 1
+                quote = 0
+                formatted = false
+            }
+            continue
+        }
+        if comments > 0 {
+            if i < end && c == '*' && data[i] == '/' { comments -= 1; i += 1 }
+            else if i < end && c == '/' && data[i] == '*' { comments += 1; i += 1 }
+            continue
+        }
+        if i < end && c == '/' && data[i] == '/' {
+            while i < end && data[i] != 10 { i += 1 }
+            if i == end { cursor.in_text = true }
+            continue
+        }
+        if i < end && c == '/' && data[i] == '*' { comments = 1; i += 1; continue }
+        if ascii_space(c) { continue }
+        let before = token
+        token = i
+        if c == 34 || c == 39 || c == 96 {
+            quote = c
+            formatted = c == 34 && i >= 2 && data[i - 2] == 'f' && (i == 2 || !name_byte(data[i - 3]))
+        } else if c == '(' || c == '[' || c == '{' {
+            if depth >= stack.len { return cursor }
+            let close: u8 = if c == '(' { ')' } else if c == '[' { ']' } else { '}' }
+            stack[depth] = Group { open: i - 1, before: before, arg: 0, close: close, interpolation: false }
+            depth += 1
+        } else if depth > 0 && depth <= stack.len {
+            let top = &stack[depth - 1]
+            if top.close == c {
+                depth -= 1
+                if top.interpolation {
+                    holes -= 1
+                    quote = 34
+                    formatted = true
+                }
+            } else if c == ',' { top.arg += 1 }
+        }
+    }
+    if depth > stack.len { return cursor }
+    cursor.in_text = cursor.in_text || quote != 0 || comments > 0
+    cursor.in_hole = holes > 0
+    if suffix != null && depth > 0 && quote == 0 && comments == 0 {
+        // A formatted expression must end on the same line. Other groups
+        // can be closed after a newline, even following a line comment.
+        if holes == 0 { push(suffix, 10) }
+        var i = depth
+        while i > 0 {
+            i -= 1
+            push(suffix, stack[i].close as i64)
+            if stack[i].interpolation { push(suffix, 34) }
+        }
+    }
+    if depth > 0 { cursor.inner = stack[depth - 1] }
+    // Parenthesized arithmetic, arrays and subscripts are still part of
+    // the current argument. Stop at a nested call, even if it is unknown.
+    while depth > 0 {
+        depth -= 1
+        let group = &stack[depth]
+        if group.close == '}' { break }
+        if group.close != ')' || group.before == 0 { continue }
+        let previous = data[group.before - 1]
+        if name_byte(previous) { cursor.call = *group; break }
+        if previous == ')' || previous == ']' { break }
+    }
+    cursor
+}
+
+// When the closing parenthesis is still missing the compiler may stop
+// before lowering the call. Search the scopes and imports it did resolve.
+fn incomplete_call(a: *Arena, f: *File, end: i64) -> *facts.Record {
+    let data = f.text.data
+    let start = word_start(data, end)
+    if start == end { return null }
+    let name = substring(a, data + start, end - start)
+    let qualifier = qualifier_at(a, data, start)
+    if has_suffix(f.path, ".jhp") {
+        let left = before_space(data, start)
+        if left > 0 && data[left - 1] == '.' && (qualifier[0] == 0 || local_owner(f, qualifier, start) != null) {
+            return null
+        }
+    }
+    var result: *facts.Record = null
+    let scope = declaration_start(f, end)
+    if qualifier[0] == 0 {
+        var e = f.first
+        while e != null {
+            if equal(e.record.name, name) && visible(&e.record, end, scope) { result = &e.record }
+            e = e.next
+        }
+        if result != null { return result }
+    }
+    var imp = f.imports
+    while imp != null {
+        let r = &imp.record
+        if equal(r.detail, qualifier) && equal(r.name, name) && visible(r, end, scope) {
+            let target = follow(f.graph, r.target)
+            if valid(f.graph, target) { return declaration(f.graph.files[target.file], target.start) }
+        }
+        imp = imp.next
+    }
+    if qualifier[0] == 0 {
+        var builtin = f.graph.builtins
+        while builtin != null {
+            if equal(builtin.record.name, name) { return &builtin.record }
+            builtin = builtin.next
+        }
+    }
+    null
+}
+
+fn signature_parameters(b: *Buffer, label: *u8, open: i64) -> i64 {
+    var i = open
+    append_string(b, ",\"parameters\":[")
+    i += 1
+    var start = i
+    var count = 0
+    var depth = 0
+    var quote: u8 = 0
+    while label[i] != 0 {
+        let ch = label[i]
+        if quote != 0 {
+            if ch == 92 && quote != 96 && label[i + 1] != 0 { i += 1 }
+            else if ch == quote { quote = 0 }
+        } else if ch == 34 || ch == 39 || ch == 96 { quote = ch }
+        else if depth == 0 && (ch == ',' || ch == ')') {
+            while start < i && ascii_space(label[start]) { start += 1 }
+            if i > start {
+                if count > 0 { push(b, 44) }
+                append_string(b, "{\"label\":")
+                json.quote_bytes(b, label + start, i - start)
+                push(b, 125)
+                count += 1
+            }
+            if ch == ')' { break }
+            start = i + 1
+        } else if ch == '(' || ch == '[' || ch == '{' { depth += 1 }
+        else if ch == ')' || ch == ']' || ch == '}' { depth -= 1 }
+        i += 1
+    }
+    append_string(b, "]}")
+    count
+}
+
+fn signature(w: *Server, b: *Buffer, d: *Document, call: Group) {
+    let f = d.graph.root
+    if f == null { return }
+    let end = call.before
+    if end == 0 { return }
+    var hit = selected(w, f, end - 1)
+    if hit.ambiguous { return }
+    var choices = inspect_reference(b.arena, w, f, &hit, end - 1)
+    if hit.definition == null { hit.definition = incomplete_call(b.arena, f, end) }
+    if hit.definition == null { return }
+    var written = zeroed(Entry)
+    if choices == null {
+        if hit.definition.kind != facts.FUNCTION { return }
+        written.record = *hit.definition
+        choices = &written
+    }
+    var count = -1
+    var active = call.arg
+    while choices != null {
+        let r = &choices.record
+        choices = choices.next
+        let label = r.detail
+        var i = 0
+        while label[i] != 0 && label[i] != '(' { i += 1 }
+        if label[i] == 0 { continue }
+        if count < 0 { append_string(b, `{"signatures":[`) }
+        else { push(b, 44) }
+        append_string(b, `{"label":`)
+        json.quote(b, label)
+        if r.tag == facts.BUILTIN {
+            let help = source_docs.output_help(r.name)
+            if help != null {
+                append_string(b, `,"documentation":`)
+                json.quote(b, help)
+            }
+        }
+        let n = signature_parameters(b, label, i)
+        if count < 0 {
+            count = n
+            // A pipe can supply the arena. Every following argument
+            // belongs to values..., including the next one after a comma.
+            if r.tag == facts.BUILTIN && equal(r.name, "format") && (r.scope > 0 || active > 0) {
+                active = 1
+            } else if r.tag == facts.SIGNATURE && r.scope > 0 && active + 1 >= r.scope {
+                active += 1
+                if r.finish > r.scope { active += r.finish - r.scope }
+            }
+        }
+    }
+    if count < 0 { return }
+    append_string(b, `],"activeSignature":0,"activeParameter":`)
+    append_int(b, if active < count { active } else { 0 })
+    push(b, 125)
+}
+
+// An editor may already have inserted the closing brace and quote. Fill
+// only a missing prefix of the closing sequence before those characters.
+// Leave enclosing blocks to the following lines, along with later functions.
+fn close_interpolation(text: *wire.Text, at: i64, end: i64, suffix: *Buffer) -> bool {
+    let stop = wire.line_end(text, wire.line_at(text, at))
+    if stop < end {
+        while suffix.len > 0 && suffix.data[suffix.len - 1] == '}' { suffix.len -= 1 }
+    }
+    let kept = stop - at
+    if kept < 0 || kept > suffix.len || !equal_bytes(text.data + at, suffix.data + suffix.len - kept, kept) {
+        return false
+    }
+    suffix.len -= kept
+    true
+}
+
+// Close calls and subscripts on the current line if they are still open
+// at EOF. A later ')' in a multiline call must be allowed to close it.
+fn close_groups(text: *wire.Text, at: i64, end: i64, suffix: *Buffer) -> i64 {
+    suffix.len = 0
+    let tail = scan_cursor(text.data, end, suffix)
+    if suffix.len == 0 || tail.in_hole || tail.inner.open >= at || tail.inner.close == '}' { return end }
+    let stop = wire.line_end(text, wire.line_at(text, at))
+    if stop >= end { return end }
+    // A pending '(' or '[' can hide the function's existing closing brace.
+    // Leave the enclosing block and any subsequent declarations in place.
+    var n = 1 // newline after a possible line comment
+    while n < suffix.len && suffix.data[n] != '}' { n += 1 }
+    suffix.len = n
+    stop
+}
+
+// Completion and signature help often arrive together at an unfinished
+// call. Keep at most one pair of small replies for the same cursor, never
+// the temporary check's graph or pointers into its arena.
+struct DraftAnswers {
+    document: *Document, at: i64, items: *Buffer, hint: *Buffer
+}
+
+fn remember_answer(slot: *Buffer, answer: *Buffer) {
+    slot.len = 0
+    // Empty means uncached. A missing signature is a valid null result.
+    if answer.len == 0 { append_string(slot, "null") }
+    else if answer.len <= DRAFT_ANSWER_LIMIT { append(slot, answer.data, answer.len) }
+}
+
+// An unfinished block prevents lowering even a complete parameter list.
+// Ask the compiler about a temporary copy with just the open groups closed.
+fn check_draft(w: *Server, d: *Document, at: i64, cursor: Cursor, suffix: *Buffer) -> *Graph {
+    var end = d.text.size
+    while end > at && (d.text.data[end - 1] == 10 || d.text.data[end - 1] == 13) { end -= 1 }
+    let eof = end
+    if at != end {
+        if cursor.in_hole && !cursor.in_text && close_interpolation(&d.text, at, end, suffix) { end = at }
+        else { end = close_groups(&d.text, at, end, suffix) }
+    }
+    let room = MAX_TEXT - w.total + d.text.size
+    let limit = if room < wire.MAX_SOURCE { room } else { wire.MAX_SOURCE }
+    if suffix.len == 0 || d.text.size + suffix.len > limit { return null }
+    let text = buffer(suffix.arena)
+    append(text, d.text.data, end)
+    append(text, suffix.data, suffix.len)
+    append(text, d.text.data + end, d.text.size - end)
+    if end < eof {
+        // Once the call is closed, a later brace can close its own block.
+        // Supply only delimiters still missing at EOF.
+        suffix.len = 0
+        scan_cursor(text.data, text.len, suffix)
+        if text.len + suffix.len <= limit { append(text, suffix.data, suffix.len) }
+    }
+    var draft = *d
+    draft.text.data = as_c_string(text)
+    draft.text.size = text.len
+    let g = analyze(w, &draft, d.fragment)
+    if g.root != null { return g }
+    release(g.mem)
+    null
+}
+
+// Only suggestions use a draft. Diagnostics, navigation and edits always
+// refer to the original snapshot.
+fn suggest(w: *Server, b: *Buffer, d: *Document, at: i64, help: bool) {
+    let saved = &w.draft
+    if saved.document == d && saved.at == at {
+        let reply = if help { saved.hint } else { saved.items }
+        if reply.len != 0 { append(b, reply.data, reply.len); return }
+    }
+    let suffix = if !d.graph.complete && d.graph.root != null { buffer(b.arena) } else { null }
+    let cursor = scan_cursor(d.text.data, at, suffix)
+    if !help && cursor.in_text { append_string(b, "[]"); return }
+    if help && cursor.call.before == 0 { return }
+    let g = if suffix != null { check_draft(w, d, at, cursor, suffix) } else { null }
+    if g == null {
+        if !help { completions(w, b, d, at, COMPLETION_LIMIT) }
+        else { signature(w, b, d, cursor.call) }
+        return
+    }
+    // Keep the original text for cursor positions and replacement ranges.
+    var draft = *d
+    draft.graph = g
+    let items = if help { buffer(b.arena) } else { b }
+    let hint = if help { b } else { buffer(b.arena) }
+    if cursor.in_text { append_string(items, "[]") }
+    else { completions(w, items, &draft, at, if help { DRAFT_ANSWER_LIMIT } else { COMPLETION_LIMIT }) }
+    if cursor.call.before != 0 { signature(w, hint, &draft, cursor.call) }
+    release(g.mem)
+    saved.document = d
+    saved.at = at
+    remember_answer(saved.items, items)
+    remember_answer(saved.hint, hint)
+}

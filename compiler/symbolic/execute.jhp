@@ -1,0 +1,597 @@
+// Execute unoptimized Core on affine values. Branches carry assumptions
+// about the input symbols. A path may be discarded only after replay.
+struct IntPath {
+    traversal: TraversalState
+    guard_bytes: *GuardByte
+    arenas: *ArenaAllocation
+    owners: [LIN_VARS]*ArenaAllocation
+    writes: *ArenaWrite
+    unknown_before: i64
+    divisions: *IntDivision
+    products: *IntProduct
+    points: *PointFact
+    initial_points: *PointFact
+    probes: *SliceProbe
+    decisions: *Decision
+    approximation: *u8
+    sort: Insertion
+    sorted: [LIN_VARS]bool
+    hit_buffer: *Resource
+    hit_index: *Linear
+    hit_value: *Linear
+    history: *HeapEvent
+    nodes: [LIN_VARS]i64
+    guards: [LIN_VARS]*IntExpr
+    zero_children: [4]bool
+    constructed: i64
+    allocations: i64
+    variables: i64
+    iteration: *Iteration
+    frame: **Linear
+    saved: []GuardSlot
+    facts: *Fact
+    pc: *Ins
+    next: *IntPath
+}
+
+struct Execution {
+    cell_addresses: bool
+    prover: *Prover
+    body: *Body
+    contract: *IntContract
+    todo: *IntPath
+    frame_words: i64
+    slots: i64
+    minimum: *Linear
+    maximum: *Linear
+}
+
+fn fresh_word(e: *Execution, path: *IntPath) -> *Linear {
+    let v = e.prover
+    let x = fresh_symbol(v)
+    path.facts = linear_fact(v, linear_add(v, x, e.minimum, -1), path.facts)
+    path.facts = linear_fact(v, linear_add(v, e.maximum, x, -1), path.facts)
+    x
+}
+
+fn fresh_integer(e: *Execution, path: *IntPath, slot: i64) {
+    path.frame[slot] = fresh_word(e, path)
+}
+
+const FRAME_LIMIT = 1000000
+
+fn charge_frame(e: *Execution, words: i64) {
+    e.frame_words += words
+    if e.frame_words > FRAME_LIMIT { error(e.prover.site, "symbolic frame budget exceeded") }
+}
+
+fn copy_symbolic_frame(e: *Execution, source: **Linear) -> **Linear {
+    let v = e.prover
+    charge_frame(e, e.slots)
+    let copy = alloc_array(*Linear, v.mem, e.slots)
+    copy_array(*Linear, copy, source, e.slots)
+    copy
+}
+
+fn enqueue_path(e: *Execution, path: *IntPath, facts: *Fact) -> *IntPath {
+    let v = e.prover
+    let p = alloc_one(IntPath, v.mem)
+    *p = *path
+    // Only ordinary callers restore a sparse snapshot before resuming.
+    // Verified bodies and heap proofs keep their independent arrays.
+    if e.contract != null || !save_guard_frame(e, p) {
+        p.frame = copy_symbolic_frame(e, path.frame)
+    }
+    p.variables = v.variables
+    p.products = v.products
+    p.facts = facts
+    p.next = e.todo
+    e.todo = p
+    return p
+}
+
+// Record a branch-specific result in the copy, then restore the input
+// so the next alternative starts from exactly the same frame.
+fn enqueue_word(e: *Execution, path: *IntPath, facts: *Fact, slot: i64, word: *Linear) {
+    let old = path.frame[slot]
+    path.frame[slot] = word
+    enqueue_path(e, path, facts)
+    path.frame[slot] = old
+}
+
+// Remove only the arms with a replayed refutation. If exactly one
+// arm survives, it already covers every input on the current path.
+fn prune_comparison(v: *Prover, old: *Fact, list: *Alternatives) -> *Alternatives {
+    var result = list
+    var link = &result
+    while *link != null {
+        let arm = *link
+        var row = direct_refutation(v, arm.facts)
+        if row == null && arm.facts.next != old { row = direct_refutation(v, arm.facts.next) }
+        if row != null && replay_linear(v, arm.facts, row) { *link = arm.next }
+        else { link = &arm.next }
+    }
+    result
+}
+
+fn split_comparison(e: *Execution, path: *IntPath, i: *Ins, list: *Alternatives, truth: bool) {
+    let v = e.prover
+    var cases = list
+    while cases != null {
+        if !inconsistent(v, cases.facts) {
+            enqueue_word(e, path, cases.facts, i.dst, linear_number(v, truth as i64))
+        }
+        cases = cases.next
+    }
+}
+
+fn integer_step(i: *Ins, bounds: bool, shape: bool) -> bool {
+    let op = i.kind
+    if i.subscript != 0 || op == OP_LABEL || op == OP_IMM || op == OP_COPY || op == OP_BOUNDS { return true }
+    if op == OP_INDEX || op == OP_END { return bounds }
+    if op == OP_LOAD && shape && i.y == 4 { return true }
+    if op == OP_ADDR { return i.y == 1 }
+    if op == OP_LOAD || op == OP_STORE { return i.y == 8 }
+    if op == OP_EXTRACT || op == OP_INSERT { return i.dynamic != null && i.y == 8 }
+    op == OP_JUMP || op == OP_FALSE || op == OP_RETURN ||
+        op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_MOD || op == OP_AND ||
+        (op >= OP_EQ && op <= OP_GE)
+}
+
+fn check_int_core(e: *Execution) {
+    if e.contract.traversal != null { check_traversal_body(e) }
+    e.cell_addresses = e.contract.resources != null && e.contract.buffer == null
+    var i = e.body.first
+    while i != null {
+        let op = i.kind
+        if op == OP_LABEL && i.target != null {
+            find_int_loop(e, i);
+        }
+        if op == OP_STORE && e.contract.delegated { error(i.token, "direct store in a delegated stable sort") }
+        if op == OP_CALL && e.contract.sorting { error(i.token, "calls inside insertion induction are unsupported") }
+        if op == OP_CALL { i.heap_op = verified_heap_operation(e.prover.q.compiler, i) }
+        if op == OP_ADDR || i.heap_op == HEAP_NEW { e.cell_addresses = true }
+        if i.heap_op != 0 {
+            e.prover.heap_base = e.body.slots + e.contract.width + 1
+            e.slots = e.prover.heap_base + LIN_VARS
+        } else if op == OP_CALL && i.func != null && i.func.contract_item != null &&
+            i.func.contract_item.contract.integer != null {
+            if i.func.contract_item.contract.integer.transform != 0 {
+                error(i.token, "pointer result needs a structural caller")
+            }
+            if !recursive_call(e.body.func, i.func) { verify_implementation(e.prover.q, i.func.contract_item) }
+            else if e.contract.shape == 0 && e.contract.measure == null {
+                error(i.token, "recursive verification dependency needs decreases")
+            } else if i.func != e.body.func {
+                trust_use(e.prover.q, &i.func.contract_item.contract.audit, i.func.name, "verified", TRUST_INTEGER);
+            }
+        } else if !integer_step(i, e.contract.buffer != null || e.prover.heap_base != 0, e.contract.shape != 0) {
+            report(i.token, "unsupported operation in verified i64 function: ", opcode(op))
+        }
+        i = i.next
+    }
+}
+
+fn check_call_guard(e: *Execution, facts: *Fact, i: *Ins, law: *IntContract, args: **Linear) {
+    let v = e.prover
+    var bad = restrict_formula(v, facts, args, law.requires, false)
+    while bad != null {
+        if !refute_formula(e, bad.facts) {
+            unproved(v, i.token, bad.facts, join(v.mem, "could not prove precondition of ", i.func.name.text))
+        }
+        bad = bad.next
+    }
+}
+
+// A call uses only the certified contract. Prove its guard on the
+// current path, then quantify over every permitted result. The argument
+// slots are copies, so callee parameter indices are relative to i.x.
+fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
+    let v = e.prover
+    let f = i.func
+    let law = f.contract_item.contract.integer
+    let recursive = recursive_call(e.body.func, f)
+    if !f.integer_checked && !recursive { error(i.token, "unchecked integer callee") }
+    if law.shape != 0 {
+        let root = read_word(v, path.frame, i.x)
+        pass_shape(e, path, root, law.shape, law.consume, recursive)
+        let id = node_id(root)
+        if id != 0 {
+            if law.incoming != null && !same_guard(path.guards[id], law.incoming) {
+                error(i.token, "callee requires a stronger recursive predicate")
+            }
+            path.guards[id] = law.outgoing
+        }
+        if id >= 1 && id <= 3 { path.zero_children[id] = law.zeros }
+    }
+    var local: *ArenaCall = null
+    if law.buffer != null {
+        let loc = read_word(v, path.frame, i.x + law.buffer.slot).location
+        if loc != null && loc.allocation != null { local = arena_arguments(e, path, i, law) }
+    }
+    var windows: *SliceWindow = null
+    var args: **Linear = null
+    if local != null {
+        windows = local.windows
+        args = local.args
+    }
+    else {
+        windows = pass_buffers(e, path, i, law)
+        args = law_frame(v, law, path.frame, i.x)
+    }
+    if law.requires != null {
+        if windows != null && uses_sample(law.requires) { check_window_guard(e, path, i, law, windows, args) }
+        else { check_call_guard(e, path.facts, i, law, args) }
+    }
+    if recursive && law.shape == 0 {
+        let rank = rank_values(v, v.entry, e.contract.measure)
+        check_rank_source(v, path.facts, rank, "recursive measure may be negative")
+        check_rank_drop(v, path.facts, rank, law.measure, args, "recursive measure does not strictly decrease")
+        v.site = i.token
+    }
+    path.approximation = "the call is summarized by its contract"
+    // pass_buffers checked the arguments against their original bases.
+    // Only a zero-offset, whole-buffer sort establishes global order.
+    var r = if local == null { law.buffer } else { null }
+    while r != null {
+        if r.writable {
+            let origin = linear_column(path.frame[i.x + r.slot].location.buffer.slot)
+            // The old snapshot is preserved up to full stable sorts. No
+            // partial update or unverified transposition may intervene.
+            if e.contract.delegated && (!law.sorting || !law.stable || windows != null) {
+                error(i.token, "delegated writes require a full stable sort")
+            }
+            path.sorted[origin] = (law.sorting || law.delegated) && windows == null
+        }
+        r = r.next
+    }
+    if windows != null && local == null {
+        apply_windows(e, path, i, law, windows, args)
+        return
+    }
+    if local == null { apply_footprint(e, path, i, args) }
+    if law.boolean {
+        // The callee proves the two bounds on every return. Enumerate
+        // both possible words and keep each permitted by its contract.
+        var bit = 0
+        while bit < 2 {
+            let value = linear_number(v, bit)
+            path.frame[i.dst] = value
+            args[2 * law.width] = value
+            assume_call_post(e, path, law, args)
+            bit += 1
+        }
+        return
+    }
+    var n = 0
+    while n < law.outputs {
+        fresh_integer(e, path, i.dst + n)
+        args[2 * law.width + n] = path.frame[i.dst + n]
+        n += 1
+    }
+    if local != null {
+        apply_arena_buffer(e, path, local)
+        return
+    }
+    // A universally checked search_result also holds at its returned
+    // index. Preserve that instance only for a shared immutable buffer.
+    if law.search_key != null {
+        let loc = path.frame[i.x + law.search_buffer.slot].location
+        if !loc.writable {
+            path.hit_buffer = loc.buffer
+            path.hit_index = path.frame[i.dst]
+            path.hit_value = formula_value(v, args, law.search_key)
+        }
+    }
+    remember_points(e, path, law, args, law.output_points, i.x, false)
+    assume_call_post(e, path, law, args)
+}
+
+fn assume_call_post(e: *Execution, path: *IntPath, law: *IntContract, args: **Linear) {
+    let v = e.prover
+    // Slot order was updated from the actual arguments. The two
+    // permutation maps are available in a theorem via certificate(f).
+    if law.ensures == null { enqueue_path(e, path, path.facts); return }
+    var cases = restrict_formula(v, path.facts, args, law.ensures, true)
+    while cases != null {
+        if !inconsistent(v, cases.facts) { enqueue_path(e, path, cases.facts); }
+        cases = cases.next
+    }
+}
+
+fn execute_path(e: *Execution, path: *IntPath) {
+    let v = e.prover
+    let frame = path.frame
+    v.current = path
+    if path.traversal.pending != 0 {
+        path.traversal.word = read_int(v, frame, path.traversal.pending - 1)
+        path.traversal.pending = 0
+    }
+    while path.pc != null {
+        let i = path.pc
+        path.pc = i.next
+        v.site = i.token
+        v.q.k.site = i.token
+        linear_step(v)
+        let op = i.kind
+        let it = path.iteration
+        if op == OP_LABEL {
+            if i.target != null {
+                loop_header(e, path, i)
+                return
+            }
+            if it != null && i == it.loop.exit {
+                if e.contract.sorting { exit_sort(e, path, it.loop) }
+                if e.contract.traversal != null { traversal_exit(e, path) }
+                path.iteration = it.outer
+            }
+        } else if op == OP_IMM {
+            frame[i.dst] = linear_number(v, i.x)
+        } else if op == OP_COPY {
+            var n = 0
+            while n < i.y {
+                frame[i.dst + n] = read_word(v, frame, i.x + n)
+                n += 1
+            }
+        } else if op == OP_ADDR {
+            read_int(v, frame, i.x);
+            frame[i.dst] = location_word(v, i.x, true)
+        } else if i.edge != 0 {
+            if node_id(read_word(v, frame, i.x)) != 1 { error(i.token, "expected root field") }
+            frame[i.dst] = node_pointer(v, 1, i.edge)
+        } else if (op == OP_LOAD || op == OP_STORE) && read_word(v, frame, i.x).location != null &&
+            frame[i.x].location.node != 0 {
+            node_access(e, path, i, frame[i.x].location)
+        } else if op == OP_LOAD && i.y != 8 {
+            error(i.token, "unsupported partial load")
+        } else if i.subscript > 0 {
+            let base = read_word(v, frame, i.x).location
+            if base != null && base.allocation != null { arena_address(e, path, i, base) }
+            else if base != null && base.dynamic { heap_cell_address(v, path, i) }
+            else if e.contract.buffer != null { buffer_address(e, path, i) }
+            else { error(i.token, "pointer used as symbolic integer") }
+        } else if i.subscript < 0 {
+            frame[i.dst] = read_word(v, frame, i.x)
+        } else if (op == OP_LOAD || op == OP_STORE) && frame[i.x].location != null &&
+            frame[i.x].location.allocation != null {
+            if !arena_access(e, path, i, frame[i.x].location) { return }
+        } else if (op == OP_LOAD || op == OP_STORE) && read_word(v, frame, i.x).location != null &&
+            frame[i.x].location.buffer != null {
+            if e.contract.sorting {
+                pair_access(e, path, i, frame[i.x].location)
+                continue
+            }
+            let base = frame[i.x].location
+            if e.contract.traversal != null { traversal_access(e, path, i, base) }
+            let tail = e.todo
+            buffer_access(e, path, i, base)
+            if op == OP_LOAD && (path.initial_points != null || (!base.writable && path.points != null)) {
+                instantiate_points(e, tail, i, base)
+            }
+            return
+        } else if op == OP_LOAD {
+            if frame[i.x] != null && frame[i.x].location != null && frame[i.x].location.dynamic {
+                borrow_allocation(v, path, frame[i.x].location.slot)
+            }
+            let slot = require_cell(v, frame, frame[i.x], false)
+            frame[i.dst] = read_int(v, frame, slot)
+        } else if op == OP_STORE {
+            if frame[i.x] != null && frame[i.x].location != null && frame[i.x].location.dynamic {
+                borrow_allocation(v, path, frame[i.x].location.slot)
+            }
+            let slot = require_cell(v, frame, frame[i.x], true)
+            frame[slot] = read_int(v, frame, i.dst)
+        } else if op == OP_INDEX || op == OP_END {
+            let index = read_int(v, frame, i.x)
+            let count = read_int(v, frame, i.y)
+            prove_nonnegative(v, path.facts, index, "slice index may be negative")
+            var upper = linear_add(v, count, index, -1)
+            if op == OP_INDEX { upper = strict_form(v, upper) }
+            prove_nonnegative(v, path.facts, upper, "slice index may exceed bounds")
+            i.proved_index = true
+        } else if op == OP_BOUNDS {
+            let straight = checked_index(e, path, i)
+            i.proved_index = true
+            if !straight { return }
+        } else if op == OP_INSERT || op == OP_EXTRACT {
+            symbolic_transfer(e, path, i)
+        } else if op == OP_JUMP {
+            path.pc = i.target
+        } else if op == OP_FALSE {
+            let test = read_int(v, frame, i.x)
+            if !linear_constant(v, test) { error(i.token, "expected a symbolic comparison") }
+            if explaining(v) { record_decision(v, path, i.token, test.hi != 0 || test.lo != 0) }
+            if test.hi == 0 && test.lo == 0 {
+                path.pc = i.target
+            } else if it != null && i == it.loop.test {
+                if it.loop.limit != 0 {
+                    if it.round >= it.loop.limit { error(it.loop.site, "loop may exceed unroll bound") }
+                    continue
+                }
+                if e.contract.sorting && it.loop.inner { begin_pair(e, path) }
+                check_rank_source(v, path.facts, it.rank, "loop measure may be negative")
+            }
+        } else if i.slice_from != null && read_word(v, frame, i.x).location != null &&
+            frame[i.x].location.allocation != null {
+            arena_slice(e, path, i, frame[i.x].location)
+        } else if op >= OP_EQ && op <= OP_GE {
+            if v.heap_base != 0 && (op == OP_EQ || op == OP_NE) && allocation_null_test(v, path, i) { continue }
+            if node_id(read_word(v, frame, i.x)) != 0 || node_id(read_word(v, frame, i.y)) != 0 {
+                split_root(e, path, i)
+                return
+            }
+            let a = read_int(v, frame, i.x)
+            let b = read_int(v, frame, i.y)
+            if linear_constant(v, a) && linear_constant(v, b) {
+                frame[i.dst] = linear_number(v, eval_binary(i, word_operand(v, a), word_operand(v, b)))
+                continue
+            }
+            let yes = prune_comparison(v, path.facts, relation(v, path.facts, op, a, b))
+            let no = prune_comparison(v, path.facts, relation(v, path.facts, opposite_relation(op), a, b))
+            if yes == null && no == null { return }
+            if no == null && yes.next == null {
+                path.facts = yes.facts
+                frame[i.dst] = linear_number(v, 1)
+                continue
+            }
+            let before = e.todo
+            split_comparison(e, path, i, yes, true)
+            if e.todo == before && no != null && no.next == null {
+                path.facts = no.facts
+                frame[i.dst] = linear_number(v, 0)
+                continue
+            }
+            split_comparison(e, path, i, no, false)
+            return
+        } else if i.heap_op != 0 {
+            heap_call(e, path, i)
+        } else if op == OP_CALL {
+            symbolic_call(e, path, i)
+            return
+        } else if op == OP_RETURN {
+            if e.contract.traversal != null { traversal_result(e, path, i) }
+            if e.contract.sorting && path.sort.phase != SORTED_BUFFER {
+                error(i.token, "sorted buffer requires a complete prefix proof")
+            }
+            if e.contract.delegated && !path.sorted[linear_column(e.contract.buffer.slot)] {
+                error(i.token, "return needs a completed stable sort call")
+            }
+            check_releases(e, path, i.token)
+            finish_shapes(e, path, i.token)
+            replay_heap(v, path)
+            let view = law_frame(v, e.contract, frame, 0)
+            copy_array(*Linear, view + e.contract.width, v.entry, e.contract.width)
+            var n = 0
+            while n < e.contract.outputs {
+                view[2 * e.contract.width + n] = read_int(v, frame, i.x + n)
+                n += 1
+            }
+            if e.contract.boolean {
+                let value = view[2 * e.contract.width]
+                prove_nonnegative(v, path.facts, value, "Boolean return may be negative")
+                let remaining = linear_add(v, linear_number(v, 1), value, -1)
+                prove_nonnegative(v, path.facts, remaining, "Boolean return may exceed one")
+            }
+            if e.contract.permutation != null { prove_permutation(v, e.contract, view) }
+            if e.contract.ensures != null {
+                prove_obligation(e, path.facts, view, e.contract.ensures, "could not prove integer postcondition", advice.POSTCONDITION)
+            }
+            return
+        } else {
+            let a = read_int(v, frame, i.x)
+            let b = read_int(v, frame, i.y)
+            if op == OP_AND {
+                frame[i.dst] = masked_word(e, path, a, b)
+                continue
+            }
+            if op == OP_DIV || op == OP_MOD {
+                let more = divide_word(e, path, i, a, b)
+                if v.q.compiler != null && v.q.compiler.static_safety { i.proved_division = true }
+                if more { continue }
+                return
+            }
+            let value = linear_arithmetic(v, op, a, b)
+            if linear_constant(v, value) && value.hi >= -2147483648 && value.hi <= 2147483647 {
+                frame[i.dst] = value
+                continue
+            }
+            // Do not use mathematical addition for the next instruction
+            // until both signed bounds have been established on this path.
+            let index = op == OP_MUL && i.next != null && i.next.subscript == i.x + 1 && i.next.y == i.dst
+            prove_bound(v, path.facts, linear_add(v, value, e.minimum, -1),
+                if index { "array index may underflow the byte offset" } else { "possible i64 underflow" }, advice.OVERFLOW)
+            prove_bound(v, path.facts, linear_add(v, e.maximum, value, -1),
+                if index { "array index may overflow the byte offset" } else { "possible i64 overflow" }, advice.OVERFLOW)
+            frame[i.dst] = value
+        }
+    }
+    error(v.site, "missing return in symbolic verification")
+}
+
+fn verify_integer(q: *Logic, f: *Function, contract: *IntContract) {
+    resolve(q.compiler, f, null)
+    var prover = zeroed(Prover)
+    let v = &prover
+    v.q = q
+    v.mem = arena()
+    v.function = f
+    v.owner = f.name
+    v.site = f.name
+    init_gates(v)
+    var exec = zeroed(Execution)
+    let e = &exec
+    e.prover = v
+    e.body = f.code
+    e.slots = f.code.slots + contract.width
+    if contract.buffer != null { e.slots += 1 }
+    e.contract = contract
+    e.minimum = linear_number(v, -9223372036854775808)
+    e.maximum = linear_number(v, 9223372036854775807)
+    if contract.transform != 0 {
+        verify_transform(e)
+        if explaining(v) { explain_success(e) }
+        if q.k.limits.stats {
+            put(2, "structural ")
+            put(2, f.name.text)
+            put(2, " heap certificates=")
+            put_int(2, v.heap_proofs)
+            put(2, "\n")
+        }
+        release(v.mem)
+        return
+    }
+    if contract.sorting { replay_insertion(v) }
+    check_int_core(e)
+    var initial = zeroed(IntPath)
+    initial.pc = f.code.first
+    initial.frame = alloc_array(*Linear, v.mem, e.slots)
+    var slot = 0
+    while slot < f.code.inputs {
+        let r = resource_at(contract, slot)
+        if contract.shape != 0 {
+            record_heap(v, &initial, GRANT, 1)
+            initial.nodes[1] = contract.shape
+            initial.guards[1] = contract.incoming
+            initial.frame[slot] = node_pointer(v, 1, 0)
+        } else if r == null { fresh_integer(e, &initial, slot) }
+        else {
+            let cell = f.code.slots + slot
+            fresh_integer(e, &initial, cell)
+            initial.frame[slot] = location_word(v, cell, r.writable)
+        }
+        slot += 1
+    }
+    if contract.buffer != null { start_buffer(e, &initial, contract.buffer) }
+    v.entry = law_frame(v, contract, initial.frame, 0)
+    remember_points(e, &initial, contract, v.entry, contract.input_points, 0, true)
+    if contract.requires == null {
+        enqueue_path(e, &initial, initial.facts);
+    } else {
+        var cases = restrict_formula(v, initial.facts, v.entry, contract.requires, true)
+        while cases != null {
+            if !inconsistent(v, cases.facts) { enqueue_path(e, &initial, cases.facts) }
+            cases = cases.next
+        }
+        if e.todo == null { error(contract.requires.site, "requires excludes every input") }
+    }
+    while e.todo != null {
+        let path = e.todo
+        e.todo = path.next
+        v.variables = path.variables
+        v.products = path.products
+        execute_path(e, path)
+    }
+    if explaining(v) { explain_success(e) }
+    if q.k.limits.stats {
+        put(2, "symbolic ")
+        put(2, f.name.text)
+        put(2, " checked linear certificates=")
+        put_int(2, v.proofs)
+        if v.heap_proofs > 0 {
+            put(2, " heap certificates=")
+            put_int(2, v.heap_proofs)
+        }
+        put(2, "\n")
+    }
+    release(v.mem)
+}

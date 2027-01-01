@@ -1,0 +1,518 @@
+// Reconstruct an ordinary type expression with a fresh name in place
+// of the source endpoint. Matching normal forms only proposes a family.
+// The checker must type it at an open dimension and verify its endpoint
+// before using transport. An explicit 'via' works for other term forms.
+// Optional soft failure for bounded proof search. If any subexpression
+// cannot be reified, the caller discards the entire proposed proof.
+struct QuoteAttempt {
+    remaining: i64
+    failed: bool
+}
+
+struct Rewrite {
+    site: *Token
+    from: *Term
+    name: *Token
+    found: bool
+    fixed_index: bool
+    bound: *TacticBinder
+    attempt: *QuoteAttempt
+}
+
+fn cannot_quote(q: *Logic, r: *Rewrite, message: *u8) -> *Syntax {
+    if r.attempt == null { error(r.site, message) }
+    r.attempt.failed = true
+    return syntax(q.compiler, S_NAME, r.site)
+}
+
+fn rewrite_name(q: *Logic, r: *Rewrite, text: *u8) -> *Syntax {
+    return syntax(q.compiler, S_NAME, proof_token(q, r.site, text))
+}
+
+// A reified global must survive renaming, shadowing and proof replay.
+// Preserve its declaration identity. Replay still checks the use in full.
+fn rewrite_global(q: *Logic, r: *Rewrite, g: *Global) -> *Syntax {
+    let s = rewrite_name(q, r, g.name)
+    s.site.resolved = g
+    return s
+}
+
+fn rewrite_tag(q: *Logic, r: *Rewrite, ty: *Ty, tag: i64) -> *Syntax {
+    if ty.kind == TY_BOOL {
+        if tag == 0 { return rewrite_name(q, r, "false") }
+        return rewrite_name(q, r, "true")
+    }
+    return rewrite_global(q, r, lookup(q.compiler, data_tag_name(ty, tag)))
+}
+
+fn rewrite_number(q: *Logic, r: *Rewrite, value: i64) -> *Token {
+    let t = proof_token(q, r.site, int_string(q.k.mem, value))
+    t.kind = TK_NUM
+    t.number = value
+    return t
+}
+
+// Reconstruct the level syntax as well. Replay resolves the parameters
+// in the original declaration's level context.
+fn rewrite_level(q: *Logic, r: *Rewrite, t: *Term) -> *Syntax {
+    var head: *Syntax = null
+    if show_floor(t) {
+        head = syntax(q.compiler, S_LEVEL, rewrite_number(q, r, t.n))
+    }
+    var p = t.a
+    while p != null {
+        spend(q.k)
+        let s = syntax(q.compiler, S_LEVEL, p.a.name)
+        if p.n != 0 { s.name = rewrite_number(q, r, p.n) }
+        s.next = head
+        head = s
+        p = p.b
+    }
+    if head.next == null { return head }
+    let result = syntax(q.compiler, S_LEVEL, proof_token(q, r.site, "max"))
+    result.a = head
+    return result
+}
+
+fn rewrite_instance(q: *Logic, r: *Rewrite, g: *Global, levels: *Term) -> *Syntax {
+    let head = rewrite_global(q, r, g)
+    var args = levels
+    var link = &head.a
+    while args != null {
+        let level = rewrite_level(q, r, args.a)
+        *link = level
+        link = &level.next
+        args = args.b
+    }
+    return head
+}
+
+fn rewrite_scope(q: *Logic, r: *Rewrite, t: *Term, kind: i64) -> *Syntax {
+    let s = syntax(q.compiler, kind, r.site)
+    if kind == S_PI || kind == S_SIGMA { s.b = rewrite_expr(q, r, t.b) }
+    let binder = alloc_one(TacticBinder, q.k.mem)
+    binder.variable = t.x
+    binder.next = r.bound
+    binder.name = fresh_binder(q, r.site, t.x, r.bound)
+    r.bound = binder
+    s.name = binder.name
+    s.a = rewrite_expr(q, r, t.a)
+    r.bound = binder.next
+    return s
+}
+
+fn rewrite_model_head(q: *Logic, r: *Rewrite, t: *Term) -> *Syntax {
+    var name = if t.kind == K_INTEGER_MODEL { "int_model" } else { "certificate" }
+    if t.kind == K_BITS_MODEL { name = "bv_model" }
+    let fn_name = rewrite_global(q, r, t.symbol)
+    if t.kind == K_INTEGER_PROOF && t.symbol.definition.contract.integer.stable {
+        fn_name.next = rewrite_name(q, r, "stable")
+    }
+    return proof_call(q, proof_token(q, r.site, name), fn_name)
+}
+
+fn rewrite_expr(q: *Logic, r: *Rewrite, t: *Term) -> *Syntax {
+    let c = q.compiler
+    if r.attempt != null {
+        if r.attempt.failed || r.attempt.remaining == 0 {
+            return cannot_quote(q, r, "term too large to reify")
+        }
+        r.attempt.remaining -= 1
+    }
+    spend(q.k)
+    spend(q.k)
+    if r.from != null && k_same(q.k, t, r.from) {
+        r.found = true
+        return syntax(c, S_NAME, r.name)
+    }
+    let tag = t.kind
+    if tag == K_BITS_TYPE { return rewrite_name(q, r, bits_type_name(t.data)) }
+    if tag == K_BITS { return quote_bits(q, r, t) }
+    if tag == K_WORD_TYPE { return rewrite_name(q, r, "Int64") }
+    if tag == K_MATH_TYPE { return rewrite_name(q, r, "MathInt") }
+    if tag == K_WORD { return syntax(c, S_WORD, rewrite_number(q, r, t.n)) }
+    if tag == K_INTEGER { return quote_integer(q, r, t) }
+    if tag == K_INTEGER_MODEL || tag == K_INTEGER_PROOF || tag == K_BITS_MODEL || tag == K_BITS_PROOF {
+        let head = rewrite_model_head(q, r, t)
+        if t.a == null { return head }
+        let call = syntax(c, S_CALL, head.site)
+        call.a = head
+        var p = t.a
+        var link = &call.b
+        while p != null {
+            *link = rewrite_expr(q, r, p.a)
+            link = &(*link).next
+            p = p.b
+        }
+        return call
+    }
+    if tag == K_EMBED { return proof_call(q, proof_token(q, r.site, "int_value"), rewrite_expr(q, r, t.a)) }
+    if tag == K_INTEGER_OP || tag == K_BITS_OP {
+        let a = rewrite_expr(q, r, t.a)
+        var b: *Syntax = null
+        if t.b != null { b = rewrite_expr(q, r, t.b) }
+        return numeric_expression(q, r.site, t, a, b)
+    }
+    if tag == K_VAR || tag == K_DIM {
+        var bound = r.bound
+        while bound != null {
+            if bound.variable == t { return syntax(c, S_NAME, bound.name) }
+            bound = bound.next
+        }
+        if t.name != null {
+            let local_var = assumption(q, t.name)
+            if local_var != null && local_var.val == t { return rewrite_name(q, r, t.name.text) }
+        }
+    }
+    if tag == K_PI { return rewrite_scope(q, r, t, S_PI) }
+    if tag == K_SIGMA { return rewrite_scope(q, r, t, S_SIGMA) }
+    if tag == K_LAM { return rewrite_scope(q, r, t, S_LAMBDA) }
+    if tag == K_LINE { return rewrite_scope(q, r, t, S_LINE) }
+    if tag == K_LOW { return rewrite_name(q, r, "i0") }
+    if tag == K_HIGH { return rewrite_name(q, r, "i1") }
+    if tag == K_REV || tag == K_MEET || tag == K_JOIN {
+        var op: *u8 = "~"
+        if tag == K_MEET { op = "&" }
+        if tag == K_JOIN { op = "|" }
+        let s = syntax(c, S_OP, proof_token(q, r.site, op))
+        s.a = rewrite_expr(q, r, t.a)
+        if t.b != null { s.b = rewrite_expr(q, r, t.b) }
+        return s
+    }
+    if tag == K_DATA {
+        if t.data.kind == TY_BOOL { return rewrite_name(q, r, "Bool") }
+        return rewrite_global(q, r, t.data.symbol)
+    }
+    if tag == K_TAG { return rewrite_tag(q, r, t.data, t.n) }
+    if tag == K_UNIV {
+        let head = rewrite_name(q, r, "Type")
+        if !small_sort(t) { head.a = rewrite_level(q, r, t) }
+        return head
+    }
+    if tag == K_OPAQUE {
+        let head = rewrite_instance(q, r, t.symbol, t.a)
+        if t.symbol.logic.hidden == null { return head }
+        // A normal application already contains its implicit arguments.
+        // A local alias takes every argument explicitly.
+        let alias = syntax(c, S_LET, r.site)
+        alias.name = proof_token(q, r.site, "$head")
+        alias.b = head
+        alias.c = syntax(c, S_NAME, alias.name)
+        return alias
+    }
+    if tag == K_APP || tag == K_AT || tag == K_PAIR {
+        let s = syntax(c, S_CALL, r.site)
+        s.a = rewrite_expr(q, r, t.a)
+        s.b = rewrite_expr(q, r, t.b)
+        if tag == K_PAIR { s.kind = S_PAIR }
+        else { s.site = s.a.site }
+        return s
+    }
+    if tag == K_FST || tag == K_SND {
+        var name: *u8 = "fst"
+        if tag == K_SND { name = "snd" }
+        return proof_call(q, proof_token(q, r.site, name), rewrite_expr(q, r, t.a))
+    }
+    if tag == K_PATH {
+        var args: *Syntax = null
+        var name: *u8 = "Path"
+        if k_free(q.k, t.a, t.x) {
+            name = "PathP"
+            args = rewrite_scope(q, r, t, S_LINE)
+        } else {
+            args = rewrite_expr(q, r, t.a)
+        }
+        args.next = rewrite_expr(q, r, t.b)
+        args.next.next = rewrite_expr(q, r, t.c)
+        return proof_call(q, proof_token(q, r.site, name), args)
+    }
+    if tag == K_COMP || tag == K_HCOMP || tag == K_HBOX || tag == K_UBOX {
+        var move = zeroed(TransportShape)
+        if tag == K_HBOX && neutral_transport(q.k, t, &move) {
+            let args = rewrite_expr(q, r, move.family)
+            args.next = rewrite_expr(q, r, move.base)
+            return proof_call(q, proof_token(q, r.site, "transport"), args)
+        }
+        return rewrite_box(q, r, t)
+    }
+    if tag == K_GLUE {
+        let args = rewrite_expr(q, r, t.a)
+        args.next = rewrite_expr(q, r, k_proj(q.k, K_FST, t.c))
+        args.next.next = rewrite_expr(q, r, k_proj(q.k, K_SND, t.c))
+        args.next.next.next = rewrite_expr(q, r, t.b)
+        return proof_call(q, proof_token(q, r.site, "Glue"), args)
+    }
+    if tag == K_UNGLUE { return proof_call(q, proof_token(q, r.site, "unglue"), rewrite_expr(q, r, t.c)) }
+    if tag == K_SYSTEM_GLUE || tag == K_SYSTEM_UNGLUE { return rewrite_system(q, r, t) }
+    if tag == K_HIT || tag == K_CELL {
+        var params = t.a
+        if tag == K_CELL { params = t.a.a }
+        var args = hit_arguments(q.k, params, t.b)
+        var result = rewrite_instance(q, r, t.symbol, hit_levels(t))
+        while args != null {
+            let s = syntax(c, S_CALL, result.site)
+            s.a = result
+            s.b = rewrite_expr(q, r, args.a)
+            result = s
+            args = args.b
+        }
+        return result
+    }
+    if tag == K_ELIM { return rewrite_hit_match(q, r, t) }
+    if tag == K_CASE {
+        let s = syntax(c, S_TABLE, r.site)
+        s.a = rewrite_expr(q, r, t.a)
+        let from = r.from
+        if r.fixed_index { r.from = null }
+        // The subject can become a path application during rewriting.
+        // Rebuild its family explicitly, or keep the fixed result type
+        // that lets the checker reconstruct a lambda, pair or line.
+        if t.c != null {
+            let saved = r.bound
+            let x = k_var(q.k, null, false)
+            let motive = syntax(c, S_BIND, r.site)
+            if t.data.kind == TY_BOOL { motive.name = proof_token(q, r.site, "Bool") }
+            else { motive.name = rewrite_global(q, r, t.data.symbol).site }
+            motive.b = rewrite_pattern(q, r, x)
+            motive.a = rewrite_expr(q, r, k_app(q.k, t.c, x))
+            r.bound = saved
+            s.motives = motive
+        } else if t.b != null && t.b.c != null { s.c = rewrite_expr(q, r, t.b.c) }
+        var arm = t.b
+        var last: *Syntax = null
+        while arm != null {
+            let expr = rewrite_expr(q, r, arm.a)
+            if last == null { s.b = expr } else { last.next = expr }
+            last = expr
+            arm = arm.b
+        }
+        r.from = from
+        return s
+    }
+    return cannot_quote(q, r, "cannot infer rewrite family, use rw p via x => T")
+}
+
+// A normalized system already has one clause per side. Rebuild the
+// surface equations so replay checks the restrictions and all overlaps.
+fn rewrite_face(q: *Logic, r: *Rewrite, face: *Term) -> *Syntax {
+    spend(q.k)
+    if face.kind == K_MEET {
+        let op = syntax(q.compiler, S_OP, proof_token(q, r.site, "&"))
+        op.a = rewrite_face(q, r, face.a)
+        op.b = rewrite_face(q, r, face.b)
+        return op
+    }
+    let rev = face.kind == K_REV
+    let dim = if rev { face.a } else { face }
+    if dim.kind != K_DIM { return cannot_quote(q, r, "expected an open face") }
+    let ref = rewrite_expr(q, r, dim)
+    ref.name = proof_token(q, r.site, if rev { "i0" } else { "i1" })
+    return ref
+}
+
+fn rewrite_box(q: *Logic, r: *Rewrite, t: *Term) -> *Syntax {
+    let varies = t.kind == K_COMP
+    let name = if varies { "comp" } else { "hcomp" }
+    let box = syntax(q.compiler, S_COMP, proof_token(q, r.site, name))
+    let binder = alloc_one(TacticBinder, q.k.mem)
+    binder.next = r.bound
+    binder.variable = if varies { t.a.x } else { k_var(q.k, null, true) }
+    binder.name = fresh_binder(q, r.site, binder.variable, r.bound)
+    box.name = binder.name
+    if varies {
+        r.bound = binder
+        box.a = rewrite_expr(q, r, t.a.a)
+        r.bound = binder.next
+    } else { box.a = rewrite_expr(q, r, t.a) }
+    box.b = rewrite_expr(q, r, t.b)
+    var side = t.c
+    while side != null {
+        let arm = syntax(q.compiler, S_BIND, r.site)
+        arm.b = rewrite_face(q, r, side.a)
+        binder.variable = side.b.x
+        r.bound = binder
+        arm.a = rewrite_expr(q, r, side.b.a)
+        r.bound = binder.next
+        arm.next = box.c
+        box.c = arm
+        side = side.c
+    }
+    return box
+}
+
+fn rewrite_system(q: *Logic, r: *Rewrite, t: *Term) -> *Syntax {
+    let name = if t.kind == K_SYSTEM_GLUE { "Glue" } else { "unglue" }
+    let s = syntax(q.compiler, S_SYSTEM_GLUE, proof_token(q, r.site, name))
+    s.a = rewrite_expr(q, r, t.a)
+    if t.c != null { s.c = rewrite_expr(q, r, t.c) }
+    var side = t.b
+    while side != null {
+        let arm = syntax(q.compiler, S_BIND, r.site)
+        arm.b = rewrite_face(q, r, side.a)
+        arm.a = syntax(q.compiler, S_BIND, r.site)
+        arm.a.a = rewrite_expr(q, r, k_proj(q.k, K_FST, side.b))
+        arm.a.b = rewrite_expr(q, r, k_proj(q.k, K_SND, side.b))
+        arm.next = s.b
+        s.b = arm
+        side = side.c
+    }
+    return s
+}
+
+// Given p : Path(A, x, y) and goal T(x), check
+// transport(path i => { let z = p(~i); T(z) }, proofOfTy).
+fn tactic_rewrite(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    if step.b == null && dependent_rewrite(q, step.a, wanted, step.c != null) {
+        let induction = syntax(q.compiler, S_TACTIC, t)
+        induction.name = step.a.site
+        if step.c == null { induction.c = syntax(q.compiler, S_OP, t) }
+        return path_induction(q, induction, cursor, wanted)
+    }
+    let path = rewrite_path(q, step)
+    if path.ty.kind != K_PATH { goal_error(q, t, wanted, "rw needs a path") }
+    return rewrite_transport(q, step, path, wanted, proof_hole(q, cursor), false)
+}
+
+// A goal needs transport from the new type back to the old one. A local
+// hypothesis has a proof of the old type, so transport it forwards.
+fn rewrite_transport(q: *Logic, step: *Syntax, path: *Judgment, wanted: *Term,
+    proof: *Syntax, forward: bool) -> *Syntax {
+    let t = step.site
+    let c = q.compiler
+    let line = syntax(c, S_LINE, t)
+    line.name = proof_token(q, t, "$i")
+    let p = proof_token(q, t, "$p")
+    let bind = syntax(c, S_LET, t)
+    bind.name = step.name
+    bind.b = proof_at(q, p, line.name, (step.c == null) != forward)
+    bind.c = step.b
+    if bind.c == null {
+        let r = alloc_one(Rewrite, q.k.mem)
+        r.site = t
+        r.from = path.ty.b
+        if step.c != null { r.from = path.ty.c }
+        r.name = proof_token(q, t, "$z")
+        bind.name = r.name
+        bind.c = rewrite_expr(q, r, wanted)
+        if !r.found { goal_error(q, t, wanted, "rw found no occurrence of the endpoint") }
+    }
+    line.a = bind
+    let saved = q.locals
+    assume(q, p, path)
+    let family = type_path(q, line)
+    q.locals = saved
+    if forward { require_same(q.k, t, family.ty.b, wanted, "rewrite family does not match the hypothesis") }
+    else { require_same(q.k, t, family.ty.c, wanted, "rewrite family does not match the goal") }
+    let result = syntax(c, S_LET, t)
+    result.name = p
+    result.b = step.a
+    line.next = proof
+    result.c = proof_call(q, proof_token(q, t, "transport"), line)
+    return result
+}
+
+// A neutral HIT eliminator may hide a recursive function application.
+// Rebuild its return clauses and methods with fresh pattern variables.
+// The ordinary match checker rechecks the motives, coverage and faces.
+fn rewrite_pattern(q: *Logic, r: *Rewrite, x: *Term) -> *Syntax {
+    let binder = alloc_one(TacticBinder, q.k.mem)
+    binder.variable = x
+    binder.next = r.bound
+    binder.name = fresh_binder(q, r.site, x, r.bound)
+    r.bound = binder
+    let arg = syntax(q.compiler, S_BIND, r.site)
+    arg.name = binder.name
+    return arg
+}
+
+// The main methods come first, then the methods of each auxiliary
+// family in the same order as the nested motives. Empty families
+// contribute a motive but no methods.
+fn rewrite_methods(q: *Logic, r: *Rewrite, block: *Syntax, slot: *Term, first: *Term) -> *Term {
+    let saved = r.bound
+    var clause = first
+    while clause != null && clause.c == slot {
+        let arm = syntax(q.compiler, S_BIND, r.site)
+        arm.name = rewrite_global(q, r, clause.symbol).site
+        var fields = &arm.b
+        var hypotheses = &arm.c
+        var body = clause.a
+        while body.kind == K_METHOD || body.kind == K_REC_METHOD {
+            *fields = rewrite_pattern(q, r, body.x)
+            fields = &(*fields).next
+            if body.kind == K_REC_METHOD {
+                body = body.a
+                *hypotheses = rewrite_pattern(q, r, body.x)
+                hypotheses = &(*hypotheses).next
+            }
+            body = body.a
+        }
+        arm.a = rewrite_expr(q, r, body)
+        r.bound = saved
+        arm.next = block.b
+        block.b = arm
+        clause = clause.b
+    }
+    return clause
+}
+
+fn rewrite_hit_match(q: *Logic, r: *Rewrite, t: *Term) -> *Syntax {
+    let m = syntax(q.compiler, S_ELIM, r.site)
+    m.a = rewrite_expr(q, r, t.a)
+    // In length(xs) = zero at Vec(A, zero), abstract the visible index
+    // while preserving the zero inside the definition of length.
+    let from = r.from
+    if r.fixed_index { r.from = null }
+    let saved = r.bound
+    let start = current_slot(t.c)
+    if start != null { m.name = rewrite_number(q, r, start.n) }
+    var motive = focus(q.k, t.c, null)
+    // List(Tree) and List(List(Tree)) have the same constructor names.
+    // Group by the slot assigned before any specialization of parameters.
+    var clause = rewrite_methods(q, r, m, null, t.b)
+    while motive != null {
+        let arm = syntax(q.compiler, S_BIND, r.site)
+        if motive.kind == K_MOTIVE { arm.kind = S_DEPENDENT_RETURN }
+        arm.name = rewrite_global(q, r, motive.symbol).site
+        var fields = &arm.b
+        var hypotheses = &arm.c
+        var f = motive.a
+        var index = motive.symbol.higher.indices
+        while true {
+            let x = k_var(q.k, null, false)
+            *fields = rewrite_pattern(q, r, x)
+            fields = &(*fields).next
+            f = k_app(q.k, f, x)
+            if index == null { break }
+            if index.recursive {
+                let ih = k_var(q.k, null, false)
+                *hypotheses = rewrite_pattern(q, r, ih)
+                hypotheses = &(*hypotheses).next
+                f = k_app(q.k, f, ih)
+            }
+            index = index.next
+        }
+        arm.a = rewrite_expr(q, r, f)
+        r.bound = saved
+        var block = m
+        if motive.c != null {
+            block = syntax(q.compiler, S_ELIM, r.site)
+            clause = rewrite_methods(q, r, block, motive.c, clause)
+            block.next = m.c
+            m.c = block
+        }
+        arm.next = block.motives
+        block.motives = arm
+        motive = motive.b
+    }
+    r.from = from
+    if clause != null { return cannot_quote(q, r, "unmatched constructor in rewritten induction") }
+    return m
+}
+
+fn quote_term(q: *Logic, site: *Token, t: *Term) -> *Syntax {
+    var r = zeroed(Rewrite)
+    r.site = site
+    rewrite_expr(q, &r, t)
+}

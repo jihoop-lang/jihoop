@@ -1,0 +1,91 @@
+// Exercise the same bounded library and proof files as the browser worker.
+// Only the case directory is visible inside the WASI module.
+import "fixtures.jhp" *
+import std.json
+import std.path { dir }
+import std.build { mkdir }
+import std.string { to_c, from_c, append, view }
+import std.option { Some, None }
+import std.arena { buffer }
+import std.text { starts_with, contains }
+
+fn document(ctx: *Context, file: str) -> *json.Value {
+    let root = json.decode(ctx.mem, read(ctx, file))
+    if root == null || root.kind != json.OBJECT || root.first == null { fail(file) }
+    root
+}
+
+fn name(item: *json.Value) -> str {
+    let text = str(from_c(item.key))
+    expect(!contains(text, "..") && !contains(text, "\\"))
+    text
+}
+
+fn field(item: *json.Value, key: *u8) -> str {
+    let value = json.get(item, key)
+    if value == null { fail(str(from_c(key))) }
+    str(value)
+}
+
+fn rules(ctx: *Context, item: *json.Value) -> str {
+    let array = json.field(item, "rules")
+    expect(array != null && array.kind == json.ARRAY)
+    let text = buffer(ctx.mem)
+    var pair = array.first
+    while pair != null {
+        expect(pair.kind == json.ARRAY && pair.first != null && pair.first.next != null)
+        let theorem = json.text(pair.first)
+        let values = json.text(pair.first.next)
+        expect(theorem != null && values != null && pair.first.next.next == null)
+        append(text, format(ctx.mem, f"trust {theorem} rules={values}\n"))
+        pair = pair.next
+    }
+    str(view(text))
+}
+
+pub fn replay(ctx: *Context, dist: str) {
+    let library = document(ctx, format(ctx.mem, f"{dist}/lib.json"))
+    var entry = library.first
+    while entry != null {
+        let path = name(entry)
+        expect(starts_with(path, "lib/") && entry.kind == json.STRING)
+        let dest = format(ctx.mem, f"{ctx.tmp}/{path}")
+        mkdir(ctx, str(from_c(dir(ctx.mem, to_c(ctx.mem, dest)))))
+        match json.as_string(entry) {
+            Some(source) => write(ctx, dest, source)
+            None => fail("invalid playground source")
+        }
+        entry = entry.next
+    }
+    let wasi: [5]str = ["node", "--no-warnings", "scripts/wasi.cjs", "--dir", ctx.tmp]
+    let compiler = format(ctx.mem, f"{dist}/jihoop.wasm")
+    let checker = format(ctx.mem, f"{dist}/jproof.wasm")
+    let reports = document(ctx, format(ctx.mem, f"{dist}/proofs.json"))
+    var checked = 0
+    var record = reports.first
+    while record != null {
+        let item = record
+        record = record.next
+        if json.field(item, "goals") == null { continue }
+        let file = name(item)
+        expect(starts_with(file, "examples/"))
+        let source = field(item, "source")
+        expect_equal(read(ctx, file), source)
+        let proof = field(item, "file")
+        let goals = field(item, "goals")
+        replace_file(ctx, format(ctx.mem, f"{ctx.tmp}/example.jhp"), source)
+        replace_file(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jcube"), read(ctx, format(ctx.mem, f"{dist}/{proof}")))
+        let check = arguments(ctx, wasi, [compiler, "check", "--offline", "--target", "wasm32",
+                "--trust-summary", "--cubical-goals", "expected.jgoals", "example.jhp"])
+        expect_command(ctx, check, 0, exact(""), exact(rules(ctx, item)))
+        expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/expected.jgoals")),
+            read(ctx, format(ctx.mem, f"{dist}/{goals}")))
+        let count = json.integer(json.field(item, "count"))
+        expect(count > 0)
+        let expected = format(ctx.mem, f"checked cubical theorems: {count}\nmatched expected cubical goals\n")
+        expect_command(ctx, arguments(ctx, wasi, [checker, "proof.jcube", "expected.jgoals"]),
+            0, exact(expected), exact(""))
+        checked += 1
+    }
+    expect(checked > 0)
+}

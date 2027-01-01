@@ -1,0 +1,648 @@
+// Independent verification-condition replay. The reader gets a program,
+// not a list of assumed inequalities. Only the producer installs a search
+// callback. Replay has no compiler, kernel, source loader or search engine.
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" { length, equal, equal_bytes, ascii_digit }
+import "../lib/std/io.jhp" *
+import "../lib/std/number.jhp" { NumberBuffer, format_u64 }
+import "weights.jhp" as weights
+import "interval.jhp" { Interval, singleton, endpoint, product_fits, product_range, quotient_range }
+
+pub const VARIABLES = 32
+const LIMIT = 8388608
+pub const BASE = 4294967296
+pub const COEFFICIENT = 67108864
+pub const HIGH_LIMIT = 18014398509481984
+
+pub struct Form {
+    hi: i64
+    lo: i64
+    coeff: [VARIABLES]i64
+    pointer: bool
+    origin: i64
+    start: *Form
+    index: *Form
+}
+
+pub struct Row {
+    form: *Form
+    next: *Row
+}
+
+pub struct Factor {
+    premises: *Factor
+    index: i64
+    amount: i64
+    divisor: i64
+    next: *Factor
+}
+
+pub struct Problem {
+    // Store factors in mem. Scratch expires at the next search.
+    mem: *Arena
+    scratch: *Arena
+    function: i64
+    optimized: bool
+    pc: i64
+    reason: *u8
+    required: bool
+    width: i64
+    rows: *Row
+    factors: *Factor
+}
+
+pub struct Report {
+    optimized: bool
+    functions: i64
+    queries: i64
+    closed: i64
+    required: i64
+}
+
+struct Reader {
+    mem: *Arena
+    data: *u8
+    size: i64
+    pos: i64
+    nodes: i64
+    instructions: i64
+}
+
+struct Search {
+    scratch: *Arena
+    context: *u8
+    solve: fn(*u8, *Problem)
+}
+
+struct Engine {
+    mem: *Arena
+    reader: *Reader
+    output: *Buffer
+    search: *Search
+    report: Report
+    bytes: i64
+    core_length: i64
+    functions: *Function
+    optimized: *Function
+    function: *Function
+    pc: i64
+    width: i64
+    products: *Product
+    work: i64
+    storage: i64
+    pending: *Path
+    witness: *Form
+    minimum: *Form
+    maximum: *Form
+    entry: View
+}
+
+fn charge(e: *Engine, work: i64) {
+    e.work += work
+    if e.work > 4000000 { fatal("VC work limit exceeded") }
+}
+
+fn allocate(e: *Engine, bytes: i64) {
+    e.storage += bytes
+    if e.storage > 134217728 { fatal("VC storage limit exceeded") }
+}
+
+include "vc/products.jhp"
+include "vc/program.jhp"
+include "vc/translation.jhp"
+include "vc/bits/decision.jhp"
+include "vc/bits/operators.jhp"
+include "vc/bits/read.jhp"
+include "vc/bits/execute.jhp"
+include "vc/obligations.jhp"
+include "vc/formula.jhp"
+include "vc/division.jhp"
+include "vc/execute.jhp"
+include "vc/insertion.jhp"
+include "vc/traversal.jhp"
+include "vc/buffer.jhp"
+include "vc/windows.jhp"
+include "vc/arrays.jhp"
+include "vc/signed.jhp"
+
+// A separately exported reference graph needs only structural validation.
+// Do not request proof-search callbacks when freezing this input.
+pub fn validate_core(mem: *Arena, graph: *Buffer) {
+    var engine = zeroed(Engine)
+    engine.reader = input(mem, graph.data, graph.len)
+    read_graph(&engine, null, true)
+    if engine.reader.pos != graph.len { fatal("unexpected VC graph suffix") }
+}
+
+pub fn certify(mem: *Arena, graph: *Buffer, context: *u8, solve: fn(*u8, *Problem)) -> *Buffer {
+    if solve == null { fatal("missing VC search callback") }
+    var engine = zeroed(Engine)
+    engine.reader = input(mem, graph.data, graph.len)
+    var search = zeroed(Search)
+    search.context = context
+    search.solve = solve
+    search.scratch = arena()
+    engine.search = &search
+    engine.output = buffer(mem)
+    append(engine.output, graph.data, graph.len)
+    run(&engine, null, true);
+    release(search.scratch)
+    engine.output
+}
+
+// Both producers may request thousands of independent searches per
+// certificate. Reuse a single arena, separate from the rows and evidence.
+fn solve_query(search: *Search, q: *Problem) {
+    reset_arena(search.scratch)
+    q.scratch = search.scratch
+    search.solve(search.context, q)
+}
+
+pub fn replay(mem: *Arena, data: *u8, size: i64, expected: *Buffer) -> Report {
+    var engine = zeroed(Engine)
+    engine.reader = input(mem, data, size)
+    run(&engine, expected, true)
+}
+
+// A cubical arithmetic judgment supplies its own independently checked
+// branch rows. Reuse exactly the factor, rounding and cut rules of JVC.
+// The producer can request a witness. The reader has no search callback.
+pub struct LinearProof {
+    engine: *Engine
+    output: *Buffer
+}
+
+pub fn propose_linear(mem: *Arena, scratch: *Arena, context: *u8, solve: fn(*u8, *Problem)) -> *LinearProof {
+    if solve == null { fatal("missing linear search callback") }
+    if scratch == null || scratch == mem { fatal("linear search requires a separate scratch arena") }
+    let p = alloc_one(LinearProof, mem)
+    p.engine = alloc_one(Engine, mem)
+    p.engine.search = alloc_one(Search, mem)
+    p.engine.search.context = context
+    p.engine.search.solve = solve
+    p.engine.search.scratch = scratch
+    p.output = buffer(mem)
+    p
+}
+
+pub fn read_linear(mem: *Arena, data: *u8, size: i64) -> *LinearProof {
+    let p = alloc_one(LinearProof, mem)
+    p.engine = alloc_one(Engine, mem)
+    p.engine.reader = input(mem, data, size)
+    p
+}
+
+pub fn finish_linear(p: *LinearProof) {
+    let r = p.engine.reader
+    if r != null && r.pos != r.size { fatal("trailing cubical linear evidence") }
+}
+
+pub fn requests_products(p: *LinearProof) -> bool {
+    p.output == null && starts(p.engine.reader, "positive ")
+}
+
+pub fn close_linear(p: *LinearProof, mem: *Arena, rows: *Row, width: i64, products: bool) -> bool {
+    let kind = if products { "positive" } else { "close" }
+    let e = p.engine
+    weights.columns(width);
+    if p.output != null { return try_linear(p, mem, rows, rows, width, products) }
+    if starts(e.reader, "split ") { return false }
+    expect(e.reader, kind)
+    e.width = width
+    var sum = zeroed(weights.Sum)
+    read_factors(e, rows, &sum, width, 0)
+    expect(e.reader, "\n")
+    weights.finish(&sum, width)
+    true
+}
+
+// Search may discard rows to avoid a dense projection. A proof always
+// refers to the original context, including all nested rounding cuts.
+pub fn try_linear(p: *LinearProof, mem: *Arena, rows: *Row, subset: *Row, width: i64, products: bool) -> bool {
+    if p.output == null { fatal("linear search unavailable during replay") }
+    weights.columns(width);
+    if subset == null { return false }
+    var q = zeroed(Problem)
+    q.mem = mem
+    q.rows = subset
+    q.width = width
+    q.reason = "arithmetic"
+    solve_query(p.engine.search, &q)
+    if q.factors == null { return false }
+    if rows != subset { restore_indices(rows, subset, q.factors) }
+    append_string(p.output, if products { "positive" } else { "close" })
+    write_factors(p.output, q.factors, 0)
+    append_string(p.output, "\n")
+    true
+}
+
+fn restore_indices(rows: *Row, subset: *Row, terms: *Factor) {
+    var t = terms
+    while t != null {
+        if t.premises != null { restore_indices(rows, subset, t.premises) }
+        else {
+            var selected = subset
+            var i = t.index
+            while i > 0 && selected != null { selected = selected.next; i -= 1 }
+            if selected == null { fatal("missing selected arithmetic row") }
+            var row = rows
+            t.index = 0
+            while row != null && row.form != selected.form { row = row.next; t.index += 1 }
+            if row == null { fatal("missing original arithmetic row") }
+        }
+        t = t.next
+    }
+}
+
+pub fn split_linear(p: *LinearProof, count: i64, hint: i64) -> i64 {
+    if count <= 0 { fatal("missing cubical linear refutation") }
+    if p.output != null {
+        if hint < 0 || hint >= count { fatal("invalid cubical linear split") }
+        append_string(p.output, "split")
+        emit_number(p.output, hint)
+        append_string(p.output, "\n")
+        if p.output.len > LIMIT { fatal("cubical linear evidence exceeds 8 MiB") }
+        return hint
+    }
+    let r = p.engine.reader
+    expect(r, "split")
+    let id = natural(r, count - 1)
+    expect(r, "\n")
+    id
+}
+
+pub struct Expr {
+    op: i64
+    n: i64
+    count: i64
+    left: *Expr
+    right: *Expr
+    predicate: bool
+    observed: bool
+}
+
+// Each capability belongs to its original pointer slot. Every pair
+// involving a writable argument denotes disjoint storage. Preserve
+// declaration order separately from the lookup table used by Core.
+pub struct BufferArg {
+    slot: i64
+    extent: i64
+    writable: bool
+    ordered: bool
+    next: *BufferArg
+}
+
+pub const COUNT = 1
+pub const FILTER = 2
+pub const FOLD = 3
+
+// Both slots refer to the original signature. The target is a filter's
+// writable destination or a fold's scalar seed, and is unused for count.
+pub struct Traversal {
+    kind: i64
+    source: i64
+    target: i64
+    domain: *Expr
+    step: *Expr
+}
+
+pub struct SignedProgram {
+    count: i64
+    extent_limit: i64
+    core_length: i64
+    functions: *Function
+    types: *SignedSignature
+}
+
+pub struct SignedSignature {
+    boolean: bool
+    inputs: i64
+    outputs: i64
+    buffers: *BufferArg
+    traversal: *Traversal
+    permutation: i64
+    sorting: bool
+    stable: bool
+    evaluates: bool
+    guard: *Expr
+    post: *Expr
+}
+
+// Publish the predicates and exact Core boundary only after checking
+// every obligation of every function in the parsed graph.
+pub fn replay_signed(mem: *Arena, data: *u8, size: i64) -> *SignedProgram {
+    var engine = zeroed(Engine)
+    engine.reader = input(mem, data, size)
+    // A signed model still names exactly one checked JVC 1 graph.
+    let report = run(&engine, null, false)
+    let v = alloc_one(SignedProgram, mem)
+    v.count = report.functions
+    v.core_length = engine.core_length
+    v.extent_limit = extent_limit(engine.bytes)
+    v.functions = engine.functions
+    v.types = alloc_array(SignedSignature, mem, v.count)
+    var i = 0
+    while i < v.count {
+        let f = v.functions + i
+        let sig = v.types + i
+        sig.boolean = f.boolean
+        sig.inputs = f.inputs
+        sig.outputs = f.outputs
+        sig.buffers = f.first_buffer
+        sig.traversal = f.traversal
+        if sig.buffers != null {
+            signed_slots(f, f.guard)
+            signed_slots(f, f.post)
+        }
+        sig.permutation = f.original
+        sig.sorting = f.sorting || f.delegated
+        sig.stable = f.stable
+        sig.evaluates = f.outputs > 0 && f.buffer < 0 && frame_code(v, f)
+        sig.guard = f.guard
+        sig.post = f.post
+        finish_frame_group(v, i)
+        i += 1
+    }
+    v
+}
+
+pub struct SignedApplication {
+    admitted: bool
+    words: [VARIABLES]i64
+    work: i64
+}
+
+// Closed specialization uses the cubical checker's mathematical integer
+// evaluator for all guards and postconditions, including nested calls.
+pub fn apply_signed(v: *SignedProgram, id: i64, values: *i64, count: i64,
+    context: *u8, holds: fn(*u8, *Expr, *i64, i64, *i64, i64) -> bool) -> SignedApplication {
+    if id < 0 || id >= v.count { fatal("unknown signed function") }
+    if count != v.types[id].inputs { fatal("signed argument count mismatch") }
+    var result = zeroed(SignedApplication)
+    if !v.types[id].evaluates { return result }
+    var e = zeroed(SignedEvaluation)
+    e.mem = arena()
+    e.program = v
+    e.context = context
+    e.holds = holds
+    result.admitted = eval_signed(&e, v.functions + id, values, &result.words[0], 0)
+    result.work = e.work
+    release(e.mem)
+    result
+}
+
+// Operators and typed syntax shared by the file reader and the two
+// independent translations of cubical judgments. Only word-level
+// operations may occur in a proposition, never raw Core instructions.
+pub const LIT = 1
+pub const GET = 2
+pub const INDEX = 3
+pub const CELL = 4
+pub const OLD_CELL = 5
+pub const ADD = 6
+pub const SUB = 7
+pub const MUL = 8
+pub const DIV = 9
+pub const EQ = 10
+pub const NE = 11
+pub const LT = 12
+pub const LE = 13
+pub const GT = 14
+pub const GE = 15
+pub const BOTH = 16
+pub const EITHER = 17
+pub const NOT = 18
+pub const AT = 33
+pub const SEARCH = 34
+pub const BV_AND = 100
+pub const BV_OR = 101
+pub const BV_XOR = 102
+pub const BV_SHL = 103
+pub const BV_SHR = 104
+pub const BV_MOD = 106
+pub const BV_CAST = 109
+pub const BV_IF = 110
+
+pub struct BVExpr {
+    op: i64
+    width: i64
+    n: i64
+    left: *BVExpr
+    right: *BVExpr
+    alternative: *BVExpr
+    // A hint for a repeated subterm, never a producer-supplied identity.
+    share: i64
+}
+
+// A cubical decision has one assignment of unknowns. The two readers
+// supply different kinds of checked terms and keep separate tables.
+// Only store a translation after constructing all of its children.
+const CLAIM_SLOTS = 2048
+
+struct BitEntry(T) {
+    term: *T
+    width: i64
+    value: *BVExpr
+}
+
+pub struct BitTerms(T) {
+    recent: *BitEntry(T)
+}
+
+pub fn find_bit_term(comptime T: type, cache: *BitTerms(T), term: *T, id: i64, width: i64) -> *BVExpr {
+    if cache.recent == null { return null }
+    let slot = id & (CLAIM_SLOTS - 1)
+    let found = cache.recent + slot
+    if found.term != term || found.width != width { return null }
+    found.value.share = slot + 1
+    found.value
+}
+
+pub fn keep_bit_term(comptime T: type, cache: *BitTerms(T), mem: *Arena, term: *T, id: i64,
+    width: i64, value: *BVExpr) {
+    if cache.recent == null { cache.recent = alloc_array(BitEntry(T), mem, CLAIM_SLOTS) }
+    let entry = cache.recent + (id & (CLAIM_SLOTS - 1))
+    entry.term = term
+    entry.width = width
+    entry.value = value
+}
+
+pub struct BVProgram {
+    count: i64
+    functions: *Function
+    types: *BVSignature
+}
+
+pub struct BVSignature {
+    inputs: i64
+    widths: [17]i64
+    guard: *BVExpr
+    post: *BVExpr
+}
+
+pub fn bit_operator(s: *u8) -> i64 {
+    var op = operation(s)
+    if op == 0 { op = bv_operator(s) }
+    if !bv_binary(op) { fatal("invalid bit-vector contract operator") }
+    return op
+}
+
+pub fn bit_term(mem: *Arena, op: i64, a: *BVExpr, b: *BVExpr) -> *BVExpr {
+    let x = alloc_one(BVExpr, mem)
+    x.op = op
+    x.left = a
+    x.right = b
+    x
+}
+
+pub struct BitReport {
+    optimized: bool
+    functions: i64
+    branches: i64
+    nodes: i64
+    work: i64
+    failed: i64
+    failure: *u8
+}
+
+pub fn check_bits(mem: *Arena, graph: *Buffer, expected: *Buffer) -> BitReport {
+    let r = input(mem, graph.data, graph.len)
+    let pair = starts(r, "JBV 2\n")
+    if pair { expect(r, "JBV 2\noriginal\n") }
+    let start = r.pos
+    let v = bv_program(r, null)
+    // An existing JBV 1 review pins the exact original bytes. Supplying
+    // a JBV 2 review additionally pins the optimized instructions.
+    if expected != null {
+        let whole = expected.len == graph.len && equal_bytes(graph.data, expected.data, graph.len)
+        if !whole && (expected.len != r.pos - start || !equal_bytes(graph.data + start, expected.data, expected.len)) {
+            fatal("bit-vector program does not match expected Core")
+        }
+    }
+    var after: *BVProgram = null
+    if pair { after = bv_program(r, v) }
+    if r.pos != r.size { fatal("trailing bit-vector data") }
+    return check_bit_functions(mem, v, after)
+}
+
+fn check_bit_functions(mem: *Arena, v: *BVProgram, after: *BVProgram) -> BitReport {
+    var report = zeroed(BitReport)
+    report.functions = v.count
+    report.optimized = after != null
+    var id = 0
+    while id < v.count {
+        let scratch = arena()
+        var e = zeroed(BitEngine)
+        e.b = bit_logic(scratch)
+        e.program = v
+        e.root = v.functions + id
+        e.dest = mem
+        e.report = &report
+        bv_check_function(&e, after)
+        report.nodes += e.b.nodes
+        report.work += e.b.work
+        release(scratch)
+        if report.failure != null { break }
+        if report.work > 48000000 { fatal("bit-vector program work limit exceeded") }
+        id += 1
+    }
+    report
+}
+
+// A cubical receipt has no caller-selected signature. Obtain it from
+// the same graph whose code and predicates were just rechecked.
+pub fn replay_bits(mem: *Arena, data: *u8, size: i64) -> *BVProgram {
+    let r = input(mem, data, size)
+    let v = bv_program(r, null)
+    if r.pos != r.size { fatal("trailing bit-vector data") }
+    let report = check_bit_functions(mem, v, null)
+    if report.failure != null { fatal(report.failure) }
+    return v
+}
+
+pub struct BitApplication {
+    admitted: bool
+    value: i64
+    work: i64
+}
+
+// Specialize a previously checked graph to closed arguments. A false
+// precondition leaves the application stuck, even if the code is total.
+pub fn apply_bits(v: *BVProgram, id: i64, values: *i64, count: i64) -> BitApplication {
+    if id < 0 || id >= v.count { fatal("unknown bit-vector function") }
+    let f = v.functions + id
+    let sig = v.types + id
+    if count < 0 || count > BIT_INPUTS || count != f.inputs { fatal("bit-vector argument count mismatch") }
+    let scratch = arena()
+    var call = zeroed(BitApplication)
+    var report = zeroed(BitReport)
+    var e = zeroed(BitEngine)
+    e.program = v
+    e.b = bit_logic(scratch)
+    e.root = f
+    e.dest = scratch
+    e.report = &report
+    var args = zeroed([17]*Bits)
+    var i = 0
+    while i < count {
+        let width = sig.widths[i]
+        if width < 64 && (values[i] >> width) != 0 { fatal("bit-vector input outside declared width") }
+        args[i] = literal_bits(e.b, values[i])
+        i += 1
+    }
+    let guard = bv_eval(&e, sig.guard, &args[0], e.b.one)
+    if report.failure != null { fatal(report.failure) }
+    if guard.bit[0] == e.b.one {
+        let output = bv_execute(&e, id, &args[0], e.b.one, 0)
+        if report.failure != null { fatal(report.failure) }
+        args[count] = output
+        let post = bv_eval(&e, sig.post, &args[0], e.b.one)
+        if report.failure != null { fatal(report.failure) }
+        if post.bit[0] != e.b.one { fatal("bit-vector instance violates its contract") }
+        call.admitted = true
+        call.value = evaluate_bits(e.b, output, values)
+    }
+    call.work = e.steps + e.b.work
+    release(scratch)
+    return call
+}
+
+// Each free neutral expression denotes one independent input. Recompute
+// all internal widths just as for a file, including unreachable branches.
+pub fn check_bit_claim(mem: *Arena, claim: *BVExpr, widths: *i64, count: i64) -> BitReport {
+    if count < 0 || count > BIT_INPUTS { fatal("invalid bit-vector context") }
+    var sig = zeroed(BVSignature)
+    var i = 0
+    while i < count {
+        let w = widths[i]
+        if !bv_valid_width(w) { fatal("invalid bit-vector context width") }
+        sig.widths[i] = w
+        i += 1
+    }
+    var nodes = zeroed(BitCheck)
+    nodes.mem = mem
+    bv_type(claim, &sig, count, 0, &nodes)
+    if claim.width != 1 { fatal("expected one bit-vector proposition") }
+    var report = zeroed(BitReport)
+    var root = zeroed(Function)
+    root.inputs = count
+    root.name = "bv_decide"
+    var e = zeroed(BitEngine)
+    e.root = &root
+    e.memo = nodes.memo
+    e.report = &report
+    e.dest = mem
+    let b = bit_logic(mem)
+    e.b = b
+    var args = zeroed([BIT_INPUTS]*Bits)
+    i = 0
+    while i < count {
+        args[i] = input_bits(b, i, widths[i])
+        i += 1
+    }
+    let test = bv_eval(&e, claim, &args[0], b.one)
+    bv_require(&e, b.one, test.bit[0], "abstract goal failed", null)
+    report.work = b.work
+    report.nodes = b.nodes
+    report
+}

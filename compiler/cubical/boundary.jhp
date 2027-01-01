@@ -1,0 +1,353 @@
+// A face specializes the entire local context. In particular, the type of
+// a variable bound after a dimension can depend on that dimension.
+fn restrict_locals(q: *Logic, x: *Term, v: *Term) {
+    specialize_locals(q, x, v, null)
+}
+
+fn specialize_locals(q: *Logic, x: *Term, v: *Term, face: *Term) {
+    if face == q.k.high { return }
+    var it = q.locals
+    var first: *Assumption = null
+    var last: *Assumption = null
+    while it != null {
+        let a = alloc_one(Assumption, q.k.mem)
+        a.name = it.name
+        if face != null {
+            a.term = judgment(q.k, on_face(q.k, it.term.val, face), on_face(q.k, it.term.ty, face))
+        } else {
+            a.term = judgment(q.k, k_sub(q.k, it.term.val, x, v), k_sub(q.k, it.term.ty, x, v))
+        }
+        if last == null { first = a } else { last.next = a }
+        last = a
+        it = it.next
+    }
+    q.locals = first
+}
+
+// Represent a formula by the dimension whose 1-face it describes. A
+// complementary pair is still nonconstant as a dimension. Its 1-face
+// under intersection is empty and is discarded only when splitting.
+fn check_face(q: *Logic, s: *Syntax, binder: *Token) -> *Term {
+    let k = q.k
+    spend(k)
+    if s.kind == S_NAME {
+        let d = assumption(q, s.site)
+        if d == null || d.ty != null || (binder != null && equal(binder.text, s.site.text)) {
+            error(s.site, "a face must name an outer dimension")
+        }
+        if spelled(s.name, "i0") { return dim_not(k, d.val) }
+        return d.val
+    }
+    q.depth += 1
+    if q.depth > 192 { error(s.site, "face formula too deep") }
+    let a = check_face(q, s.a, binder)
+    let b = check_face(q, s.b, binder)
+    q.depth -= 1
+    if spelled(s.site, "&") { return dim_meet(k, a, b) }
+    return dim_join(k, a, b)
+}
+
+struct FaceBranch {
+    face: *Term
+    body: *Syntax
+    next: *FaceBranch
+}
+
+// Every disjunct has its own restricted context. A nested tactic can
+// choose a different proof on each face. Save the resulting expressions
+// in clause order and reconstruct all restrictions again during replay.
+fn face_branches(q: *Logic, arm: *Syntax, binder: *Token) -> *FaceBranch {
+    let k = q.k
+    k.site = arm.site
+    let extent = check_face(q, arm.b, binder)
+    // A surrounding face can already have set a dimension to the
+    // opposite endpoint. Specializing removes this side, as in add_side.
+    if extent == k.low {
+        if q.proof_mode == PROOF_DRAFT { arm.a = null }
+        return null
+    }
+    var first: *FaceBranch = null
+    var last: *FaceBranch = null
+    var body = arm.a
+    var it = extent
+    while it != null {
+        let face = dim_head(it, K_JOIN)
+        it = dim_tail(it, K_JOIN)
+        if on_face(k, k.high, face) == null { continue }
+        if body == null { error(arm.site, "missing proof for face") }
+        let branch = alloc_one(FaceBranch, k.mem)
+        branch.face = face
+        branch.body = body
+        if q.proof_mode == PROOF_DRAFT && extent.kind == K_JOIN {
+            branch.body = copy_expression(q, body, 0)
+            if last == null { arm.a = branch.body } else { last.body.next = branch.body }
+        }
+        if q.proof_mode == PROOF_REPLAY { body = body.next }
+        if last == null { first = branch } else { last.next = branch }
+        last = branch
+    }
+    if first == null { error(arm.site, "empty face formula") }
+    if q.proof_mode == PROOF_REPLAY && body != null { error(arm.site, "extra proof for face") }
+    return first
+}
+
+fn check_overlaps(k: *Kernel, site: *Token, face: *Term, value: *Term, sides: *Term, message: *u8,
+    diagram: *FaceDiagram) {
+    var other = sides
+    while other != null {
+        let overlap = dim_meet(k, face, other.a)
+        require_on(k, site, value, other.b, overlap, message, diagram)
+        other = other.c
+    }
+}
+
+fn check_box(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    let k = q.k
+    let saved = q.locals
+    let i = k_var(k, s.name, true)
+    let fixed = homogeneous_box(s.site)
+    if !fixed { assume(q, s.name, judgment(k, i, null)) }
+    // A generated hcomp can take its fixed type from the path goal.
+    var ty = wanted
+    if s.a != null { ty = pure_type(q, s.a).val }
+    else if ty == null || !spelled(s.site, "hcomp") { error(s.site, "missing composition type") }
+    q.locals = saved
+    let base = check_expr(q, s.b, k_sub(k, ty, i, k.low)).val
+    let diagram = start_faces(q, s, base)
+    var sides: *Term = null
+    var arm = s.c
+    while arm != null {
+        var branch = face_branches(q, arm, s.name)
+        while branch != null {
+            let face = branch.face
+            specialize_locals(q, null, null, face)
+            assume(q, s.name, judgment(k, i, null))
+            let value = check_expr(q, branch.body, on_face(k, ty, face)).val
+            q.locals = saved
+            record_face(diagram, arm.site, face, value)
+            let start = k_sub(k, value, i, k.low)
+            require_same_on(k, arm.site, start, on_face(k, base, face), "composition side disagrees with base",
+                face, diagram)
+            let side = k_line(k, i, value)
+            check_overlaps(k, arm.site, face, side, sides, "composition sides disagree on overlap", diagram)
+            sides = add_side(k, face, side, sides)
+            branch = branch.next
+        }
+        arm = arm.next
+    }
+    finish_faces(q.compiler, diagram)
+    if spelled(s.site, "fill") || spelled(s.site, "hfill") {
+        // The extra i=0 side and the substitution i & j turn the box
+        // into a path. Keep homogeneous HIT composition homogeneous.
+        var body: *Term = null
+        if fixed {
+            let sys = fill_sides(k, k_var(k, null, true), base, sides, i)
+            body = fixed_compose(k, ty, base, sys)
+        } else { body = fill_to(k, i, ty, base, sides, i) }
+        let left = k_sub(k, body, i, k.low)
+        let right = k_sub(k, body, i, k.high)
+        return judgment(k, k_line(k, i, body), k_bind(k, K_PATH, i, ty, left, right))
+    }
+    if fixed { return judgment(k, fixed_compose(k, ty, base, sides), ty) }
+    return judgment(k, compose(k, k_line(k, i, ty), base, sides), k_sub(k, ty, i, k.high))
+}
+
+fn finite_size(ty: *Ty) -> i64 {
+    if ty.kind == TY_BOOL { return 2 }
+    return ty.count
+}
+
+fn case_index(c: *Compiler, ty: *Ty, name: *Token, cases: **Syntax) -> i64 {
+    if ty.kind == TY_BOOL {
+        if spelled(name, "true") { return 1 }
+        if spelled(name, "false") { return 0 }
+    } else {
+        let field = pattern_variant(ty, lookup(c, name))
+        if field != null { return field.index }
+    }
+    unknown_cubical_pattern(c, name, ty, cases)
+    return 0
+}
+
+// Abstract the scrutinee of a dependent match. Locals introduced after
+// it must not acquire new types when a constructor is substituted.
+fn can_split_finite(q: *Logic, x: *Term) -> bool {
+    var it = q.locals
+    while it != null {
+        if it.term.val.kind == K_VAR && k_free(q.k, it.term.ty, x) { return false }
+        it = it.next
+    }
+    return true
+}
+
+fn case_motive(q: *Logic, site: *Token, x: *Term, wanted: *Term) -> *Term {
+    let k = q.k
+    if wanted == null || x.kind != K_VAR || !k_free(k, wanted, x) { return null }
+    if !can_split_finite(q, x) { error(site, "abstract dependent arguments before this match") }
+    return k_lambda(k, x, wanted)
+}
+
+// Check the family at a fresh element. Only that element varies when
+// specializing each branch, including for a computed scrutinee.
+fn finite_motive(q: *Logic, arm: *Syntax, dom: *Term) -> *Term {
+    let ty = dom.data
+    if arm.next != null { error(arm.next.name, "a finite match takes one return clause") }
+    let g = lookup(q.compiler, arm.name)
+    let runtime = finite_runtime(ty)
+    let symbol = if runtime.family == null { runtime.symbol } else { runtime.family.symbol }
+    if (ty.kind == TY_BOOL && !spelled(arm.name, "Bool") &&
+        (g == null || g.token != null || g.ty != ty || assumption(q, arm.name) != null)) ||
+        (ty.kind != TY_BOOL && g != symbol && g != ty.symbol) {
+        error(arm.name, "finite match return clause requires the scrutinee type")
+    }
+    if arm.b == null { error(arm.name, "missing value in match return clause") }
+    if arm.b.next != null { error(arm.b.next.name, "too many binders in match return clause") }
+    if arm.c != null { error(arm.name, "this return clause takes no induction hypotheses") }
+    let saved = q.locals
+    let x = new_local(q, arm.b.name, dom)
+    let ty_out = pure_type(q, arm.a).val
+    q.locals = saved
+    k_lambda(q.k, x, ty_out)
+}
+
+fn check_cases(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    let subject = check_expr(q, s.a, null)
+    if s.kind == S_CASE && subject.ty.kind == K_HIT { return check_hit_cases(q, s, subject, wanted) }
+    if subject.ty.kind != K_DATA { error(s.site, "cubical match requires a finite or higher inductive type") }
+    return check_finite_cases(q, s, subject, wanted)
+}
+
+fn check_finite_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term) -> *Judgment {
+    let k = q.k
+    let ty = subject.ty.data
+    if s.kind == S_CASE && s.c == null && ty.finite != null {
+        return finite_payload_cases(q, s, subject, wanted)
+    }
+    let count = finite_size(ty)
+    let cases = alloc_array(*Syntax, k.mem, count)
+    if s.kind == S_TABLE {
+        // A reified finite match stores its branches in constructor order.
+        // Recover the type from the scrutinee and check coverage below.
+        var arm = s.b
+        var i = 0
+        while arm != null {
+            if i >= count { error(s.site, "too many branches in rewritten match") }
+            cases[i] = arm
+            i += 1
+            arm = arm.next
+        }
+    } else if s.c != null {
+        if ty.kind != TY_BOOL { error(s.site, "if requires Bool") }
+        cases[0] = s.c
+        cases[1] = s.b
+    } else {
+        var arm = s.b
+        while arm != null {
+            if arm.b != null || arm.c != null { error(arm.name, "finite constructors take no pattern arguments") }
+            let index = case_index(q.compiler, ty, arm.name, cases)
+            if cases[index] != null { report(arm.name, "duplicate pattern for ", arm.name.text) }
+            cases[index] = arm.a
+            arm = arm.next
+        }
+    }
+    let x = subject.val
+    var result = wanted
+    var motive: *Term = null
+    if s.motives != null {
+        motive = finite_motive(q, s.motives, subject.ty)
+        result = k_app(k, motive, x)
+        // A reified dependent match retains its original eliminator
+        // even if substitution has since made its family constant.
+        if s.kind == S_CASE && motive.kind == K_LAM && !k_free(k, motive.a, motive.x) {
+            motive = null
+        }
+    } else if s.kind == S_TABLE && s.c != null {
+        result = pure_type(q, s.c).val
+    } else { motive = case_motive(q, s.site, x, wanted) }
+    var branches: *Term = null
+    var n = count
+    while n > 0 {
+        n -= 1
+        if cases[n] == null { error_guided(s.site, advice.MISSING_CASE, "non-exhaustive cubical match") }
+        let saved = q.locals
+        var expected = result
+        if motive != null {
+            let tag = k_tag(k, ty, n)
+            expected = k_app(k, motive, tag)
+            // Only an inferred family abstracts the original local.
+            if s.motives == null { restrict_locals(q, x, tag) }
+        }
+        let branch_result = check_expr(q, cases[n], expected)
+        q.locals = saved
+        if result == null { result = branch_result.ty }
+        // Specializing even a variable branch later can expose a
+        // lambda, pair or line. Preserve its nondependent result type
+        // once on the first branch, under the ordinary substitutions.
+        let annotation = if n == 0 && motive == null { result } else { null }
+        branches = k_node(k, K_BRANCH, branch_result.val, branches, annotation)
+    }
+    return judgment(k, k_case(k, x, branches, motive, ty), result)
+}
+
+// Boolean operations elaborate to finite eliminations. No new reduction
+// rules are needed for substitution, conversion or runtime lowering.
+fn boolean_case(q: *Logic, test: *Term, yes: *Term, no: *Term) -> *Term {
+    let tail = k_node(q.k, K_BRANCH, yes, null, null)
+    let arms = k_node(q.k, K_BRANCH, no, tail, null)
+    return k_case(q.k, test, arms, null, q.compiler.bool_ty)
+}
+
+fn compare_tags(k: *Kernel, ty: *Ty, subject: *Term, index: i64, same: *Term, other: *Term) -> *Term {
+    var arms: *Term = null
+    var n = finite_size(ty)
+    while n > 0 {
+        n -= 1
+        let value = if index == n { same } else { other }
+        arms = k_node(k, K_BRANCH, value, arms, null)
+    }
+    return k_case(k, subject, arms, null, ty)
+}
+
+fn check_boolean(q: *Logic, s: *Syntax) -> *Judgment {
+    let k = q.k
+    let boolean = q.compiler.bool_ty
+    let ty = k_data(k, boolean)
+    if spelled(s.site, "==") || spelled(s.site, "!=") {
+        if constructor_needs_type(q, s.a) {
+            let b = check_expr(q, s.b, null)
+            if b.ty.kind != K_DATA { error(s.site, "comparison needs finite values") }
+            let a = check_expr(q, s.a, b.ty)
+            return judgment(k, compare_finite(q, b.ty.data, a.val, b.val, spelled(s.site, "==")), ty)
+        }
+        let a = check_expr(q, s.a, null)
+        if a.ty.kind == K_WORD_TYPE || a.ty.kind == K_MATH_TYPE || a.ty.kind == K_BITS_TYPE {
+            return check_integer_op(q, s, a)
+        }
+        if a.ty.kind != K_DATA { error(s.site, "comparison needs finite values") }
+        let b = check_expr(q, s.b, a.ty)
+        return judgment(k, compare_finite(q, a.ty.data, a.val, b.val, spelled(s.site, "==")), ty)
+    }
+    let yes = k_tag(k, boolean, 1)
+    let no = k_tag(k, boolean, 0)
+    let a = check_expr(q, s.a, ty)
+    if spelled(s.site, "!") { return judgment(k, boolean_case(q, a.val, no, yes), ty) }
+    let b = check_expr(q, s.b, ty)
+    if spelled(s.site, "&&") { return judgment(k, boolean_case(q, a.val, b.val, no), ty) }
+    return judgment(k, boolean_case(q, a.val, yes, b.val), ty)
+}
+
+fn compare_finite(q: *Logic, data: *Ty, a: *Term, b: *Term, eq: bool) -> *Term {
+    let k = q.k
+    let same = k_tag(k, q.compiler.bool_ty, eq as i64)
+    let other = k_tag(k, q.compiler.bool_ty, (!eq) as i64)
+    if b.kind == K_TAG { return compare_tags(k, data, a, b.n, same, other) }
+    if a.kind == K_TAG { return compare_tags(k, data, b, a.n, same, other) }
+    var arms: *Term = null
+    var n = finite_size(data)
+    while n > 0 {
+        n -= 1
+        let row = compare_tags(k, data, b, n, same, other)
+        arms = k_node(k, K_BRANCH, row, arms, null)
+    }
+    k_case(k, a, arms, null, data)
+}

@@ -1,0 +1,206 @@
+// A view is a pointer followed by an aligned i64 element count. The
+// two permissions have the same representation, including on wasm32.
+fn slice_kind(ty: *Ty) -> bool {
+    return ty.kind == TY_SLICE || ty.kind == TY_WRITABLE_SLICE || ty.kind == TY_STR
+}
+
+// A later []T can supply the common view type for an array, branch or return.
+// Earlier writable views and strings already have the required layout.
+fn prefer_read_only_slice(prior: *Ty, next: *Ty) -> bool {
+    return next.kind == TY_SLICE && (prior.kind == TY_WRITABLE_SLICE || prior.kind == TY_STR) &&
+        prior.base == next.base
+}
+
+fn slice_type(c: *Compiler, base: *Ty, writable: bool) -> *Ty {
+    let link = if writable { &base.writable_view } else { &base.view }
+    if *link == null {
+        let name = join(c.mem, if writable { "[var]" } else { "[]" }, base.name)
+        let ty = new_ty(c, name, if writable { TY_WRITABLE_SLICE } else { TY_SLICE }, 16)
+        ty.align = 8
+        ty.has_address = true
+        ty.has_view = true
+        ty.base = base
+        *link = ty
+    }
+    return *link
+}
+
+// Selecting one descriptor word through a pointer only needs a scalar
+// load. Still snapshot that word before the next expression can rebind
+// the view. Subscripting must continue to freeze both words together.
+fn slice_word(c: *Compiler, obj: *Value, ty: *Ty, word: i64) -> *Value {
+    if obj.mode == INDIRECT {
+        let place = value(c, ty, obj.pos)
+        place.mode = INDIRECT
+        if word != 0 { place.pos = binary(c, OP_ADD, obj.pos, immediate(c, 8)) }
+        return freeze(c, place)
+    }
+    value(c, ty, freeze(c, obj).pos + word)
+}
+
+fn slice_member(c: *Compiler, obj: *Value, site: *Token) -> *Value {
+    if length_member(site) { return slice_word(c, obj, c.int_ty, 1) }
+    if spelled(site, "data") {
+        if obj.ty.kind != TY_WRITABLE_SLICE { error(site, "raw data requires a writable slice") }
+        return slice_word(c, obj, pointer(c, obj.ty.base), 0)
+    }
+    collection_advice(site, obj.ty)
+    report(site, "unknown slice member ", site.text)
+    return null
+}
+
+fn pack_slice(c: *Compiler, data: *Value, count: i64, writable: bool) -> *Value {
+    let start = slots(c, 2)
+    let ty = slice_type(c, data.ty.base, writable)
+    emit(c, OP_COPY, start, data.pos, 1).memory = ty
+    copy_slots(c, start + 1, count, 1)
+    return value(c, ty, start)
+}
+
+// The caller supplies a live, aligned allocation. Reject lengths whose
+// byte offsets cannot fit the target, and null except at length zero.
+fn slice_from_pointer(c: *Compiler, site: *Token) -> *Value {
+    expect(c, "(")
+    let data = freeze(c, expr(c, 1))
+    if data.ty.kind != TY_PTR { error(site, "slice_from needs a typed pointer") }
+    expect(c, ",")
+    let n = freeze(c, expr(c, 1))
+    require_type(site, c.int_ty, n)
+    expect(c, ")")
+    layout(c, data.ty.base, site, 0)
+    let max_bytes = if c.pointer_bytes == 4 { 4294967295 } else { 9223372036854775807 }
+    let width = data.ty.base.size
+    if width <= 0 { error(site, "slice_from needs a nonempty element type") }
+    let limit = max_bytes / width
+    if n.is_literal && (n.number < 0 || n.number > limit) { error(site, "invalid slice length") }
+    if !n.is_literal {
+        let bound = immediate(c, limit)
+        c.body.last.guard_only = true
+        emit(c, OP_END, 0, n.pos, bound).token = site
+    }
+    let view = alloc_one(SliceFrom, c.mem)
+    view.count = n.pos
+    view.element = data.ty.base
+    check_pointer(c, site, data.pos, view)
+    return pack_slice(c, data, n.pos, true)
+}
+
+fn check_endpoint(c: *Compiler, site: *Token, x: *Value, end: *Value) {
+    if x.is_literal && (x.number < 0 || (end.is_literal && x.number > end.number)) {
+        error(site, "slice range out of bounds")
+    }
+    if x.pos == end.pos || (x.is_literal && (x.number == 0 || end.is_literal)) { return }
+    emit(c, OP_END, 0, x.pos, end.pos).token = site
+}
+
+// Immutable array values have storage in the current frame too. Only
+// expose a read-only view of that storage, including at a call boundary.
+fn array_start(c: *Compiler, obj: *Value, site: *Token) -> i64 {
+    var place = *obj
+    place.borrow_only = false
+    if place.mode == VAL { place.mode = LOCAL }
+    return address(c, &place, site)
+}
+
+// A parameter spelled []T borrows the array as if the caller wrote [..].
+// A generic T still receives a value, and a writable view stays explicit.
+fn call_argument(c: *Compiler, site: *Token, input: *Value, formal: *Field, types: *TypeBinding) -> *Arg {
+    if input.quoted != null && formal != null {
+        if inferred_text(types, formal) { return argument(c, site, quoted_view(c, input)) }
+        if formal.ty.kind == TY_SLICE && (formal.ty.base.kind == TY_PARAM || formal.ty.base == c.byte_ty) {
+            return argument(c, site, view_as(c, input, slice_type(c, c.byte_ty, false)))
+        }
+    }
+    if input.ty.kind == TY_ARRAY && formal != null && formal.ty.kind == TY_WRITABLE_SLICE {
+        error(site, "pass a writable view such as xs[..] from a var array")
+    }
+    if input.ty.kind == TY_ARRAY && formal != null && formal.ty.kind == TY_SLICE {
+        let addr = array_start(c, input, site)
+        let data = value(c, pointer(c, input.ty.base), addr)
+        return argument(c, site, pack_slice(c, data, immediate(c, input.ty.count), false))
+    }
+    return argument(c, site, input)
+}
+
+fn subslice(c: *Compiler, obj: *Value, site: *Token, lo: *Value) -> *Value {
+    if obj.ty.kind == TY_VECTOR { error(site, "cannot slice a SIMD vector") }
+    let array = obj.ty.kind == TY_ARRAY
+    let len = if array { literal(c, obj.ty.count) } else { value(c, c.int_ty, obj.pos + 1) }
+    let inclusive = spelled(c.prev, "..=")
+    var hi = len
+    if !spelled(c.tok, "]") {
+        hi = freeze(c, expr(c, 1))
+        require_type(site, c.int_ty, hi)
+    } else if inclusive {
+        error(c.tok, "give the last index after ..= or use .. to take the rest")
+    }
+    expect(c, "]")
+    if inclusive {
+        // The last index must be an element. Check it before adding
+        // one so that even a maximum i64 input cannot wrap around.
+        if hi.is_literal && (hi.number < 0 || hi.number == 9223372036854775807 ||
+            (len.is_literal && hi.number >= len.number)) { error(site, "slice range out of bounds") }
+        if !hi.is_literal || !len.is_literal { emit(c, OP_INDEX, 0, hi.pos, len.pos).token = site }
+        if hi.is_literal { hi = literal(c, hi.number + 1) }
+        else { hi = value(c, c.int_ty, binary(c, OP_ADD, hi.pos, immediate(c, 1))) }
+    } else {
+        check_endpoint(c, site, hi, len)
+    }
+    check_endpoint(c, site, lo, hi)
+    var writable = obj.ty.kind == TY_WRITABLE_SLICE
+    var start = obj.pos
+    if array {
+        writable = obj.mode != VAL && !obj.borrow_only
+        start = array_start(c, obj, site)
+    }
+    var data = value(c, pointer(c, obj.ty.base), start)
+    var count = hi.pos
+    if !lo.is_literal || lo.number != 0 {
+        data = pointer_step(c, data, lo, OP_END, true, site)
+        count = binary(c, OP_SUB, hi.pos, lo.pos)
+    }
+    let result = pack_slice(c, data, count, writable)
+    if obj.ty == c.str_ty { result.ty = c.str_ty }
+    return result
+}
+
+fn subscript(c: *Compiler, input_value: *Value, site: *Token) -> *Value {
+    // Snapshot both words before an endpoint expression can rebind a
+    // variable or change the descriptor through an alias.
+    let view = slice_kind(input_value.ty)
+    let obj = if view { freeze(c, input_value) } else { input_value }
+    let index = if range_marker(c.tok) { literal(c, 0) } else { freeze(c, expr(c, 1)) }
+    require_type(site, c.int_ty, index)
+    if range_marker(c.tok) { take(c); return subslice(c, quoted_view(c, obj), site, index) }
+    expect(c, "]")
+    // Keep access to the trailing zero on a C string. A str always
+    // takes the checked slice path, including one built from a literal.
+    if obj.ty.kind == TY_PTR {
+        if obj.quoted != null {
+            if index.is_literal {
+                if index.number < 0 || index.number > obj.quoted.size { error(site, "string literal index out of bounds") }
+            } else {
+                emit(c, OP_INDEX, 0, index.pos, immediate(c, obj.quoted.size + 1)).token = site
+            }
+        }
+        let place = deref(c, pointer_step(c, obj, index, OP_INDEX, obj.quoted != null, site), site)
+        if obj.quoted != null { return freeze(c, place) }
+        return place
+    }
+    if !view { return index_array(c, obj, site, index) }
+    return index_slice(c, obj, site, index)
+}
+
+fn index_slice(c: *Compiler, obj: *Value, site: *Token, index: *Value) -> *Value {
+    index_slice_limit(c, obj, site, index, obj.pos + 1)
+}
+
+// A comparison can share the captured length after testing it for equality.
+fn index_slice_limit(c: *Compiler, obj: *Value, site: *Token, index: *Value, limit: i64) -> *Value {
+    if index.is_literal && index.number < 0 { error(site, "slice index out of bounds") }
+    emit(c, OP_INDEX, 0, index.pos, limit).token = site
+    let data = value(c, pointer(c, obj.ty.base), obj.pos)
+    let place = deref(c, pointer_step(c, data, index, OP_INDEX, true, site), site)
+    if obj.ty.kind != TY_WRITABLE_SLICE { return read_place(c, place, null) }
+    return place
+}

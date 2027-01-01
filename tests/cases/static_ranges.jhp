@@ -1,0 +1,359 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import std.text { contains, replace }
+
+fn accepted(ctx: *Context, source: str) {
+    for level in ["-O0", "-O3"] {
+        let core = invoke(ctx, [ctx.compiler, "emit-core", str(level), "-e", source])
+        for op in ["  bounds %", "  index %", "  endpoint %"] { expect(!contains(core, str(op))) }
+        expect_command(ctx, [ctx.compiler, "run", str(level), "-e", source], 42, exact(""), exact(""))
+    }
+}
+
+fn rejected(ctx: *Context, source: str) {
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "emit-core", str(level), "-e", source],
+            1, exact(""), includes("could not prove"))
+    }
+}
+
+// All direct calls contribute. A second unconstrained use invalidates the first proof.
+pub fn test_callers(ctx: *Context) {
+    let source: str = `fn at(i: i64) -> i64 = [0, 42][i]
+fn main(argc: i64) -> i64 = at(argc & 1) + at(0)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "at(0)", "at(argc)"))
+    rejected(ctx, replace(ctx.mem, source, "at(0)", "at(argc + 1)"))
+}
+
+// The returned word is bounded by the actual argument, including a dynamic length.
+pub fn test_result(ctx: *Context) {
+    let source: str = `import std.io { fatal }
+fn checked(n: i64, limit: i64) -> i64 {
+    if n < 0 || n >= limit { fatal("outside") }
+    n
+}
+fn lookup(xs: []i64, n: i64) -> i64 = xs[checked(n, xs.len)]
+fn main(argc: i64) -> i64 = lookup([0, 42], argc)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "n >= limit", "n > limit"))
+    rejected(ctx, replace(ctx.mem, source, "xs.len", "xs.len + 1"))
+}
+
+// A callee can establish facts about the argument on every normal return.
+pub fn test_predicate(ctx: *Context) {
+    let source: str = `import std.io { fatal }
+fn demand(ok: bool) { if !ok { fatal("outside") } }
+fn main(argc: i64) -> i64 {
+    demand(argc > 0 && argc < 3)
+    [10, 42, 3][argc] / argc
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "fatal(\"outside\")", "return"))
+    rejected(ctx, replace(ctx.mem, source, "argc > 0", "argc >= 0"))
+}
+
+// Bounds carried unchanged through recursion need an independent entry.
+pub fn test_forwarding(ctx: *Context) {
+    let source: str = `fn take(i: i64, n: i64) -> i64 {
+    if n <= 0 { return [0, 42][i] }
+    take(i, n - 1)
+}
+fn main(argc: i64) -> i64 = take(argc & 1, argc)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "take(i, n", "take(i + 1, n"))
+}
+
+// The exit count of the producer bounds the entire reverse walk.
+pub fn test_reverse(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    var stack = zeroed([60]i64)
+    var n = 0
+    while n < 60 && n < argc {
+        stack[n] = 42
+        n += 1
+    }
+    var sum = 0
+    while n > 0 {
+        n -= 1
+        sum += stack[n]
+    }
+    sum
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "n < 60", "n <= 60"))
+    rejected(ctx, replace(ctx.mem, source, "n -= 1", "n -= 2"))
+}
+
+// A traced loop can change both ends of a large array but not an earlier snapshot.
+pub fn test_array_writes(ctx: *Context) {
+    let source: str = `fn main() -> i64 {
+    var a = zeroed([256]i64)
+    a[255] = 1
+    let saved = a[255]
+    for i in 0..2 { a[255 * i] = 2 }
+    [0, 42][saved]
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "[saved]", "[a[0]]"))
+    rejected(ctx, replace(ctx.mem, source, "[saved]", "[a[255]]"))
+}
+
+// Only a snapshot of the initial zero stays in bounds after an unknown number of writes.
+pub fn test_zero_prefix(ctx: *Context) {
+    let source: str = `struct Scratch { items: [128]i64, index: i64 }
+fn main(argc: i64) -> i64 {
+    var b = zeroed(Scratch)
+    let original = b.index
+    for i in 0..argc { b.index = 1 }
+    [42][original]
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "[original]", "[b.index]"))
+}
+
+// A dynamic field write also invalidates an earlier observation of a packed word.
+pub fn test_packed_writes(ctx: *Context) {
+    let source: str = `struct Item { value: u8, tag: u8 }
+fn main(argc: i64) -> i64 {
+    var a = zeroed([256]Item)
+    let saved = a[255].value
+    if saved >= 2 { return 0 }
+    a[argc & 255].value = 2
+    [42, 0][saved as i64]
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "saved as i64", "a[255].value as i64"))
+}
+
+// A nonempty half-open interval has a representable midpoint below its end.
+pub fn test_midpoint(ctx: *Context) {
+    let source: str = `fn find(xs: []i64, key: i64) -> i64 {
+    var lo = 0
+    var hi = xs.len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let x = xs[mid]
+        if x == key { return 42 }
+        if x < key { lo = mid + 1 } else { hi = mid }
+    }
+    0
+}
+fn main(argc: i64) -> i64 = find([1, 2, 3], argc)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "/ 2", "/ 1"))
+    rejected(ctx, replace(ctx.mem, source, "lo < hi", "lo <= hi"))
+}
+
+// A checked unsigned index excludes every high-bit word.
+pub fn test_unsigned(ctx: *Context) {
+    let source: str = `fn at(n: u64) -> i64 {
+    if n >= 2 { return 0 }
+    [0, 42][n as i64]
+}
+fn main(argc: i64) -> i64 = at(argc as u64) + at(18446744073709551615)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "n >= 2", "n > 2"))
+}
+
+// A store through a previously saved pointer invalidates the checked word.
+pub fn test_exposure(ctx: *Context) {
+    let source: str = `fn change(p: *i64) { *p = 0 }
+fn main(argc: i64) -> i64 {
+    var n = argc
+    let p = &n
+    if n < 1 { return 0 }
+    let saved = n
+    change(p)
+    42 / saved
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "42 / saved", "42 / n"))
+}
+
+// Boolean bytes can be reinterpreted without passing through a comparison.
+pub fn test_storage(ctx: *Context) {
+    let source: str = `union Byte { raw: u8, flag: bool }
+fn at(b: bool) -> i64 = [0, 42][b as i64]
+fn main() -> i64 { let v = Byte { raw: 7 }; at(v.flag) }`
+    rejected(ctx, source)
+    rejected(ctx, `union Byte { raw: u8, flag: bool }
+fn raw() -> bool { let v = Byte { raw: 7 }; v.flag }
+fn main() -> i64 = [0, 42][raw() as i64]`)
+}
+
+// The coordinate check must still hold after signed wrap and all incoming paths.
+pub fn test_wrap(ctx: *Context) {
+    rejected(ctx, `fn main(n: i64) -> i64 {
+    if n < 0 { return 0 }
+    let i = n + 1
+    if i < 2 { return [1, 42][i] }
+    0
+}`)
+    rejected(ctx, `fn main(n: i64) -> i64 {
+    let d = if n > 1 { 2 } else { -1 }
+    -9223372036854775808 / d
+}`)
+}
+
+// Proof replay can check a declaration under its contract. An open library
+// and a concrete call with an invalid input must independently justify it.
+pub fn test_declarations(ctx: *Context) {
+    let source: str = "pub verified fn at(i: i64) -> i64 requires 0 <= i < 2 ensures result >= 0 = [0, 42][i]"
+    let file = format(ctx.mem, f"{ctx.tmp}/contract.jhp")
+    write(ctx, file, source)
+    jihoop(ctx, ["check", file])
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source],
+        1, exact(""), includes("could not prove"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", format(ctx.mem, f"{source}\nfn main() -> i64 = at(2)")],
+        1, exact(""), includes("precondition"))
+}
+
+// Short-circuit and constant branches can make an operation unreachable.
+// A data-dependent branch with the same expression must still be rejected.
+pub fn test_dead_edges(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    if false && 1 / 0 > 0 { return 1 }
+    if true || [0, 1][argc] == 2 { return 42 }
+    3 % 0
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "false &&", "argc < 1 &&"))
+    rejected(ctx, replace(ctx.mem, source, "true ||", "argc > 1 ||"))
+}
+
+// Observe the same length first as a scalar, then as part of a slice.
+// Reassigning the descriptor directly or through an alias invalidates it.
+pub fn test_reloads(ctx: *Context) {
+    let source: str = `struct Row { tag: i64, xs: []i64 }
+fn shorten(row: *Row) { row.xs = row.xs[..0] }
+fn read(row: *Row) -> i64 {
+    if row.xs.len != 2 { return 0 }
+    row.xs[1]
+}
+fn main() -> i64 {
+    let values = [0, 42]
+    var row = Row { tag: 1, xs: values[..] }
+    read(&row)
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "row.xs[1]", "shorten(row); row.xs[1]"))
+    rejected(ctx, replace(ctx.mem, source, "row.xs[1]", "row.xs = row.xs[..0]; row.xs[1]"))
+}
+
+// Reading eight byte fields between a slice length check and its use
+// preserves the earlier full-word observation.
+pub fn test_mixed_reloads(ctx: *Context) {
+    let source: str = `struct Row { xs: []i64, bits: [8]u8 }
+fn read(row: *Row) -> i64 {
+    if row.xs.len != 2 { return 0 }
+    let a = row.bits[0] + row.bits[1] + row.bits[2] + row.bits[3]
+    let b = row.bits[4] + row.bits[5] + row.bits[6] + row.bits[7]
+    row.xs[1] + (a as i64) + (b as i64)
+}`
+    for target in ["x86_64", "wasm32"] {
+        jihoop(ctx, ["check", "--lib", "--static-safety", "--target", str(target), "-e", source])
+    }
+}
+
+// A constant trace can prove the selected length. A later visit to the
+// same site may fail even when both the first and last visits succeed.
+pub fn test_visits(ctx: *Context) {
+    let source: str = `fn main(n: i64) -> i64 {
+    let xs = [for i in 0..6 if i == 3 => i * 14]
+    var result = xs[0]
+    if n < 0 { result = 0 }
+    result
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "i == 3", "i == 6"))
+    rejected(ctx, `fn main() -> i64 {
+    var sum = 0
+    for i in 0..5 { sum += 1 / (i - 2) }
+    sum
+}`)
+    rejected(ctx, `fn main(n: i64) -> i64 {
+    var k = 0
+    for i in 0..4 {
+        k += [0, 42][i]
+        if n == 0 { break }
+    }
+    k
+}`)
+}
+
+// The body has to work at every indirect call, including a second use
+// via a copy. A closure result must also be initialized on every path.
+pub fn test_closure_inputs(ctx: *Context) {
+    let source: str = `fn main() -> i64 {
+    let extra = 1
+    let get: fn[1]([]i64) -> i64 = fn xs => xs[1] + extra
+    let other = get
+    let xs = [0, 20]
+    get(xs[..]) + other(xs[..])
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "other(xs[..])", "other(xs[..1])"))
+    rejected(ctx, `fn main(n: i64) -> i64 {
+    let f: fn[1]() -> i64 = if n == 0 { fn() => n } else { zeroed(fn[1]() -> i64) }
+    f()
+}`)
+}
+
+// A recursive path may reuse the result of the same function, but
+// must not apply a transformation before returning it.
+pub fn test_recursive_result(ctx: *Context) {
+    let source: str = `fn pos(n: i64) -> i64 = if n <= 0 { 1 } else { pos(n - 1) }
+fn main(argc: i64) -> i64 = [0, 42][pos(argc)]`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "pos(n - 1)", "pos(n - 1) + 1"))
+    rejected(ctx, replace(ctx.mem, source, "{ 1 }", "{ 2 }"))
+}
+
+// Only an identical runtime and its imports can supply the raw allocator's non-null guarantee.
+pub fn test_relocated_runtime(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let lib = format(ctx.mem, f"{ctx.root}/lib")
+    set_env(ctx, "JIHOOP_LIB", lib)
+    run(ctx, ["cp", "-R", lib, "copy"])
+    write(ctx, "sample.jhp", `import "copy/std/arena.jhp" *
+fn main(argc: i64) -> i64 {
+    let mem = arena()
+    defer release(mem)
+    let n = argc & 1
+    slice_from(alloc_array(i64, mem, n), n).len
+}`)
+    jihoop(ctx, ["check", "--offline", "sample.jhp"])
+    let imported: str = "copy/std/bytes.jhp"
+    replace_file(ctx, imported, format(ctx.mem, f"{read(ctx, imported)}\n"))
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "sample.jhp"],
+        1, exact(""), includes("could not prove the pointer is non-null"))
+
+    // The library's checked constructor must still work across runtime revisions.
+    write(ctx, "slice.jhp", `import "copy/std/arena.jhp" *
+fn main(argc: i64) -> i64 {
+    let mem = arena()
+    defer release(mem)
+    let n = argc - 1
+    let xs = alloc_slice(i64, mem, n)
+    if xs.len != n || xs.data == null { return 1 }
+    if xs.len == 0 { return 0 }
+    xs[0] = 42
+    xs[0]
+}`)
+    expect_command(ctx, [ctx.compiler, "run", "--offline", "slice.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "--offline", "slice.jhp", "--", "one"], 42, exact(""), exact(""))
+}
+
+// A plain function pointer carries the same input obligations as a
+// closure. An additional call on a shorter slice must invalidate the proof.
+pub fn test_function_inputs(ctx: *Context) {
+    let source: str = `fn apply(f: fn([]i64) -> i64, xs: []i64) -> i64 = f(xs)
+fn pick(xs: []i64) -> i64 = xs[1]
+fn main() -> i64 {
+    let xs = [0, 21]
+    apply(pick, xs[..]) + apply(pick, xs[..2])
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "xs[..2]", "xs[..1]"))
+}

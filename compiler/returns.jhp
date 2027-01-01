@@ -1,0 +1,148 @@
+// Normally we choose a result only after checking the last expression.
+// A call back into this function can fix it sooner, from a base case.
+struct ReturnSite {
+    code: *Ins
+    site: *Token
+    v: *Value
+    next: *ReturnSite
+}
+
+fn recursive_result_error(site: *Token, f: *Function) {
+    report_guided(site, advice.RECURSION, "add a return type with -> for recursive function ", f.name.text)
+}
+
+fn missing_result(site: *Token) {
+    error_guided(site, advice.TYPE, "not every path returns a value. Return a value on every path or remove the value after return")
+}
+
+// Only a complete returned if or match can provide a base case. In
+// particular, a local initializer, a discarded statement or the left
+// operand of a comparison does not determine the function's result.
+fn result_expr(c: *Compiler, expected: *Ty, close: *Token) -> *Value {
+    let head = c.tok
+    if spelled(head, "if") || spelled(head, "match") {
+        let end = operand_end(head, 0)
+        if ends_expression(end) && (close == null || end.next == close) {
+            let body = c.body
+            let outer = body.tail
+            let earlier = body.base_case
+            body.tail = head
+            let result = choice_expr(c, expected, close)
+            body.tail = outer
+            body.base_case = earlier
+            return result
+        }
+    }
+    return choice_expr(c, expected, close)
+}
+
+fn choose_exits(c: *Compiler, initial: *Value) -> *Value {
+    var chosen = initial
+    var r = c.body.returns
+    while r != null {
+        if chosen == null { chosen = r.v }
+        else { chosen = prefer_exit(c, chosen, r.v) }
+        r = r.next
+    }
+    chosen
+}
+
+// Pick a type only from completed values in this very specialization.
+// A pending constructor, null or an unreachable branch supplies no layout.
+fn recursive_result(c: *Compiler) -> *Ty {
+    let base = choose_exits(c, c.body.base_case)
+    if base == null || base.ty == c.never || base.ty == c.unit ||
+        base.ty == c.null_ty || base.ty.kind == TY_HINT { return null }
+    return base.ty
+}
+
+// Without a value, a block can still be a recursive procedure. Check
+// every earlier and later return against that provisional signature.
+fn procedure_exits(c: *Compiler, body: *Body) {
+    var r = body.returns
+    while r != null {
+        if r.v.ty != c.unit { recursive_result_error(r.site, body.func) }
+        r = r.next
+    }
+}
+
+fn has_return_value(t: *Token) -> bool {
+    same_line(t, t.next) && !spelled(t.next, "}") && !spelled(t.next, ";") && !spelled(t.next, ",")
+}
+
+// A prior concrete return can supply a constructor type to a later
+// return. Keep unsuffixed integers flexible until we see the other paths.
+fn return_hint(c: *Compiler) -> *Ty {
+    let body = c.body
+    if body == null || body.func == null { return null }
+    if body.func.result != null { return body.func.result }
+    if body.returns == null { return null }
+    let v = body.returns.v
+    if v.has_range || v.ty == c.null_ty { return null }
+    v.ty
+}
+
+fn inferred_exit(c: *Compiler, site: *Token, input: *Value) {
+    if input.ty == c.never { return }
+    let r = alloc_one(ReturnSite, c.mem)
+    r.site = site
+    r.v = quoted_view(c, freeze(c, input))
+    r.next = c.body.returns
+    c.body.returns = r
+    // All implicit conversions accepted by require_value preserve slot
+    // count, including null, borrowing a slice and exact float literals.
+    emit_cleanups(c, null)
+    r.code = emit(c, OP_RETURN, 0, r.v.pos, words(r.v.ty))
+}
+
+// Prefer the concrete type over null or a flexible literal in either
+// order. Every exit is checked against the choice below.
+fn prefer_exit(c: *Compiler, a: *Value, b: *Value) -> *Value {
+    if a.ty == c.never || a.ty == c.null_ty || a.ty.kind == TY_HINT { return b }
+    if a.ty == c.int_ty && a.has_range &&
+        (b.ty == c.byte_ty || b.ty.kind == TY_FLOAT || fixed_integer(b.ty)) { return b }
+    if a.ty == c.byte_ty && b.ty == c.int_ty && !b.has_range { return b }
+    if prefer_read_only_slice(a.ty, b.ty) { return b }
+    a
+}
+
+fn finish_result(c: *Compiler, f: *Function, result: *Value) -> *Value {
+    let body = c.body
+    let site = body.result_site
+    // A recursive call may already have used this layout, including
+    // register classes and mutability. No later exit may change it.
+    var ty = f.result
+    if ty == null { ty = choose_exits(c, result).ty }
+    if ty.kind == TY_HINT {
+        if result.ty.kind == TY_HINT { ty = choice_type(c, ty, result.ty) }
+        var r = body.returns
+        while r != null && ty.kind == TY_HINT {
+            if r.v.ty.kind == TY_HINT { ty = choice_type(c, ty, r.v.ty) }
+            r = r.next
+        }
+    }
+    if ty.kind == TY_HINT { missing_constructor_type(ty.choices.name, ty.type_args) }
+    // With no returning path and no explicit return value, the function
+    // itself cannot return. Wrappers preserve this fact across modules.
+    if ty == c.null_ty {
+        error(site, "cannot infer a result type here. Add an explicit return type with ->")
+    }
+    if ty != c.unit && result.ty == c.unit { missing_result(site) }
+    var r = body.returns
+    while r != null {
+        if (r.v.ty == c.unit) != (ty == c.unit) ||
+            (ty == c.unit && result.ty != c.unit && result.ty != c.never) {
+            missing_result(r.site)
+        }
+        if r.v.ty.kind == TY_HINT {
+            r.v = complete_choice(c, r.v, ty)
+            r.code.x = r.v.pos
+            r.code.y = words(ty)
+        }
+        require_value(r.site, ty, r.v)
+        r = r.next
+    }
+    f.result = ty
+    if result.ty.kind == TY_HINT { return complete_choice(c, result, ty) }
+    return result
+}

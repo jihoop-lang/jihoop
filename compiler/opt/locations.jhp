@@ -1,0 +1,234 @@
+// ARM64 uses X0..X7 and X13..X16 between calls and X19..X28 across calls.
+// Wasm maps reusable locations 3..127 onto i64 parameters or locals.
+// Most indices fit in a single LEB128 byte.
+struct Locations {
+    slots: *Slot
+    memory: i64
+    saved: i64
+    locals: i64
+    calls: i64
+    near: bool
+}
+
+fn frame_word(p: *Locations, n: i64) -> i64 {
+    if p.slots == null { return n }
+    return p.slots[n].frame
+}
+
+fn assigned(p: *Locations, n: i64) -> i64 {
+    if p.slots == null { return 0 }
+    return p.slots[n].reg
+}
+
+fn slot_literal(p: *Locations, n: i64) -> bool {
+    return p.slots != null && known(p.slots + n)
+}
+
+struct PhysicalRegister { end: i64, owner: *Slot }
+struct LocationBank { regs: [128]PhysicalRegister }
+
+// At a read position, remember the last instruction that could have
+// clobbered an argument register, and the instruction reading it now.
+struct ArmClobber { call: i64, assembly: i64, read: *Ins }
+
+fn arm_argument_register(i: *Ins, n: i64) -> i64 {
+    let arg = n - i.x
+    if arg < 0 || arg >= i.y { return -1 }
+    let reg = if i.kind == OP_ASM { i.assembly.inputs[arg] } else { arg }
+    if reg < 8 { return reg }
+    -1
+}
+
+// Leave X0..X7 in place at both ends of a call. At entry, a parameter
+// can use only its own incoming register. At a call or asm, an argument
+// can use only its destination register. Conflicting requirements fall
+// back to registers outside the argument bank, avoiding parallel moves.
+fn arm_argument(bank: *LocationBank, s: *Slot, n: i64, inputs: i64, last: *Ins, clobbers: []ArmClobber) -> i64 {
+    let input = n < inputs && n < 8
+    if last != null && (last.kind == OP_CALL || last.kind == OP_ASM) {
+        let reg = arm_argument_register(last, n)
+        if input && reg != n { return -1 }
+        return reg
+    }
+    if input { return n }
+    // A call often receives a contiguous range of snapshots. A value
+    // used for the last time by its snapshot can already be in place.
+    if last != null && last.kind == OP_COPY {
+        let end = s[last.dst].end
+        if end < 0 || end >= clobbers.len { return -1 }
+        let next = clobbers[end].read
+        if next != null && (next.kind == OP_CALL || next.kind == OP_ASM) {
+            let reg = arm_argument_register(next, last.dst)
+            if reg >= 0 && reg < 8 {
+                if bank.regs[reg].end < s[n].begin { return reg }
+            }
+        }
+    }
+    // Reuse a call result, a return register, or the source of a copy
+    // when its lifetime ends at this definition.
+    let d = s[n].definition
+    if last != null && last.kind == OP_RETURN { return 0 }
+    if d != null && d.kind == OP_CALL { return 0 }
+    if d != null && d.kind == OP_COPY && s[d.x].reg != 0 && s[d.x].reg <= 8 {
+        return s[d.x].reg - 1
+    }
+    // Allocate short-lived values from the high end first, leaving the
+    // first few registers free for the next call.
+    var r = 7
+    while r >= 0 && bank.regs[r].end >= s[n].begin { r -= 1 }
+    r
+}
+
+// Scan by first use. Under pressure, keep the interval that ends sooner.
+// A displaced value goes to the frame for its entire lifetime.
+fn place_slot(bank: *LocationBank, slot: *Slot, wasm: bool, across: bool, arg: i64) {
+    // Keep zero as the stack sentinel even when assigning X0.
+    if arg >= 0 && arg < 8 {
+        if bank.regs[arg].end < slot.begin {
+            slot.reg = arg + 1
+            bank.regs[arg].end = slot.end
+            return
+        }
+    }
+    var reg = 13
+    if wasm {
+        reg = 3
+    } else if across { reg = 19 }
+    var best = 0
+    var chosen: *PhysicalRegister = null
+    var last = slot.end
+    while reg < 128 {
+        if !wasm && reg > 28 { break }
+        if !wasm && reg == 17 { reg = 19 }
+        if bank.regs[reg].end < slot.begin {
+            best = reg
+            chosen = &bank.regs[reg]
+            break
+        }
+        if bank.regs[reg].end > last {
+            best = reg
+            chosen = &bank.regs[reg]
+            last = bank.regs[reg].end
+        }
+        reg += 1
+    }
+    if chosen != null {
+        if chosen.end >= slot.begin { chosen.owner.reg = 0 }
+        slot.reg = if wasm { best } else { best + 1 }
+        chosen.owner = slot
+        chosen.end = slot.end
+    }
+}
+
+fn locations(a: *Arena, body: *Body, optimize: bool, wasm: bool) -> *Locations {
+    reset_arena(a)
+    let p = alloc_one(Locations, a)
+    if body.unstructured {
+        p.memory = body.slots
+        return p
+    }
+    let s = allocation_facts(a, body, optimize, wasm)
+    p.slots = s
+    let positions = body.last.position + 2
+    var clobbers = zeroed([var]ArmClobber)
+    let starts = alloc_slice(i64, a, positions)
+    let bank = alloc_one(LocationBank, a)
+    // Large input lists use one memory.copy. Retain unused words as
+    // well, since the operands of a bulk copy must stay consecutive.
+    var bulk = if optimize { 0 } else { body.inputs }
+    if wasm && body.inputs > WASM_VALUE_INPUTS {
+        bulk = body.inputs
+        var word = 0
+        while word < bulk {
+            s[word].grouped = true
+            word += 1
+        }
+    }
+    if !wasm {
+        clobbers = alloc_slice(ArmClobber, a, positions)
+        var last = zeroed(ArmClobber)
+        // Bound the emitted ARM instruction count, allowing for spills,
+        // copies, the prologue and the maximum number of saved registers.
+        var bound = 64 + body.inputs * 8
+        var i = body.first
+        var pos = 1
+        while pos < clobbers.len {
+            clobbers[pos] = last
+            let read = pos
+            pos += 1
+            if i == null || read != i.position { continue }
+            clobbers[read].read = i
+            bound += 64
+            if i.kind == OP_CALL || i.kind == OP_INVOKE {
+                p.calls += 1
+                last.call = i.position
+                bound += i.y * 8
+            } else if i.kind == OP_ASM {
+                // X13..X16 survive inline assembly. Only the child path
+                // of clone links a call, without returning to this frame.
+                last.assembly = i.position
+                bound += i.y * 8 + i.assembly.code.len / 4
+                if i.assembly.child != null { bound += 7 }
+            }
+            i = i.next
+        }
+        if i != null { fatal("inconsistent ARM instruction positions") }
+        p.near = bound < 262144
+    }
+    var n = body.slots
+    while n > 0 {
+        n -= 1
+        let slot = s + n
+        if needs_location(slot, n, body.inputs) && scalar(slot) && !known(slot) {
+            queue_interval(starts, slot, n)
+        }
+    }
+    var pos = 1
+    while pos < starts.len {
+        var node = starts[pos]
+        while node != 0 {
+            let slot = s + node - 1
+            var across = false
+            var arg = -1
+            if !wasm {
+                let end = slot.end
+                if end < 0 || end >= clobbers.len { fatal("invalid ARM live interval") }
+                let last = clobbers[end]
+                across = last.call >= pos
+                if !across && last.assembly < pos {
+                    arg = arm_argument(bank, s, node - 1, body.inputs, last.read, clobbers)
+                }
+            }
+            place_slot(bank, slot, wasm, across, arg)
+            node = slot.next_interval
+        }
+        pos += 1
+    }
+    n = 0
+    while n < body.slots {
+        let slot = s + n
+        if n < bulk || needs_location(slot, n, body.inputs) {
+            let r = slot.reg
+            if r == 0 {
+                if !known(slot) {
+                    slot.frame = p.memory
+                    p.memory += 1
+                }
+            } else if wasm {
+                if r - 2 > p.locals { p.locals = r - 2 }
+            } else if r - 1 >= 19 {
+                p.saved = p.saved | (1 << (r - 1))
+            }
+        }
+        n += 1
+    }
+    return p
+}
+
+fn may_equal(p: *Locations, slot: i64, value: i64) -> bool {
+    return !slot_literal(p, slot) || p.slots[slot].definition.x == value
+}
+
+fn may_overflow(p: *Locations, i: *Ins) -> bool {
+    return may_equal(p, i.y, -1) && may_equal(p, i.x, -9223372036854775807 - 1)
+}

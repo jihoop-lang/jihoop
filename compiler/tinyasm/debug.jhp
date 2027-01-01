@@ -1,0 +1,158 @@
+// Record code offsets while emitting functions. Final addresses depend
+// on native section layout or the size prefix of each WebAssembly body.
+struct DebugInfo {
+    compiler: *Compiler
+    mem: *Arena
+    path: *u8
+    compiled: i64
+    variables: bool
+    adapter: bool
+    dispatch: *DebugDispatch
+    first: *DebugRange
+    last: *DebugRange
+}
+
+struct DebugRange {
+    name: *u8
+    decl: *Token
+    start: i64
+    end: i64
+    function: *Function
+    body: i64
+    frame: i64
+    wasm_base: i64
+    unwind: DebugFrame
+    first: *DebugRow
+    last: *DebugRow
+    next: *DebugRange
+}
+
+struct DebugRow { pc: i64, site: *Token, next: *DebugRow }
+
+fn debug_source(site: *Token) -> bool {
+    site != null && site.src != null && !site.src.builtin &&
+        site.src.path != null && site.src.path[0] != 0 && site.line > 0
+}
+
+// Only instructions which emitted bytes get rows. This drops labels,
+// eliminated stores and the unused operands of a combined instruction.
+fn debug_row(d: *DebugInfo, pc: i64, site: *Token) {
+    if d.adapter || !debug_source(site) { return }
+    let r = d.last
+    if r.last != null && r.last.site.src == site.src && r.last.site.line == site.line { return }
+    let row = alloc_one(DebugRow, d.mem)
+    row.pc = pc
+    row.site = site
+    if r.first == null { r.first = row } else { r.last.next = row }
+    r.last = row
+}
+
+// Lowering records a variable's lifetime with instruction boundaries.
+// Several instructions can share the same end after e.g. a zero fill.
+// Only -O0 is free to reuse position after checking the body.
+fn debug_instructions(d: *DebugInfo, pc: i64, end: i64, first: *Ins, last: *Ins) {
+    let test = d.dispatch
+    var site = first.token
+    if test != null {
+        if first == test.first { test.active = true }
+        if test.active { site = test.site }
+        if last == test.last { d.dispatch = test.next }
+    }
+    if end > pc { debug_row(d, pc, site) }
+    if !d.variables { return }
+    var i = first
+    while i != last {
+        i.position = end
+        i = i.next
+    }
+    last.position = end
+}
+
+fn debug_range(d: *DebugInfo, start: i64, name: *u8, decl: *Token) {
+    let r = alloc_one(DebugRange, d.mem)
+    r.name = name
+    r.decl = decl
+    r.start = start
+    if d.first == null { d.first = r } else { d.last.next = r }
+    d.last = r
+}
+
+fn debug_enter(d: *DebugInfo, f: *Function, start: i64) {
+    let site = f.name
+    d.dispatch = if f.code.debug != null { f.code.debug.tests } else { null }
+    // Both C call adapters and finite runtime definitions lack a parsed
+    // function body. Only the latter have source code to step through.
+    d.adapter = f.code.c_adapter
+    if d.adapter {
+        debug_range(d, start, join(d.mem, site.text, "$adapter"), null)
+    } else if !debug_source(site) {
+        // Leave main available for the user's definition in C.
+        let name = if equal(site.text, "main") { "$c_entry" } else { site.text }
+        debug_range(d, start, name, null)
+    } else { debug_range(d, start, site.text, site) }
+    d.last.unwind.startup = f.startup
+}
+
+// At -O0 every input has its own frame slot once the prologue has
+// finished. Optimized code can elide slots or keep them in registers.
+fn debug_frame(d: *DebugInfo, f: *Function, pc: i64, base: i64, slots: *Slot) {
+    if !d.variables || d.last.decl == null { return }
+    d.last.function = f
+    d.last.body = pc
+    // Native calls use the caller's SP, two words above FP. Process
+    // entry uses FP directly. Wasm local 2 points at slot zero.
+    d.last.frame = if f.startup || d.compiler.target == WASM32 { base } else { base - 16 }
+    // Record the actual word offsets before reusing the allocation
+    // arena. Register-only temporaries leave no holes in this frame.
+    if slots != null && f.code.debug != null {
+        var item = f.code.debug.first
+        while item != null {
+            if item.ty != null && item.ty.size != 0 && item.slot >= 0 && item.slot < f.code.slots {
+                item.slot = slots[item.slot].frame
+            }
+            item = item.next
+        }
+    }
+}
+
+// The public C entry has its own frame after the native body.
+fn debug_callback(d: *DebugInfo, start: i64) {
+    d.last.end = start
+    debug_range(d, start, join(d.mem, d.last.name, "$callback"), null)
+}
+
+fn debug_leave(d: *DebugInfo, end: i64) {
+    d.last.end = end
+    d.compiled = end
+}
+
+fn loaded_section(t: *SectionTable, name: *u8, kind: i64, flags: i64, at: ImagePosition,
+    size: i64, alignment: i64, stride: i64, link: i64, info: i64) {
+    section_header(t, elf_name(t.names, name), kind, flags, at.address, at.offset,
+        size, alignment, stride, link, info)
+}
+
+fn debug_sections(d: *DebugInfo, t: *SectionTable, base: i64) {
+    let names = buffer(d.mem)
+    let symbols = buffer(d.mem)
+    push(names, 0)
+    le(symbols, 0, 24) // STN_UNDEF
+    var r = d.first
+    while r != null {
+        // Private module names and specializations can repeat. Keep them
+        // local, each with the exact extent of its own machine code.
+        le(symbols, elf_name(names, r.name), 4)
+        le(symbols, 2, 2) // STB_LOCAL | STT_FUNC, default visibility
+        le(symbols, OBJ_TEXT, 2)
+        le(symbols, base + r.start, 8)
+        le(symbols, r.end - r.start, 8)
+        r = r.next
+    }
+    let strtab = t.headers.len / 64 + 1
+    object_section(t, ".symtab", symbols, 2, 0, 8, 24, strtab, symbols.len / 24)
+    object_section(t, ".strtab", names, 3, 0, 1, 0, 0, 0)
+    dwarf_sections(d, t, base)
+}
+
+include "debug_bindings.jhp"
+include "dwarf.jhp"

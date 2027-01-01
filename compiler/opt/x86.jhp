@@ -1,0 +1,498 @@
+// Machine selection for scalar operations. The zero register number in
+// Slot means memory, so RAX doubles as the default result scratch register.
+fn fits_i32(n: i64) -> bool { return n >= -2147483648 && n <= 2147483647 }
+
+fn immediate_op(b: *Buffer, subcode: i64, reg: i64, n: i64) {
+    if fits_i8(n) {
+        reg_op(b, 0x83, subcode, reg)
+        push(b, n)
+    } else {
+        reg_op(b, 0x81, subcode, reg)
+        le(b, n, 4)
+    }
+}
+
+fn condition_code(k: i64) -> i64 {
+    if k == OP_EQ { return 4 }
+    if k == OP_NE { return 5 }
+    if k == OP_LT { return 12 }
+    if k == OP_LE { return 14 }
+    if k == OP_GT { return 15 }
+    return 13
+}
+
+fn x_in_frame(slot: *Slot) -> bool {
+    return slot.reg == 0 && slot.frame != X_ACCUMULATOR && !known(slot)
+}
+
+fn x_compare(x: *XCode, i: *Ins) {
+    x_compare_words(x, i.x, i.y)
+}
+
+fn x_compare_words(x: *XCode, a: i64, b: i64) {
+    let lhs = x.s + a
+    let right = x.s + b
+    if known(right) && fits_i32(right.definition.x) {
+        let n = right.definition.x
+        if x_in_frame(lhs) {
+            let small = fits_i8(n)
+            mem_op(x.b, if small { 0x83 } else { 0x81 }, 7, RBP, x.base + lhs.frame * 8)
+            le(x.b, n, if small { 1 } else { 4 })
+            return
+        }
+        let left = x_input(x, a, RAX)
+        if n == 0 { reg_op(x.b, 0x85, left, left) }
+        else { immediate_op(x.b, 7, left, n) }
+    } else if x_in_frame(right) {
+        mem_op(x.b, 0x3b, x_input(x, a, RAX), RBP, x.base + right.frame * 8)
+    } else if x_in_frame(lhs) {
+        mem_op(x.b, 0x39, x_input(x, b, RCX), RBP, x.base + lhs.frame * 8)
+    } else {
+        let left = x_input(x, a, RAX)
+        reg_op(x.b, 0x39, x_input(x, b, RCX), left)
+    }
+}
+
+fn x_unsigned_branch(x: *XCode, mask: *Ins) -> *Ins {
+    let cmp = unsigned_test(x.s, mask)
+    if cmp == null { return null }
+    // Jump on the complement of the comparison, just like OP_FALSE.
+    var cc = 3 // JAE
+    if cmp.kind == OP_LE { cc = 7 } // JA
+    if cmp.kind == OP_GT { cc = 6 } // JBE
+    if cmp.kind == OP_GE { cc = 2 } // JB
+    x_compare_words(x, mask.next.x, mask.next.next.x)
+    x_relative(x, 0x0f80 + cc, cmp.next.target.label)
+    cmp.next
+}
+
+fn next_emitted(x: *XCode, i: *Ins) -> *Ins {
+    var j = i.next
+    while j != null && j.kind == OP_IMM && known(x.s + j.dst) {
+        if x.s[j.dst].reg != 0 && !x.s[j.dst].loop_def { break }
+        j = j.next
+    }
+    return j
+}
+
+// Accept only assignments that can be evaluated with MOV and LEA.
+// They preserve the comparison flags, cannot trap and do not touch
+// memory through a source-language pointer on the untaken path.
+fn selectable(x: *XCode, i: *Ins) -> bool {
+    if i == null { return false }
+    if i.kind == OP_ADD || i.kind == OP_SUB {
+        let rhs = x.s + i.y
+        if !known(rhs) || !fits_i32(rhs.definition.x) { return false }
+        if i.kind == OP_SUB && !fits_i32(-rhs.definition.x) { return false }
+    } else if i.kind != OP_IMM && !(i.kind == OP_COPY && i.y == 1) {
+        return false
+    }
+    return x.s[i.dst].reg != 0
+}
+
+fn conditional_move(x: *XCode, i: *Ins, code: i64) {
+    var src = RAX
+    if i.kind == OP_IMM {
+        mov_imm(x.b, RAX, i.x)
+    } else {
+        let slot = x.s + i.x
+        if slot.reg == 0 && known(slot) { mov_imm(x.b, RAX, slot.definition.x) }
+        else { src = x_input(x, i.x, RAX) }
+        if i.kind != OP_COPY {
+            var disp = x.s[i.y].definition.x
+            if i.kind == OP_SUB { disp = -disp }
+            mem_op(x.b, 0x8d, RAX, src, disp)
+            src = RAX
+        }
+    }
+    reg_op(x.b, 0x0f40 + code, x.s[i.dst].reg, src)
+}
+
+fn select_arms(x: *XCode, cmp: *Ins) -> *Ins {
+    let other = cmp.next.target
+    if other.target != null || other.label.incoming != 1 { return null }
+    let yes = next_emitted(x, cmp.next)
+    if !selectable(x, yes) || yes.next == null || yes.next.kind != OP_JUMP || yes.next.next != other {
+        return null
+    }
+    let no = next_emitted(x, other)
+    if !selectable(x, no) || no.next != yes.next.target { return null }
+    x_compare(x, cmp)
+    let code = condition_code(cmp.kind)
+    conditional_move(x, yes, code)
+    conditional_move(x, no, code ^ 1)
+    return no
+}
+
+fn x_math_code(k: i64) -> i64 {
+    if k == OP_ADD { return 0 }
+    if k == OP_OR { return 1 }
+    if k == OP_AND { return 4 }
+    if k == OP_SUB { return 5 }
+    if k == OP_XOR { return 6 }
+    fatal("invalid scalar operation")
+    return 0
+}
+
+fn x_shift(x: *XCode, i: *Ins) {
+    let dst = x.s[i.dst].reg
+    let right = x.s + i.y
+    var subcode = 4
+    if i.kind == OP_SHR { subcode = 7 }
+    if i.kind == OP_USHR { subcode = 5 }
+    if known(right) {
+        x_read(x, dst, i.x)
+        shift_imm(x.b, subcode, dst, right.definition.x & 63)
+    } else {
+        x_read(x, RCX, i.y)
+        x_read(x, dst, i.x)
+        reg_op(x.b, 0xd3, subcode, dst)
+    }
+    x_write(x, i.dst, dst)
+}
+
+// Only combine adjacent operations. The allocator may reuse an input
+// register as soon as the original address calculation has read it.
+fn x_address(x: *XCode, i: *Ins) -> *Ins {
+    let s = x.s
+    var add = i
+    var index = i.y
+    var scale = 0
+    if i.kind == OP_MUL {
+        if !transient(s, i) || !known(s + i.y) { return null }
+        let stride = s[i.y].definition.x
+        if stride == 2 { scale = 1 }
+        else if stride == 4 { scale = 2 }
+        else if stride == 8 { scale = 3 }
+        else { return null }
+        add = i.next
+        if add == null || add.kind != OP_ADD || add.y != i.dst { return null }
+        index = i.x
+    } else if i.kind != OP_ADD { return null }
+
+    // A scaled constant index is already a displacement, including
+    // wrapping multiplication and negative offsets from a pointer.
+    var disp = 0
+    let fixed = known(s + index)
+    if fixed { disp = s[index].definition.x << scale }
+    let access = add.next
+    if access != null && (access.kind == OP_LOAD || access.kind == OP_STORE) &&
+        scalar_width(access.y) && access.x == add.dst && transient(s, add) {
+        let base = x_input(x, add.x, RCX)
+        var reg = s[access.dst].reg
+        var op = 0x8b
+        if access.kind == OP_STORE {
+            reg = x_input(x, access.dst, RAX)
+            op = 0x89
+        }
+        if fixed && fits_i32(disp) {
+            mem_width(x.b, op, access.y, reg, base, disp)
+        } else {
+            indexed_width(x.b, op, access.y, reg, base, x_input(x, index, RDX), scale)
+        }
+        if access.kind == OP_LOAD { x_write(x, access.dst, reg) }
+        return access
+    }
+    if scale == 0 { return null }
+    let dst = s[add.dst].reg
+    if fixed && disp == 0 { x_read(x, dst, add.x) }
+    else if fixed && fits_i32(disp) { mem_op(x.b, 0x8d, dst, x_input(x, add.x, RCX), disp) }
+    else { indexed_mem(x.b, 0x8d, dst, x_input(x, add.x, RCX), x_input(x, index, RDX), scale) }
+    x_write(x, add.dst, dst)
+    return add
+}
+
+// scratch may be the destination, but must be distinct from src
+// for multipliers wider than a sign-extended immediate.
+fn scale_word(b: *Buffer, dst: i64, src: i64, n: i64, scratch: i64) {
+    if n == 0 { x_constant(b, dst, 0) }
+    else if n == 1 { move_reg(b, dst, src) }
+    else if n == -1 {
+        move_reg(b, dst, src)
+        reg_op(b, 0xf7, 3, dst)
+    } else if n == 3 || n == 5 || n == 9 {
+        var scale = 1
+        if n == 5 { scale = 2 }
+        if n == 9 { scale = 3 }
+        indexed_mem(b, 0x8d, dst, src, src, scale)
+    } else if fits_i8(n) {
+        reg_op(b, 0x6b, dst, src)
+        push(b, n)
+    } else if fits_i32(n) {
+        reg_op(b, 0x69, dst, src)
+        le(b, n, 4)
+    } else {
+        mov_imm(b, scratch, n)
+        if dst == scratch { reg_op(b, 0x0faf, dst, src) }
+        else {
+            move_reg(b, dst, src)
+            reg_op(b, 0x0faf, dst, scratch)
+        }
+    }
+}
+
+fn x_binary(x: *XCode, i: *Ins) {
+    var dst = x.s[i.dst].reg
+    var left = i.x
+    var right = i.y
+    if dst != 0 && dst == x.s[right].reg && left != right {
+        if commutative(i.kind) {
+            left = i.y
+            right = i.x
+        } else {
+            dst = RAX
+        }
+    }
+    let b = x.b
+    let slot = x.s + right
+    if i.kind == OP_AND && fixed_value(x.s, right, 0xffffffff) {
+        let lhs = x.s + left
+        if x_in_frame(lhs) { mem_width(b, 0x8b, 4, dst, RBP, x.base + lhs.frame * 8) }
+        else { x_low_word(b, dst, x_input(x, left, RAX)) }
+    } else if known(slot) && fits_i32(slot.definition.x) {
+        let n = slot.definition.x
+        if (i.kind == OP_ADD || (i.kind == OP_SUB && fits_i32(-n))) &&
+            x.s[left].reg != 0 && x.s[left].reg != dst {
+            var disp = n
+            if i.kind == OP_SUB { disp = -n }
+            mem_op(b, 0x8d, dst, x.s[left].reg, disp)
+        } else if i.kind == OP_MUL {
+            scale_word(b, dst, x_input(x, left, RAX), n, RCX)
+        } else if i.kind == OP_AND && (n == 255 || n == 65535) {
+            let lhs = x.s + left
+            if x_in_frame(lhs) {
+                mem_width(b, 0x8b, if n == 255 { 1 } else { 2 }, dst, RBP, x.base + lhs.frame * 8)
+            } else {
+                reg_op(b, if n == 255 { 0x0fb6 } else { 0x0fb7 }, dst, x_input(x, left, RAX))
+            }
+        } else if (i.kind == OP_ADD || i.kind == OP_SUB) && (n == 1 || n == -1) {
+            // No subsequent Core operation consumes the carry flag.
+            x_read(x, dst, left)
+            let decrement = (i.kind == OP_SUB) != (n < 0)
+            reg_op(b, 0xff, decrement as i64, dst)
+        } else {
+            x_read(x, dst, left)
+            immediate_op(b, x_math_code(i.kind), dst, n)
+        }
+    } else if i.kind == OP_ADD && dst != x.s[left].reg && x.s[left].reg != 0 && slot.reg != 0 {
+        indexed_mem(b, 0x8d, dst, x.s[left].reg, slot.reg, 0)
+    } else if x_in_frame(slot) {
+        x_read(x, dst, left)
+        let op = if i.kind == OP_MUL { 0x0faf } else { 3 + 8 * x_math_code(i.kind) }
+        mem_op(b, op, dst, RBP, x.base + slot.frame * 8)
+    } else {
+        x_read(x, dst, left)
+        let src = x_input(x, right, RCX)
+        if i.kind == OP_MUL { reg_op(b, 0x0faf, dst, src) }
+        else { reg_op(b, 1 + 8 * x_math_code(i.kind), src, dst) }
+    }
+    x_write(x, i.dst, dst)
+}
+
+fn x_arithmetic(x: *XCode, i: *Ins) {
+    let k = i.kind
+    if k >= OP_EQ {
+        x_compare(x, i)
+        push(x.b, 0x0f)
+        push(x.b, 0x90 + condition_code(k))
+        push(x.b, 0xc0)
+        let dst = x.s[i.dst].reg
+        reg_op(x.b, 0x0fb6, dst, RAX)
+        x_write(x, i.dst, dst)
+    } else if k == OP_DIV || k == OP_MOD {
+        x_divide(x, i, false)
+    } else if k == OP_SHL || k == OP_SHR {
+        x_shift(x, i)
+    } else {
+        x_binary(x, i)
+    }
+}
+
+fn x_ins(x: *XCode, i: *Ins) {
+    let b = x.b
+    let k = i.kind
+    if k == OP_LABEL {
+        bind(b, i.label)
+    } else if k == OP_JUMP {
+        x_relative(x, 0xe9, i.target.label)
+    } else if k == OP_VECTOR {
+        x_vector(b, x.base, i.math, x.s[i.dst].frame, x.s[i.x].frame, x.s[i.y].frame)
+    } else if k == OP_SYMBOL {
+        x_symbol_address(b, i)
+        x_write(x, i.dst, RAX)
+    } else if k == OP_FUNCTION {
+        x_function_address(x, i)
+        x_write(x, i.dst, RAX)
+    } else if k == OP_INVOKE {
+        var dst = 0
+        if words(i.signature.base) != 0 { dst = x.s[i.dst].frame }
+        x_invoke(b, x.base, i, x.s[i.x].frame, dst, x.windows)
+    } else if k == OP_FLOAT {
+        x_read(x, RAX, i.x)
+        if i.math.op > CAST_NUMBER { x_read(x, RCX, i.y) }
+        x_float(x, i.math)
+        x_write(x, i.dst, RAX)
+    } else if k == OP_USHR {
+        x_shift(x, i)
+    } else if k == OP_UDIV || k == OP_UMOD {
+        x_read(x, RAX, i.x)
+        let divisor = x_input(x, i.y, RCX)
+        reg_op(b, 0x31, RDX, RDX)
+        reg_op(b, 0xf7, 6, divisor)
+        x_write(x, i.dst, if k == OP_UMOD { RDX } else { RAX })
+    } else if k == OP_INDEX || k == OP_END {
+        x_dynamic_bounds(b, x_input(x, i.x, RAX), x_input(x, i.y, RCX), k == OP_END)
+    } else if k == OP_BOUNDS {
+        x_bounds(b, x_input(x, i.x, RAX), i.y)
+    } else if alu(k) {
+        x_arithmetic(x, i)
+    } else if k == OP_IMM || k == OP_STRING {
+        let slot = x.s + i.dst
+        if known(slot) && (slot.reg == 0 || slot.loop_def) { return }
+        if k == OP_IMM { x_constant(b, slot.reg, i.x) }
+        else { mov_imm(b, slot.reg, x.literal_base + place_string(x.image, i)) }
+        x_write(x, i.dst, slot.reg)
+    } else if k == OP_COPY && i.y == 1 {
+        let reg = x.s[i.dst].reg
+        if reg == 0 { x_write(x, i.dst, x_input(x, i.x, RAX)) }
+        else { x_read(x, reg, i.x) }
+    } else if k == OP_ADDR {
+        let reg = x.s[i.dst].reg
+        slot_address(b, x.base, reg, x.s[i.x].frame)
+        x_write(x, i.dst, reg)
+    } else if k == OP_LOAD && scalar_width(i.y) {
+        let addr = x_input(x, i.x, RCX)
+        let dst = x.s[i.dst].reg
+        mem_width(b, 0x8b, i.y, dst, addr, 0)
+        x_write(x, i.dst, dst)
+    } else if k == OP_STORE && scalar_width(i.y) {
+        let addr = x_input(x, i.x, RCX)
+        let reg = x_input(x, i.dst, RAX)
+        mem_width(b, 0x89, i.y, reg, addr, 0)
+    } else if k == OP_FALSE {
+        let reg = x_input(x, i.x, RAX)
+        reg_op(b, 0x85, reg, reg)
+        x_relative(x, 0x0f84, i.target.label)
+    } else if k == OP_RETURN {
+        x_return(x, i)
+    } else if k == OP_CALL {
+        x_call(x, i)
+    } else if k == OP_ASM {
+        emit_assembly(x, i)
+    } else if k == OP_COPY {
+        emit_copy(b, x.base, x.s[i.dst].frame, x.s[i.x].frame, i.y)
+    } else if k == OP_LOAD {
+        x_read(x, RSI, i.x)
+        bulk_load(b, x.base, x.s[i.dst].frame, i.y)
+    } else if k == OP_STORE {
+        x_read(x, RDI, i.x)
+        slot_address(b, x.base, RSI, x.s[i.dst].frame)
+        transfer(b, i.y)
+    } else {
+        fatal("unknown x86 instruction")
+    }
+}
+
+fn x_function(x: *XCode, a: *Arena, f: *Function) {
+    let b = x.b
+    allocate_registers(x, a, f.code)
+    x_prologue(x, f)
+    var zeros = first_zero_run(f.code, x.s, 2)
+    var previous: *Ins = null
+    var i = f.code.first
+    while i != null {
+        let pc = b.len
+        let first = i
+        if x.optimize && i.kind == OP_LABEL && i.target != null { accelerate_loop(x, i, previous) }
+        var combined: *Ins = null
+        if i == zeros.first {
+            x_zero_stores(x, &zeros)
+            combined = zeros.last
+            zeros = next_zero_run(combined.next, x.s, 2)
+        }
+        if i.kind == OP_ADD || i.kind == OP_MUL { combined = x_address(x, i) }
+        if x.optimize && i.kind == OP_IMM && i.x < 0 { combined = x_unsigned_branch(x, i) }
+        if x.optimize && (i.kind == OP_DIV || i.kind == OP_MOD) { combined = divide_pair(x, i) }
+        if x.optimize && compare_branch(x.s, i) { combined = select_arms(x, i) }
+        if combined != null {
+            i = combined
+        } else if compare_branch(x.s, i) {
+            x_compare(x, i)
+            x_relative(x, 0x0f80 + (condition_code(i.kind) ^ 1), i.next.target.label)
+            i = i.next
+            i.label = local_label(b)
+            bind(b, i.label)
+        } else if i.kind == OP_JUMP {
+            if !falls_through(i.next, i.target) && (!x.optimize || !rotate_branch(x, i)) { x_ins(x, i) }
+        } else {
+            if clobbers(i) { save_live(x, i, false) }
+            x_ins(x, i)
+            if clobbers(i) { save_live(x, i, true) }
+            if i == x.restore_at { restore_promoted(x) }
+        }
+        // An immediate jump following a terminal cannot be reached.
+        // Stop at a label, including an unstructured C branch target.
+        while (i.kind == OP_RETURN || i.kind == OP_JUMP) && i.next != null && i.next.kind == OP_JUMP {
+            i = i.next
+        }
+        if x.debug != null {
+            // Attribute a shared restore to the closing brace instead of
+            // stepping through a different return statement on early exits.
+            let end = f.code.scope_end
+            if x.epilogue != null && x.epilogue.bound && x.epilogue.offset >= pc && x.epilogue.offset < b.len &&
+                debug_source(end) && spelled(end, "}") {
+                debug_instructions(x.debug, pc, x.epilogue.offset, first, i)
+                debug_row(x.debug, x.epilogue.offset, end)
+            } else { debug_instructions(x.debug, pc, b.len, first, i) }
+        }
+        previous = i
+        i = i.next
+    }
+}
+
+// Copy a short test to the back edge. A normal while loop then uses one
+// conditional jump per trip. A short guard with a terminal arm can also
+// branch directly to the continuing arm.
+fn falls_through(from_ins: *Ins, target: *Ins) -> bool {
+    var i = from_ins
+    while i != null && i.kind == OP_LABEL && i.target == null {
+        if i == target { return true }
+        i = i.next
+    }
+    return false
+}
+
+fn rotate_branch(x: *XCode, jump: *Ins) -> bool {
+    let head = jump.target
+    if head.target == null || jump.next != head.target { return false }
+    let cmp = next_op(x.s, head)
+    if !compare_branch(x.s, cmp) { return false }
+    let test = cmp.next
+    // A conditional move has no separate entry for either arm. Repeat
+    // the whole selection instead of jumping into a removed branch.
+    if test.label == null { return false }
+    let code = condition_code(cmp.kind)
+    if test.target == head.target {
+        x_compare(x, cmp)
+        x_relative(x, 0x0f80 + code, test.label)
+        return true
+    }
+    var i = test.next
+    var count = 0
+    while i != null && i.kind != OP_JUMP && i.kind != OP_RETURN {
+        if !alu(i.kind) && i.kind != OP_IMM && !(i.kind == OP_COPY && i.y == 1) { return false }
+        count = count + 1
+        if count > 3 { return false }
+        i = i.next
+    }
+    if i == null { return false }
+    x_compare(x, cmp)
+    x_relative(x, 0x0f80 + (code ^ 1), test.target.label)
+    i = test.next
+    while i.kind != OP_JUMP && i.kind != OP_RETURN {
+        x_ins(x, i)
+        i = i.next
+    }
+    if i.kind == OP_RETURN || !falls_through(jump.next, i.target) { x_ins(x, i) }
+    return true
+}

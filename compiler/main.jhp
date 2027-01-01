@@ -1,0 +1,449 @@
+import "../lib/libjihoop/platform.jhp" *
+import "../lib/libjihoop/format.jhp" as cformat
+import "../lib/libjihoop/crt.jhp" { libjihoop_start, libjihoop_x86_64, libjihoop_aarch64, libjihoop_syscall_x86_64,
+    libjihoop_jx, jx_launch, jx_arguments, jx_compat }
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" *
+import "../lib/std/io.jhp" *
+import "../lib/std/number.jhp" { NumberBuffer, format_u64 }
+import "../lib/std/file.jhp" as binary_file
+import "../lib/std/repl.jhp" as prompt
+
+import "../proof/separation.jhp" as separation
+import "../proof/cubical.jhp" as cube
+import "../proof/core.jhp" as carry
+import "../proof/vc.jhp" as vc
+import "../proof/interval.jhp" as intervals
+import "../proof/image.jhp" as carrying_image
+import "lsp/server.jhp" as lsp
+import "learn/terminal.jhp" as learn
+
+include "driver.jhp"
+include "format.jhp"
+include "cubical/export.jhp"
+include "c/driver.jhp"
+include "project_driver.jhp"
+include "project_items.jhp"
+include "tasks.jhp"
+include "project_tests.jhp"
+include "tools/main.jhp"
+
+include "usage.jhp"
+
+type Command = Help | Version | Doc | Search | Packages | Check | Dump | Run | Build | Invalid
+
+fn reject_legacy_script(path: *u8, ko: bool) {
+    if path == null || !has_suffix(path, ".jhps") { return }
+    fatal(if ko { ".jhps 파일은 지원하지 않습니다. Jihoop 코드를 .jhp 파일에 작성하고 'jihoop run'으로 실행하세요." }
+        else { ".jhps files are no longer supported. Write Jihoop code in a .jhp file and use 'jihoop run'." })
+}
+
+fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Command {
+    if argc == 2 && equal(argv[1], "--help") { return Command.Help }
+    if argc == 2 && equal(argv[1], "--version") { return Command.Version }
+    if argc >= 2 && equal(argv[1], "doc") { return Command.Doc }
+    if argc >= 2 && equal(argv[1], "search") { return Command.Search }
+    if argc < 2 { return Command.Invalid }
+    let cmd = argv[1]
+    reject_legacy_script(cmd, false)
+    if package_command(cmd) { return Command.Packages }
+    cc.translate = equal(cmd, "translate-c")
+    let is_cc = equal(cmd, "cc") || cc.translate
+    var runtime_checks = false
+    var project_entry = false
+    var snippet = false
+    var code: *u8 = null
+    if is_cc && argc == 3 && equal(argv[2], "--version") { return Command.Version }
+    if !equal(cmd, "check") && !equal(cmd, "emit-core") &&
+        !equal(cmd, "run") && !equal(cmd, "build") && !is_cc { return Command.Invalid }
+    opt.target = HOST_TARGET
+    opt.first_arg = argc
+    var i = 2
+    while i < argc {
+        let arg = argv[i]
+        i = i + 1
+        if equal(arg, "--") && equal(cmd, "run") {
+            opt.first_arg = i
+            break
+        } else if equal(arg, "--verified") && !is_cc && !opt.proof_required {
+            opt.proof_required = true
+        } else if equal(arg, "--static-safety") && !is_cc && !opt.static_safety {
+            opt.static_safety = true
+        } else if equal(arg, "--runtime-checks") && !is_cc && !runtime_checks {
+            runtime_checks = true
+        } else if (equal(cmd, "run") || equal(cmd, "build")) && equal(arg, "--runtime-errors") && !opt.runtime_errors {
+            opt.runtime_errors = true
+        } else if (equal(cmd, "build") || equal(cmd, "cc")) && equal(arg, "-g") && !opt.debug {
+            opt.debug = true
+        } else if equal(arg, "--services") && opt.service_list == null && i < argc &&
+            (equal(cmd, "build") || equal(cmd, "cc") || equal(cmd, "run")) {
+            opt.service_list = argv[i]
+            i += 1
+        } else if !is_cc && guidance_flag(arg) != 0 {
+            if opt.guidance != 0 { return Command.Invalid }
+            opt.guidance = guidance_flag(arg)
+        } else if !is_cc && (equal(arg, "-e") || equal(arg, "-")) {
+            if opt.path != null { return Command.Invalid }
+            snippet = true
+            opt.path = "<stdin>"
+            if equal(arg, "-e") {
+                if i == argc { return Command.Invalid }
+                code = argv[i]
+                i += 1
+                opt.path = "<eval>"
+            }
+        } else if (equal(arg, "--goals") || equal(arg, "--goal-at")) && equal(cmd, "check") && !opt.cubical.goals {
+            opt.cubical.goals = true
+            if equal(arg, "--goal-at") {
+                if i == argc { return Command.Invalid }
+                goal_position(&opt.cubical, argv[i])
+                i += 1
+            }
+        } else if equal(arg, "--faces") && equal(cmd, "check") && !opt.cubical.faces {
+            opt.cubical.faces = true
+        } else if equal(arg, "--theorem") && equal(cmd, "check") && opt.cubical.theorem_name == null && i < argc {
+            opt.cubical.theorem_name = argv[i]
+            i += 1
+        } else if (equal(arg, "--trust") || equal(arg, "--trust-summary")) && equal(cmd, "check") &&
+            !opt.cubical.trust {
+            opt.cubical.trust = true
+            opt.cubical.trust_summary = equal(arg, "--trust-summary")
+        } else if equal(arg, "--deny-trust") && equal(cmd, "check") && i < argc {
+            opt.cubical.deny = opt.cubical.deny | trust_rule(argv[i])
+            i += 1
+        } else if equal(arg, "--explain") && equal(cmd, "check") && !opt.cubical.explain {
+            opt.cubical.explain = true
+        } else if equal(arg, "--lib") && equal(cmd, "check") && !opt.library {
+            opt.library = true
+        } else if equal(arg, "--diagnostics-json") && equal(cmd, "check") && !opt.diagnostics_json {
+            opt.diagnostics_json = true
+        } else if (equal(arg, "--incremental") || equal(arg, "--watch")) &&
+            equal(cmd, "check") && !opt.incremental {
+            opt.incremental = true
+            opt.watch = equal(arg, "--watch")
+        } else if equal(arg, "--inductive") && !opt.inductive {
+            opt.inductive = true
+        } else if equal(arg, "--pcc") && equal(cmd, "build") && !opt.pcc {
+            opt.pcc = true
+        } else if equal(arg, "--core-proof") && equal(cmd, "check") && opt.core_output == null && i < argc {
+            opt.core_output = argv[i]
+            i += 1
+        } else if (equal(arg, "--cubical-proof") || equal(arg, "--cubical-goals")) && equal(cmd, "check") &&
+            opt.cube_output == null && i < argc {
+            opt.cube_output = argv[i]
+            opt.cubical.programs = alloc_one(Graph, a)
+            opt.cubical.integers = alloc_one(Graph, a)
+            opt.cube_goals = equal(arg, "--cubical-goals")
+            i += 1
+        } else if equal(arg, "--bv-proof") && equal(cmd, "check") && opt.bv_output == null && i < argc {
+            opt.bv_output = argv[i]
+            i += 1
+        } else if (equal(arg, "--vc-proof") || equal(arg, "--vc-core")) && equal(cmd, "check") &&
+            opt.vc_output == null && i < argc {
+            opt.vc_output = argv[i]
+            opt.vc_core = equal(arg, "--vc-core")
+            i += 1
+        } else if (equal(arg, "--heap-proof") || equal(arg, "--proof")) && equal(cmd, "check") && opt.proof_output == null && i < argc {
+            opt.proof_output = argv[i]
+            opt.cubical.traces = buffer(a)
+            opt.cubical.full_proof = equal(arg, "--proof")
+            append_string(opt.cubical.traces, if opt.cubical.full_proof { "JPROOF " } else { "JHEAP " })
+            opt.cubical.trace_version_offset = opt.cubical.traces.len
+            append_string(opt.cubical.traces, "1\n")
+            i += 1
+        } else if equal(arg, "--cubical-stats") && !opt.cubical.stats {
+            opt.cubical.stats = true
+        } else if equal(arg, "--cubical-budget") && opt.cubical.budget == 0 && i < argc {
+            opt.cubical.budget = cubical_limit(argv[i])
+            i += 1
+        } else if equal(arg, "--cubical-total") && opt.cubical.total == 0 && i < argc {
+            opt.cubical.total = cubical_limit(argv[i])
+            i += 1
+        } else if !is_cc && equal(arg, "--project") && !project_entry {
+            project_entry = true
+        } else if equal(cmd, "cc") && equal(arg, "-E") && !cc.preprocess {
+            cc.preprocess = true
+        } else if is_cc && arg[0] != '-' && has_suffix(arg, ".h") && cc.files == null {
+            cc_input(a, cc, arg)
+            cc.files.header = true
+        } else if !cc.translate && arg[0] != '-' && has_suffix(arg, ".c") {
+            cc_input(a, cc, arg)
+        } else if !cc.translate && arg[0] != '-' && (has_suffix(arg, ".o") || has_suffix(arg, ".a")) {
+            cc_binary_input(a, cc, arg, false)
+        } else if is_cc && equal(arg, "-fsyntax-only") && !opt.library {
+            opt.library = true
+        } else if (is_cc || equal(cmd, "build")) && equal(arg, "-c") && !cc.object {
+            cc.object = true
+        } else if (is_cc || equal(cmd, "build")) && equal(arg, "-fPIC") && !cc.pic {
+            cc.pic = true
+        } else if has_prefix(arg, "-std=") {
+            if equal(arg, "-std=c99") { cc.standard = 199901 }
+            else if equal(arg, "-std=c11") { cc.standard = 201112 }
+            else if equal(arg, "-std=c17") { cc.standard = 201710 }
+            else { fatal("expected -std=c99, -std=c11 or -std=c17") }
+        } else if has_prefix(arg, "-I") || has_prefix(arg, "-D") || has_prefix(arg, "-U") ||
+            (!cc.translate && (has_prefix(arg, "-L") || has_prefix(arg, "-l"))) {
+            var part = arg + 2
+            if part[0] == 0 {
+                if i == argc { return Command.Invalid }
+                part = argv[i]
+                i += 1
+            }
+            if part[0] == 0 { return Command.Invalid }
+            if arg[1] == 'l' { cc_binary_input(a, cc, part, true) }
+            else { cc_flag(a, cc, arg[1], part) }
+        } else if !is_cc && opt.path == null && arg[0] != 45 {
+            opt.path = arg
+        } else {
+            i = build_flag(opt, argc, argv, i - 1)
+            if i < 0 { return Command.Invalid }
+        }
+    }
+    reject_legacy_script(opt.path, opt.guidance == advice.KO)
+    if project_entry && opt.path != null { return Command.Invalid }
+    let has_c = cc.files != null || cc.binaries != null
+    // Runtime diagnostics insert their own checks. Standalone Core replay
+    // has no access to the source contracts that justify erasing a check.
+    if runtime_checks && (opt.static_safety || opt.runtime_errors) { return Command.Invalid }
+    if opt.static_safety && (opt.runtime_errors || opt.pcc || opt.core_output != null) { return Command.Invalid }
+    if opt.diagnostics_json && (opt.incremental || has_c) { return Command.Invalid }
+    if snippet && (opt.incremental || has_c || cc.object || cc.flags != null || cc.standard != 0) {
+        return Command.Invalid
+    }
+    if cc.binaries != null {
+        if cc.object || (is_cc && opt.library) { return Command.Invalid }
+        if !elf_object_target(opt.target) { fatal("ELF inputs require an x86_64 or aarch64 Linux target or Jihoox") }
+    }
+    if cc.translate || cc.preprocess {
+        if cc.object || opt.library || cc.binaries != null || cc.files == null || cc.files.next != null {
+            return Command.Invalid
+        }
+        opt.library = true
+    } else if cc.files != null && cc.files.header { return Command.Invalid }
+    if cc.pic && !cc.object { return Command.Invalid }
+    if cc.object {
+        if opt.library || !cc_compatible_options(opt) { return Command.Invalid }
+        if cc.files == null {
+            if is_cc || opt.output == null { return Command.Invalid }
+        } else if cc.files.next != null || opt.path != null || project_entry { return Command.Invalid }
+        if !elf_object_target(opt.target) { fatal("cc -c requires an x86_64 or aarch64 Linux target or Jihoox") }
+        if opt.output == null {
+            let base = final_component(cc.files.path)
+            opt.output = join(a, substring(a, base, length(base) - 2), ".o")
+        }
+    } else if is_cc && !opt.library {
+        if opt.output == null { opt.output = if opt.target == WINDOWS { "a.exe" } else { "a.out" } }
+    } else if equal(cmd, "build") {
+        if !project_entry && (opt.path != null || has_c) && opt.output == null { return Command.Invalid }
+    } else if opt.output != null && !cc.translate && !cc.preprocess { return Command.Invalid }
+    if opt.inductive && !opt.pcc && opt.core_output == null { return Command.Invalid }
+    if opt.core_output != null && (opt.proof_output != null || opt.incremental) { return Command.Invalid }
+    if opt.incremental && opt.proof_output != null { return Command.Invalid }
+    if opt.cubical.theorem_name != null && opt.cube_output == null && !opt.cubical.trust &&
+        opt.cubical.deny == 0 { return Command.Invalid }
+    if opt.bv_output != null && (opt.core_output != null || opt.proof_output != null || opt.vc_output != null ||
+        opt.cube_output != null || opt.incremental) { return Command.Invalid }
+    if opt.cube_output != null && (opt.core_output != null || opt.proof_output != null ||
+        opt.vc_output != null || opt.incremental) { return Command.Invalid }
+    if opt.vc_output != null && (opt.core_output != null || opt.proof_output != null ||
+        opt.incremental) { return Command.Invalid }
+    check_target(opt)
+    if opt.service_list != null && (opt.target != JIHOOX || cc.object || opt.library || cc.preprocess) {
+        fatal("--services requires a Jihoox executable")
+    }
+    if opt.debug && ((!linux_target(opt.target) && opt.target != JIHOOX && opt.target != WASM32) ||
+        opt.pcc || cc.object || cc.preprocess || opt.library) {
+        fatal("-g requires a Linux or Jihoox executable or wasm32-wasi module without --pcc")
+    }
+    if !has_c && is_cc { return Command.Invalid }
+    if (has_c || cc.flags != null || cc.standard != 0) && !cc_compatible_options(opt) { return Command.Invalid }
+    if equal(cmd, "run") && (opt.target != HOST_TARGET || HOST_TARGET == WASM32) {
+        fatal("run requires the native host target, use build")
+    }
+    if opt.runtime_errors && (opt.pcc || cc.object || has_c) { return Command.Invalid }
+    opt.default_static_safety = !opt.static_safety && !runtime_checks && !opt.runtime_errors && !opt.pcc && opt.core_output == null
+    if snippet {
+        prepare_snippet(a, opt, argv + argc + 1, code)
+        if equal(cmd, "check") {
+            if opt.proof_required { opt.library = true }
+            else { check_snippet(a, opt); }
+        }
+    } else if has_c && opt.path == null && !project_entry {
+        opt.path = if cc.files != null { cc.files.path } else { cc.binaries.path }
+        opt.project = new_project(a, argv + argc + 1, true)
+        cc.standalone = true
+    } else if !opt.incremental && !prepare_input(a, opt, argv + argc + 1, null) { return Command.Invalid }
+    if is_cc { return if opt.library { Command.Check } else { Command.Build } }
+    reject_legacy_script(opt.path, opt.guidance == advice.KO)
+    if opt.incremental { return Command.Check }
+    if equal(cmd, "build") { return Command.Build }
+    if equal(cmd, "check") { return Command.Check }
+    if equal(cmd, "emit-core") { return Command.Dump }
+    if equal(cmd, "run") { return Command.Run }
+    return Command.Invalid
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc > 1 && equal(argv[1], "-C") {
+        if argc < 4 { put(2, "usage: jihoop -C DIR COMMAND [ARG ...]\n"); return 2 }
+        if !enter_directory(argv[2]) { return 1 }
+        // Keep the null terminator and the environment following argv in place.
+        argv[2] = argv[0]
+        return dispatch(argc - 2, argv + 2)
+    }
+    dispatch(argc, argv)
+}
+
+fn dispatch(argc: i64, argv: **u8) -> i64 {
+    if argc == 1 { first_steps(2, false); return 2 }
+    if equal(argv[1], "help") || equal(argv[1], "-h") { return show_help(argc, argv) }
+    if argc == 3 && equal(argv[2], "--help") && command_usage(1, argv[1], false) { return 0 }
+    if argc == 4 && equal(argv[3], "--help") && guidance_flag(argv[2]) != 0 &&
+        command_usage(1, argv[1], equal(argv[2], "--ko")) { return 0 }
+    if argc >= 2 && equal(argv[1], "fmt") { return format_command(argc, argv) }
+    let a = arena()
+    if equal(argv[1], "-") || equal(argv[1], "-e") || equal(argv[1], "-c") ||
+        (argv[1][0] != '-' && (has_suffix(argv[1], ".jhp") || shebang_script(argv[1]))) {
+        let result = run_file(a, argc, argv)
+        release(a)
+        return result
+    }
+    if equal(argv[1], "build") || equal(argv[1], "ci") {
+        let result = task_command(a, argc, argv)
+        if result >= 0 { release(a); return result }
+    }
+    if equal(argv[1], "test") {
+        let result = native_test_command(a, argc, argv)
+        release(a)
+        return result
+    }
+    if tool_command(argv[1]) {
+        let result = manage_tools(a, argv + argc + 1, argc, argv)
+        release(a)
+        return result
+    }
+    if equal(argv[1], "repl") {
+        let status = if argc >= 3 && equal(argv[2], "--check") &&
+            (argc == 3 || (argc == 4 && guidance_flag(argv[3]) != 0)) {
+            check_submission(a, argv + argc + 1, if argc == 3 { 0 } else { guidance_flag(argv[3]) })
+        } else { learn.repl(a, argc, argv, try_resource_dir(a, argv + argc + 1, "lib", "JIHOOP_LIB")) }
+        release(a)
+        return status
+    }
+    if equal(argv[1], "eval") {
+        let result = evaluate_command(a, argc, argv)
+        release(a)
+        return result
+    }
+    if argc >= 2 && equal(argv[1], "learn") {
+        let result = learn.run(a, argc, argv)
+        release(a)
+        return result
+    }
+    if (argc == 2 || (argc == 3 && equal(argv[2], "--stdio"))) && equal(argv[1], "lsp") {
+        let result = lsp.serve(a, argv + argc + 1)
+        release(a)
+        return result
+    }
+    if argc == 2 && equal(argv[1], "--lsp-lex") && HOST_TARGET != WASM32 {
+        editor_lex(a)
+        release(a)
+        return 0
+    }
+    if argc == 3 && (equal(argv[1], "--lsp-check") || equal(argv[1], "--lsp-project")) && HOST_TARGET != WASM32 {
+        let opt = editor_options(a, argv[2], argv + argc + 1, equal(argv[1], "--lsp-project"))
+        compile_sources(a, opt, alloc_one(COptions, a), true)
+        facts.finish(opt.project.overlay.index)
+        release(a)
+        return 0
+    }
+    if argc >= 2 && equal(argv[1], "ar") {
+        let status = archive_command(a, argc, argv)
+        release(a)
+        return status
+    }
+    if argc >= 2 && equal(argv[1], "prove") {
+        if argc != 5 || !equal(argv[3], "-o") { command_usage(2, "prove", false); release(a); return 2 }
+        let text = read_text_file(a, argv[2])
+        if text == null { fatal("cannot read separation proof") }
+        let proof = separation.certify(a, text)
+        if regular_file(a, argv[4]) {
+            var dst = os_file_info(argv[4], false)
+            check_input(&dst, argv[2])
+        }
+        write_artifact(a, proof, argv[4], false)
+        release(a)
+        return 0
+    }
+    let opt = alloc_one(Options, a)
+    let cc = alloc_one(COptions, a)
+    var status = 0
+    match options(a, opt, cc, argc, argv) {
+        Help => usage(1)
+        Version => println("jihoop 0.33.0")
+        Doc => { status = documentation(a, argc, argv, "jihoop") }
+        Search => { status = search_docs(a, argc, argv, "jihoop") }
+        Packages => { status = manage_packages(a, argv + argc + 1, argc, argv) }
+        Check => {
+            if opt.incremental { status = check_session(opt, argv + argc + 1) }
+            else {
+                let c = compile_sources(a, opt, cc, true)
+                if opt.core_output != null {
+                    if opt.before_core == null { fatal("PCC requires main") }
+                    let cert = carry.certify(a, opt.before_core, opt.after_core, opt.inductive)
+                    check_destination(c, opt.core_output)
+                    write_artifact(a, cert, opt.core_output, false)
+                }
+                if opt.cube_output != null {
+                    check_destination(c, opt.cube_output)
+                    let b = cube_artifact(c, opt.cube_goals)
+                    write_artifact(a, b, opt.cube_output, false)
+                }
+                if opt.bv_output != null { write_artifact(a, opt.bv_result, opt.bv_output, false) }
+                if opt.vc_output != null {
+                    write_artifact(a, opt.vc_result, opt.vc_output, false)
+                }
+                if opt.proof_output != null {
+                    if opt.cubical.trace_count + opt.cubical.linear_count == 0 {
+                        if opt.cubical.full_proof { fatal("no symbolic proof obligations to export") }
+                        fatal("no heap traces to export")
+                    }
+                    let b = opt.cubical.traces
+                    append_string(b, "end ")
+                    append_int(b, opt.cubical.trace_count)
+                    if opt.cubical.full_proof {
+                        append_string(b, " ")
+                        append_int(b, opt.cubical.linear_count)
+                    }
+                    append_string(b, "\n")
+                    check_destination(c, opt.proof_output)
+                    write_artifact(a, b, opt.proof_output, false)
+                }
+            }
+        }
+        Dump => dump_core(compile_sources(a, opt, cc, false))
+        Run => {
+            let image = cc_generate(compile_sources(a, opt, cc, false), cc)
+            if cc.standalone { execute(a, image, argc, argv, opt) }
+            else { run_source(a, image, argc, argv, opt) }
+        }
+        Build => {
+            let c = compile_sources(a, opt, cc, false)
+            if opt.output == null { opt.output = project_output(a, opt.project.root, opt.target) }
+            if cc.object {
+                check_destination(c, opt.output)
+                write_artifact(a, generate(c), opt.output, false)
+            } else if opt.pcc {
+                let proof = carry.certify(a, opt.before_core, opt.after_core, opt.inductive)
+                let result = carry.replay(a, proof.data, proof.len, false)
+                save(c, carrying_image.build(a, c.target, proof, result), opt.output)
+            } else { save(c, cc_generate(c, cc), opt.output) }
+        }
+        Invalid => {
+            invalid_command(argv[1], opt.guidance == advice.KO)
+            status = 2
+        }
+    }
+    release(a)
+    return status
+}

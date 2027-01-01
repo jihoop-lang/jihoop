@@ -1,0 +1,264 @@
+// Recognize the adjacent-pair decision procedure on unoptimized Core.
+// A match checks every instruction and both edges, independent of the
+// name of the function or the module defining it. Temporaries must be
+// fresh so that neither the view nor an earlier operand can be replaced.
+struct OrderScan {
+    pc: *Ins
+    fresh: i64
+    failed: bool
+}
+
+fn order_step(s: *OrderScan, op: i64, x: i64, y: i64) -> *Ins {
+    let i = s.pc
+    if i == null || i.kind != op || i.x != x || i.y != y {
+        s.failed = true
+        return null
+    }
+    s.pc = i.next
+    i
+}
+
+fn order_value(s: *OrderScan, op: i64, x: i64, y: i64) -> i64 {
+    let i = order_step(s, op, x, y)
+    if i == null || i.dst != s.fresh { s.failed = true; return -1 }
+    s.fresh += 1
+    i.dst
+}
+
+fn order_address(s: *OrderScan, base: *i64, length: i64, index: i64, narrow: bool) -> i64 {
+    order_step(s, OP_INDEX, index, length)
+    let size = order_value(s, OP_IMM, 8, 0)
+    let offset = order_value(s, OP_MUL, index, size)
+    if s.pc == null { s.failed = true; return -1 }
+    *base = s.pc.x
+    var address = order_value(s, OP_ADD, *base, offset)
+    if narrow {
+        let mask = order_value(s, OP_IMM, 4294967295, 0)
+        address = order_value(s, OP_AND, address, mask)
+    }
+    address
+}
+
+fn order_element(s: *OrderScan, index: i64, narrow: bool) -> i64 {
+    var base = 0
+    let address = order_address(s, &base, 1, index, narrow)
+    if base != 0 { s.failed = true }
+    order_value(s, OP_LOAD, address, 8)
+}
+
+fn decides_order(c: *Compiler, f: *Function) -> bool {
+    if f.code == null || f.captures != null || f.result != c.bool_ty || f.args == null ||
+        f.args.next != null || !slice_kind(f.args.ty) || f.args.ty.base != c.int_ty { return false }
+    var s = zeroed(OrderScan)
+    s.pc = f.code.first
+    s.fresh = 2
+    let one = order_value(&s, OP_IMM, 1, 0)
+    let index = order_value(&s, OP_COPY, one, 1)
+    let head = order_step(&s, OP_LABEL, 0, 0)
+    let test = order_value(&s, OP_LT, index, 1)
+    let done = order_step(&s, OP_FALSE, test, 0)
+    let unit = order_value(&s, OP_IMM, 1, 0)
+    let prior = order_value(&s, OP_SUB, index, unit)
+    let x = order_element(&s, prior, c.pointer_bytes == 4)
+    let y = order_element(&s, index, c.pointer_bytes == 4)
+    let bad = order_value(&s, OP_GT, x, y)
+    let proceed = order_step(&s, OP_FALSE, bad, 0)
+    let no = order_value(&s, OP_IMM, 0, 0)
+    order_step(&s, OP_RETURN, no, 1)
+    let step = order_step(&s, OP_LABEL, 0, 0)
+    let inc = order_value(&s, OP_IMM, 1, 0)
+    let update = order_step(&s, OP_ADD, index, inc)
+    let back = order_step(&s, OP_JUMP, 0, 0)
+    let end = order_step(&s, OP_LABEL, 0, 0)
+    let yes = order_value(&s, OP_IMM, 1, 0)
+    order_step(&s, OP_RETURN, yes, 1)
+    !s.failed && s.pc == null && update.dst == index && back.target == head &&
+        done.target == end && proceed.target == step
+}
+
+fn guard_order_call(c: *Compiler, i: *Ins) -> bool {
+    if i.kind == OP_LABEL { return i.target != null }
+    if i.kind != OP_CALL { return false }
+    if !symbolic_function(i.func) { return decides_order(c, i.func) }
+    let law = i.func.contract_item.contract.integer
+    law.sorting || law.delegated
+}
+
+// On the nonnegative machine domain, sums and products of nondecreasing
+// operands are nondecreasing until they wrap. Division by a positive
+// constant may introduce ties. Track an upper bound for every operand.
+struct Growth {
+    upper: i64
+    constant: bool
+}
+
+fn increasing_expression(s: *OrderScan, v: *Prover, counter: i64, upper: i64) -> bool {
+    let first = s.fresh
+    var end = s.pc
+    var count = 0
+    while end != null && end.kind != OP_STORE {
+        if end.dst != first + count { return false }
+        linear_step(v)
+        count += 1
+        end = end.next
+    }
+    if end == null || count == 0 || end.dst != first + count - 1 { return false }
+    let values = alloc_array(Growth, v.mem, count)
+    while s.pc != end {
+        let i = s.pc
+        let result = values + (i.dst - first)
+        if i.kind == OP_IMM && i.x >= 0 {
+            result.upper = i.x
+            result.constant = true
+        } else if i.kind == OP_COPY && i.x == counter && i.y == 1 {
+            result.upper = upper
+        } else {
+            if i.x < first || i.x >= i.dst || i.y < first || i.y >= i.dst { return false }
+            let x = values[i.x - first]
+            let y = values[i.y - first]
+            result.constant = x.constant && y.constant
+            if i.kind == OP_MUL && intervals.product_fits(x.upper, y.upper) {
+                result.upper = x.upper * y.upper
+            } else if i.kind == OP_ADD && x.upper <= 9223372036854775807 - y.upper {
+                result.upper = x.upper + y.upper
+            } else if i.kind == OP_DIV && y.constant && y.upper > 0 {
+                result.upper = x.upper / y.upper
+            } else { return false }
+        }
+        s.fresh += 1
+        s.pc = i.next
+    }
+    true
+}
+
+// Summarize a complete 0..length fill. The loop must write precisely
+// a[i] once per iteration with no calls, breaks, or alternate updates.
+// Its sole back edge increments i by one, safe because i < length.
+fn ordered_fill(g: *GuardFlow, p: *IntPath, head: *Ins, counter: i64, start: *Linear) -> bool {
+    if g.orders == null || start == null || start.location != null || head.next.kind != OP_COPY { return false }
+    let v = g.exec.prover
+    if !linear_constant(v, start) || word_operand(v, start) != 0 { return false }
+    var s = zeroed(OrderScan)
+    s.pc = head.next
+    s.fresh = s.pc.dst
+    let index = order_value(&s, OP_COPY, counter, 1)
+    if s.pc == null || s.pc.kind != OP_LT { return false }
+    let length = s.pc.y
+    let n = p.frame[length]
+    if n == null || n.location != null || !linear_constant(v, n) { return false }
+    let count = word_operand(v, n)
+    if count <= 0 || count > buffer_extent_limit(v.q.compiler) { return false }
+    let test = order_value(&s, OP_LT, index, length)
+    let done = order_step(&s, OP_FALSE, test, 0)
+    let at = order_value(&s, OP_COPY, counter, 1)
+    var base = 0
+    let check = s.pc
+    let address = order_address(&s, &base, length, at, v.q.compiler.pointer_bytes == 4)
+    if s.failed || base >= index || length >= index || counter >= index || p.frame[base] == null { return false }
+    if !increasing_expression(&s, v, counter, count - 1) { return false }
+    order_step(&s, OP_STORE, address, 8)
+    let before = order_value(&s, OP_COPY, counter, 1)
+    let one = order_value(&s, OP_IMM, 1, 0)
+    let after = order_value(&s, OP_ADD, before, one)
+    let update = order_step(&s, OP_COPY, after, 1)
+    let back = order_step(&s, OP_JUMP, 0, 0)
+    if s.failed || s.pc != head.target || update.dst != counter || back.target != head || done.target != head.target {
+        return false
+    }
+    var item = g.orders
+    while item != null && item.site != head { item = item.next }
+    if item == null { return false }
+    // The complete match proved this one store starts at zero and
+    // uses the original counter strictly below this view's length.
+    if g.static_safety {
+        check.proved_index = true
+        // increasing_expression admitted only positive constant divisors.
+        var step = head.next
+        while step != head.target {
+            if step.kind == OP_DIV { step.proved_division = true }
+            step = step.next
+        }
+    }
+    p.frame[item.slot] = p.frame[base]
+    p.frame[item.slot + 1] = n
+    p.frame[item.slot + 2] = linear_number(v, 1)
+    p.frame[counter] = n
+    p.pc = head.target
+    true
+}
+
+fn remember_order(g: *GuardFlow, p: *IntPath, i: *Ins) {
+    var item = g.orders
+    while item != null {
+        if item.site == i {
+            let base = item.slot
+            if symbolic_function(i.func) {
+                let r = i.func.contract_item.contract.integer.buffer
+                p.frame[base] = guard_value(g.exec, p, i.x + r.slot)
+                p.frame[base + 1] = guard_value(g.exec, p, i.x + r.length)
+                p.frame[base + 2] = linear_number(g.exec.prover, 1)
+            } else {
+                p.frame[base] = guard_value(g.exec, p, i.x)
+                p.frame[base + 1] = guard_value(g.exec, p, i.x + 1)
+                p.frame[base + 2] = guard_value(g.exec, p, i.dst)
+            }
+            return
+        }
+        item = item.next
+    }
+}
+
+// Compare positions in elements, never numerical pointer values. A
+// checked subview inherits order only inside the original sorted range.
+fn order_origin(v: *Prover, base: *Linear, offset: **Linear) -> *Linear {
+    var root = base
+    *offset = linear_number(v, 0)
+    while root.location != null && root.location.start != null {
+        let loc = root.location
+        let step = if loc.index != null { loc.index } else { linear_number(v, loc.slot) }
+        *offset = linear_add(v, *offset, step, 1)
+        root = loc.start
+    }
+    root
+}
+
+fn order_contains(v: *Prover, facts: *Fact, saved: *Linear, size: *Linear, base: *Linear, n: *Linear) -> bool {
+    if saved == base { return guard_relation(v, facts, OP_LE, n, size) }
+    var left: *Linear = null
+    var right: *Linear = null
+    let outer = order_origin(v, saved, &left)
+    let inner = order_origin(v, base, &right)
+    if outer != inner {
+        let a = outer.location
+        let b = inner.location
+        if a == null || b == null || a.slot + a.node != b.slot + b.node { return false }
+        right = linear_add(v, right, linear_number(v, b.slot - a.slot), 1)
+    }
+    let delta = linear_add(v, right, left, -1)
+    guard_relation(v, facts, OP_GE, delta, linear_number(v, 0)) &&
+        guard_relation(v, facts, OP_LE, linear_add(v, delta, n, 1), size)
+}
+
+fn ordered_view(g: *GuardFlow, p: *IntPath, base: *Linear, n: *Linear) -> bool {
+    let v = g.exec.prover
+    if guard_relation(v, p.facts, OP_LE, n, linear_number(v, 1)) { return true }
+    var item = g.orders
+    while item != null {
+        let saved = p.frame[item.slot]
+        if saved != null && order_contains(v, p.facts, saved, p.frame[item.slot + 1], base, n) &&
+            guard_relation(v, p.facts, OP_NE, p.frame[item.slot + 2], linear_number(v, 0)) { return true }
+        item = item.next
+    }
+    if base.location == null || !linear_constant(v, n) { return false }
+    let count = word_operand(v, n)
+    if count > base.location.node { return false }
+    var k = 1
+    while k < count {
+        let left = p.frame[base.location.slot + k - 1]
+        let right = p.frame[base.location.slot + k]
+        if left == null || right == null || left.location != null || right.location != null ||
+            !guard_relation(v, p.facts, OP_LE, left, right) { return false }
+        k += 1
+    }
+    true
+}

@@ -1,0 +1,133 @@
+// A JVC 2 graph contains the exact JVC 1 reference, then one second
+// implementation of each signature. Only the reference supplies contracts.
+fn read_graph(e: *Engine, expected: *Buffer, allow_translation: bool) {
+    let r = e.reader
+    let pair = allow_translation && starts(r, "JVC 2\n")
+    if pair { expect(r, "JVC 2\noriginal\n") }
+    let start = r.pos
+    read_program(e)
+    let end = r.pos
+    if pair { read_optimized(e) }
+    e.core_length = r.pos
+    if expected != null {
+        let whole = expected.len == r.pos && equal_bytes(expected.data, r.data, r.pos)
+        if !whole && (expected.len != end - start || !equal_bytes(expected.data, r.data + start, end - start)) {
+            fatal("VC program differs from expected Core")
+        }
+    }
+}
+
+// The two paths share numeric inputs. Reject effects and recursive
+// edges even in unreachable blocks. Calls can use the original contracts
+// by induction on the index of the function whose bodies are compared.
+fn translation_body(f: *Function) {
+    if f.buffer >= 0 || f.group_first != f.id || f.group_end != f.id + 1 {
+        fatal("optimized VC requires pure nonrecursive functions")
+    }
+    var pc = 0
+    while pc < f.length {
+        let i = f.code + pc
+        let op = i.op
+        if op == CALL {
+            if i.target >= f.id { fatal("recursive call in optimized VC") }
+        } else if op == LOOP {
+            if i.y == 0 { fatal("optimized VC needs a bounded loop") }
+        } else if op != LABEL && op != JUMP && op != UNLESS && op != LIT && op != COPY &&
+            op != RETURN && !(op >= ADD && op <= GE) && op != LOW_MASK && op != REMAINDER &&
+            op != BOUNDS && op != INDEX && op != ENDPOINT {
+            fatal("unsupported instruction in optimized VC")
+        }
+        pc += 1
+    }
+}
+
+fn read_optimized(e: *Engine) {
+    let r = e.reader
+    expect(r, "optimized\n")
+    e.report.optimized = true
+    e.optimized = alloc_array(Function, r.mem, e.report.functions)
+    var id = 0
+    while id < e.report.functions {
+        let before = e.functions + id
+        translation_body(before)
+        let after = e.optimized + id
+        function_header(r, after, id)
+        if !equal(after.name, before.name) || after.inputs != before.inputs || after.outputs != before.outputs {
+            fatal("optimized VC signature mismatch")
+        }
+        after.group_first = id
+        after.group_end = id + 1
+        function_body(r, e.optimized, after)
+        translation_body(after)
+        id += 1
+    }
+    expect(r, "end-core\n")
+}
+
+fn optimized_path(e: *Engine) -> bool {
+    e.optimized != null && e.function == e.optimized + e.function.id
+}
+
+// A callee can have a loose contract. Once both of its bodies have
+// been checked, the same arguments to this pure function yield the
+// same words. Keep this fact local to the original path that saw them.
+struct OriginalCall {
+    id: i64
+    slots: **Form
+    next: *OriginalCall
+}
+
+fn record_call(e: *Engine, p: *Path, f: *Function, v: *View) {
+    allocate(e, size_of(OriginalCall))
+    let c = alloc_one(OriginalCall, e.mem)
+    c.id = f.id
+    c.slots = v.slots
+    c.next = p.calls
+    p.calls = c
+}
+
+fn reuse_call(e: *Engine, p: *Path, i: *Instruction, f: *Function, v: *View) -> bool {
+    var c = p.calls
+    while c != null {
+        charge(e, 1 + f.inputs)
+        if c.id == f.id {
+            var j = 0
+            while j < f.inputs && equal_form(e, c.slots[j], v.slots[j]) { j += 1 }
+            if j == f.inputs {
+                copy_array(*Form, p.frame + i.dst, c.slots + 2 * f.inputs, f.outputs)
+                enqueue(e, p)
+                return true
+            }
+        }
+        c = c.next
+    }
+    false
+}
+
+// Execute the second body for every possible original return. Carry
+// along the path constraints and immutable symbolic results, but give
+// the optimized body only its arguments in a fresh frame.
+fn start_optimized(e: *Engine, p: *Path, i: *Instruction) {
+    let f = e.optimized + e.function.id
+    p.original_result = slots(e, f.outputs + 1)
+    copy_array(*Form, p.original_result, p.frame + i.x, f.outputs)
+    p.frame = slots(e, f.slots)
+    copy_array(*Form, p.frame, e.entry.slots, f.inputs)
+    // A return may have left an unrolled loop early.
+    p.iteration = null
+    p.pc = 0
+    enqueue(e, p)
+}
+
+// Refute both strict inequalities for every returned word. A weak
+// source postcondition can never substitute for equality here.
+fn compare_result(e: *Engine, p: *Path, i: *Instruction) {
+    var j = 0
+    while j < e.function.outputs {
+        let before = p.original_result[j]
+        let after = word(p.frame[i.x + j])
+        require_bound(e, p.rows, sum(e, before, after, -1), "equivalence")
+        require_bound(e, p.rows, sum(e, after, before, -1), "equivalence")
+        j += 1
+    }
+}

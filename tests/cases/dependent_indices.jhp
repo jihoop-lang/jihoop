@@ -1,0 +1,194 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cubical_fixtures.jhp" { replay_goals }
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Reuse a proved reverse index in a vector read and in a cubical theorem.
+pub fn test_example(ctx: *Context) {
+    let file: str = "examples/dependent_indices.jhp"
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", mode, file], 0, exact("7 42 9\n"), exact(""))
+    }
+    jihoop(ctx, ["check", "--target", "wasm32", file])
+    replay_goals(ctx, read(ctx, file))
+}
+
+// Use both projections in the kernel and just the index inside a runtime call.
+pub fn test_sigma(ctx: *Context) {
+    let source: str = `fn reverse(n: i64, i: Fin(n)) -> Sigma(j: i64, 0 <= j < n) = n - 1 - i
+theorem flipped(n: Int64, i: Int64, h: 0 <= i < n) -> Fin(n) { reverse(n, (i, h)) }
+theorem bound(n: Int64, i: Int64, h: 0 <= i < n)
+    -> 0 <= fst(flipped(n, i, h)) < n { snd(flipped(n, i, h)) }
+fn get(n: i64, xs: Vec(i64, n), i: Fin(n)) -> i64 = xs[i]
+fn from_end(xs: []i64, i: Fin(xs.len)) -> i64 = get(xs.len, xs, reverse(xs.len, i))
+println(from_end([42, 7], 1))`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact("42\n"), exact(""))
+    replay_goals(ctx, source)
+    reject(ctx, `fn reverse(n: i64, i: Fin(n)) -> Sigma(j: i64, 0 <= j < n) = n - 1 - i
+theorem bad: Fin(2) { reverse(2, (2, refl)) }`, "refl endpoints differ")
+}
+
+// Use the original Fin type across function calls with extra preconditions and postconditions.
+pub fn test_pairs(ctx: *Context) {
+    let source: str = `fn keep(i: Fin(2)) -> Fin(2) = i
+theorem yes(i: Fin(2)) -> Fin(2) { keep(i) }
+theorem value: Path(Int64, fst(keep((1,refl))), 1) { refl }
+fn reverse(n: i64, i: Fin(n)) -> Fin(n) ensures result == n - 1 - i = n - 1 - i
+theorem mirror(n: Int64, i: Fin(n)) -> Fin(n) { reverse(n, i) }
+theorem twice(n: Int64, i: Fin(n)) -> fst(reverse(n, reverse(n, i))) == fst(i) by contract
+fn choose(n: i64, i: Fin(n), j: Fin(n)) -> Fin(n) requires i <= j = j
+theorem chooseIt(n: Int64, i: Fin(n), j: Fin(n), h: fst(i) <= fst(j)) -> Fin(n) { choose(n, i, j, h) }
+fn inner(n: i64, i: Fin(n), j: Fin(i)) -> Fin(i) = j
+theorem nested(n: Int64, i: Fin(n), j: Fin(fst(i))) -> Fin(fst(i)) { inner(n, i, j) }
+fn first(xs: [3]i64, i: Fin(xs.len)) -> Fin(xs.len) = i
+theorem use(xs: [3]i64, i: Fin(3)) -> Fin(3) { first(xs, i) }
+theorem upper(n: Int64, i: Fin(n)) -> fst(i) < n by omega
+theorem raw(i: Int64, h: 0 <= i < 2) -> 0 <= int_model(keep)(i) < 2 { certificate(keep)(i, h) }
+println(keep(1), reverse(3, 2), choose(3, 0, 2))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("1 0 2\n"), exact(""))
+    replay_goals(ctx, source)
+    reject(ctx, `fn keep(n: i64, i: Fin(n)) -> Fin(n) = i
+theorem wrong(n: Int64, i: Fin(n)) -> Fin(n) { keep(n, fst(i)) }`, "cubical type mismatch")
+    reject(ctx, `fn keep(n: i64, i: Fin(n)) -> Fin(n) = i
+theorem wrong(n: Int64, i: Fin(n)) -> Fin(n) { keep(n, (n, refl)) }`, "refl endpoints differ")
+    reject(ctx, "theorem wrong(n: Int64, i: Fin(n)) -> fst(i) < n by { omega only [] }", "no linear refutation")
+}
+
+// Reduce a bounded array read in the kernel and replay its open and closed projections.
+pub fn test_projection(ctx: *Context) {
+    let source: str = `def get(xs: [3]i64, i: Fin(3)) -> Int64 { xs[i] }
+theorem same(xs: [3]i64, i: Fin(3)) -> Path(Int64, get(xs, i), xs[i]) { refl }
+theorem last(xs: [3]i64) -> Path(Int64, get(xs, (2, refl)), xs[2]) { refl }
+theorem only(i: Fin(1)) -> Path(Int64, [42][i], 42) { refl }
+theorem closed: Path(Int64, [7, 8, 42][(2, refl)], 42) { refl }
+let xs = [7, -3, 42]
+println(get(xs, 0), get(xs, 1), get(xs, 2))`
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", str(level), "-e", source], 0, exact("7 -3 42\n"), exact(""))
+    }
+    replay_goals(ctx, source)
+    reject(ctx, "def wrong(xs: [2]i64, i: Fin(3)) -> Int64 { xs[i] }", "literal or Fin(2)")
+    reject(ctx, "def wrong(xs: [2]i64, i: Fin(2)) -> Int64 { xs[fst(i)] }", "literal or Fin(2)")
+    reject(ctx, "def wrong(xs: [2]i64) -> Int64 { xs[(2, refl)] }", "refl endpoints differ")
+    reject(ctx, "def wrong(xs: [2]i64, i: Fin(2)) -> Int64 { xs[i, i] }", "nonnegative integer literal")
+}
+
+// Accept both ends of the valid range, including a caller that checks its input.
+pub fn test_call(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn get(n: i64, xs: Vec(i64, n), i: Fin(n)) -> i64 = xs[i]
+fn at(xs: []i64, i: i64) -> i64 {
+    if i < 0 || i >= xs.len { return -1 }
+    get(xs.len, xs, i)
+}
+let a = [7, 42]
+println(at(a, -1), at(a, 0), at(a, 1), at(a, 2), at(a[..0], 0))`],
+        0, exact("-1 7 42 -1 -1\n"), exact(""))
+    for args in ["2, [7, 42], -1", "2, [7, 42], 2", "1, [7, 42], 0", "3, [7, 42], 1"] {
+        let head: str = "fn get(n: i64, xs: Vec(i64, n), i: Fin(n)) -> i64 = xs[i]"
+        reject(ctx, format(ctx.mem, f"{head}\nfn bad() -> i64 = get({args})"), "could not prove precondition of get")
+    }
+    reject(ctx, "fn empty(i: Fin(0)) -> i64 = 0", "requires excludes every input")
+}
+
+// Keep subview lengths, fixed extents and writable permissions distinct.
+pub fn test_lengths(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn put(xs: [var]i64, i: Fin(xs.len)) -> () { xs[i] = 42 }
+fn last(xs: []i64) -> Fin(xs.len) requires xs.len > 0 = xs.len - 1
+fn pick(xs: [3]i64, i: Fin(xs.len)) -> i64 = xs[i]
+fn pair(a: []i64, b: Vec(i64, a.len), i: Fin(a.len)) -> i64 = b[i]
+fn width(xs: Vec(i64, 0)) -> i64 = xs.len
+var xs = [6, 7, 8]
+put(xs[..], last(xs))
+println(pick(xs, 2), pair(xs[..2], xs[1..], 1), width(xs[..0]))`],
+        0, exact("42 42 0\n"), exact(""))
+    reject(ctx, "fn bad(a: Vec(i64, 2)) -> () { a[0] = 1 }", "assignment needs a writable place")
+    reject(ctx, "fn bad(a: []i64, i: Fin(a.len)) -> i64 = a[i + 1]", "slice index may exceed bounds")
+    reject(ctx, "fn bad(a: [2]i64, i: Fin(3)) -> i64 = a[i]", "array index may exceed bounds")
+}
+
+// Preserve each explicit clause alongside its parameter or result refinement.
+pub fn test_clauses(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `verified fn last(n: i64) -> Fin(n)
+    requires n > 0
+    ensures result == n - 1
+= n - 1
+fn get(xs: []i64, i: Fin(xs.len)) -> i64 = xs[i]
+fn final(xs: []i64) -> i64 {
+    if xs.len == 0 { return 0 }
+    get(xs, last(xs.len))
+}
+println(final([7, 42]), last(9223372036854775807))`], 0, exact("42 9223372036854775806\n"), exact(""))
+    reject(ctx, "fn f(i: Fin(2)) -> i64 requires i == 0 = i\nfn bad() -> i64 = f(1)", "could not prove precondition of f")
+    reject(ctx, "fn f(i: Fin(2)) -> i64 requires i >= 0 = i\nfn bad() -> i64 = f(2)", "could not prove precondition of f")
+    reject(ctx, "fn f(i: Fin(2)) -> Fin(2) ensures result == i = 1 - i", "could not prove integer postcondition")
+    reject(ctx, "fn f(i: Fin(2)) -> Fin(2) ensures result == i + 1 = i + 1", "could not prove integer postcondition")
+    reject(ctx, "fn bad() -> Fin(2) = -1", "could not prove integer postcondition")
+}
+
+// A guard on an earlier slice cannot justify a call after rebinding or escape.
+pub fn test_guards(ctx: *Context) {
+    reject(ctx, `fn get(xs: []i64, i: Fin(xs.len)) -> i64 = xs[i]
+fn stale(a: []i64, i: i64) -> i64 {
+    var view = a
+    if i < 0 || i >= view.len { return 0 }
+    view = a[..0]
+    get(view, i)
+}`, "could not prove precondition of get")
+    reject(ctx, `fn keep(i: Fin(2)) -> i64 = i
+fn bad() -> i64 { let call = keep; call(2) }`, "function pointer would lose the precondition")
+    reject(ctx, `fn keep(i: Fin(2)) -> i64 = i
+fn bad() -> i64 = comptime keep(2)`, "could not prove precondition of keep")
+    reject(ctx, `fn keep(i: Fin(2)) -> i64 = i
+fn apply(n: i64, comptime f: fn(i64) -> i64) -> i64 = f(n)
+fn bad() -> i64 = apply(2, keep)`, "could not prove precondition of keep")
+}
+
+// Entry points and exported callbacks have no typed caller to prove a bound.
+pub fn test_entry(ctx: *Context) {
+    let entry: str = "fn main(argc: Fin(2)) -> i64 = argc"
+    expect_command(ctx, [ctx.compiler, "check", "--target", "x86_64", "-e", entry],
+        1, exact(""), includes("could not prove precondition of main"))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", entry],
+        1, exact(""), includes("a guarded function needs a direct caller"))
+    reject(ctx, `fn keep(i: Fin(2)) -> i64 = i
+fn bad() { let call = c_callback(keep) }`, "a guarded function needs a direct caller")
+    let library = format(ctx.mem, f"{ctx.tmp}/library.jhp")
+    let object = format(ctx.mem, f"{ctx.tmp}/library.o")
+    let caller = format(ctx.mem, f"{ctx.tmp}/caller.c")
+    write(ctx, library, "pub fn keep(i: Fin(2)) -> i64 = i")
+    expect_command(ctx, [ctx.compiler, "build", "-c", library, "-o", object],
+        1, AnyOutput, includes("a guarded function needs a direct caller"))
+    write(ctx, caller, "long keep(long); int main(void) { return keep(2); }")
+    expect_command(ctx, [ctx.compiler, "check", caller, library],
+        1, AnyOutput, includes("could not prove precondition of keep"))
+}
+
+// Existing type declarations take precedence, and a bound cannot look ahead.
+pub fn test_names(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `struct Fin(T) { value: T }
+struct Vec(T) { value: T }
+fn sum(i: Fin(i64), xs: Vec(i64)) -> i64 = i.value + xs.value
+println(sum(Fin(i64) { value: 40 }, Vec(i64) { value: 2 }))`], 0, exact("42\n"), exact(""))
+    reject(ctx, "fn bad(i: Fin(n), n: i64) -> i64 = i", "must refer to an earlier parameter")
+    reject(ctx, "fn bad(i: Fin(i)) -> i64 = i", "must refer to an earlier parameter")
+    reject(ctx, "fn bad(i: Fin(-1)) -> i64 = i", "expected a nonnegative length")
+    reject(ctx, "fn bad(n: i64, a: Vec(u8, n)) -> i64 = n", "Vec requires i64 elements")
+    reject(ctx, "fn bad(n: i64, a: Vec(i64, n)) -> Vec(i64, n) = a", "Vec is only available as a read-only slice parameter")
+    reject(ctx, "fn bad(i: Fin(2)) -> bool = i == 0", "Fin and Vec require an i64 result")
+    reject(ctx, "fn bad(i: Fin(2)) = i", "write the result type after a dependent parameter")
+}
+
+// Replay refined code against independently written pre- and postconditions.
+pub fn test_replay(ctx: *Context) {
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let core = format(ctx.mem, f"{ctx.tmp}/core")
+    jihoop(ctx, ["check", "--lib", "--verified", "--vc-proof", proof, "-e",
+            `fn get(n: i64, xs: Vec(i64, n), i: Fin(n)) -> i64 = xs[i]
+fn mirror(n: i64, i: Fin(n)) -> Fin(n) = n - 1 - i`])
+    jihoop(ctx, ["check", "--lib", "--vc-core", core, "-e",
+            `fn get(n: i64, xs: []i64, i: i64) -> i64 requires xs.len == n requires 0 <= i < n = xs[i]
+fn mirror(n: i64, i: i64) -> i64 requires 0 <= i < n ensures 0 <= result < n = n - 1 - i`])
+    expect_command(ctx, [proof_checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+}

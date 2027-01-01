@@ -1,0 +1,72 @@
+fn enter_directory(path: *u8) -> bool {
+    if os_chdir(path) == 0 { return true }
+    put(2, "jihoop: cannot enter directory ")
+    put(2, path)
+    put(2, "\n")
+    false
+}
+
+// A Unix shebang passes an explicit path such as ./report. Avoid probing
+// ordinary command names or treating another language's extension as Jihoop.
+fn shebang_script(path: *u8) -> bool {
+    let name = host_path.base(path)
+    if name == path || name[0] == 0 { return false }
+    var i = 0
+    while name[i] != 0 {
+        if name[i] == '.' { return false }
+        i += 1
+    }
+    if os_file_info(path, true).kind != REGULAR_FILE { return false }
+    let fd = os_open(path)
+    if fd < 0 { return false }
+    var prefix = zeroed([2]u8)
+    let size = os_read(fd, &prefix[0], 2)
+    os_close(fd)
+    size == 2 && prefix[0] == '#' && prefix[1] == '!'
+}
+
+// Subcommands use this exact compiler even when a different version is
+// on PATH. Both direct file invocation and run pass the same context.
+fn project_child_env(a: *Arena, env: **u8, root: *u8, offline: bool, target: i64, optimize: bool) -> **u8 {
+    let exe = host_path.executable(a)
+    if exe == null { fatal("cannot locate the running compiler") }
+    var vars = environment.with_value(a, env, "JIHOOP", exe)
+    // Children run at the project root. Keep relative installation overrides
+    // pointing at the same compiler resources when called from a subdirectory.
+    let keys: [2]*u8 = ["JIHOOP_LIB", "JIHOOP_DOCS"]
+    for key in keys {
+        let dir = environment.nonempty(env, key)
+        if dir != null && host_path.root_length(dir) == 0 {
+            let cwd = host_path.cwd(a)
+            if cwd == null { fatal("cannot locate the working directory") }
+            vars = environment.with_value(a, vars, key, host_path.join(a, cwd, dir))
+        }
+    }
+    vars = environment.with_value(a, vars, "JIHOOP_ROOT", root)
+    vars = environment.with_value(a, vars, "JIHOOP_OFFLINE", if offline || inherited_offline(env) { "1" } else { "0" })
+    vars = environment.with_value(a, vars, "JIHOOP_TARGET", target_info(target).name)
+    environment.with_value(a, vars, "JIHOOP_OPT", if optimize { "-O3" } else { "-O0" })
+}
+
+fn script_env(a: *Arena, env: **u8, opt: *Options) -> **u8 {
+    let p = opt.project.root
+    let root = if p == null { host_path.cwd(a) } else { p.dir }
+    project_child_env(a, env, root, opt.offline, opt.target, opt.optimize)
+}
+
+// A job may start other projects, tests or tasks. Stop recursive calls
+// before a mistake such as jihoop(ctx, ["build"]) can exhaust the host.
+fn job_env(a: *Arena, env: **u8) -> **u8 {
+    let value = environment.nonempty(env, "JIHOOP_JOB_DEPTH")
+    var depth = 0
+    if value != null { depth = project_limit(value) }
+    if depth >= 16 { fatal("task recursion limit reached. Use std.build.project to compile the entry") }
+    environment.with_value(a, env, "JIHOOP_JOB_DEPTH", int_string(a, depth + 1))
+}
+
+fn run_task(a: *Arena, root: *u8, code: *u8, opt: *Options, args: **u8, env: **u8) {
+    let vars = project_child_env(a, job_env(a, env), root, opt.offline, opt.target, opt.optimize)
+    let image = project_image(a, env, root, code, opt.offline, opt.optimize)
+    if os_chdir(root) != 0 { fatal("cannot enter the project directory") }
+    run_image(a, image, args, vars)
+}

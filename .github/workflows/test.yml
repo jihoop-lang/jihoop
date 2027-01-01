@@ -1,223 +1,111 @@
-name: Test Jihoop
+name: Test jihoop
 
 on:
   push:
-    branches: [main, Lambda]
-    paths:
-      - bootstrap/SHA256SUMS
-      - .github/workflows/test.yml
-      - .github/workflows/macos.yml
+    branches: [main, dot/recovery-compiler, dot/recovery-v0.33.0]
   pull_request:
   workflow_dispatch:
+    inputs:
+      verify_release:
+        description: Reproduce the Linux seeds and check all five downloads without publishing
+        required: false
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    env:
-      LC_ALL: C
+  verify-release:
+    if: (github.event_name == 'workflow_dispatch' && inputs.verify_release) || github.ref == 'refs/heads/dot/recovery-v0.33.0'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reproduce both Linux seeds from the previous release
+        run: ./bootstrap/verify
+      - name: Package the candidate and verify all five downloads
+        run: |
+          ./bootstrap/stage1
+          out/jihoop ci release --offline
+
+  test:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./
-      - name: Rebuild and check compiler theorems
+      - name: Bootstrap and run the native Jihoop checks
         run: |
-          set -eu
-          jihoop build selfhost -o out/next
-          cmp out/jihoop out/next
-          out/next --version
-          jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
-          jihoop test
-          test "$(jihoop eval 'result(384)' tests/regression/conversion-closed.jhl)" = 384
-          test "$(printf 'firstTwo(120)\n' | jihoop repl -q tests/regression/conversion-closed.jhl)" = '"wv"'
-          jihoop verify examples/kernel/lamp.jhl
-          test "$(printf 101 | jihoop run --entry replay examples/kernel/lamp.jhl)" = '##.'
-          test "$(jihoop verify --entry sample --target aarch64-virt examples/kernel/lamp.jhl)" = \
-            'sample  aarch64  heap == 0  stack <= 112'
-          if jihoop verify --entry main tests/verify-heap.reject >out/check 2>out/diagnostic; then exit 1; fi
-          grep -F 'cannot establish heap' out/diagnostic
-          if jihoop run --entry missing examples/kernel/lamp.jhl >out/check 2>out/diagnostic; then exit 1; fi
-          grep -F 'missing entry definition missing' out/diagnostic
-          if jihoop run --entry main --entry replay examples/kernel/lamp.jhl >out/check 2>out/diagnostic; then exit 1; fi
-          grep -F 'duplicate --entry' out/diagnostic
-          jihoop build -- compiler/*.jhl | cmp out/jihoop -
-          # A pipe can supply a different entry from inside a project.
-          test "$(printf 'import "@std/console.jhl" as C\ndef main() = C.println("pipe")\n' | jihoop run -)" = pipe
-          jihoop build - <examples/closure.jhl | cmp - <(jihoop build examples/closure.jhl)
-          if printf 'def wrong(): Bool = 42' | jihoop check - >out/check 2>out/diagnostic; then exit 1; fi
-          grep -F '<stdin>:1:' out/diagnostic
-          if jihoop check --locked - </dev/null >out/check 2>out/diagnostic; then exit 1; fi
-          grep -F 'requires files on disk' out/diagnostic
-          test "$(jihoop run examples/kernel/lamp.jhl)" = '..#####...##'
-          jihoop run tests/storage-alias.jhl | grep -Fx 'bcd|abXdef|bX'
-          jihoop build -o out/temporary tests/fixtures/temporary.jhl
-          timeout 15 bash -c 'ulimit -v 16384; exec out/temporary'
-          for test in lifetime spans fragments; do
-            jihoop build -o "out/$test" "tests/fixtures/$test.jhl"
-            limit=16384
-            if [ "$test" = fragments ]; then limit=32768; fi
-            timeout 60 bash -c 'ulimit -v "$1"; exec "$2"' sh "$limit" "out/$test"
-          done
-          jihoop build -o out/turns tests/fixtures/turns.jhl
-          test "$(timeout 60 bash -c 'ulimit -v 16384; exec out/turns xyz')" = ok
-      - name: Exercise a fresh project, the REPL and the language server
+          ./bootstrap/stage1
+          out/jihoop -C testing/terminal fetch
+          out/jihoop ci --offline
+
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Cross-build and check the macOS and Windows toolchains on Linux
         run: |
-          set -eu
-          jihoop init 'out/project with spaces'
-          (
-            cd 'out/project with spaces'
-            test "$(jihoop run - -- Ada <main.jhl)" = 'Hello, Ada!'
-            jihoop prove
-            jihoop lock
-            jihoop build --locked
-            test "$(./hello Ada)" = 'Hello, Ada!'
-            jihoop test
-          )
-          jihoop repl -q < tests/fixtures/repl.in | cmp tests/fixtures/repl.out -
-          jihoop build -o out/lsp-test -- compiler/common.jhl compiler/driver_text.jhl compiler/json.jhl tests/formats/lsp.jhl
-          out/lsp-test </dev/null >out/input
-          jihoop lsp <out/input >out/received
-          out/lsp-test read <out/received
-      - name: Match exported code to the lamp proof on every target
-        run: |
-          set -eu
-          sed -n '/^```sh$/,/^```$/p' tests/formats/objects.md | sed '1d;$d' >out/objects.sh
-          test -s out/objects.sh
-          sh out/objects.sh
-      - name: Link a native C caller and check the stack analysis
-        run: |
-          set -eu
-          jihoop object -o out/call.o tests/formats/windows_abi.jhl
-          cc -std=c11 -O2 tests/formats/windows_abi.c out/call.o -o out/caller
-          out/caller
-          sed -n '/^```sh$/,/^```$/p' tests/formats/README.md | sed '1d;$d' >out/exports.sh
-          test -s out/exports.sh
-          sh out/exports.sh
-          jihoop build -o out/check-stack -- compiler/common.jhl compiler/x64code.jhl compiler/x64select.jhl \
-              compiler/stack_budget.jhl tests/fixtures/stack_budget.jhl
-          out/check-stack
-      - name: Execute the documented native runtime vectors
-        run: |
-          set -eu
-          sed -n '/^```sh$/,/^```$/p' tests/runtime/README.md | sed '1d;$d' >out/runtime.sh
-          test -s out/runtime.sh
-          sh out/runtime.sh
+          ./bootstrap/stage1
+          out/jihoop ci desktop --offline -O3
+      - name: Prepare the macOS toolchain and Windows build inputs
+        run: out/jihoop ci artifacts --offline
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: jihoop-macos-arm64.tar.gz
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-inputs
+          path: windows-inputs.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
   windows:
+    needs: cross-build
     runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Bootstrap, check modules, test and rebuild with the Windows compiler
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & .\bootstrap\stage1.ps1
-          $jihoop = '.\out\jihoop.exe'
-          $version = & $jihoop --version
-          if ($LASTEXITCODE -or $version -cne 'jihoop 0.32.0') { throw 'unexpected Jihoop version' }
-          & $jihoop prove examples/modules/main.jhl
-          if ($LASTEXITCODE) { throw 'module proof failed' }
-          $answer = & $jihoop run examples/closure.jhl
-          if ($LASTEXITCODE -or $answer -cne '42') { throw 'native run failed' }
-          & $jihoop test
-          if ($LASTEXITCODE) { throw 'native tests failed' }
-          foreach ($case in 'lifetime', 'spans', 'fragments') {
-              & $jihoop run "tests/fixtures/$case.jhl"
-              if ($LASTEXITCODE) { throw "memory regression in $case" }
-          }
-          $reply = & $jihoop run tests/fixtures/turns.jhl -- xyz
-          if ($LASTEXITCODE -or $reply -cne 'ok') { throw 'lost state across requests' }
-          $next = '.\out\stage two.exe'
-          & $jihoop build selfhost -o $next
-          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $next).Hash -ne (Get-FileHash -LiteralPath $jihoop).Hash) {
-              throw 'Windows self-host mismatch'
-          }
-      - name: Keep arguments and input intact when starting a child
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $compiler = (Get-Item -LiteralPath '.\out\jihoop.exe').FullName
-          $work = New-Item -ItemType Directory -Path '.\out\project with spaces'
-          Copy-Item -LiteralPath '.\tests\formats\windows_io.jhl' -Destination (Join-Path $work.FullName 'child test.jhl')
-          Push-Location -LiteralPath $work.FullName
-          try {
-              & $compiler build -o 'child program.exe' 'child test.jhl'
-              if ($LASTEXITCODE) { throw 'could not build child' }
-              & $compiler build --entry driver -o 'parent tool.exe' 'child test.jhl'
-              if ($LASTEXITCODE) { throw 'could not build parent' }
-              $reply = @("HEAD`n1234tail" | & '.\parent tool.exe' 'child program.exe')
-              if ($LASTEXITCODE -or $reply.Count -ne 1 -or $reply[0] -cne 'ok') {
-                  throw 'child arguments, working directory or stdin changed'
-              }
-          } finally {
-              Pop-Location
-          }
-
-      - name: Link five named COFF exports from C and C++
+    defaults:
+      run:
         shell: bash
-        env:
-          CC: clang
-          CXX: clang++
-        run: |
-          set -eu
-          sed -n '/^```sh$/,/^```$/p' tests/formats/README.md | sed '1d;$d' >out/exports.sh
-          test -s out/exports.sh
-          sh out/exports.sh
-
-  macos:
-    uses: ./.github/workflows/macos.yml
-
-  boards:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    env:
+      JIHOOP_TEXT: '환경 🌱'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - uses: ./
-      - name: Install the board emulators
+          name: windows-inputs
+      - name: Stage the relocatable installation
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-arm
-      - name: Compare native replay with two boots and exercise timer preemption
+          tar -xzf windows-inputs.tar.gz
+          mkdir tool
+          mv out/native/windows/bin tool/
+          cp -R lib docs LICENSE tool/
+          cygpath -w "$PWD/tool/bin" >> "$GITHUB_PATH"
+      - name: Compile the independent C peer with MSVC
+        shell: pwsh
         run: |
-          set -eu
-          for demo in lamp preempt round_robin kernel_tasks; do
-            entry="examples/kernel/$demo.jhl"
-            if [ "$demo" = kernel_tasks ]; then entry=tests/kernel_tasks.jhl; fi
-            jihoop prove "$entry"
-            case "$demo" in
-              lamp) jihoop run "$entry" >out/expected ;;
-              preempt) printf 'P\n' >out/expected ;;
-              round_robin) printf 'Jihoop 0.32\n' >out/expected ;;
-              kernel_tasks) printf '12345678ABCDEFGH' >out/expected ;;
-            esac
-            jihoop build --target x86_64-multiboot -o "out/$demo.bin" "$entry"
-            jihoop build --target aarch64-virt -o "out/$demo.elf" "$entry"
-            for timing in default counted; do
-              set --
-              if [ "$timing" = counted ]; then set -- -icount shift=8,align=off,sleep=off; fi
-              status=0
-              timeout 30 qemu-system-x86_64 "$@" -accel tcg -machine pc -m 32M -smp 1 \
-                -nodefaults -display none -nic none -no-reboot -debugcon stdio \
-                -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel "out/$demo.bin" >out/pc || status=$?
-              test "$status" = 33
-              cmp out/expected out/pc
-              timeout 30 qemu-system-aarch64 "$@" -M virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 1 \
-                -nographic -monitor none -nic none -semihosting-config enable=on,target=native \
-                -kernel "out/$demo.elf" </dev/null >out/arm
-              cmp out/expected out/arm
-            done
-          done
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cl.exe /nologo /std:c11 /O2 /LD tests\abi.c /link /OUT:out\peer.dll /EXPORT:mixed /EXPORT:invoke /EXPORT:inspect /EXPORT:narrow
+      - name: Rebuild both executables, check a proof and run the native Windows cases
+        run: jihoop ci windows --offline
+      - name: Package the Windows toolchain
+        shell: pwsh
+        run: Compress-Archive -Path tool/* -DestinationPath jihoop-windows-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: jihoop-windows-x64.zip
+          archive: false
+          if-no-files-found: error

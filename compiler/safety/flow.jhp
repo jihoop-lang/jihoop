@@ -1,0 +1,613 @@
+// A label can have several incoming resource states (for example, two
+// arenas exchanged on every trip around a loop). Keep those separate,
+// widening a changing scalar or offset to unknown. Sparse snapshots retain
+// only words that can be read again, including loop-carried values.
+struct LifeBinding { slot: i64, value: *LifeWord, next: *LifeBinding }
+struct LifePathKey { hash: i64, significant: i64 }
+struct LifePath {
+    start: *Ins
+    key: LifePathKey
+    facts: LifeFacts
+    saved: *LifeBinding
+    owed: *LifeDebt
+    effects: *LifeEffect
+    stores: *LifeStore
+    next: *LifePath
+    queued: bool
+    todo: *LifePath
+}
+
+// A helper may release an input on just one branch. Relate its exits to
+// Boolean arguments, pointer null checks and sum constructors. Known
+// arguments select the right effect. Unknown arguments explore both exits.
+struct LifeFacts { known: i64, truth: i64, local_null: i64 }
+
+// Use unused argument bits for record projections and constructor tests.
+// A projection tests a handle for null. With no origin the guard tests
+// whether the sum argument at input has the given tag. Untracked tests
+// still explore both paths.
+struct LifeGuard {
+    origin: *LifeOrigin
+    input: i64
+    tag: i64
+    bit: i64
+    next: *LifeGuard
+}
+
+// Keep a callee's field tests in its caller only when the field can
+// receive a new resource or lead to a released resource. A UI event loop
+// can test many unrelated pointers before it changes even one handle.
+fn life_resource_inputs(summary: *LifeSummary) {
+    var exit = summary.exits
+    var mask = 0
+    var received = 0
+    var alternatives = 0
+    var retired = 0
+    while exit != null {
+        var effect = exit.effects
+        while effect != null {
+            var key = effect.input
+            var field = effect.origin
+            while field != null {
+                key = field.input
+                var guard = summary.guards
+                while guard != null && guard.origin != field { guard = guard.next }
+                if guard != null { mask = mask | (1 << guard.bit) }
+                field = field.parent
+            }
+            if key >= 0 && key < 64 {
+                mask = mask | (1 << key)
+                if effect.origin != null && (effect.operation == ARENA_RELEASE || effect.operation == ARENA_RESET) {
+                    retired = retired | (1 << key)
+                }
+            }
+            effect = effect.next
+        }
+        var out = exit.outputs
+        while out != null {
+            if out.write && out.fresh && !out.nested {
+                if out.target >= 0 && out.target < 64 {
+                    mask = mask | (1 << out.target)
+                    received = received | (1 << out.target)
+                }
+                var guard = summary.guards
+                while guard != null {
+                    if guard.origin != null && guard.origin.input == out.target && guard.origin.offset == out.index {
+                        mask = mask | (1 << guard.bit)
+                    }
+                    guard = guard.next
+                }
+            }
+            out = out.next
+        }
+        alternatives += 1
+        exit = exit.next
+    }
+    summary.resources = mask
+    // Keep up to two independent Boolean decisions exact, including a
+    // guarded replacement followed by a fallible operation. Beyond that
+    // a dispatcher can multiply the number of states on every call.
+    if (received & retired) != 0 && alternatives > 4 { summary.updates = true }
+}
+
+fn life_flag(s: *LifeScan, input: *LifeWord) -> *LifeWord {
+    if input.owner >= 0 {
+        if input.owner >= 64 { return null }
+        return life_word(s, LIFE_FLAG, input.owner)
+    }
+    if s.demand != null || s.changing || input.origin == null || input.shape_input { return null }
+    life_guard(s, input.origin, -1, 0)
+}
+
+// Variants can share a payload word even when only one contains a pointer.
+// Keep its provenance, but apply a write or release only on the exits
+// reachable with the caller's constructor. Forward the test through helpers.
+fn life_tag_test(s: *LifeScan, value: *LifeWord, tag: i64) -> *LifeWord {
+    if life_constant(value) { return life_number(s, (value.offset == tag) as i64) }
+    if value == null || value.kind != LIFE_TAG { return null }
+    // Only one constructor can match repeated if-let tests of this input.
+    // Once it is known, a later test cannot split this path again.
+    var g = s.body.lifetimes.guards
+    while g != null {
+        if g.origin == null && g.input == value.owner && (s.state.facts.truth & (1 << g.bit)) != 0 {
+            return life_number(s, (g.tag == tag) as i64)
+        }
+        g = g.next
+    }
+    life_guard(s, null, value.owner, tag)
+}
+
+fn life_guard(s: *LifeScan, origin: *LifeOrigin, input: i64, tag: i64) -> *LifeWord {
+    let summary = s.body.lifetimes
+    var g = summary.guards
+    while g != null && (g.origin != origin || g.input != input || g.tag != tag) { g = g.next }
+    if g == null {
+        let index = if summary.guards == null { s.body.inputs } else { summary.guards.bit + 1 }
+        if index >= 64 { return null }
+        g = alloc_one(LifeGuard, s.graph)
+        g.origin = origin
+        g.input = input
+        g.tag = tag
+        g.bit = index
+        g.next = summary.guards
+        summary.guards = g
+    }
+    life_word(s, LIFE_FLAG, g.bit)
+}
+
+// The same saved condition can guard both installing and removing a
+// temporary stack pointer. Follow only single-definition Boolean copies.
+// Unlike facts about inputs, the result stays inside this frame.
+fn life_condition(s: *LifeScan, start: i64) -> i64 {
+    var n = start
+    var slot = s.slots + n
+    while slot.writes == 1 && slot.definition != null && slot.definition.kind == OP_COPY &&
+        slot.definition.y == 1 && slot.definition.x < n {
+        let source = slot.definition.x
+        slot = s.slots + source
+        if slot.addressable || slot.writes > 1 || s.state.words[source] != null { break }
+        n = source
+    }
+    n
+}
+
+// A callee may select an exit on a null test. This predicts the effect
+// of that call but does not establish a fault in its caller. Only a
+// branch actually taken in this body establishes a local null test.
+fn life_branch(s: *LifeScan, value: *LifeWord, truth: bool) -> bool {
+    if !life_assume(s, value, truth) { return false }
+    if value != null && value.kind == LIFE_FLAG && value.owner < s.body.inputs && truth == (value.offset != 0) {
+        s.state.facts.local_null = s.state.facts.local_null | (1 << value.owner)
+    }
+    true
+}
+
+fn life_assume(s: *LifeScan, value: *LifeWord, truth: bool) -> bool {
+    if life_constant(value) { return (value.offset != 0) == truth }
+    if value == null || value.kind != LIFE_FLAG { return true }
+    let bit = 1 << value.owner
+    let yes = truth != (value.offset != 0)
+    if (s.state.facts.known & bit) != 0 { return ((s.state.facts.truth & bit) != 0) == yes }
+    s.state.facts.known = s.state.facts.known | bit
+    if yes { s.state.facts.truth = s.state.facts.truth | bit }
+    true
+}
+
+// Taking the address of an interior field of a valid record cannot yield
+// null. Do not use arbitrary or out-of-range pointer displacements as facts.
+fn life_interior(s: *LifeScan, v: *LifeWord) -> bool {
+    if !life_address(v) || v.dynamic || v.indirect || v.offset <= 0 { return false }
+    if v.kind != LIFE_INPUT { return v.offset < v.extent }
+    if v.owner < 0 || v.owner >= 64 || (s.state.facts.truth & (1 << v.owner)) == 0 { return false }
+    var arg = s.body.func.args
+    var slot = 0
+    while arg != null && slot < v.owner {
+        slot += words(arg.ty)
+        arg = arg.next
+    }
+    slot == v.owner && arg != null && arg.ty.kind == TY_PTR && v.offset < arg.ty.base.size
+}
+
+fn life_accept(s: *LifeScan, base: i64, body: *Body, facts: LifeFacts) -> bool {
+    var n = 0
+    var pending = facts.known
+    while pending != 0 {
+        let bit = 1 << n
+        if (pending & bit) != 0 {
+            var arg: *LifeWord = null
+            if n < body.inputs { arg = s.state.words[base + n] }
+            else {
+                var guard = body.lifetimes.guards
+                while guard != null && guard.bit != n { guard = guard.next }
+                if guard != null {
+                    if guard.origin == null { arg = life_tag_test(s, s.state.words[base + guard.input], guard.tag) }
+                    else { arg = life_resolve(s, base, guard.origin.input, guard.origin, s.releases) }
+                }
+            }
+            let yes = (facts.truth & bit) != 0
+            if life_address(arg) && !arg.dynamic && arg.offset == 0 {
+                if arg.kind == LIFE_INPUT {
+                    if (arg.owner >= 0 || (body.lifetimes.resources & bit) != 0) &&
+                        !life_assume(s, life_flag(s, arg), yes) { return false }
+                } else if !yes && !arg.indirect { return false }
+            } else if (!yes && life_interior(s, arg)) || !life_assume(s, arg, yes) { return false }
+            pending = pending ^ bit
+        }
+        n += 1
+    }
+    true
+}
+
+fn life_significant(v: *LifeWord) -> bool {
+    life_address(v) || (v != null && (v.kind == LIFE_FLAG || v.kind == LIFE_TAG ||
+        (v.kind == LIFE_FUNCTION && life_manages_memory(v.function))))
+}
+
+// The same slots may be assigned in different orders on two paths.
+// Combine their contributions by addition. Scalar widening leaves this
+// key unchanged, and a match still needs a structural comparison below.
+fn life_key(s: *LifeScan, pos: i64) -> LifePathKey {
+    var key = zeroed(LifePathKey)
+    var n = 0
+    while n < s.state.count {
+        let j = s.state.touched[n]
+        let v = s.state.words[j]
+        if life_live(s, j, pos) && life_significant(v) {
+            let part = (v.kind * 16777619 + v.owner) * 16777619 + v.object
+            key.hash += (j + 1) * part
+            key.significant += 1
+        }
+        n += 1
+    }
+    key
+}
+
+fn life_live(s: *LifeScan, slot: i64, pos: i64) -> bool {
+    let v = s.slots + (if slot >= s.body.slots { slot - s.body.slots } else { slot })
+    v.begin < pos && (v.addressable || v.end >= pos)
+}
+
+fn life_needed(s: *LifeScan, start: i64, width: i64) -> bool {
+    if s.demand == null { return true }
+    var n = 0
+    while n < width {
+        if s.demand[start + n] { return true }
+        n += 1
+    }
+    false
+}
+
+fn life_sources(s: *LifeScan, i: *Ins) -> bool {
+    let body = i.func.code
+    if body == null || body.lifetimes == null { return false }
+    let summary = body.lifetimes
+    if summary.operation != 0 {
+        if i.y == 0 || s.demand[i.x] { return false }
+        s.demand[i.x] = true
+        return true
+    }
+    var changed = false
+    var exit = summary.exits
+    while exit != null {
+        var out = exit.outputs
+        while out != null {
+            if out.write && !out.nested {
+                let target = if out.destination == null { out.target } else { out.destination.input }
+                if target >= 0 && !s.demand[i.x + target] {
+                    s.demand[i.x + target] = true
+                    changed = true
+                }
+            }
+            if !out.fresh && life_address(&out.value) && (out.write || s.demand[i.dst + out.index / 8]) {
+                let field = out.value.origin
+                let source = if field == null { out.value.owner } else { field.input }
+                if source >= 0 && !s.demand[i.x + source] {
+                    s.demand[i.x + source] = true
+                    changed = true
+                }
+            }
+            out = out.next
+        }
+        exit = exit.next
+    }
+    changed
+}
+
+// With no local grants or effects only pointer results and escaping
+// addresses need an interprocedural description. Compute their sources
+// backwards, revisiting loop-carried definitions until the set is stable.
+fn life_demand(s: *LifeScan) {
+    let needed = alloc_array(bool, s.mem, s.body.slots)
+    s.demand = needed
+    var count = 0
+    var i = s.body.first
+    while i != null { count += 1; i = i.next }
+    let code = alloc_array(*Ins, s.mem, count)
+    i = s.body.first
+    while i != null {
+        code[i.position / 2 - 1] = i
+        if i.kind == OP_RETURN {
+            var j = 0
+            while j < i.y {
+                if life_pointer_at(s.body.func.result, j * 8) ||
+                    (s.compiler.pointer_bytes == 4 && life_pointer_at(s.body.func.result, j * 8 + 4)) {
+                    needed[i.x + j] = true
+                }
+                j += 1
+            }
+        } else if i.kind == OP_STORE && i.memory != null && i.memory.has_address {
+            needed[i.x] = true
+        }
+        i = i.next
+    }
+    var changed = true
+    while changed {
+        changed = false
+        var n = count
+        while n > 0 {
+            n -= 1
+            i = code[n]
+            let k = i.kind
+            var first = i.x
+            var width = 0
+            if k == OP_COPY {
+                var j = 0
+                while j < i.y {
+                    if needed[i.dst + j] && !needed[i.x + j] { needed[i.x + j] = true; changed = true }
+                    j += 1
+                }
+            } else if k == OP_CALL {
+                if life_sources(s, i) { changed = true }
+            } else if k == OP_LOAD || k == OP_ADDR || k == OP_INVOKE {
+                if life_needed(s, i.dst, written(i)) { width = if k == OP_LOAD { 1 } else { i.y } }
+            } else if k == OP_ADD || k == OP_SUB || k == OP_AND {
+                if needed[i.dst] { width = 1 }
+            } else if k == OP_EXTRACT || k == OP_INSERT {
+                let field = if i.dynamic == null { i.x / 8 } else { i.dynamic.start }
+                let size = if i.dynamic == null { ((i.x & 7) + i.y + 7) / 8 } else { i.dynamic.span }
+                if k == OP_EXTRACT && life_needed(s, i.dst, (i.y + 7) / 8) {
+                    first = field
+                    width = size
+                } else if k == OP_INSERT && life_needed(s, field, size) {
+                    first = i.dst
+                    width = (i.y + 7) / 8
+                }
+            }
+            var j = 0
+            while j < width {
+                if !needed[first + j] { needed[first + j] = true; changed = true }
+                j += 1
+            }
+        }
+    }
+}
+
+// Use the register allocator's loop intervals. Intermediate values made
+// within a loop must not become extra inputs on each back edge. Packed
+// field operations still exist at this point, before lowering to loads.
+fn life_index(s: *LifeScan) {
+    let body = s.body
+    let slots = alloc_array(Slot, s.mem, body.slots)
+    s.slots = slots
+    var j = 0
+    while j < body.inputs { slots[j].begin = 1; j += 1 }
+    var i = body.first
+    var n = 1
+    while i != null { n += 1; i = i.next }
+    s.positions = alloc_array(i64, s.mem, n)
+    s.in_loop = alloc_array(bool, s.mem, n)
+    s.labels = alloc_array(*LifePath, s.mem, n)
+    i = body.first
+    j = 1
+    while i != null {
+        s.positions[j] = i.position
+        i.position = j * 2
+        j += 1
+        i = i.next
+    }
+    var loop: *Loop = null
+    i = body.first
+    while i != null {
+        let k = i.kind
+        s.in_loop[i.position / 2] = loop != null
+        if k == OP_LABEL {
+            if loop != null && loop.after == i { loop = loop.outer }
+            if i.target != null {
+                let inner = alloc_one(Loop, s.mem)
+                inner.before = i
+                inner.after = i.target
+                inner.outer = loop
+                loop = inner
+            }
+        } else if k == OP_EXTRACT || k == OP_INSERT {
+            uses_range(slots, i.dst, (i.y + 7) / 8, true, i, loop)
+            if i.dynamic != null {
+                uses_range(slots, i.dynamic.start, i.dynamic.span, true, i, loop)
+                uses_slot(slots + i.dynamic.slot, i, loop)
+            } else { uses_range(slots, i.x / 8, ((i.x & 7) + i.y + 7) / 8, true, i, loop) }
+        } else {
+            collect_uses(slots, i, loop, false)
+            if i.slice_from != null { uses_slot(slots + i.slice_from.count, i, loop) }
+            if i.subscript > 0 { uses_slot(slots + i.subscript - 1, i, loop) }
+        }
+        i = i.next
+    }
+}
+
+fn life_same_debts(a: *LifeDebt, b: *LifeDebt) -> bool {
+    var left = a
+    var right = b
+    while left != right {
+        if left == null || right == null || left.owner != right.owner || left.kind != right.kind { return false }
+        left = left.next
+        right = right.next
+    }
+    true
+}
+
+fn life_same_effects(a: *LifeEffect, b: *LifeEffect) -> bool {
+    var left = a
+    var right = b
+    while left != right {
+        if left == null || right == null || left.input != right.input || left.operation != right.operation ||
+            left.target != right.target || left.shape_steps != right.shape_steps ||
+            left.shape != right.shape || left.field != right.field { return false }
+        left = left.next
+        right = right.next
+    }
+    true
+}
+
+fn life_compatible(a: *LifeWord, b: *LifeWord) -> bool {
+    if a == b { return true }
+    if a == null || b == null || life_constant(a) || life_constant(b) {
+        return !life_significant(a) && !life_significant(b)
+    }
+    a.kind == b.kind && a.owner == b.owner && a.object == b.object && a.indirect == b.indirect &&
+        a.view == b.view && a.capacity == b.capacity && a.function == b.function &&
+        a.element == b.element && a.step == b.step && (a.step.site == null || a.offset == b.offset) &&
+        (a.expired == null) == (b.expired == null) && a.shape_input == b.shape_input &&
+        (a.kind != LIFE_FLAG || a.offset == b.offset) && life_same_keys(a.keys, b.keys) &&
+        same_guard(a.predicate, b.predicate)
+}
+
+fn life_matches(s: *LifeScan, p: *LifePath) -> bool {
+    if p.facts != s.state.facts { return false }
+    if !life_same_debts(s.state.owed, p.owed) || !life_same_effects(s.state.effects, p.effects) ||
+        !life_same_stores(s.state.stores, p.stores) { return false }
+    var v = p.saved
+    var matched = 0
+    while v != null {
+        let next = s.state.words[v.slot]
+        if !life_compatible(v.value, next) { return false }
+        // A branch can select the end pointer on just one path.
+        // Keep both positions until that use. A loop head must
+        // still widen a moving cursor to reach a fixed point.
+        if !(p.start.kind == OP_LABEL && p.start.target != null) && life_address(v.value) &&
+            (v.value.offset != next.offset || v.value.dynamic != next.dynamic ||
+            v.value.extent != next.extent) { return false }
+        if life_significant(next) { matched += 1 }
+        v = v.next
+    }
+    // Each saved binding names a distinct live slot. Even a hash collision
+    // cannot hide an incoming resource in a slot absent from the snapshot.
+    matched == p.key.significant
+}
+
+fn life_widen(s: *LifeScan, p: *LifePath) -> bool {
+    var changed = false
+    var b = p.saved
+    while b != null {
+        let prev = b.value
+        let fresh = s.state.words[b.slot]
+        if prev != null && prev != fresh {
+            if fresh == null || prev.kind != fresh.kind || prev.function != fresh.function ||
+                (life_constant(prev) && prev.offset != fresh.offset) {
+                b.value = null
+                changed = true
+            } else if (!prev.dynamic && (fresh.dynamic || prev.offset != fresh.offset)) ||
+                (prev.extent >= 0 && prev.extent != fresh.extent) {
+                b.value = life_copy(s, prev)
+                if prev.extent != fresh.extent { b.value.extent = -1 }
+                if prev.offset != fresh.offset || fresh.dynamic { b.value.dynamic = true }
+                changed = true
+            }
+        }
+        b = b.next
+    }
+    changed
+}
+
+fn life_snapshot(s: *LifeScan, start: *Ins) -> *LifePath {
+    let p = alloc_one(LifePath, s.mem)
+    p.start = start
+    p.facts = s.state.facts
+    p.owed = s.state.owed
+    p.effects = s.state.effects
+    p.stores = s.state.stores
+    var n = s.state.count
+    while n > 0 {
+        n -= 1
+        let j = s.state.touched[n]
+        let word = s.state.words[j]
+        if word != null && life_live(s, j, start.position) {
+            let binding = alloc_one(LifeBinding, s.mem)
+            binding.slot = j
+            binding.value = word
+            binding.next = p.saved
+            p.saved = binding
+        }
+    }
+    p
+}
+
+fn life_restore(s: *LifeScan, p: *LifePath) {
+    s.state.facts = p.facts
+    s.state.owed = p.owed
+    s.state.effects = p.effects
+    s.state.stores = p.stores
+    while s.state.count > 0 {
+        s.state.count -= 1
+        let slot = s.state.touched[s.state.count]
+        s.state.words[slot] = null
+        s.state.marked[slot] = false
+    }
+    var b = p.saved
+    while b != null {
+        life_set_word(s, b.slot, b.value)
+        b = b.next
+    }
+}
+
+// A Core slot written inside a loop will describe a different allocation
+// or displacement next time. An earlier pointer keeps its identity, but
+// only a slice carries its own length across that edge.
+fn life_previous(s: *LifeScan, head: *Ins, word: *LifeWord) -> *LifeWord {
+    if word == null || (word.capacity <= 0 && word.step.site == null) { return word }
+    var count: *Ins = null
+    if word.capacity > 0 { count = s.slots[word.capacity].definition }
+    let step = word.step.site
+    if (count != null && count.position > head.position && count.position < head.target.position) ||
+        (step != null && step.position > head.position && step.position < head.target.position) {
+        let older = life_copy(s, word)
+        older.capacity = -1
+        older.step = zeroed(LifeStep)
+        older.extent = -1
+        return older
+    }
+    word
+}
+
+fn life_previous_stores(s: *LifeScan, head: *Ins) {
+    var cursor = s.state.stores
+    var pending = cursor
+    var result: *LifeStore = null
+    var append_to = &result
+    while cursor != null {
+        let value = life_previous(s, head, cursor.value)
+        if value != cursor.value {
+            while pending != cursor.next {
+                *append_to = alloc_one(LifeStore, s.mem)
+                **append_to = *pending
+                if pending == cursor { (*append_to).value = value }
+                append_to = &(*append_to).next
+                pending = pending.next
+            }
+        }
+        cursor = cursor.next
+    }
+    *append_to = pending
+    s.state.stores = result
+}
+
+fn life_follow(s: *LifeScan, start: *Ins) {
+    if start == null { return }
+    // On a back edge an induction variable ranges over all subsequent
+    // iterations. Do not intern a distinct projected field for each index.
+    if start.kind == OP_LABEL && start.target != null {
+        var n = 0
+        while n < s.state.count {
+            let j = s.state.touched[n]
+            let word = s.state.words[j]
+            if j < s.body.slots && s.slots[j].loop_def && life_constant(word) { s.state.words[j] = null }
+            else { s.state.words[j] = life_previous(s, start, word) }
+            n += 1
+        }
+        life_previous_stores(s, start)
+    }
+    let slot = &s.labels[start.position / 2]
+    let key = life_key(s, start.position)
+    var p = *slot
+    while p != null && (p.key != key || !life_matches(s, p)) { p = p.next }
+    if p == null {
+        p = life_snapshot(s, start)
+        p.key = key
+        p.next = *slot
+        *slot = p
+    } else if !life_widen(s, p) { return }
+    if !p.queued {
+        p.queued = true
+        p.todo = s.todo
+        s.todo = p
+    }
+}

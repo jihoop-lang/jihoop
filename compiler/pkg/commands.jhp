@@ -1,0 +1,568 @@
+fn package_command(cmd: *u8) -> bool {
+    return equal(cmd, "init") || equal(cmd, "add") || equal(cmd, "remove") ||
+        equal(cmd, "fetch") || equal(cmd, "update") || equal(cmd, "path") || equal(cmd, "deps")
+}
+
+fn package_syntax(fd: i64, cmd: *u8) {
+    put(fd, "jihoop ")
+    put(fd, cmd)
+    if equal(cmd, "init") { put(fd, " [DIRECTORY]\n") }
+    else if equal(cmd, "deps") { put(fd, " [list | --cache | --tree | --json]\n") }
+    else if equal(cmd, "add") {
+        put(fd, " NAME [path DIRECTORY]\n       jihoop add NAME git URL [tag TAG | branch BRANCH | rev COMMIT]\n")
+    } else if equal(cmd, "fetch") { put(fd, " [--locked] [--offline | --local NAME DIR ...]\n") }
+    else if equal(cmd, "update") { put(fd, " [NAME [--local DIR]]\n") }
+    else { put(fd, " NAME\n") }
+}
+
+fn package_usage(fd: i64) {
+    let names: [7]*u8 = ["init", "deps", "add", "remove", "path", "fetch", "update"]
+    for name in names { put(fd, "       "); package_syntax(fd, name) }
+}
+
+fn package_help(fd: i64, cmd: *u8, ko: bool) {
+    put(fd, "usage: ")
+    package_syntax(fd, cmd)
+    if equal(cmd, "fetch") {
+        put(fd, if ko { "--locked는 jihoop.lock을 변경하지 않고 모든 Git 의존성의 고정된 커밋을 확인합니다.\n" }
+            else { "Use --locked to require matching Git pins without writing jihoop.lock.\n" })
+        put(fd, if ko { "간접 의존성은 --locked --local gui/image ../image처럼 잠금 파일의 전체 키를 지정하세요.\n" }
+            else { "For a transitive pin use its full key, as in --locked --local gui/image ../image.\n" })
+        put(fd, if ko { "--local은 직접 또는 간접 의존성의 rev나 일치하는 고정 커밋을 로컬에서 가져옵니다. 원격에 연결하지 않습니다.\n" }
+            else { "Use --local for direct or nested dependencies with a rev or matching pin. No remote fallback.\n" })
+    } else if equal(cmd, "path") {
+        put(fd, if ko { "직접 선언한 이름이나 gui/image 같은 전체 별칭 경로로 로컬 디렉터리를 확인합니다. 다운로드하지 않습니다.\n" }
+            else { "Print a local directory without fetching. Use a direct name or a full alias path such as gui/image.\n" })
+    } else if equal(cmd, "deps") {
+        put(fd, if ko { "--cache는 다운로드 없이 jihoop.lock의 각 Git 커밋과 캐시의 HEAD를 비교합니다.\n" }
+            else { "Use --cache to compare each Git pin in jihoop.lock with the cached HEAD without fetching.\n" })
+        put(fd, if ko { "--tree와 --json은 잠금 파일과 로컬 소스로 간접 의존성까지 확인합니다. 파일을 변경하지 않습니다.\n" }
+            else { "Use --tree or --json to inspect the full graph offline with matching pins and local sources.\n" })
+    }
+    put(fd, if ko { "프로젝트와 잠금 파일  jihoop doc --ko packages\n" }
+        else { "Project declarations and lock files  jihoop doc packages\n" })
+}
+
+fn cli_word(arg: *u8) -> *u8 {
+    if has_prefix(arg, "--") { return arg + 2 }
+    return arg
+}
+
+fn parse_add(n: i64, args: **u8, d: *Dependency) -> bool {
+    if n != 3 && n != 5 { return false }
+    if !valid_alias(args[0]) || !plain_text(args[2]) { return false }
+    d.location = args[2]
+    let kind = cli_word(args[1])
+    if equal(kind, "path") { return n == 3 }
+    if !equal(kind, "git") { return false }
+    d.git = true
+    d.selector = ""
+    if n == 3 { return true }
+    d.selector = cli_word(args[3])
+    d.reference = args[4]
+    return (equal(d.selector, "branch") || equal(d.selector, "tag") ||
+        equal(d.selector, "rev")) && plain_text(d.reference)
+}
+
+fn manifest_eol(s: *Source) -> *u8 {
+    var i = 0
+    while i < s.len && s.data[i] != 10 { i += 1 }
+    if i > 0 && i < s.len && s.data[i - 1] == 13 { return "\r\n" }
+    return "\n"
+}
+
+fn project_git_selector(d: *Dependency) -> *u8 {
+    if d.git && d.selector[0] != 0 { return d.selector }
+    return "head"
+}
+
+fn write_project_dependency(b: *Buffer, name: *u8, d: *Dependency) {
+    append_string(b, if d.git { "git(" } else { "path(" })
+    quote_string(b, name)
+    append_string(b, ", ")
+    quote_string(b, d.location)
+    if d.git {
+        append_string(b, ", ")
+        append_string(b, project_git_selector(d))
+        push(b, 40)
+        if d.selector[0] != 0 { quote_string(b, d.reference) }
+        push(b, 41)
+    }
+    push(b, 41)
+}
+
+// Insert names into a selective import when needed. Preserve comments and
+// whitespace around the original declarations, including inline arrays.
+fn append_project_dep(b: *Buffer, p: *Package, name: *u8, d: *Dependency, eol: *u8) {
+    let decl = p.declaration
+    let s = p.source
+    let kind = if d.git { "git" } else { "path" }
+    let selector = project_git_selector(d)
+    let start = decl.import_start
+    append(b, s.data, start)
+    if !package_imported(decl, kind) {
+        append_string(b, kind)
+        append_string(b, ", ")
+    }
+    if d.git && !package_imported(decl, selector) {
+        append_string(b, selector)
+        append_string(b, ", ")
+    }
+    var pos = decl.close
+    var comma = true
+    if p.deps == null {
+        append(b, s.data + start, s.len - start)
+        if s.data[s.len - 1] != 10 { append_string(b, eol) }
+        append_string(b, "pub fn dependencies() = [")
+        append_string(b, eol)
+    } else {
+        var last = p.deps
+        while last.next != null { last = last.next }
+        comma = s.data[last.end - 1] == ','
+        while pos > 0 && (s.data[pos - 1] == 32 || s.data[pos - 1] == 9) { pos -= 1 }
+        if pos > 0 && s.data[pos - 1] != 10 {
+            append(b, s.data + start, last.end - start)
+            if !comma { push(b, 44) }
+            push(b, 32)
+            write_project_dependency(b, name, d)
+            if comma { push(b, 44) }
+            append(b, s.data + last.end, s.len - last.end)
+            return
+        }
+        append(b, s.data + start, pos - start)
+    }
+    append_string(b, "    ")
+    write_project_dependency(b, name, d)
+    if comma { push(b, 44) }
+    append_string(b, eol)
+    if p.deps == null {
+        push(b, 93)
+        append_string(b, eol)
+    } else { append(b, s.data + pos, s.len - pos) }
+}
+
+// Re-parse the proposed bytes before publishing. Removal can also invalidate
+// a resource declaration that still refers to the removed dependency.
+fn edited_manifest(pr: *Project, b: *Buffer) -> *Package {
+    let a = pr.mem
+    let s = pr.root.source
+    let edited = source_from_buffer(a, s.path, b)
+    return parse_manifest(a, pr.root.dir, edited)
+}
+
+// Registry clients already have a parsed dependency. Keep quoting, validation,
+// resolution and publication identical for those clients and the CLI.
+fn add_dependency(a: *Arena, env: **u8, name: *u8, d: *Dependency) -> i64 {
+    if HOST_TARGET == WASM32 { fatal("changing packages requires a native host") }
+    if !valid_alias(name) { fatal("invalid dependency name") }
+    let pr = current_project(a, env, false)
+    let b = buffer(a)
+    append_project_dep(b, pr.root, name, d, manifest_eol(pr.root.source))
+    pr.root = edited_manifest(pr, b)
+    resolve_project(pr)
+    save_project(pr, b, format_lock(pr))
+    return 0
+}
+
+// Removing a dependency can also remove the surrounding function. Retain
+// any comments in that span, using the scanner to skip URLs and strings.
+fn keep_project_comments(a: *Arena, b: *Buffer, s: *Source, first: i64, last: i64) {
+    var scan = *s
+    scan.pos = first
+    scan.start = first
+    scan.len = last
+    let eol = manifest_eol(s)
+    while scan.pos < last {
+        let t = skip_trivia(a, &scan, true)
+        if t != null {
+            append(b, t.text, t.size)
+            // A line comment in CRLF input already contains the CR.
+            if t.text[t.size - 1] == 13 { push(b, 10) }
+            else { append_string(b, eol) }
+        } else if scan.pos < last { lex(a, &scan); }
+    }
+}
+
+// Remove just the declaration. Drop indentation and the line ending when
+// the rest of this line is blank, preserving unrelated comments and bytes.
+fn remove_line(a: *Arena, p: *Package, d: *Dependency) -> *Buffer {
+    let s = p.source
+    let b = buffer(a)
+    // An empty Jihoop array has no element type. Remove the entire
+    // optional dependencies() declaration when deleting its last element.
+    let sole = p.deps == d && d.next == null
+    let first = if sole { p.declaration.deps_start } else { d.start }
+    let last = if sole { p.declaration.deps_end } else { d.end }
+    var start = first
+    var end = last
+    while start > 0 && (s.data[start - 1] == 32 || s.data[start - 1] == 9) { start -= 1 }
+    while end < s.len && (s.data[end] == 32 || s.data[end] == 9 || s.data[end] == 13) { end += 1 }
+    if (start == 0 || s.data[start - 1] == 10) && (end == s.len || s.data[end] == 10) {
+        if end < s.len { end += 1 }
+    } else if d.next != null && end == d.next.start {
+        // An inline item owns its following separator and space.
+        start = first
+    } else if !sole && d.next == null && start > 0 && s.data[start - 1] == ',' {
+        // The last inline item owns the preceding separator unless the
+        // original list used a trailing comma. Keep any trailing comment.
+        if s.data[last - 1] != ',' { start -= 1 }
+        end = last
+    } else {
+        start = first
+        end = last
+    }
+    append(b, s.data, start)
+    keep_project_comments(a, b, s, first, last)
+    append(b, s.data + end, s.len - end)
+    return b
+}
+
+// Removal also works if the remote or the directory being removed is gone.
+fn prune_lock(pr: *Project, name: *u8) {
+    read_lock(pr)
+    let prefix = join(pr.mem, name, "/")
+    var link = &pr.pins
+    var pin = pr.previous
+    while pin != null {
+        if !equal(pin.key, name) && !has_prefix(pin.key, prefix) {
+            *link = pin
+            link = &pin.next
+        }
+        pin = pin.next
+    }
+    *link = null
+}
+
+fn current_project(a: *Arena, env: **u8, offline: bool) -> *Project {
+    let pr = project_for(a, env, null, offline, null)
+    if pr.root == null { fatal("no project.jhp found. Run 'jihoop init' to create a project") }
+    return pr
+}
+
+fn alias_end(key: *u8, start: i64) -> i64 {
+    var end = start
+    while key[end] != 0 && key[end] != '/' { end += 1 }
+    end
+}
+
+// A pin for a direct path dependency is obsolete, but a Git pin below it
+// can be valid. Fully checking descendants requires resolving the graph.
+fn known_pin_root(pr: *Project, key: *u8) -> bool {
+    let n = alias_end(key, 0)
+    let name = if key[n] == 0 { key } else { substring(pr.mem, key, n) }
+    let d = dependency(pr.root, name)
+    d != null && (d.git || key[n] == '/')
+}
+
+// Inspect the recorded pins even when a parent checkout is absent.
+// No imports, nested manifests, Git processes or writes are needed.
+fn dependency_cache(pr: *Project) -> i64 {
+    let a = pr.mem
+    var status = 0
+    var d = pr.root.deps
+    while d != null {
+        if d.git {
+            if pr.lock == null { fatal("jihoop.lock is missing. Run 'jihoop fetch' to record Git pins") }
+            let pin = find_pin(pr.previous, d.name)
+            if pin == null || !same_request(pin.dep, d) {
+                put(2, "jihoop: jihoop.lock has no matching pin for "); put(2, d.name); put(2, "\n")
+                status = 1
+            }
+        }
+        d = d.next
+    }
+    if pr.lock == null && pr.root.deps != null {
+        put(2, "jihoop: no jihoop.lock. To check nested path dependencies, run 'jihoop fetch --locked --offline'.\n")
+    }
+    let cache = cache_dir(pr)
+    var pin = pr.previous
+    while pin != null {
+        if !known_pin_root(pr, pin.key) {
+            put(2, "jihoop: jihoop.lock has an unused pin for "); put(2, pin.key); put(2, "\n")
+            status = 1
+        }
+        let dir = file_at(a, cache, pin.commit)
+        let info = os_file_info(dir, false)
+        if info.status == -2 { print("missing"); status = 1 }
+        else if info.status == 0 && info.kind == DIRECTORY && checkout_matches(a, dir, pin.commit) { print("cached") }
+        else { print("invalid"); status = 1 }
+        print("\t"); print(pin.key)
+        print("\t"); print(pin.commit)
+        print("\t"); println(pin.dep.location)
+        pin = pin.next
+    }
+    status
+}
+
+include "graph.jhp"
+
+fn declared_dependency(a: *Arena, p: *Package, key: *u8, start: i64, end: i64) -> *Dependency {
+    let name = if key[end] == 0 { key + start } else { substring(a, key + start, end - start) }
+    let d = dependency(p, name)
+    if d == null {
+        let message = join(a, "undeclared dependency ", substring(a, key, end))
+        let hint = similar_entry(p.deps, name)
+        if hint != null {
+            let prefix = substring(a, key, start)
+            suggest_name(a, message, join(a, prefix, join(a, hint.name, key + end)))
+        }
+        fatal(message)
+    }
+    return d
+}
+
+fn direct_dependency(pr: *Project, name: *u8) -> *Dependency {
+    declared_dependency(pr.mem, pr.root, name, 0, length(name))
+}
+
+// Follow just the requested edges. Keep the root lock and exact key at
+// every level, without borrowing pins from other paths through the graph.
+// Only a fetch may supply a local Git directory for the final edge.
+fn dependency_path(pr: *Project, key: *u8, source: *u8) -> *u8 {
+    let a = pr.mem
+    var owner = pr.root
+    var depth = 0
+    var loaded = source != null || pr.lock != null
+    var start = 0
+    while true {
+        depth += 1
+        check_package_depth(depth)
+        let end = alias_end(key, start)
+        let d = declared_dependency(a, owner, key, start, end)
+        if key[end] == 0 && source != null {
+            if !d.git { fatal("path dependencies already use the local files") }
+            d.local = source
+        }
+        if d.git && !loaded { read_lock(pr); loaded = true }
+        let path = if key[end] == 0 { key } else { substring(a, key, end) }
+        let dir = dependency_directory(pr, owner, path, d)
+        if key[end] == 0 { return dir }
+        if package_at(owner, dir) != null { report(d.site, "cyclic package dependency ", path) }
+        let child = dependency_package(pr, owner, d, dir)
+        child.next = owner
+        owner = child
+        start = end + 1
+    }
+    null
+}
+
+fn direct_git(pr: *Project, name: *u8) -> *Dependency {
+    let d = direct_dependency(pr, name)
+    if !d.git { fatal("path dependencies already use the local files") }
+    return d
+}
+
+fn local_directory(pr: *Project, dir: *u8) -> *u8 {
+    let path = project_directory(pr.mem, dir)
+    if path == null || path_root(path) == 0 { fatal(join(pr.mem, "cannot open local directory ", dir)) }
+    // A local build must never fall back to remote downloads for other
+    // aliases, including transitive dependencies of the supplied source.
+    pr.offline = true
+    path
+}
+
+fn local_source(pr: *Project, d: *Dependency, dir: *u8) {
+    if d.local != null { fatal(join(pr.mem, "duplicate local source for ", d.name)) }
+    d.local = local_directory(pr, dir)
+}
+
+struct LocalFetch { key: *u8, path: *u8, depth: i64, commit: *u8, next: *LocalFetch }
+
+// Check all arguments before opening any checkout. For an unlocked
+// fetch the declarations in a new parent may differ from the old lock.
+fn fetch_source(pr: *Project, key: *u8, dir: *u8, pending: **LocalFetch) {
+    if valid_alias(key) {
+        local_source(pr, direct_git(pr, key), dir)
+        return
+    }
+    if pr.locked {
+        if pr.lock == null { read_lock(pr) }
+        let pin = find_pin(pr.previous, key)
+        if pin == null || !known_pin_root(pr, key) { fatal(join(pr.mem, "no locked dependency ", key)) }
+        local_source(pr, pin.dep, dir)
+        return
+    }
+    if !known_pin_root(pr, key) { fatal(join(pr.mem, "undeclared dependency ", key)) }
+    var depth = 1
+    var i = 0
+    while key[i] != 0 {
+        if key[i] == '/' { depth += 1 }
+        i += 1
+    }
+    check_package_depth(depth)
+    var link = pending
+    while *link != null && (*link).depth <= depth {
+        if equal((*link).key, key) { fatal(join(pr.mem, "duplicate local source for ", key)) }
+        link = &(*link).next
+    }
+    let item = alloc_one(LocalFetch, pr.mem)
+    item.key = key
+    item.path = local_directory(pr, dir)
+    item.depth = depth
+    item.next = *link
+    *link = item
+}
+
+// Prime parents before children, independent of flag and manifest order.
+// A shared checkout may be reached first via an alias other than the one
+// supplied. Discard each path's provisional pins. Only the complete graph
+// determines the final lock entries and their order.
+fn fetch_nested(pr: *Project, pending: *LocalFetch) {
+    if pending == null { return }
+    read_lock(pr)
+    var item = pending
+    while item != null {
+        var probe = *pr
+        probe.mem = arena()
+        dependency_path(&probe, item.key, item.path);
+        let commit = probe.last.commit
+        item.commit = substring(pr.mem, commit, length(commit))
+        release(probe.mem)
+        item = item.next
+    }
+}
+
+// A shared package inherits pins from its first visit. Never accept
+// a different commit for an explicitly supplied path on a later visit.
+fn check_nested(pr: *Project, pending: *LocalFetch) {
+    var item = pending
+    while item != null {
+        let pin = find_pin(pr.pins, item.key)
+        if pin == null || !equal(pin.commit, item.commit) {
+            fatal(join(pr.mem, "conflicting pin for ", item.key))
+        }
+        item = item.next
+    }
+}
+
+fn valid_dependency_key(a: *Arena, key: *u8) -> bool {
+    var start = 0
+    var end = alias_end(key, start)
+    while key[end] != 0 {
+        if !valid_alias(substring(a, key + start, end - start)) { return false }
+        start = end + 1
+        end = alias_end(key, start)
+    }
+    valid_alias(key + start)
+}
+
+struct PackageOptions {
+    added: Dependency
+    offline: bool
+    locked: bool
+    local: bool
+}
+
+fn valid_package_args(a: *Arena, cmd: *u8, n: i64, args: **u8, opts: *PackageOptions) -> bool {
+    if equal(cmd, "init") { return n == 0 || (n == 1 && args[0][0] != '-' && args[0][0] != 0) }
+    if equal(cmd, "deps") {
+        return n == 0 || (n == 1 && (equal(args[0], "list") || equal(args[0], "--cache") ||
+                equal(args[0], "--tree") || equal(args[0], "--json")))
+    }
+    if equal(cmd, "add") { return parse_add(n, args, &opts.added) }
+    if equal(cmd, "remove") { return n == 1 && valid_alias(args[0]) }
+    if equal(cmd, "path") { return n == 1 && valid_dependency_key(a, args[0]) }
+    if equal(cmd, "update") {
+        if n == 0 { return true }
+        if !valid_alias(args[0]) { return false }
+        return n == 1 || (n == 3 && equal(args[1], "--local") && plain_text(args[2]))
+    }
+    if !equal(cmd, "fetch") { return false }
+    var i = 0
+    while i < n {
+        let arg = args[i]
+        i += 1
+        if equal(arg, "--locked") && !opts.locked { opts.locked = true }
+        else if equal(arg, "--offline") && !opts.offline { opts.offline = true }
+        else if equal(arg, "--local") && i + 1 < n && valid_dependency_key(a, args[i]) && plain_text(args[i + 1]) {
+            opts.local = true
+            i += 2
+        } else { return false }
+    }
+    return !opts.offline || !opts.local
+}
+
+fn manage_packages(a: *Arena, env: **u8, argc: i64, argv: **u8) -> i64 {
+    let cmd = argv[1]
+    let args = argv + 2
+    let n = argc - 2
+    if n == 1 && equal(args[0], "--help") {
+        package_help(1, cmd, false)
+        return 0
+    }
+    var opts = zeroed(PackageOptions)
+    let fetch = equal(cmd, "fetch")
+    if equal(cmd, "add") && n == 1 && valid_alias(args[0]) {
+        let item = catalog_lookup(a, args[0])
+        if item == null { missing_catalog_name(a, args[0], false) }
+        if item.entry != null {
+            fatal(join(a, "expected a package from 'jihoop tool search'. Run jihoop install ", item.name))
+        }
+        catalog_dependency(&opts.added, item)
+    } else if !valid_package_args(a, cmd, n, args, &opts) {
+        package_help(2, cmd, false)
+        return 2
+    }
+    if equal(cmd, "deps") {
+        let project = current_project(a, env, true)
+        if n == 1 && (equal(args[0], "--tree") || equal(args[0], "--json")) {
+            return dependency_graph(project, equal(args[0], "--json"))
+        }
+        read_lock(project)
+        if n == 1 && equal(args[0], "--cache") { return dependency_cache(project) }
+        var d = project.root.deps
+        while d != null {
+            print(d.name); print("\t"); print(d.location)
+            if d.git {
+                let pin = find_pin(project.previous, d.name)
+                print("\t")
+                print(if pin == null || !same_request(pin.dep, d) { "unlocked" } else { pin.commit })
+            }
+            println("")
+            d = d.next
+        }
+        return 0
+    }
+    if equal(cmd, "path") {
+        let project = current_project(a, env, true)
+        println(dependency_path(project, args[0], null))
+        return 0
+    }
+    if HOST_TARGET == WASM32 && (!fetch || opts.local) { fatal("changing packages requires a native host") }
+    if equal(cmd, "init") {
+        init_project(a, if n == 0 { "." } else { args[0] })
+        return 0
+    }
+    if equal(cmd, "add") { return add_dependency(a, env, args[0], &opts.added) }
+    let pr = current_project(a, env, opts.offline)
+    let root = pr.root
+    var pending: *LocalFetch = null
+    if equal(cmd, "remove") {
+        let d = direct_dependency(pr, args[0])
+        let edit = remove_line(a, root, d)
+        pr.root = edited_manifest(pr, edit)
+        prune_lock(pr, d.name)
+        save_project(pr, edit, format_lock(pr))
+        return 0
+    } else if equal(cmd, "update") {
+        pr.update = true
+        if n > 0 {
+            let d = direct_git(pr, args[0])
+            pr.selected = d.name
+            if n == 3 { local_source(pr, d, args[2]) }
+        }
+    } else if fetch {
+        pr.locked = opts.locked
+        var i = 0
+        while i < n {
+            if !equal(args[i], "--local") { i += 1; continue }
+            fetch_source(pr, args[i + 1], args[i + 2], &pending)
+            i += 3
+        }
+        fetch_nested(pr, pending)
+    }
+    resolve_project(pr)
+    check_nested(pr, pending)
+    if !pr.locked { save_project(pr, null, format_lock(pr)) }
+    return 0
+}

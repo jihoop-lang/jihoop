@@ -1,0 +1,776 @@
+// Flatten values into 64-bit words. X0..X7 carry parameters and X8
+// carries an indirect result address. The stack stays 16-byte aligned.
+struct ArmCode {
+    debug: *DebugInfo
+    optimize: bool
+    b: *Buffer
+    image: *Buffer
+    text_base: i64
+    addresses: *ArmAddress
+    loc: *Locations
+    save_at: i64
+    frame_words: i64
+    framed: bool
+    epilogue: Label
+    last: ArmSpill
+}
+
+struct ArmSpill { end: i64, word: i64, reg: i64, load: bool }
+
+// ADRP uses the actual 4 KiB pages of the instruction and its target.
+// Unlike a branch displacement, these depend on the final text address.
+struct ArmAddress { site: i64, target: *Label, next: *ArmAddress }
+
+// In a direct ELF image the text follows the complete literal pool.
+// Place strings in emission order, including tables from optimization,
+// and retain each address in the otherwise unused y field of OP_STRING.
+fn arm_literals(a: *ArmCode, c: *Compiler, layout: *ImageLayout) {
+    let base = layout.literals.address - layout.literals.offset
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            var i = f.code.first
+            while i != null {
+                if i.kind == OP_STRING { i.y = base + place_string(a.image, i) }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+    a.text_base = image_text(layout, a.image.len).address
+}
+
+fn arm_literal_address(a: *ArmCode, dst: i64, value: i64) {
+    let site = a.b.len
+    let pc = a.text_base + site
+    let delta = value - pc
+    if delta >= -1048576 && delta < 1048576 {
+        arm_word(a.b, 0x10000000 | dst) // adr
+        link_arm("<text>", a.b.data + site, 274, value, pc, 4)
+    } else { arm_imm(a.b, dst, value) }
+}
+
+fn arm_function_address(a: *ArmCode, target: *Label, dst: i64) {
+    let ref = alloc_one(ArmAddress, a.b.arena)
+    ref.site = a.b.len
+    ref.target = target
+    ref.next = a.addresses
+    a.addresses = ref
+    arm_local_address(a.b, dst)
+}
+
+fn arm_resolve_addresses(a: *ArmCode, c: *Compiler, layout: *ImageLayout) {
+    var ref = a.addresses
+    if ref == null { return }
+    var section: *ObjectSymbol = null
+    var base = MACH_TEXT // MACH_BASE is a multiple of the 4 KiB ADRP page.
+    if elf_object(c) {
+        section = object_symbol(c.object, "", true, 3) // STT_SECTION
+        section.section = OBJ_TEXT
+    } else if c.target == AARCH64 { base = image_text(layout, a.image.len).address }
+    while ref != null {
+        if !ref.target.bound { fatal("unresolved AArch64 function address") }
+        let offset = ref.target.offset
+        if section != null {
+            arm_local_relocations(section, ref.site, offset)
+        } else {
+            let dest = a.b.data + ref.site
+            link_arm("<text>", dest, 275, base + offset, base + ref.site, 4)
+            link_arm("<text>", dest + 4, 277, base + offset, base + ref.site + 4, 4)
+        }
+        ref = ref.next
+    }
+}
+
+// Only the immediately preceding single frame access can participate.
+// Replace it in place, so labels, relocations and line offsets never move.
+// Two loads cannot share a destination register. Stores may both use XZR.
+fn arm_spill(a: *ArmCode, load_op: bool, reg: i64, word: i64) {
+    let b = a.b
+    let last = &a.last
+    if last.end == b.len {
+        if load_op && last.word == word && last.reg == reg { return }
+        if load_op == last.load && (!load_op || last.reg != reg) {
+            let forward = word == last.word + 1
+            let pos = if forward { last.word } else { word }
+            if pos < 64 && (forward || last.word == word + 1) {
+                let first = if forward { last.reg } else { reg }
+                let second = if forward { reg } else { last.reg }
+                link_write(b.data + b.len - 4, arm_pair_word(load_op, SP, pos, first, second), 4)
+                last.end = -1
+                return
+            }
+        }
+    }
+    arm_mem(b, load_op, 8, reg, SP, word * 8)
+    last.end = b.len
+    last.word = word
+    last.reg = reg
+    last.load = load_op
+}
+
+fn arm_read(a: *ArmCode, reg: i64, pos: i64, extra: i64) {
+    let src = assigned(a.loc, pos) - 1
+    if src >= 0 { arm_move(a.b, reg, src) }
+    else if slot_literal(a.loc, pos) { arm_imm(a.b, reg, a.loc.slots[pos].definition.x) }
+    else { arm_spill(a, true, reg, frame_word(a.loc, pos) + extra / 8) }
+}
+
+fn arm_input(a: *ArmCode, pos: i64, scratch: i64) -> i64 {
+    let reg = assigned(a.loc, pos) - 1
+    if reg >= 0 { return reg }
+    // An argument register holding the last frame word can feed the next
+    // operation directly. The other operand may need a scratch register.
+    if a.last.end == a.b.len && a.last.reg < 8 && !slot_literal(a.loc, pos) &&
+        a.last.word == frame_word(a.loc, pos) { return a.last.reg }
+    arm_read(a, scratch, pos, 0)
+    return scratch
+}
+
+fn arm_result(a: *ArmCode, pos: i64) -> i64 {
+    let reg = assigned(a.loc, pos) - 1
+    if reg >= 0 { return reg }
+    return 9
+}
+
+fn arm_write(a: *ArmCode, pos: i64, reg: i64) {
+    let dst = assigned(a.loc, pos) - 1
+    if dst >= 0 { arm_move(a.b, dst, reg) }
+    else { arm_spill(a, false, reg, frame_word(a.loc, pos)) }
+}
+
+// A store can take XZR directly. Do not return it for general operands:
+// register 31 means SP in addressing and some arithmetic instructions.
+fn arm_store_input(a: *ArmCode, pos: i64, scratch: i64) -> i64 {
+    if a.loc.slots != null && fixed_value(a.loc.slots, pos, 0) { return 31 }
+    arm_input(a, pos, scratch)
+}
+
+fn arm_copy_word(a: *ArmCode, dst: i64, src: i64) {
+    let reg = assigned(a.loc, dst) - 1
+    if reg >= 0 { arm_read(a, reg, src, 0) }
+    else { arm_write(a, dst, arm_store_input(a, src, 9)) }
+}
+
+fn arm_slot_addr(a: *ArmCode, reg: i64, pos: i64) {
+    arm_addr(a.b, reg, SP, frame_word(a.loc, pos) * 8)
+}
+
+fn arm_call_result(a: *ArmCode, pos: i64, count: i64) {
+    if count == 1 { arm_write(a, pos, 0) }
+    if count == 2 { arm_pair(a.b, false, SP, frame_word(a.loc, pos), 0, 1) }
+}
+
+fn arm_call(a: *ArmCode, ins: *Ins) {
+    let b = a.b
+    let result = words(ins.func.result)
+    if result > 2 { arm_slot_addr(a, 8, ins.dst) }
+    var extra = 0
+    if ins.y > 8 {
+        extra = align_up((ins.y - 8) * 8, 16)
+        arm_addr(b, SP, SP, -extra)
+    }
+    var i = 0
+    while i < ins.y {
+        if i < 8 {
+            arm_read(a, i, ins.x + i, extra)
+        } else {
+            arm_read(a, 9, ins.x + i, extra)
+            arm_store(b, i - 8, 9)
+        }
+        i += 1
+    }
+    arm_branch(b, 0x94000000, ins.func.label)
+    arm_addr(b, SP, SP, extra)
+    arm_call_result(a, ins.dst, result)
+}
+
+// Saved words are always within ten words of FP, even on a large
+// frame. If no locals precede them, combine the first save and last
+// restore with the stack adjustment. Keep the DWARF order unchanged.
+fn arm_saved(a: *ArmCode, restore: bool) {
+    var pos = a.save_at - a.frame_words
+    var first = -1
+    var second = -1
+    var prev = 0
+    var reg = 19
+    while reg <= 28 {
+        if (a.loc.saved & (1 << reg)) != 0 {
+            if a.save_at == 0 && first < 0 {
+                first = reg
+            } else if a.save_at == 0 && second < 0 {
+                second = reg
+                if !restore { arm_stack_update(a.b, false, a.frame_words, first, second) }
+                pos += 2
+            } else if prev == 0 {
+                prev = reg
+            } else {
+                arm_pair(a.b, restore, FP, pos, prev, reg)
+                prev = 0
+                pos += 2
+            }
+        }
+        reg += 1
+    }
+    if prev != 0 { arm_mem(a.b, restore, 8, prev, FP, pos * 8) }
+    if first >= 0 && (restore || second < 0) {
+        arm_stack_update(a.b, restore, a.frame_words, first, second)
+    }
+}
+
+fn arm_anchor(b: *Buffer, debug: *DebugInfo) {
+    arm_word(b, 0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+    let saved = b.len
+    arm_addr(b, FP, SP, 0)
+    if debug != null { debug_anchor(debug, saved, b.len) }
+}
+
+fn arm_leave(b: *Buffer, debug: *DebugInfo) {
+    arm_word(b, 0xa8c17bfd) // ldp x29, x30, [sp], #16
+    if debug != null { debug_restored(debug, b.len) }
+    arm_word(b, 0xd65f03c0) // ret
+}
+
+fn arm_return(a: *ArmCode, ins: *Ins) {
+    let b = a.b
+    if ins.y > 2 {
+        arm_load(b, 9, a.loc.memory)
+        arm_slot_addr(a, 10, ins.x)
+        arm_copy(b, ins.y * 8)
+    } else if ins.y == 2 { arm_pair(b, true, SP, frame_word(a.loc, ins.x), 0, 1) }
+    else if ins.y == 1 { arm_read(a, 0, ins.x, 0) }
+    if a.framed {
+        // All return paths reach the same frame state once the result
+        // is in place. Restore the preserved registers just once.
+        if a.epilogue.bound {
+            arm_branch(b, 0x14000000, &a.epilogue)
+            return
+        }
+        arm_bind(b, &a.epilogue)
+        if a.loc.saved != 0 { arm_saved(a, true) }
+        if a.save_at != 0 { arm_addr(b, SP, FP, 0) }
+        arm_leave(b, a.debug)
+    } else { arm_word(b, 0xd65f03c0) }
+}
+
+// A short test branches directly to the destination. On large functions
+// invert it and skip over a B with a full 26-bit displacement.
+fn arm_test(a: *ArmCode, op: i64, label: *Label) {
+    if a.loc.near { arm_branch(a.b, op, label) }
+    else {
+        var flip = 1
+        if (op >> 24) != 0x54 { flip = 0x01000000 }
+        arm_word(a.b, (op ^ flip) | 64)
+        arm_branch(a.b, 0x14000000, label)
+    }
+}
+
+fn arm_compare_immediate(b: *Buffer, x: i64, value: i64) -> bool {
+    if value < -0xfff000 || value > 0xfff000 { return false }
+    var op = 0xf100001f // cmp
+    var n = value
+    if n < 0 {
+        op = 0xb100001f // cmn
+        n = -n
+    }
+    if n >= 4096 {
+        if (n & 4095) != 0 { return false }
+        op = op | 0x400000
+        n = n >> 12
+    }
+    arm_word(b, op | (n << 10) | (x << 5))
+    true
+}
+
+fn arm_compare(a: *ArmCode, i: *Ins, branch: bool) {
+    let x = arm_input(a, i.x, 9)
+    let cond = arm_condition(i.kind) ^ 1
+    var immediate_form = false
+    if slot_literal(a.loc, i.y) {
+        let n = a.loc.slots[i.y].definition.x
+        if n == 0 && branch && cond <= 1 {
+            arm_test(a, 0xb4000000 | (cond << 24) | x, i.next.target.label)
+            return
+        }
+        immediate_form = arm_compare_immediate(a.b, x, n)
+    }
+    if !immediate_form { arm_rrr(a.b, 0xeb000000, 31, x, arm_input(a, i.y, 10)) }
+    if branch { arm_test(a, 0x54000000 | cond, i.next.target.label) }
+    else {
+        let dst = arm_result(a, i.dst)
+        arm_word(a.b, 0x9a9f07e0 | (cond << 12) | dst) // cset
+        arm_write(a, i.dst, dst)
+    }
+}
+
+fn arm_scale(k: i64, n: i64) -> i64 {
+    if k == OP_SHL { return n & 63 }
+    if k != OP_MUL || n <= 0 || (n & (n - 1)) != 0 { return -1 }
+    var shift = 0
+    while (1 << shift) != n { shift += 1 }
+    shift
+}
+
+fn arm_operation(a: *ArmCode, i: *Ins, dst: i64) {
+    let x = arm_input(a, i.x, 9)
+    let k = i.kind
+    if slot_literal(a.loc, i.y) {
+        let n = a.loc.slots[i.y].definition.x
+        if (k == OP_ADD || k == OP_SUB) && n > -0x1000000 && n < 0x1000000 {
+            if k == OP_ADD { arm_addr(a.b, dst, x, n) }
+            else { arm_addr(a.b, dst, x, -n) }
+            return
+        }
+        if k == OP_SHR || k == OP_USHR {
+            let op = if k == OP_SHR { 0x9340fc00 } else { 0xd340fc00 }
+            arm_word(a.b, op | ((n & 63) << 16) | (x << 5) | dst)
+            return
+        }
+        if k == OP_AND || k == OP_OR || k == OP_XOR {
+            if k == OP_XOR && n == -1 {
+                arm_rrr(a.b, 0xaa200000, dst, 31, x) // mvn
+                return
+            }
+            let mask = arm_bitmask(n)
+            if mask >= 0 {
+                var op = 0x92000000
+                if k == OP_OR { op = 0xb2000000 }
+                if k == OP_XOR { op = 0xd2000000 }
+                arm_word(a.b, op | mask | (x << 5) | dst)
+                return
+            }
+        }
+        let shift = arm_scale(k, n)
+        if shift >= 0 {
+            arm_shift(a.b, dst, x, true, shift)
+            return
+        }
+        if k == OP_MUL && n > 1 {
+            let scale = arm_scale(OP_MUL, n - 1)
+            if scale >= 0 {
+                arm_rrr(a.b, 0x8b000000 | (scale << 10), dst, x, x)
+                return
+            }
+        }
+    }
+    let y = arm_input(a, i.y, 10)
+    if k == OP_USHR {
+        arm_rrr(a.b, 0x9ac02400, dst, x, y)
+    } else if integer_division(i) {
+        let signed = k == OP_DIV || k == OP_MOD
+        arm_divide(a.b, k, dst, x, y, !i.proved_division && may_equal(a.loc, i.y, 0),
+            signed && !i.proved_division && may_overflow(a.loc, i))
+    } else { arm_arithmetic(a.b, k, dst, x, y) }
+}
+
+fn arm_access(a: *ArmCode, i: *Ins, base: i64, offset: i64) {
+    let load_op = i.kind == OP_LOAD
+    let reg = if load_op { arm_result(a, i.dst) } else { arm_store_input(a, i.dst, 10) }
+    arm_mem(a.b, load_op, i.y, reg, base, offset)
+    if load_op { arm_write(a, i.dst, reg) }
+}
+
+fn arm_accesses(i: *Ins, pos: i64) -> bool {
+    return i != null && (i.kind == OP_LOAD || i.kind == OP_STORE) && i.x == pos && scalar_width(i.y)
+}
+
+// A field or array element can often be addressed directly from SP.
+// Skip only literals which have no instructions of their own.
+fn arm_frame_access(a: *ArmCode, i: *Ins) -> *Ins {
+    let s = a.loc.slots
+    if !transient(s, i) { return null }
+    var offset = frame_word(a.loc, i.x) * 8
+    var addr = i
+    var use = next_op(s, i)
+    if use != null && use.kind == OP_ADD && use.x == i.dst && known(s + use.y) && transient(s, use) {
+        offset += s[use.y].definition.x
+        addr = use
+        use = next_op(s, use)
+    }
+    if !arm_accesses(use, addr.dst) || arm_displacement(use.y, offset) < 0 { return null }
+    arm_access(a, use, SP, offset)
+    return use
+}
+
+// Combine only adjacent operations. The allocator can reuse an input
+// register immediately after its last read in the original sequence.
+fn arm_fold_address(a: *ArmCode, i: *Ins) -> *Ins {
+    if i.kind == OP_ADDR { return arm_frame_access(a, i) }
+    let s = a.loc.slots
+    var add = i
+    var frame: *Ins = null
+    var index = i.y
+    var shift = 0
+    if i.kind == OP_MUL || i.kind == OP_SHL {
+        add = i.next
+        // A fixed array takes its frame address after scaling the index.
+        // Rebuild that address in a scratch register to keep the index live.
+        if add != null && add.kind == OP_ADDR {
+            frame = add
+            add = add.next
+            if add == null || add.x != frame.dst || !transient(s, frame) { return null }
+        }
+        if add == null || add.kind != OP_ADD || add.y != i.dst { return null }
+        if !transient(s, i) || !known(s + i.y) { return null }
+        shift = arm_scale(i.kind, s[i.y].definition.x)
+        if shift < 0 { return null }
+        index = i.x
+    } else if i.kind != OP_ADD { return null }
+
+    let use = add.next
+    if arm_accesses(use, add.dst) && (shift == 0 || shift == lane_log2(use.y)) && transient(s, add) {
+        var base = 9
+        if frame == null { base = arm_input(a, add.x, 9) }
+        else if frame_word(a.loc, frame.x) == 0 { base = SP }
+        else { arm_slot_addr(a, base, frame.x) }
+        if known(s + index) {
+            let n = s[index].definition.x << shift
+            if arm_displacement(use.y, n) >= 0 {
+                arm_access(a, use, base, n)
+                return use
+            }
+        }
+        let offset = arm_input(a, index, 10)
+        let load_op = use.kind == OP_LOAD
+        let reg = if load_op { arm_result(a, use.dst) } else { arm_store_input(a, use.dst, 11) }
+        arm_indexed_mem(a.b, load_op, use.y, reg, base, offset, shift != 0)
+        if load_op { arm_write(a, use.dst, reg) }
+        return use
+    }
+    // ADD can shift the index even for a wider stride or a later use.
+    if add == i || frame != null { return null }
+    let dst = arm_result(a, add.dst)
+    arm_rrr(a.b, 0x8b000000 | (shift << 10), dst, arm_input(a, add.x, 9), arm_input(a, index, 10))
+    arm_write(a, add.dst, dst)
+    return add
+}
+
+// Run complete 32-byte groups before the original scalar loop. Its
+// header is also the fallback for a short or overlapping transfer.
+fn arm_transfer_loop(a: *ArmCode, head: *Ins) {
+    let slots = a.loc.slots
+    var l = zeroed(Counted)
+    if !counted_loop(slots, head, &l) || !array_transfer(slots, &l, false) { return }
+    let b = a.b
+    let scale = lane_log2(l.width)
+    let shift = 5 - scale
+    arm_read(a, 11, l.index, 0)
+    arm_read(a, 12, l.limit, 0)
+    // Test signed bounds first. The positive distance may then need
+    // all 64 bits, so count full groups with a logical shift.
+    arm_word(b, 0xeb0b018c) // subs x12, x12, x11
+    arm_branch(b, 0x5400000d, head.label) // b.le
+    arm_word(b, 0xd340fd8c | (shift << 16)) // lsr x12, x12, #shift
+    arm_branch(b, 0xb400000c, head.label) // cbz x12
+    arm_read(a, 9, l.base, 0)
+    arm_read(a, 10, l.other, 0)
+    arm_rrr(b, 0x8b000000 | (scale << 10), 9, 9, 11)
+    let copy = l.op == OP_LOAD
+    if copy {
+        arm_rrr(b, 0x8b000000 | (scale << 10), 10, 10, 11)
+        // When the destination lies just ahead of the source, later
+        // reads must observe earlier writes within this same group.
+        arm_word(b, 0xcb0a0131) // sub x17, x9, x10
+        arm_word(b, 0xf100823f) // cmp x17, #32
+        arm_branch(b, 0x54000003, head.label) // b.lo
+    } else { arm_word(b, 0x4e000d40 | (l.width << 16)) } // dup v0.16b/8h/4s/2d, w10/x10
+    arm_rrr(b, 0x8b000000 | (shift << 10), 11, 11, 12)
+    arm_pairs(b, copy, true)
+    arm_write(a, l.index, 11)
+}
+
+fn arm_ins(a: *ArmCode, i: *Ins) {
+    let b = a.b
+    let k = i.kind
+    if k == OP_LABEL {
+        if a.optimize && i.target != null && a.loc.slots != null { arm_transfer_loop(a, i) }
+        arm_bind(b, i.label)
+    } else if k == OP_IMM {
+        if slot_literal(a.loc, i.dst) { return }
+        if i.x == 0 && assigned(a.loc, i.dst) == 0 {
+            arm_write(a, i.dst, 31)
+            return
+        }
+        let dst = arm_result(a, i.dst)
+        arm_imm(b, dst, i.x)
+        arm_write(a, i.dst, dst)
+    } else if k == OP_STRING {
+        let dst = arm_result(a, i.dst)
+        arm_literal_address(a, dst, i.y)
+        arm_write(a, i.dst, dst)
+    } else if k == OP_COPY {
+        if i.y == 2 && (i.dst + 2 <= i.x || i.x + 2 <= i.dst) {
+            // Both groups are consecutive in memory. Leave overlapping
+            // copies in the same word order as Core evaluation.
+            arm_pair(b, true, SP, frame_word(a.loc, i.x), 9, 10)
+            arm_pair(b, false, SP, frame_word(a.loc, i.dst), 9, 10)
+        } else if i.y <= 2 {
+            arm_copy_word(a, i.dst, i.x)
+            if i.y == 2 { arm_copy_word(a, i.dst + 1, i.x + 1) }
+        } else {
+            arm_slot_addr(a, 9, i.dst)
+            arm_slot_addr(a, 10, i.x)
+            arm_copy(b, i.y * 8)
+        }
+    } else if k == OP_ADDR {
+        let dst = arm_result(a, i.dst)
+        arm_slot_addr(a, dst, i.x)
+        arm_write(a, i.dst, dst)
+    } else if k == OP_LOAD || k == OP_STORE {
+        if scalar_width(i.y) {
+            arm_access(a, i, arm_input(a, i.x, 9), 0)
+        } else if k == OP_LOAD {
+            arm_read(a, 10, i.x, 0)
+            if i.y % 8 != 0 { arm_store(b, frame_word(a.loc, i.dst) + i.y / 8, 31) }
+            arm_slot_addr(a, 9, i.dst)
+            arm_copy(b, i.y)
+        } else {
+            arm_read(a, 9, i.x, 0)
+            arm_slot_addr(a, 10, i.dst)
+            arm_copy(b, i.y)
+        }
+    } else if k == OP_JUMP {
+        arm_branch(b, 0x14000000, i.target.label)
+    } else if k == OP_FALSE {
+        arm_test(a, 0xb4000000 | arm_input(a, i.x, 9), i.target.label)
+    } else if k == OP_VECTOR {
+        arm_vector(a, i)
+    } else if k == OP_SYMBOL {
+        let dst = arm_result(a, i.dst)
+        arm_symbol_address(b, i, dst)
+        arm_write(a, i.dst, dst)
+    } else if k == OP_FUNCTION {
+        let dst = arm_result(a, i.dst)
+        arm_function_address(a, target_label(i), dst)
+        arm_write(a, i.dst, dst)
+    } else if k == OP_INVOKE {
+        arm_invoke(a, i)
+    } else if k == OP_FLOAT {
+        arm_read(a, 9, i.x, 0)
+        if i.math.op > CAST_NUMBER { arm_read(a, 10, i.y, 0) }
+        arm_float(b, i.math)
+        arm_write(a, i.dst, 9)
+    } else if k == OP_BOUNDS || k == OP_INDEX || k == OP_END {
+        let index = arm_input(a, i.x, 9)
+        if k != OP_BOUNDS || !arm_compare_immediate(b, index, i.y) {
+            var limit = 10
+            if k == OP_BOUNDS { arm_imm(b, 10, i.y) } else { limit = arm_input(a, i.y, 10) }
+            arm_rrr(b, 0xeb000000, 31, index, limit)
+        }
+        arm_word(b, if k == OP_END { 0x54000049 } else { 0x54000043 }) // b.ls or b.lo +8
+        arm_word(b, 0xd4200000)
+    } else if k == OP_CALL {
+        arm_call(a, i)
+    } else if k == OP_ASM {
+        let block_code = i.assembly
+        var n = 0
+        while n < i.y {
+            arm_read(a, block_code.inputs[n], i.x + n, 0)
+            n += 1
+        }
+        append(b, block_code.code.data, block_code.code.len)
+        if block_code.child != null {
+            let parent = local_label(b)
+            arm_branch(b, 0xb5000000, parent) // cbnz x0, parent
+            arm_move(b, 0, block_code.context_reg)
+            arm_branch(b, 0x94000000, block_code.child.label)
+            arm_imm(b, 0, 0)
+            arm_imm(b, 8, 93) // exit just this thread
+            arm_word(b, 0xd4000001)
+            arm_word(b, 0xd4200000)
+            arm_bind(b, parent)
+        }
+        if block_code.output >= 0 { arm_write(a, i.dst, block_code.output) }
+    } else if k == OP_RETURN {
+        arm_return(a, i)
+    } else if k >= OP_EQ && k <= OP_GE {
+        arm_compare(a, i, false)
+    } else {
+        let dst = arm_result(a, i.dst)
+        arm_operation(a, i, dst)
+        arm_write(a, i.dst, dst)
+    }
+}
+
+fn arm_zero_stores(a: *ArmCode, run: *ZeroRun) {
+    let b = a.b
+    let count = run.last.dst - run.first.dst + 1
+    arm_slot_addr(a, 9, run.first.dst)
+    arm_imm(b, 12, count / 4)
+    arm_word(b, 0x4f00e400) // movi v0.16b, #0
+    arm_pairs(b, false, true)
+    if count % 4 >= 2 { arm_pair(b, false, 9, 0, 31, 31) }
+    if count % 2 != 0 { arm_mem(b, false, 8, 31, 9, (count % 4 - 1) * 8) }
+}
+
+fn arm_function(a: *ArmCode, f: *Function) {
+    let debug = a.debug
+    let b = a.b
+    arm_bind(b, f.label)
+    let body = f.code
+    let p = a.loc
+    a.epilogue = zeroed(Label)
+    a.last.end = -1
+    if f.startup {
+        if body.inputs != 0 { arm_addr(b, 0, SP, 0) }
+        p.saved = 0
+    }
+    let indirect = words(f.result) > 2
+    a.save_at = p.memory
+    if indirect { a.save_at += 1 }
+    var size = a.save_at * 8
+    var mask = p.saved
+    while mask != 0 {
+        mask = mask & (mask - 1)
+        size += 8
+    }
+    a.frame_words = align_up(size, 16) / 8
+    var i = 0
+    // _start never returns to a caller, so BL need not preserve its LR.
+    a.framed = !a.optimize || p.slots == null || size != 0 || body.inputs > 8 || (p.calls != 0 && !f.startup)
+    if a.framed {
+        arm_anchor(b, debug)
+        // At -O0 the incoming parameters are the first frame words.
+        if !a.optimize && body.inputs >= 2 && a.frame_words <= 64 {
+            arm_stack_update(b, false, a.frame_words, 0, 1)
+            i = 2
+        } else if !a.optimize && body.inputs == 1 && a.frame_words <= 32 {
+            arm_stack_update(b, false, a.frame_words, 0, -1)
+            i = 1
+        } else if a.save_at != 0 { arm_addr(b, SP, SP, -a.frame_words * 8) }
+        if indirect { arm_store(b, p.memory, 8) }
+        if p.saved != 0 {
+            arm_saved(a, false)
+            if debug != null { debug_preserved(debug, b.len, p.saved, (a.save_at - a.frame_words) * 8) }
+        }
+    }
+    while i < body.inputs {
+        if !a.optimize && i < 7 && i + 1 < body.inputs {
+            arm_pair(b, false, SP, i, i, i + 1)
+            i += 2
+            continue
+        }
+        if !a.optimize || p.slots == null || p.slots[i].reads != 0 {
+            if i < 8 { arm_write(a, i, i) }
+            else {
+                let reg = arm_result(a, i)
+                arm_mem(b, true, 8, reg, FP, 16 + (i - 8) * 8)
+                arm_write(a, i, reg)
+            }
+        }
+        i += 1
+    }
+    if debug != null && a.framed { debug_frame(debug, f, b.len, -a.frame_words * 8, p.slots) }
+    // Below sixteen words, pairs of XZR stores beat setting up a loop.
+    var zeros = first_zero_run(body, p.slots, 16)
+    var previous: *Token = null
+    var ins = body.first
+    while ins != null {
+        let pc = b.len
+        let first = ins
+        // Do not pair across a control-flow join or debugger stop.
+        if ins.kind == OP_LABEL || previous == null || ins.token == null || !same_line(previous, ins.token) {
+            a.last.end = -1
+        }
+        previous = if ins.kind == OP_LABEL { null } else { ins.token }
+        let cmp = if a.optimize && ins.kind == OP_IMM { unsigned_test(p.slots, ins) } else { null }
+        if cmp != null {
+            let left = arm_input(a, ins.next.x, 9)
+            let right = arm_input(a, ins.next.next.x, 10)
+            arm_rrr(b, 0xeb000000, 31, left, right) // cmp
+            var cond = 2 // hs
+            if cmp.kind == OP_LE { cond = 8 } // hi
+            if cmp.kind == OP_GT { cond = 9 } // ls
+            if cmp.kind == OP_GE { cond = 3 } // lo
+            arm_test(a, 0x54000000 | cond, cmp.next.target.label)
+            ins = cmp.next
+        } else if ins == zeros.first {
+            arm_zero_stores(a, &zeros)
+            ins = zeros.last
+            zeros = next_zero_run(ins.next, p.slots, 16)
+        } else if f.startup && ins.kind == OP_RETURN {
+            arm_word(b, 0xd4200000) // brk #0
+        } else if p.slots != null && compare_branch(p.slots, ins) {
+            arm_compare(a, ins, true)
+            ins = ins.next
+        } else {
+            var used: *Ins = null
+            if p.slots != null { used = arm_fold_address(a, ins) }
+            if used != null { ins = used } else { arm_ins(a, ins) }
+        }
+        if debug != null { debug_instructions(debug, pc, b.len, first, ins) }
+        ins = ins.next
+    }
+}
+
+fn arm_image(c: *Compiler) -> *Buffer {
+    var a = zeroed(ArmCode)
+    a.debug = c.debug
+    a.optimize = c.optimize
+    var layout = zeroed(ImageLayout)
+    a.image = direct_image(c, &layout)
+    if c.object == null { arm_literals(&a, c, &layout) }
+    let b = buffer(c.mem)
+    a.b = b
+    let work = arena()
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            if c.debug != null { debug_enter(c.debug, f, b.len) }
+            a.loc = locations(work, f.code, c.optimize, false)
+            arm_function(&a, f)
+            if f.callback_label != null { arm_callback(b, f, c.debug); object_entry(f, b.len) }
+            if c.debug != null { debug_leave(c.debug, b.len) }
+        }
+        f = f.next
+    }
+    release(work)
+    arm_resolve_addresses(&a, c, &layout)
+    if c.target == MACOS { return macho_image(c, b) }
+    if c.object != null { return finish_object(c, b, 183) }
+    finish_image(c, a.image, b, 183, &layout)
+    return a.image
+}
+
+fn arm_vector(a: *ArmCode, i: *Ins) {
+    let b = a.b
+    arm_slot_addr(a, 9, i.x)
+    let k = i.math.op
+    arm_word(b, 0x3dc00120) // ldr q0, [x9]
+    if k != SQUARE_ROOT {
+        arm_slot_addr(a, 10, i.y)
+        arm_word(b, 0x3dc00141)
+    }
+    let lane = i.math.source.base
+    var reg = 0
+    if lane.kind == TY_FLOAT {
+        var op = 0x4e21d400
+        if k == SQUARE_ROOT { op = 0x6ea1f800 }
+        if k == OP_SUB { op = 0x4ea1d400 }
+        if k == OP_MUL { op = 0x6e21dc00 }
+        if k == OP_DIV { op = 0x6e21fc00 }
+        if lane.size == 8 { op = op | 0x400000 }
+        arm_word(b, op)
+    } else if k == OP_MUL && lane.size == 8 {
+        // Multiply low halves and accumulate the cross terms modulo 2^64.
+        arm_word(b, 0x4ea00822) // rev64 v2.4s, v1.4s
+        arm_word(b, 0x4ea29c02) // mul
+        arm_word(b, 0x4ea2bc42) // addp
+        arm_word(b, 0x2ea13842) // shll #32
+        arm_word(b, 0x0ea12800) // xtn
+        arm_word(b, 0x0ea12821)
+        arm_word(b, 0x2ea18002) // umlal
+        reg = 2
+    } else {
+        let width = lane_log2(lane.size) << 22
+        var op = 0x4e218400 | width
+        if k == OP_SUB { op = 0x6e218400 | width }
+        if k == OP_MUL { op = 0x4e219c00 | width }
+        if k == OP_AND { op = 0x4e211c00 }
+        if k == OP_OR { op = 0x4ea11c00 }
+        if k == OP_XOR { op = 0x6e211c00 }
+        arm_word(b, op)
+    }
+    arm_slot_addr(a, 9, i.dst)
+    arm_word(b, 0x3d800120 | reg)
+}

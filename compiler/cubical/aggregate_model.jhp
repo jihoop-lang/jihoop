@@ -1,0 +1,415 @@
+// A fixed array is a right-associated tuple of words. A slice contributes
+// its length and a total lookup function, in that order. Only guarded
+// equations about in-range elements of a lookup will ever be available.
+struct ModelFrame {
+    q: *Logic
+    law: *IntContract
+    word: *Term
+    lookup: *Term
+    args: [LIN_VARS]*Term
+    types: [LIN_VARS]*Term
+    count: i64
+    slots: **Term
+}
+
+fn model_product(k: *Kernel, first: *Term, rest: *Term) -> *Term {
+    if rest == null { return first }
+    k_bind(k, K_SIGMA, k_var(k, null, false), rest, first, null)
+}
+
+fn model_words(k: *Kernel, word: *Term, n: i64) -> *Term {
+    if n <= 0 { error(k.site, "integer model needs a nonempty fixed array") }
+    var t = word
+    var i = 1
+    while i < n {
+        t = model_product(k, word, t)
+        i += 1
+    }
+    t
+}
+
+fn array_numeral(s: *Syntax) -> bool {
+    s.kind == S_WORD && s.name == null && s.site.kind == TK_NUM && s.site.number >= 0 && s.next == null
+}
+
+// Use the same right-associated Sigma and pair terms as signed receipts.
+// A singleton is just its word, including for checking and replay.
+fn check_word_array(q: *Logic, s: *Syntax) -> *Judgment {
+    let k = q.k
+    let word = word_type(k)
+    if s.name != null {
+        if !array_numeral(s.a) || s.a.site.number < 1 || s.a.site.number > LIN_VARS {
+            error(s.site, "a fixed word array type needs a literal length from 1 to 32")
+        }
+        if assumption(q, s.name) != null || !builtin_word(q.compiler, s.name, lookup(q.compiler, s.name)) {
+            error(s.name, "the type of a fixed word array must be the built-in Int64 or i64")
+        }
+        return judgment(k, model_words(k, word, s.a.site.number), universe(k, 0))
+    }
+    var values = zeroed([LIN_VARS]*Term)
+    var item = s.a
+    var n = 0
+    while item != null {
+        if n >= LIN_VARS { error(item.site, "a fixed array in a proof can have at most 32 words") }
+        values[n] = check_expr(q, item, word).val
+        n += 1
+        item = item.next
+    }
+    if n == 0 { error(s.site, "empty fixed array in a proof") }
+    let ty = model_words(k, word, n)
+    var i = n - 1
+    var value = values[i]
+    while i > 0 {
+        i -= 1
+        value = k_pair(k, values[i], value)
+    }
+    judgment(k, value, ty)
+}
+
+// A dependent pair is not an array. Check even the components after
+// the requested index. Keep named Sigma binders in displayed types.
+fn word_array_width(input: *Term, anonymous: bool) -> i64 {
+    var ty = input
+    if ty == null { return 0 }
+    var width = 1
+    while ty.kind == K_SIGMA && ty.b.kind == K_WORD_TYPE && width < LIN_VARS {
+        if anonymous && ty.x.name != null { return 0 }
+        width += 1
+        ty = ty.a
+    }
+    if ty.kind == K_WORD_TYPE { return width }
+    0
+}
+
+// Use the existing finite eliminator so conversion, lowering and
+// independent replay all see the same projections and equality tests.
+fn indexed_word(q: *Logic, input: *Term, width: i64, s: *Syntax) -> *Term {
+    let k = q.k
+    if width < 1 || width > LIN_VARS { error(s.site, "invalid fixed array width") }
+    let message = "a fixed array index in a proof must be a nonnegative integer literal or Fin of the array length"
+    if s.next != null || s.kind == S_WORD { error(s.site, message) }
+    let wanted = fin_type(q, word_literal(k, width))
+    let hint = s.kind == S_PAIR || s.kind == S_CASE || s.kind == S_LET
+    let index = check_expr(q, s, if hint { wanted } else { null })
+    if !k_same(k, index.ty, wanted) {
+        error(s.site, join(k.mem, "expected a nonnegative integer literal or Fin(", join(k.mem, int_string(k.mem, width), ")")))
+    }
+    let position = k_proj(k, K_FST, index.val)
+    var words = zeroed([LIN_VARS]*Term)
+    var rest = input
+    var i = 0
+    while i < width - 1 {
+        words[i] = k_proj(k, K_FST, rest)
+        rest = k_proj(k, K_SND, rest)
+        i += 1
+    }
+    while i > 0 {
+        i -= 1
+        let hit = model_relation(q, OP_EQ, position, word_literal(k, i))
+        rest = boolean_case(q, hit, words[i], rest)
+    }
+    rest
+}
+
+fn check_word_index(q: *Logic, s: *Syntax) -> *Judgment {
+    let input = check_expr(q, s.a, null)
+    let width = word_array_width(input.ty, false)
+    if width == 0 { error(s.site, "a proof index needs a fixed array of up to 32 Int64 words") }
+    if !array_numeral(s.b) { return judgment(q.k, indexed_word(q, input.val, width, s.b), word_type(q.k)) }
+    let index = s.b.site.number
+    if index >= width { error_guided(s.b.site, advice.INDEX, "array index out of bounds") }
+    var value = input.val
+    var i = 0
+    while i < index { value = k_proj(q.k, K_SND, value); i += 1 }
+    if index + 1 < width { value = k_proj(q.k, K_FST, value) }
+    judgment(q.k, value, if width == 1 { input.ty } else { input.ty.b })
+}
+
+fn model_unpack(m: *ModelFrame, value: *Term, pos: i64, n: i64) {
+    let k = m.q.k
+    var tuple = value
+    var i = 0
+    while i + 1 < n {
+        m.slots[pos + i] = k_proj(k, K_FST, tuple)
+        tuple = k_proj(k, K_SND, tuple)
+        i += 1
+    }
+    m.slots[pos + i] = tuple
+}
+
+fn model_arity(m: *ModelFrame) -> i64 {
+    let n = m.count
+    if n < 0 || n > LIN_VARS { error(m.q.k.site, "too many model arguments") }
+    n
+}
+
+fn model_argument(m: *ModelFrame, name: *Token, ty: *Term) -> *Term {
+    let x = k_var(m.q.k, name, false)
+    let n = m.count
+    if n < 0 || n >= LIN_VARS { error(m.q.k.site, "too many model arguments") }
+    m.args[n] = x
+    m.types[n] = ty
+    m.count = n + 1
+    x
+}
+
+fn model_inputs(m: *ModelFrame, f: *Function) -> *Term {
+    let k = m.q.k
+    let c = m.q.compiler
+    let law = m.law
+    m.word = word_type(k)
+    m.lookup = k_pi(k, k_var(k, null, false), m.word, m.word)
+    m.slots = alloc_array(*Term, k.mem, 2 * law.width + law.outputs)
+    var p = f.args
+    var slot = 0
+    while p != null {
+        let width = int_width(c, p.ty, p.name)
+        if slice_kind(p.ty) {
+            m.slots[slot + 1] = model_argument(m, null, m.word)
+            m.slots[slot] = model_argument(m, p.name, m.lookup)
+        } else if cell_type(c, p.ty) && law.buffer != null {
+            m.slots[slot] = model_argument(m, p.name, m.lookup)
+        } else {
+            let x = model_argument(m, p.name, model_words(k, m.word, width))
+            model_unpack(m, x, slot, width)
+        }
+        slot += width
+        p = p.next
+    }
+    if slot != law.width { error(f.name, "integer model input width mismatch") }
+    var j = 0
+    while j < slot { m.slots[j + slot] = m.slots[j]; j += 1 }
+    model_fields(m)
+}
+
+// Build immutable spines backwards so substitution sees every argument.
+fn model_fields(m: *ModelFrame) -> *Term {
+    let k = m.q.k
+    var j = model_arity(m)
+    var fields: *Term = null
+    while j > 0 {
+        j -= 1
+        fields = k_node(k, K_FIELD, m.args[j], fields, null)
+    }
+    fields
+}
+
+// A result, when present, comes first. Each writable argument then
+// contributes one post-state, in declaration order. The old slots and
+// all read-only views continue to refer to their entry snapshots.
+fn model_outputs(m: *ModelFrame, y: *Term) -> *Term {
+    let k = m.q.k
+    let law = m.law
+    if law.boolean {
+        m.slots[2 * law.width] = y
+        return k_data(k, m.q.compiler.bool_ty)
+    }
+    var states: *Term = null
+    var r = law.buffer
+    while r != null {
+        if r.writable { states = model_product(k, m.lookup, states) }
+        r = r.next
+    }
+    var ty = states
+    var rest = y
+    if law.outputs > 0 {
+        ty = model_product(k, model_words(k, m.word, law.outputs), states)
+        var out = y
+        if states != null {
+            out = k_proj(k, K_FST, rest)
+            rest = k_proj(k, K_SND, rest)
+        }
+        model_unpack(m, out, 2 * law.width, law.outputs)
+    }
+    if ty == null { error(k.site, "integer model needs a result or a writable slice") }
+    r = law.buffer
+    while r != null {
+        if r.writable {
+            if states.kind == K_SIGMA {
+                m.slots[r.slot] = k_proj(k, K_FST, rest)
+                rest = k_proj(k, K_SND, rest)
+                states = states.a
+            } else { m.slots[r.slot] = rest }
+        }
+        r = r.next
+    }
+    ty
+}
+
+fn model_relation(q: *Logic, op: i64, a: *Term, b: *Term) -> *Term {
+    k_integer_op(q.k, op, embed_word(q.k, a), embed_word(q.k, b), q.compiler.bool_ty)
+}
+
+fn model_and(q: *Logic, a: *Term, b: *Term) -> *Term {
+    if a == null { return b }
+    boolean_case(q, a, b, k_tag(q.k, q.compiler.bool_ty, 0))
+}
+
+// A VC's shared witness ranges over all nonnegative signed words. It
+// is not constrained to lie below any one buffer length.
+fn model_index(m: *ModelFrame, i: *Term, claim: *Term) -> *Term {
+    let k = m.q.k
+    let boolean = k_data(k, m.q.compiler.bool_ty)
+    let valid = model_relation(m.q, OP_LE, word_literal(k, 0), i)
+    let evidence = truth_path(k, boolean, valid)
+    k_pi(k, i, m.word, k_pi(k, k_var(k, null, false), evidence, claim))
+}
+
+fn model_sorted(m: *ModelFrame, r: *Resource) -> *Term {
+    let q = m.q
+    let k = q.k
+    let boolean = k_data(k, q.compiler.bool_ty)
+    let i = k_var(k, null, false)
+    let j = k_var(k, null, false)
+    let a = m.slots[r.slot]
+    let nonnegative = model_relation(q, OP_LE, word_literal(k, 0), i)
+    let ascending = model_relation(q, OP_LE, i, j)
+    let below = model_relation(q, OP_LT, j, m.slots[r.length])
+    let bounds = model_and(q, model_and(q, nonnegative, ascending), below)
+    let ordered = model_relation(q, OP_LE, k_app(k, a, i), k_app(k, a, j))
+    let goal = k_pi(k, k_var(k, null, false), truth_path(k, boolean, bounds), truth_path(k, boolean, ordered))
+    k_pi(k, i, m.word, k_pi(k, j, m.word, goal))
+}
+
+fn model_position(q: *Logic, i: *Term, n: *Term) -> *Term {
+    let lo = model_relation(q, OP_LE, word_literal(q.k, 0), i)
+    let hi = model_relation(q, OP_LT, i, n)
+    truth_path(q.k, k_data(q.k, q.compiler.bool_ty), model_and(q, lo, hi))
+}
+
+fn fin_type(q: *Logic, n: *Term) -> *Term {
+    let k = q.k
+    let i = k_var(k, null, false)
+    k_bind(k, K_SIGMA, i, model_position(q, i, n), word_type(k), null)
+}
+
+// For any position in the source segment, its image is in range,
+// the opposite map takes it back, and the target holds the same word.
+fn model_move(m: *ModelFrame, n: *Term, source: *Term, target: *Term, f: *Term, g: *Term) -> *Term {
+    let k = m.q.k
+    let i = k_var(k, null, false)
+    let j = k_app(k, f, i)
+    let back = k_bind(k, K_PATH, k_var(k, null, true), m.word, k_app(k, g, j), i)
+    let value = k_bind(k, K_PATH, k_var(k, null, true), m.word, k_app(k, source, i), k_app(k, target, j))
+    let claim = model_product(k, model_position(m.q, j, n), model_product(k, back, value))
+    let step = k_pi(k, k_var(k, null, false), model_position(m.q, i, n), claim)
+    k_pi(k, i, m.word, step)
+}
+
+// Extend the usual result by a fact about its own forward map. In
+// particular a second, unrelated permutation cannot witness stability.
+fn model_stable(m: *ModelFrame, claim: *Term) -> *Term {
+    let q = m.q
+    let k = q.k
+    let r = m.law.buffer
+    let old = m.slots[m.law.width + r.slot]
+    let c = k_var(k, null, false)
+    let f = k_proj(k, K_FST, k_proj(k, K_SND, k_proj(k, K_SND, c)))
+    let i = k_var(k, null, false)
+    let j = k_var(k, null, false)
+    let lo = model_relation(q, OP_LE, word_literal(k, 0), i)
+    let lt = model_relation(q, OP_LT, i, j)
+    let hi = model_relation(q, OP_LT, j, m.slots[r.length])
+    let eq = model_relation(q, OP_EQ, k_app(k, old, i), k_app(k, old, j))
+    let guard = model_and(q, model_and(q, model_and(q, lo, lt), hi), eq)
+    let ordered = model_relation(q, OP_LT, k_app(k, f, i), k_app(k, f, j))
+    let boolean = k_data(k, q.compiler.bool_ty)
+    let goal = k_pi(k, k_var(k, null, false), truth_path(k, boolean, guard), truth_path(k, boolean, ordered))
+    let stable = k_pi(k, i, m.word, k_pi(k, j, m.word, goal))
+    k_bind(k, K_SIGMA, c, stable, claim, null)
+}
+
+fn model_sorting(m: *ModelFrame) -> *Term {
+    let k = m.q.k
+    let r = m.law.buffer
+    let n = m.slots[r.length]
+    let old = m.slots[m.law.width + r.slot]
+    let current = m.slots[r.slot]
+    let f = k_var(k, null, false)
+    let g = k_var(k, null, false)
+    let forward = model_move(m, n, old, current, f, g)
+    let backward = model_move(m, n, current, old, g, f)
+    let directions = model_product(k, forward, backward)
+    let inverse = k_bind(k, K_SIGMA, g, directions, m.lookup, null)
+    let permutation = k_bind(k, K_SIGMA, f, inverse, m.lookup, null)
+    model_product(k, model_sorted(m, r), permutation)
+}
+
+// Unlike scalar guards, slice guards can quantify over the contents.
+// Return a small type, pairing the extent proof with sortedness and
+// universally quantified entry clauses, when present.
+fn buffer_guard(m: *ModelFrame) -> *Term {
+    let q = m.q
+    let k = q.k
+    let boolean = k_data(k, q.compiler.bool_ty)
+    let limit = word_literal(k, buffer_extent_limit(q.compiler))
+    var bounds: *Term = null
+    var ordered = zeroed([LIN_VARS]*Term)
+    var n = 0
+    var r = m.law.buffer
+    while r != null {
+        let length = m.slots[r.length]
+        let lower = model_relation(q, OP_LE, word_literal(k, 0), length)
+        let upper = model_relation(q, OP_LE, length, limit)
+        bounds = model_and(q, bounds, model_and(q, lower, upper))
+        if r.ordered {
+            if n >= LIN_VARS { error(k.site, "too many ordered arguments") }
+            ordered[n] = model_sorted(m, r)
+            n += 1
+        }
+        r = r.next
+    }
+    var tail: *Term = null
+    if m.law.requires != null {
+        let i = k_var(k, null, false)
+        let pre = lift_contract(q, m.law.requires, m.slots, i)
+        if uses_sample(m.law.requires) {
+            tail = model_index(m, i, truth_path(k, boolean, pre))
+        } else { bounds = model_and(q, bounds, pre) }
+    }
+    while n > 0 {
+        n -= 1
+        tail = model_product(k, ordered[n], tail)
+    }
+    model_product(k, truth_path(k, boolean, bounds), tail)
+}
+
+// Fixed array lookup and search have a finite disjunction of hits.
+// Only a search can also succeed at -1, after excluding every hit.
+fn model_index_formula(q: *Logic, x: *IntExpr, slots: **Term, left: *Term, right: *Term) -> *Term {
+    let k = q.k
+    let boolean = q.compiler.bool_ty
+    let search = spelled(x.site, "search_result")
+    let pos = if search { right } else { left }
+    let key = if search { left } else { right }
+    var hits = k_tag(k, boolean, 0)
+    var miss = k_integer_op(k, OP_EQ, pos, embed_word(k, word_literal(k, -1)), boolean)
+    var i = x.sequence.count
+    while i > 0 {
+        i -= 1
+        let value = embed_word(k, slots[x.sequence.slot + i])
+        let at = k_integer_op(k, OP_EQ, pos, embed_word(k, word_literal(k, i)), boolean)
+        hits = boolean_case(q, at, k_integer_op(k, OP_EQ, value, key, boolean), hits)
+        if search { miss = model_and(q, miss, k_integer_op(k, OP_NE, value, key, boolean)) }
+    }
+    if search { return boolean_case(q, miss, k_tag(k, boolean, 1), hits) }
+    hits
+}
+
+// A permutation preserves multiplicities. Count each occurrence as a
+// separate summand, even when two source words are definitionally equal.
+fn model_occurrences(m: *ModelFrame, base: i64, z: *Term) -> *Term {
+    let q = m.q
+    let k = q.k
+    let zero = word_literal(k, 0)
+    let one = word_literal(k, 1)
+    var total = embed_word(k, zero)
+    var j = 0
+    while j < m.law.outputs {
+        let equal = model_relation(q, OP_EQ, m.slots[base + j], z)
+        let count = boolean_case(q, equal, one, zero)
+        total = k_integer_op(k, OP_ADD, total, embed_word(k, count), q.compiler.bool_ty)
+        j += 1
+    }
+    total
+}

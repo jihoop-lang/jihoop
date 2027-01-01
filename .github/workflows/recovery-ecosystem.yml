@@ -1,0 +1,133 @@
+name: Recovery ecosystem and install package
+
+on:
+  push:
+    branches: [dot/recovery-compiler, dot/recovery-v0.33.0]
+    paths:
+      - compiler/**
+      - lib/**
+      - proof/**
+      - bootstrap/**
+      - examples/**
+      - build.jhp
+      - ci.jhp
+      - project.jhp
+      - .github/workflows/recovery-ecosystem.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-ecosystem-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ecosystem:
+    if: github.ref == 'refs/heads/dot/recovery-compiler' || github.ref == 'refs/heads/dot/recovery-v0.33.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: jway
+            ref: 62ee0a8cb101bc9678e1090f4ec460572caf3ae1
+          - repo: jwc
+            ref: 46d14a2e67f5a9142d2b50b740adba926966b7a5
+          - repo: jihoox
+            ref: 51ae20d9313c5349352f3994cf9a9107111fbd5e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: jihoop
+          persist-credentials: false
+      - name: Bootstrap the recovery compiler and matching libraries
+        working-directory: jihoop
+        run: |
+          ./bootstrap/stage1
+          out/jihoop --version
+          echo "$PWD/out" >> "$GITHUB_PATH"
+          echo "JIHOOP_LIB=$PWD/lib" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: jihoop-lang/${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: subject
+          persist-credentials: false
+      - name: Check pinned Jway and JWC socket fixtures
+        if: matrix.repo != 'jihoox'
+        working-directory: subject
+        run: |
+          jihoop fetch --locked
+          if [ '${{ matrix.repo }}' = jwc ]; then jihoop -C core fetch --locked; fi
+          jihoop ci --offline
+      - name: Install emulator on the disposable GitHub runner
+        if: matrix.repo == 'jihoox'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+          test -f /usr/share/OVMF/OVMF_CODE_4M.fd
+          test -f /usr/share/OVMF/OVMF_VARS_4M.fd
+      - name: Boot and rebuild the pinned Jihoox guest headlessly
+        if: matrix.repo == 'jihoox'
+        working-directory: subject
+        run: jihoop test --offline -O0 guest/headless
+
+  linux-package:
+    if: github.ref == 'refs/heads/dot/recovery-compiler' || github.ref == 'refs/heads/dot/recovery-v0.33.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build a relocatable development package
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./bootstrap/stage1
+          out/jihoop build --offline -O3
+          root="$RUNNER_TEMP/recovery-package"
+          prefix="$root/jihoop-recovery"
+          mkdir -p "$root" out/recovery-artifacts
+          out/jihoop stage --offline --target x86_64-linux --dest "$prefix"
+          install -m755 out/native/x86_64/bin/jproof "$prefix/bin/jproof"
+          cmp out/native/x86_64/bin/jihoop "$prefix/bin/jihoop"
+          cp RECOVERY.ko.md RECOVERY.md RECOVERY-ECOSYSTEM.ko.md "$prefix/"
+          mkdir -p "$prefix/examples"
+          cp examples/recovery.jhp examples/verified_argmax.jhp "$prefix/examples/"
+          version=$(cat bootstrap/VERSION)
+          printf 'channel=development-recovery\nversion=%s\nsource=%s\ntarget=x86_64-linux\n' "$version" "$GITHUB_SHA" >"$prefix/BUILD-INFO"
+          (cd "$prefix" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+          artifact="$PWD/out/recovery-artifacts/jihoop-recovery-${version}-${GITHUB_SHA:0:12}-x86_64-linux.tar.gz"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$root" -cf - jihoop-recovery | gzip -n >"$artifact"
+          (cd "$(dirname "$artifact")" && sha256sum "$(basename "$artifact")" >"$(basename "$artifact").sha256")
+          mkdir "$root/extracted"
+          tar -xzf "$artifact" -C "$root/extracted"
+          moved="$root/relocated space 한글"
+          mv "$root/extracted/jihoop-recovery" "$moved"
+          (cd "$moved" && sha256sum -c SHA256SUMS)
+          mkdir "$root/home" "$root/consumer"
+          cd "$root/consumer"
+          run() { env -i HOME="$root/home" PATH="" "$moved/bin/jihoop" "$@"; }
+          prove() { env -i HOME="$root/home" PATH="" "$moved/bin/jproof" "$@"; }
+          test "$(run --version)" = "jihoop $version"
+          test "$(run run --offline "$moved/examples/recovery.jhp")" = 'false 42'
+          test "$(run run --offline "$moved/examples/recovery.jhp" -- on)" = 'true 42'
+          run check --offline --proof "$PWD/recovery.jpc" "$moved/examples/recovery.jhp"
+          prove "$PWD/recovery.jpc"
+          run check --offline --cubical-proof "$PWD/recovery.jcube" "$moved/examples/recovery.jhp"
+          run check --offline --cubical-goals "$PWD/recovery.jgoals" "$moved/examples/recovery.jhp"
+          prove "$PWD/recovery.jcube" "$PWD/recovery.jgoals"
+          run check --offline --proof "$PWD/argmax.jpc" "$moved/examples/verified_argmax.jhp"
+          prove "$PWD/argmax.jpc"
+          run init hello
+          test "$(run -C hello run --offline)" = 'Hello, jihoop!'
+          run -C hello ci --offline
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: jihoop-recovery-linux-x64-${{ github.sha }}
+          path: out/recovery-artifacts/
+          if-no-files-found: error
+          retention-days: 14

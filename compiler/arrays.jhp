@@ -1,0 +1,371 @@
+// Intern fixed arrays on their element type, like pointers. Defer layout
+// until all record signatures are known, including forward references.
+fn array_type(c: *Compiler, base: *Ty, count: i64, site: *Token) -> *Ty {
+    if count <= 0 || count > 0x100000 { error(site, "array length must be between 1 and 1048576") }
+    var it = base.arrays
+    while it != null {
+        if it.count == count { return it }
+        it = it.sibling
+    }
+    let name = buffer(c.mem)
+    push(name, '[')
+    append_int(name, count)
+    push(name, ']')
+    append_string(name, base.name)
+    let ty = new_ty(c, as_c_string(name), TY_ARRAY, 0)
+    ty.base = base
+    ty.count = count
+    ty.sibling = base.arrays
+    base.arrays = ty
+    return ty
+}
+
+// Arrays and SIMD vectors both have a static lane count and support
+// indexing. Only an array can be borrowed as a slice.
+fn fixed_sequence(ty: *Ty) -> bool { ty.kind == TY_ARRAY || ty.kind == TY_VECTOR }
+
+fn array_length(c: *Compiler) -> i64 {
+    if c.tok.kind == TK_NUM { return take(c).number }
+    let site = c.tok
+    if site.kind == TK_NAME {
+        let g = lookup(c, reference(c, identifier(c)))
+        if g != null && g.definition == null && g.value != null && numeric(g.ty) { return g.value[0] }
+        if g != null && g.definition != null && spelled(g.definition.keyword, "const") {
+            // A literal length is available even in a forward reference.
+            var t = g.definition.signature
+            if spelled(t, ":") && spelled(t.next, "i64") { t = t.next.next }
+            if spelled(t, "=") && t.next.kind == TK_NUM && t.next.next == g.definition.end { return t.next.number }
+            if c.body != null && g.init != null {
+                if g.value == null { resolve(c, null, g) }
+                check_constant_use(c, site, g)
+                if g.ty == c.int_ty { return g.value[0] }
+            }
+        }
+    }
+    error(site, "expected a fixed array length")
+    return 0
+}
+
+fn element_place(c: *Compiler, obj: *Value, index: i64) -> *Value {
+    // All elements have a layout known to the compiler. Using the same
+    // place as a record field preserves nested writability and comptime.
+    var field = zeroed(Field)
+    field.ty = obj.ty.base
+    field.offset = index * field.ty.size
+    return field_place(c, obj, &field)
+}
+
+fn index_array(c: *Compiler, obj: *Value, site: *Token, index: *Value) -> *Value {
+    let ty = obj.ty
+    var result: *Value = null
+    if index.is_literal {
+        if index.number < 0 || index.number >= ty.count { error_guided(site, advice.INDEX, "array index out of bounds") }
+        result = element_place(c, obj, index.number)
+    } else {
+        emit(c, OP_BOUNDS, 0, index.pos, ty.count).token = site
+        if obj.mode == INDIRECT {
+            let start = value(c, pointer(c, ty.base), obj.pos)
+            result = deref(c, pointer_step(c, start, index, OP_INDEX, true, site), site)
+        } else if ty.count == 1 {
+            // After the check a write must replace element zero. Preserve
+            // any dynamic index of the outer array through element_place.
+            result = element_place(c, obj, 0)
+        } else {
+            result = element_place(c, obj, 0)
+            let part = alloc_one(IndexOffset, c.mem)
+            part.start = result.pos
+            part.span = result.span
+            part.stride = ty.base.size
+            part.count = ty.count
+            part.outer = obj.dynamic
+            // Consecutive rows form one dense range. A record field or
+            // fixed index in between can leave gaps that a view cannot reach.
+            if part.outer != null && part.outer.stride == ty.size {
+                part.count *= part.outer.count
+                part.outer = part.outer.outer
+            }
+            part.slot = index.pos
+            if ty.base.size != 1 { part.slot = binary(c, OP_MUL, index.pos, immediate(c, ty.base.size)) }
+            if obj.dynamic != null { part.slot = binary(c, OP_ADD, part.slot, obj.dynamic.slot) }
+            result.dynamic = part
+        }
+    }
+    return field_result(c, obj, result)
+}
+
+fn array_subscript(site: *Token) -> *Token {
+    let end = site.close
+    if end == null || end.next == null || end.next.close == null ||
+        !spelled(end.next, "[") || !same_line(end, end.next) { return null }
+    end.next
+}
+
+// Only a range in the outer brackets makes this a slice. The index
+// itself can contain a slice, for instance rows[items[..1].len].
+fn range_subscript(open: *Token) -> bool {
+    var t = open.next
+    while t != null && t != open.close {
+        if range_marker(t) { return true }
+        if t.close != null { t = t.close }
+        t = t.next
+    }
+    false
+}
+
+// A direct literal has a destination element type. In [[1, 2]][i] the
+// destination describes a whole row instead. Let it guide the row literal
+// but infer its actual layout, since a slice argument can borrow an array.
+struct ArrayHint { item: *Ty, storage: *Ty, indices: i64 }
+
+fn array_hint(site: *Token, expected: *Ty, outer: i64) -> ArrayHint {
+    let none = zeroed(ArrayHint)
+    let group = spelled(site, "(")
+    if expected == null || !array_or_slice(expected) {
+        if group { return ArrayHint { item: expected, storage: null, indices: 0 } }
+        return none
+    }
+    // Indexing drops one dimension. A range keeps it, and a pair of
+    // parentheses can put some of the subscripts outside the literal.
+    var indices = outer
+    var sliced = false
+    var last = site
+    while true {
+        let open = array_subscript(last)
+        if open == null { break }
+        sliced = range_subscript(open)
+        if !sliced { indices += 1 }
+        last = open
+    }
+    if group && indices == 0 { return ArrayHint { item: expected, storage: null, indices: 0 } }
+    if last != site {
+        let after = last.close.next
+        if after != null && spelled(after, ".") { return none }
+        if after != null && same_line(last.close, after) &&
+            (spelled(after, "(") || spelled(after, "?") || spelled(after, "as")) { return none }
+        if sliced && outer == 0 && expected.kind != TY_ARRAY {
+            // An explicit slice acts on an independently typed array. A []*u8
+            // destination still disambiguates the quotes in an argv literal.
+            let argv = expected.kind == TY_SLICE && expected.base.kind == TY_PTR && expected.base.base.kind == TY_BYTE
+            if !argv || !(ends_expression(last.close) || spelled(after, "|>")) { return none }
+        }
+    }
+    if group { return ArrayHint { item: expected, storage: null, indices: indices } }
+    if indices > 0 { return ArrayHint { item: expected, storage: null, indices: indices - 1 } }
+    ArrayHint { item: expected.base, storage: expected.base, indices: 0 }
+}
+
+// For a plain list of quotes emit each (address, length) directly.
+// A raw pointer or a null terminator can instead make an argv table.
+fn quoted_elements(start: *Token) -> bool {
+    var t = start
+    while t.kind == TK_STR {
+        let prev = t
+        t = t.next
+        if spelled(t, ",") { t = t.next }
+        else if !spelled(t, "]") && same_line(prev, t) { return false }
+        if spelled(t, "]") { return true }
+    }
+    false
+}
+
+// A prefix of quotes may include choices with different lengths. Wait
+// for the first unambiguous element to settle the layout of the prefix.
+fn text_elements(c: *Compiler, first: *Arg, raw: bool) -> *Ty {
+    let ty = if raw { pointer(c, c.byte_ty) } else { c.str_ty }
+    var item = first
+    while item != null {
+        if !raw { item.v = quoted_view(c, item.v) }
+        else if item.v.text_choice { item.v = value(c, ty, item.v.pos) }
+        item = item.next
+    }
+    ty
+}
+
+fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
+    if begins_for(c.tok) { return array_comprehension(c, site, hint) }
+    var base = hint.storage
+    if base == null && quoted_elements(c.tok) { base = c.str_ty }
+    var first: *Arg = null
+    var link = &first
+    var n = 0
+    let inferred = base == null
+    var quotes = false
+    while !eat(c, "]") {
+        let t = c.tok
+        let input = if base == null { contextual_expr(c, hint.item, true, null, hint.indices) }
+        else if base.kind == TY_HINT { choice_expr(c, base, null) }
+        else { typed_expr(c, if quotes { null } else { base }) }
+        let a = argument(c, t, input)
+        let quoted = a.v.text_choice || (a.v.ty.kind == TY_PTR && a.v.quoted != null)
+        if base == null {
+            base = a.v.ty
+            quotes = quoted
+            if base.kind == TY_NULL || base.kind == TY_UNIT || base.kind == TY_NEVER {
+                error(t, "array needs a concrete element type")
+            }
+        } else if base.kind == TY_HINT {
+            base = choice_type(c, base, a.v.ty)
+            if base.kind != TY_HINT {
+                var prior = first
+                while prior != null {
+                    prior.v = complete_choice(c, prior.v, base)
+                    prior = prior.next
+                }
+                if a.v.ty.kind == TY_HINT { a.v = complete_choice(c, a.v, base) }
+            }
+        } else if quotes && !quoted {
+            base = text_elements(c, first, a.v.ty == c.null_ty || a.v.ty == pointer(c, c.byte_ty))
+            quotes = false
+        } else if inferred && base == c.int_ty && (fixed_integer(a.v.ty) || a.v.ty.kind == TY_FLOAT) {
+            // A later number can set the type of earlier literals that fit.
+            // A byte already fits the i64 destination and leaves it intact.
+            var prior = first
+            while prior != null {
+                require_value(prior.t, a.v.ty, prior.v)
+                prior = prior.next
+            }
+            base = a.v.ty
+        }
+        if inferred && prefer_read_only_slice(base, a.v.ty) { base = a.v.ty }
+        if !quotes && base.kind != TY_HINT { require_value(t, base, a.v) }
+        *link = a
+        link = &a.next
+        n += 1
+        separator(c, "]")
+    }
+    if first == null { error(site, "empty array literal") }
+    if quotes { base = text_elements(c, first, false) }
+    if base.kind == TY_HINT { missing_constructor_type(base.choices.name, base.type_args) }
+    let ty = array_type(c, base, n, site)
+    layout(c, ty, site, 0)
+    let result = zero_value(c, ty)
+    n = 0
+    while first != null {
+        store_value(c, first.t, element_place(c, result, n), first.v)
+        n += 1
+        first = first.next
+    }
+    return result
+}
+
+// A comprehension has a fixed layout before it runs. Accept a literal,
+// an array length, or one immediate produced by this endpoint (including
+// a const or comptime expression). Never infer from a local's prior store.
+struct ArrayRange { count: i64, offset: *Value }
+
+fn fixed_endpoint(site: *Token, v: *Value, before: *Ins, after: *Ins) -> i64 {
+    if v.is_literal { return v.number }
+    if before != after && after != null && after.kind == OP_IMM && after.dst == v.pos { return after.x }
+    error(site, "array length must be known at compile time. Use a constant bound or a for loop")
+    return 0
+}
+
+// Each successful trip writes all bytes of one element into a private
+// destination. Only the padding of a partial final word needs clearing.
+// Its slot is known after the element has been typed. Place the clear
+// before the first trip so that it cannot overwrite an earlier element.
+fn array_storage(c: *Compiler, ty: *Ty, before: *Ins) -> *Value {
+    let count = words(ty)
+    let result = value(c, ty, slots(c, count))
+    if ty.size % 8 != 0 {
+        let clear = instruction(c, OP_IMM, result.pos + count - 1, 0, 0)
+        clear.next = before.next
+        before.next = clear
+    }
+    return result
+}
+
+fn array_comprehension(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
+    let start = take(c)
+    let counter = alloc_one(ForCounter, c.mem)
+    let name = for_names(c, counter)
+    let source = c.tok
+    var fixed = zeroed(ArrayRange)
+    let items = for_source(c, counter, &fixed)
+    // A guard keeps a dense prefix in the same fixed storage. Only a
+    // successful trip writes an element and advances the prefix length.
+    var guard: *Token = null
+    var skip: *Ins = null
+    var kept = 0
+    if eat(c, "if") {
+        guard = c.prev
+        if symbolic_function(c.body.func) {
+            error(guard, "a filtered comprehension produces a slice. Use a fixed array or an explicit loop in a verified function")
+        }
+        skip = label(c)
+        kept = immediate(c, 0)
+    } else { expect(c, "=>") }
+    let before = c.body.last
+    let loop = start_iteration(c, counter)
+    if symbolic_function(c.body.func) {
+        if fixed.count > 64 || c.body.func.contract_item.contract.integer.sorting {
+            error(site, "use an explicit for loop with an invariant for this verified array")
+        }
+        // The existing verifier checks each iteration, including the
+        // exit test. This hint does not create a new trusted proof rule.
+        let spec = record_int_loop(c, loop, start, counter.slot + 1)
+        spec.limit = fixed.count
+    }
+    let index = value(c, c.int_ty, counter.slot)
+    var entry = index
+    if items != null { entry = iteration_value(c, items, source, index) }
+    else if fixed.offset != null { entry = value(c, c.int_ty, binary(c, OP_ADD, index.pos, fixed.offset.pos)) }
+    let saved = c.body.locals
+    let outer = c.body.loops
+    // The expression must produce a value on every trip. Neither break
+    // nor continue may target this generated loop or an enclosing loop.
+    c.body.loops = null
+    let scope = c.tok
+    let position = counter.index_name
+    if position != null {
+        push_local(c, position, index.ty, index.pos, false)
+        if position.src.index != null { index_local(position, index.ty, false, scope, site.close) }
+    }
+    push_local(c, name, entry.ty, entry.pos, false)
+    if name.src.index != null { index_local(name, entry.ty, false, scope, site.close) }
+    var dest = index
+    if guard != null {
+        branch_condition(c, guard, skip, null, 0, site.close)
+        expect(c, "=>")
+        dest = value(c, c.int_ty, kept)
+    }
+    let body = c.tok
+    var base = hint.storage
+    var element = freeze(c, contextual_expr(c, hint.item, false, null, hint.indices))
+    if base == null && element.quoted != null { element = quoted_view(c, element) }
+    restore_locals(c.body, saved)
+    c.body.loops = outer
+    expect(c, "]")
+    if base == null { base = element.ty }
+    if base == c.null_ty || base == c.unit || base == c.never {
+        error(body, "array needs a concrete element type")
+    }
+    let ty = array_type(c, base, fixed.count, site)
+    layout(c, ty, site, 0)
+    let result = array_storage(c, ty, before)
+    result.mode = LOCAL
+    store_value(c, body, index_array(c, result, site, dest), element)
+    if base.has_view && fixed.count > 1 {
+        let item = alloc_one(BorrowedItem, c.mem)
+        item.store = c.body.last
+        item.site = body
+        item.ty = base
+        item.start = element.pos
+        item.frontier = counter.slot + 1
+        item.next = c.body.borrowed_items
+        c.body.borrowed_items = item
+    }
+    result.mode = VAL
+    if guard != null {
+        emit(c, OP_ADD, kept, kept, immediate(c, 1))
+        add_ins(c, skip)
+    }
+    next_iteration(c, loop)
+    add_ins(c, loop.after)
+    if guard != null {
+        let data = value(c, pointer(c, base), array_start(c, result, site))
+        c.body.last.token = guard
+        return pack_slice(c, data, kept, false)
+    }
+    return result
+}

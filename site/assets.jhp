@@ -1,0 +1,271 @@
+// Generate the browser worker's inputs and replay each published proof.
+import "lessons.jhp" as course
+import std.json { quote_bytes }
+import libjihoop.platform { os_file_info, os_mkdir, OS_DIRECTORY, OS_REGULAR }
+import std.arena { Buffer, buffer, append_string, append_int, release }
+import std.bytes { compare, has_suffix }
+import std.directory { open_dir, next_file, close_dir }
+import std.input { parse_int }
+import std.option { value_or }
+import std.path
+import std.result { result_or }
+import std.slice { clone }
+import std.sort { by }
+import std.string { append, from_c, to_c, view }
+import std.task { Context, context, read, publish_file, jihoop, capture, output }
+import std.testing { fail }
+import std.text { contains, ends_with, lines, next, replace, starts_with, trim, words }
+import std.vec
+
+fn dest(ctx: *Context, dir: str, name: str) = format(ctx.mem, f"{dir}/{name}")
+
+fn installer(ctx: *Context, dir: str) {
+    let version = trim(read(ctx, "bootstrap/VERSION"))
+    let sums = read(ctx, dest(ctx, dir, "downloads/SHA256SUMS"))
+    var script = replace(ctx.mem, read(ctx, "site/install.sh"), "@VERSION@", version)
+    for row in [["x86_64", "@X86_64_SHA256@"], ["aarch64", "@AARCH64_SHA256@"]] {
+        let archive = format(ctx.mem, f"jihoop-v{version}-{row[0]}-linux.tar.gz")
+        var digest: str = ""
+        for line in lines(sums) {
+            var fields = words(line)
+            let hash = next(&fields) |> value_or("")
+            if (next(&fields) |> value_or("")) == archive { digest = hash }
+        }
+        if digest.len != 64 { fail(format(ctx.mem, f"missing checksum for {archive}")) }
+        script = replace(ctx.mem, script, row[1], digest)
+    }
+    publish_file(ctx, dest(ctx, dir, "install.sh"), script)
+}
+
+fn save(ctx: *Context, dir: str, name: str, b: *Buffer) {
+    publish_file(ctx, dest(ctx, dir, name), str(view(b)))
+}
+
+fn quote(b: *Buffer, s: str) {
+    let bytes = clone(u8, b.arena, s)
+    quote_bytes(b, bytes.data, bytes.len)
+}
+
+fn key(b: *Buffer, name: str) {
+    if b.data[b.len - 1] != '{' { append_string(b, ",") }
+    quote(b, name)
+    append_string(b, ":")
+}
+
+fn member(b: *Buffer, name: str, value: str) {
+    key(b, name)
+    quote(b, value)
+}
+
+// Sort complete paths, independent of the filesystem's directory order.
+fn before(a: *u8, b: *u8) -> bool = compare(a, b) < 0
+
+fn collect(files: *vec.Vec(*u8), root: *u8, library: bool) {
+    let dir = open_dir(files.mem, root)
+    while true {
+        let name = next_file(dir)
+        if name == null { break }
+        if name[0] == '.' { continue }
+        let file = path.join(files.mem, root, name)
+        let info = os_file_info(file, false)
+        if info.status != 0 { fail(format(files.mem, f"cannot inspect {file}")) }
+        if library && info.kind == OS_DIRECTORY { collect(files, file, true) }
+        if info.kind == OS_REGULAR && (has_suffix(name, ".jhp") || (library && has_suffix(name, ".h"))) {
+            vec.push(files, file)
+        }
+    }
+    if close_dir(dir) != 0 { fail(format(files.mem, f"cannot read directory {root}")) }
+}
+
+fn sources(ctx: *Context, b: *Buffer, root: *u8, files: [var]*u8) {
+    by(files, before)
+    append_string(b, "{")
+    for file in files {
+        member(b, str(from_c(file)), read(ctx, str(from_c(path.join(ctx.mem, root, file)))))
+    }
+    append_string(b, "}")
+}
+
+fn projects(ctx: *Context, dir: str, folder: str) {
+    let root = path.canonical(ctx.mem, "site/projects/release")
+    let release = path.canonical(ctx.mem, to_c(ctx.mem, folder))
+    if root == null || release == null { fail("cannot locate the release project") }
+    let prefix = format(ctx.mem, f"{root}/")
+    if !starts_with(str(release), prefix) { fail("the release example must be self-contained") }
+    let checkout = release + prefix.len
+    var pinned = ["project.jhp", "jihoop.lock", path.join(ctx.mem, checkout, ".git/HEAD"),
+        path.join(ctx.mem, checkout, "project.jhp"), path.join(ctx.mem, checkout, "lib/std/option.jhp")]
+    var local: [2]*u8 = ["project.jhp", "arithmetic/double.jhp"]
+    let b = buffer(ctx.mem)
+    append_string(b, "{\"local\":")
+    sources(ctx, b, "examples/packages", local[..])
+    append_string(b, ",\"release\":")
+    sources(ctx, b, root, pinned[..])
+    append_string(b, "}")
+    save(ctx, dir, "projects.json", b)
+}
+
+struct Example { name: str, source: str, published: bool }
+
+fn export_file(ctx: *Context, dir: str, source: str, option: str, file: str) {
+    jihoop(ctx, ["check", "--offline", "--target", "wasm32", option, dest(ctx, dir, file), source])
+}
+
+fn replay_count(report: str, line: i64, prefix: str) -> i64 {
+    for i, text in lines(report) {
+        if i == line && text.len >= prefix.len && starts_with(text, prefix) {
+            let n = parse_int(text[prefix.len..]) |> result_or(-1)
+            if n >= 0 { return n }
+        }
+    }
+    fail(report)
+    0
+}
+
+fn start_proof(b: *Buffer, example: Example, proof: str) {
+    key(b, example.name)
+    append_string(b, "{")
+    member(b, "source", example.source)
+    member(b, "file", proof)
+}
+
+// Some examples publish the verified library implementation under a
+// shorter menu name. Preserve the position of an existing example.
+fn verified(ctx: *Context, dir: str, all: *vec.Vec(Example), b: *Buffer, name: str, file: str) {
+    let example = Example { name: format(ctx.mem, f"examples/{name}.jhp"), source: read(ctx, file), published: true }
+    var found = false
+    for i, entry in vec.view(all) {
+        if entry.name == example.name { all.data[i] = example; found = true; break }
+    }
+    if !found { vec.push(all, example) }
+    var count = 0
+    if name == "lower_bound" {
+        let proof = format(ctx.mem, f"proofs/{name}.jvc")
+        let core = format(ctx.mem, f"proofs/{name}.jvir")
+        export_file(ctx, dir, file, "--vc-proof", proof)
+        export_file(ctx, dir, file, "--vc-core", core)
+        let replay = capture(ctx, ["out/jproof", dest(ctx, dir, proof), dest(ctx, dir, core)])
+        if !contains(replay, "matched expected Core") { fail(replay) }
+        count = replay_count(replay, 1, "required obligations: ")
+        start_proof(b, example, proof)
+        member(b, "core", core)
+    } else {
+        let proof = format(ctx.mem, f"proofs/{name}.jpc")
+        export_file(ctx, dir, file, "--proof", proof)
+        let replay = capture(ctx, ["out/jproof", dest(ctx, dir, proof)])
+        count = replay_count(replay, 0, "checked linear proofs: ")
+        start_proof(b, example, proof)
+    }
+    key(b, "count")
+    append_int(b, count)
+    append_string(b, "}")
+}
+
+// Inspect every example, including executables that also export theorems.
+// Retain the compiler's order when recording the rules for each theorem.
+fn audit(ctx: *Context, dir: str, example: Example, b: *Buffer) {
+    let file = example.name
+    let report = output(ctx, [ctx.compiler, "check", "--offline", "--target", "wasm32", "--trust-summary", file])
+    if report.code != 0 { fail(report.stderr) }
+    let rules = buffer(ctx.mem)
+    var count = 0
+    for line in lines(report.stderr) {
+        if !starts_with(line, "trust ") { continue }
+        var fields = words(line)
+        next(&fields);
+        let theorem = next(&fields) |> value_or("")
+        let uses = next(&fields) |> value_or("")
+        if uses.len < 6 || !starts_with(uses, "rules=") || (next(&fields) |> value_or("")) != "" { fail(line) }
+        if count > 0 { append_string(rules, ",") }
+        append_string(rules, "[")
+        quote(rules, theorem)
+        append_string(rules, ",")
+        quote(rules, uses[6..])
+        append_string(rules, "]")
+        count += 1
+    }
+    if count == 0 { return }
+    if example.published || example.source != read(ctx, file) { fail(file) }
+    // Keep the modules/switch URL distinct from the learn/switch exercise.
+    let prefix = if starts_with(file, "examples/learn/") { "learn-" } else { "" }
+    let base = str(from_c(path.base(to_c(ctx.mem, file))))
+    if base.len < 4 || !ends_with(base, ".jhp") { fail(file) }
+    let name = format(ctx.mem, f"{prefix}{base[..base.len - 4]}")
+    let proof = format(ctx.mem, f"proofs/{name}.jcube")
+    let goals = format(ctx.mem, f"proofs/{name}.jgoals")
+    if os_file_info(to_c(ctx.mem, dest(ctx, dir, proof)), false).status != -2 {
+        fail(format(ctx.mem, f"duplicate proof file {proof}"))
+    }
+    export_file(ctx, dir, file, "--cubical-proof", proof)
+    export_file(ctx, dir, file, "--cubical-goals", goals)
+    let replay = capture(ctx, ["out/jproof", dest(ctx, dir, proof), dest(ctx, dir, goals)])
+    if !contains(replay, "matched expected cubical goals") ||
+        replay_count(replay, 0, "checked cubical theorems: ") != count { fail(replay) }
+    start_proof(b, example, proof)
+    member(b, "goals", goals)
+    key(b, "count")
+    append_int(b, count)
+    append_string(b, ",\"rules\":[")
+    append(b, view(rules))
+    append_string(b, "]}")
+}
+
+fn examples(ctx: *Context, dir: str) {
+    let files = vec.new(*u8, ctx.mem)
+    collect(files, "examples", false)
+    collect(files, "examples/learn", false)
+    vec.push(files, "examples/modules/switch.jhp")
+    vec.push(files, "examples/script/top.jhp")
+    by(vec.view(files), before)
+    let all = vec.new(Example, ctx.mem)
+    for path in vec.view(files) {
+        let name = str(from_c(path))
+        let source = read(ctx, if name == "examples/hello.jhp" { "site/hello.jhp" } else { name })
+        vec.push(all, Example { name, source, published: false })
+    }
+    if os_mkdir(to_c(ctx.mem, dest(ctx, dir, "proofs"))) != 0 { fail("cannot create proofs directory") }
+    let proofs = buffer(ctx.mem)
+    append_string(proofs, "{")
+    verified(ctx, dir, all, proofs, "verified_increment", "examples/verified_increment.jhp")
+    verified(ctx, dir, all, proofs, "binary_search", "lib/std/verified/search.jhp")
+    verified(ctx, dir, all, proofs, "lower_bound", "lib/std/verified/bounds.jhp")
+    let items = vec.view(all)
+    let count = files.len
+    if count < 0 || count > items.len { fail("missing playground examples") }
+    for entry in items[..count] { audit(ctx, dir, entry, proofs) }
+    append_string(proofs, "}")
+    save(ctx, dir, "proofs.json", proofs)
+    let b = buffer(ctx.mem)
+    append_string(b, "{")
+    for entry in vec.view(all) { member(b, entry.name, entry.source) }
+    append_string(b, "}")
+    save(ctx, dir, "examples.json", b)
+}
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    let args = ctx.args
+    if args.len < 2 || args.len > 3 ||
+        (args.len == 3 && args[2] != "site" && args[2] != "playground") {
+        fail("usage: jihoop site/assets.jhp DEST RELEASE [site|playground]")
+    }
+    let dir = args[0]
+    if args.len == 2 || args[2] == "site" { installer(ctx, dir) }
+    let b = buffer(ctx.mem)
+    course.exercises(b, false)
+    save(ctx, dir, "lessons.json", b)
+    b.len = 0
+    course.exercises(b, true)
+    save(ctx, dir, "challenges.json", b)
+    b.len = 0
+    course.hints(b)
+    save(ctx, dir, "hints.json", b)
+    b.len = 0
+    let files = vec.new(*u8, ctx.mem)
+    collect(files, "lib", true)
+    sources(ctx, b, "", vec.view(files))
+    save(ctx, dir, "lib.json", b)
+    examples(ctx, dir)
+    projects(ctx, dir, args[1])
+    release(ctx.mem)
+}

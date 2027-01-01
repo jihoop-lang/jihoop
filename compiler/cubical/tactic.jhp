@@ -1,0 +1,471 @@
+// Parentheses group the endpoints and their section as one argument.
+// An ungrouped list in funext still means successive function arguments.
+fn section_names(c: *Compiler) -> *Syntax {
+    let names = pattern_names(c)
+    if names.next == null || names.next.next == null || names.next.next.next != null {
+        error(names.site, "expected two endpoints and a section (x, y, p)")
+    }
+    var item = names
+    while item != null {
+        var prior = names
+        while prior != item {
+            if !spelled(item.name, "_") && equal(prior.name.text, item.name.text) {
+                error(item.name, "duplicate section binder")
+            }
+            prior = prior.next
+        }
+        item = item.next
+    }
+    return names
+}
+
+fn bind_section(q: *Logic, names: *Syntax, body: *Syntax) -> *Syntax {
+    if names == null { return body }
+    let intro = syntax(q.compiler, S_LAMBDA, names.site)
+    intro.name = names.name
+    intro.a = bind_section(q, names.next, body)
+    return intro
+}
+
+// A name alone is a complete step with no required operands or subproofs.
+fn standalone_tactic(t: *Token) -> bool {
+    spelled(t, "refl") || spelled(t, "rfl") || spelled(t, "decide") || spelled(t, "assumption") ||
+        spelled(t, "simp") || spelled(t, "congr") || spelled(t, "ext") || spelled(t, "cubical") ||
+        spelled(t, "ring") || spelled(t, "contract") || uses_search_hints(t) || uses_arithmetic_premises(t)
+}
+
+// A by block is an immutable list of steps. Every check gets its own
+// cursor, including each alternative of a finite case split. A nested
+// block focuses on exactly one goal.
+fn tactic_step(c: *Compiler) -> *Syntax {
+    let t = c.tok
+    if spelled(t, "{") { return tactic_block(c, t) }
+    if eat(c, "let") { return pure_let(c, t) }
+    if eat(c, "cases") { return pure_match(c, t, S_BY) }
+    if eat(c, "?") { return syntax(c, S_TACTIC, t) }
+    if t.kind != TK_NAME { error(t, "expected a tactic") }
+    let step = syntax(c, S_TACTIC, take(c))
+    if spelled(t, "intro") || spelled(t, "funext") {
+        let sections = spelled(t, "funext")
+        var last = step
+        while true {
+            if sections && spelled(c.tok, "(") { last.a = section_names(c) }
+            else { last.name = identifier(c) }
+            if new_line(c) || (c.tok.kind != TK_NAME && !(sections && spelled(c.tok, "("))) { break }
+            last.next = syntax(c, S_TACTIC, t)
+            last = last.next
+        }
+    } else if spelled(t, "induction") {
+        step.name = identifier(c)
+        if eat(c, "generalizing") { step.a = generalizing_names(c) }
+    } else if spelled(t, "injection") || spelled(t, "discriminate") {
+        step.a = pure_expr(c)
+        if spelled(t, "injection") { injection_names(c, step) }
+    } else if spelled(t, "path_induction") {
+        if eat(c, "<") {
+            step.c = syntax(c, S_OP, c.prev)
+            expect(c, "-")
+        }
+        step.name = identifier(c)
+    } else if spelled(t, "ext") {
+        if !new_line(c) && spelled(c.tok, "(") { step.a = section_names(c) }
+        else if !new_line(c) && c.tok.kind == TK_NAME { step.name = identifier(c) }
+    } else if uses_arithmetic_premises(t) {
+        arithmetic_arguments(c, step)
+    } else if spelled(t, "contract") && eat(c, "at") {
+        expect(c, "[")
+        step.a = pure_args(c, "]", false)
+        if step.a == null { error(t, "contract at needs at least one observation index") }
+    } else if spelled(t, "simp") {
+        simplify_rules(c, step)
+        return context_rewrite(c, step)
+    } else if spelled(t, "calc") {
+        calculation(c, step)
+    } else if spelled(t, "rw") {
+        if eat(c, "<") {
+            step.c = syntax(c, S_OP, c.prev)
+            expect(c, "-")
+        }
+        step.a = pure_expr(c)
+        if eat(c, "via") {
+            step.name = identifier(c)
+            expect(c, "=>")
+            step.b = pure_expr(c)
+        }
+        return context_rewrite(c, step)
+    } else if (spelled(t, "exact") || spelled(t, "apply")) && eat(c, "?") {
+        step.name = c.prev
+    } else if spelled(t, "ring") {
+        ring_arguments(c, step)
+    } else if uses_search_hints(t) {
+        if eat(c, "only") { step.name = c.prev }
+        if step.name != null || spelled(c.tok, "[") {
+            expect(c, "[")
+            step.a = pure_args(c, "]", false)
+        }
+    } else if spelled(t, "trace_state") {
+        return step
+    } else if spelled(t, "exact") || spelled(t, "apply") || spelled(t, "exists") || spelled(t, "trans") {
+        step.a = pure_expr(c)
+        if spelled(t, "trans") && eat(c, "at") {
+            if !spelled(c.tok, "i0") && !spelled(c.tok, "i1") { error(c.tok, "expected i0 or i1 after trans at") }
+            step.name = take(c)
+        }
+    } else if spelled(t, "congr") {
+        if !new_line(c) && (c.tok.kind == TK_NAME || spelled(c.tok, "(")) { step.a = pure_expr(c) }
+    } else if !standalone_tactic(t) && !spelled(t, "split") && !spelled(t, "constructor") && !spelled(t, "symm") {
+        report_guided(t, advice.TACTIC, "unknown tactic ", t.text)
+    }
+    return step
+}
+
+// A declaration can end with one tactic or ?. Do not let a tactic with
+// optional operands consume the beginning of the next declaration.
+fn declaration_proof(c: *Compiler, site: *Token, end: *Token) -> *Syntax {
+    if spelled(c.tok, "{") { return tactic_block(c, site) }
+    let t = c.tok
+    if t == end || (t.kind != TK_NAME && !spelled(t, "?")) {
+        error(site, "expected a tactic after by, e.g. by refl or by { ... }")
+    }
+    if t.next != end { error(t.next, "use by { ... } for tactic arguments or multiple steps") }
+    if !standalone_tactic(t) && !spelled(t, "?") {
+        error(t, "expected a standalone tactic such as refl or decide, or use by { ... }")
+    }
+    let block = syntax(c, S_BY, site)
+    block.a = syntax(c, S_TACTIC, take(c))
+    // Goal ranges normally stop at the closing brace. The next declaration
+    // can be several lines away or even in a different included file.
+    block.name = alloc_one(Token, c.mem)
+    block.name.src = t.src
+    block.name.line = t.line
+    block.name.line_start = t.line_start
+    block.name.col = t.col + t.size
+    return block
+}
+
+fn tactic_block(c: *Compiler, site: *Token) -> *Syntax {
+    c.depth += 1
+    if c.depth > 128 { error(site, "tactic block too deep") }
+    expect(c, "{")
+    let scope = c.scope
+    let start = c.prev
+    let block = syntax(c, S_BY, site)
+    var last: *Syntax = null
+    while !eat(c, "}") {
+        if begins_open(c) {
+            open_module(c, start, true)
+            continue
+        }
+        let step = tactic_step(c)
+        if last == null { block.a = step } else { last.next = step }
+        last = step
+        while last.next != null { last = last.next }
+        if !eat(c, ";") && !new_line(c) && !spelled(c.tok, "}") && !spelled(c.tok, "{") {
+            error(c.tok, "expected semicolon or newline between tactics")
+        }
+    }
+    block.name = c.prev
+    c.scope = scope
+    c.depth -= 1
+    return block
+}
+
+struct TacticBinder {
+    variable: *Term
+    name: *Token
+    next: *TacticBinder
+}
+
+// Keep source names where possible. An introduced binder must not hide
+// a global, an outer local, or another name in the term being rebuilt.
+fn fresh_binder(q: *Logic, site: *Token, x: *Term, outer: *TacticBinder) -> *Token {
+    var text: *u8 = "x"
+    if x.kind == K_DIM { text = "i" }
+    if x.name != null && x.name.text[0] != '$' && !spelled(x.name, "_") { text = x.name.text }
+    let name = proof_token(q, site, text)
+    while true {
+        var it = outer
+        while it != null && !equal(it.name.text, name.text) { it = it.next }
+        if it == null && assumption(q, name) == null && lookup(q.compiler, name) == null { break }
+        name.text = join(q.k.mem, name.text, "_")
+        name.size += 1
+    }
+    return name
+}
+
+// Copy only the selected step, keeping the original step lists immutable.
+// In particular a nested block in a repeated case script is expanded in
+// the scope of that branch. Siblings of the step belong to its cursor.
+fn copy_operands(q: *Logic, first: *Syntax, depth: i64) -> *Syntax {
+    var it = first
+    var head: *Syntax = null
+    var last: *Syntax = null
+    while it != null {
+        let item = copy_expression(q, it, depth)
+        if last == null { head = item } else { last.next = item }
+        last = item
+        it = it.next
+    }
+    return head
+}
+
+fn copy_expression(q: *Logic, s: *Syntax, depth: i64) -> *Syntax {
+    if depth > 192 { error(s.site, "cubical expression or dependency chain too deep") }
+    spend(q.k)
+    let result = syntax(q.compiler, s.kind, s.site)
+    result.name = s.name
+    if s.kind == S_BY {
+        result.a = s.a
+    } else {
+        result.a = copy_operands(q, s.a, depth + 1)
+        result.b = copy_operands(q, s.b, depth + 1)
+        result.c = copy_operands(q, s.c, depth + 1)
+        result.motives = copy_operands(q, s.motives, depth + 1)
+    }
+    return result
+}
+
+fn proof_hole(q: *Logic, cursor: *Syntax) -> *Syntax {
+    let hole = syntax(q.compiler, S_GOAL, cursor.site)
+    hole.a = cursor
+    return hole
+}
+
+fn fill_hole(hole: *Syntax, proof: *Syntax) {
+    let next = hole.next
+    *hole = *proof
+    hole.next = next
+}
+
+fn solve_block(q: *Logic, block: *Syntax, wanted: *Term) -> *Judgment {
+    let cursor = syntax(q.compiler, S_TACTIC, block.site)
+    cursor.a = block.a
+    cursor.name = block.name
+    let hole = proof_hole(q, cursor)
+    let result = check_expr(q, hole, wanted)
+    if cursor.a != null { error(cursor.a.site, "no goals left for this tactic") }
+    fill_hole(block, hole)
+    return result
+}
+
+fn elaborate_script(q: *Logic, block: *Syntax, wanted: *Term) -> *Syntax {
+    let proof = copy_expression(q, block, 0)
+    solve_block(q, proof, wanted)
+    return proof
+}
+
+// Choose the number of explicit operands using the provisional types of
+// earlier arguments. The resulting spine stores only their expressions.
+fn tactic_apply(q: *Logic, step: *Syntax, cursor: *Syntax, hole: *Syntax, wanted: *Term) -> *Judgment {
+    let k = q.k
+    let s = syntax(q.compiler, S_SPINE, step.site)
+    s.a = step.a
+    var last: *Syntax = null
+    var f = applied_head(q, s.a, wanted)
+    while f.ty.kind == K_PI && !k_same(k, f.ty, wanted) {
+        if f.ty.a.kind != K_PI && !k_free(k, f.ty.a, f.ty.x) {
+            require_same(k, step.site, f.ty.a, wanted, "apply result mismatch")
+        }
+        let arg = proof_hole(q, cursor)
+        let value = check_expr(q, arg, f.ty.b)
+        if last == null { s.b = arg } else { last.next = arg }
+        last = arg
+        f = apply_checked(k, f, value.val)
+    }
+    require_same(k, step.site, f.ty, wanted, "apply result mismatch")
+    fill_hole(hole, s)
+    return f
+}
+
+fn case_table(q: *Logic, site: *Token, subject: *Syntax, ty: *Ty, script: *Syntax) -> *Syntax {
+    let s = syntax(q.compiler, S_TABLE, site)
+    s.a = subject
+    var n = finite_size(ty)
+    while n > 0 {
+        let branch = copy_expression(q, script, 0)
+        branch.next = s.b
+        s.b = branch
+        n -= 1
+    }
+    return s
+}
+
+fn tactic_cases(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let subject = check_expr(q, step.a, null)
+    if subject.ty.kind != K_DATA {
+        goal_error(q, step.site, wanted, "cases needs a finite type or explicit branches")
+    }
+    let rest = syntax(q.compiler, S_BY, step.site)
+    rest.a = cursor.a
+    rest.name = cursor.name
+    cursor.a = null
+    return case_table(q, step.site, step.a, subject.ty.data, rest)
+}
+
+fn decide_subject(q: *Logic, wanted: *Term) -> *Assumption {
+    var subject: *Assumption = null
+    var it = q.locals
+    while it != null {
+        let j = it.term
+        if j.ty != null && j.ty.kind == K_DATA && j.val.kind == K_VAR &&
+            k_free(q.k, wanted, j.val) && visible_assumption(q, it) { subject = it }
+        it = it.next
+    }
+    subject
+}
+
+// Prove finite equations by introducing arguments and specializing only
+// variables still present in the goal. Every leaf must check by refl.
+fn tactic_decide(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
+    let k = q.k
+    let t = step.site
+    let again = syntax(q.compiler, S_BY, t)
+    again.a = step
+    again.name = t
+    if wanted.kind == K_PI && wanted.b.kind == K_DATA {
+        let s = syntax(q.compiler, S_LAMBDA, t)
+        s.name = fresh_binder(q, t, wanted.x, null)
+        s.a = again
+        return s
+    }
+    if wanted.kind != K_PATH && wanted.kind != K_CASE {
+        goal_error(q, t, wanted, "decide needs an equation with finite inputs")
+    }
+    if wanted.kind == K_PATH && !k_free(k, wanted.a, wanted.x) && k_same(k, wanted.b, wanted.c) {
+        return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
+    }
+    let subject = decide_subject(q, wanted)
+    if subject == null { goal_error(q, t, wanted, "decide could not close this case by refl") }
+    let name = syntax(q.compiler, S_NAME, subject.name)
+    return case_table(q, t, name, subject.term.ty.data, again)
+}
+
+include "contract_tactic.jhp"
+
+fn expand_step(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    let c = q.compiler
+    if step.kind == S_BY || step.kind == S_CASE { return step }
+    if step.kind == S_GENERAL_MATCH { return generalized_match(q, step, wanted) }
+    if step.kind == S_CONTEXT_REWRITE { return tactic_context_rewrite(q, step, cursor, wanted) }
+    if step.kind == S_LET {
+        step.c = proof_hole(q, cursor)
+        return step
+    }
+    if spelled(t, "intro") {
+        let s = syntax(c, S_LAMBDA, t)
+        if wanted.kind == K_PATH { s.kind = S_LINE }
+        else if wanted.kind != K_PI { goal_error(q, t, wanted, "intro needs a function or path goal") }
+        s.name = step.name
+        s.a = proof_hole(q, cursor)
+        return s
+    }
+    if spelled(t, "exact") { return step.a }
+    if spelled(t, "induction") { return tactic_induction(q, step, cursor, wanted) }
+    if spelled(t, "injection") || spelled(t, "discriminate") {
+        return tactic_constructor_path(q, step, cursor, wanted)
+    }
+    if spelled(t, "path_induction") { return path_induction(q, step, cursor, wanted) }
+    if spelled(t, "ext") { return tactic_ext(q, step, cursor, wanted) }
+    if spelled(t, "cubical") { return tactic_cubical(q, step, cursor, wanted) }
+    if uses_search_hints(t) { return tactic_search(q, step, wanted) }
+    if spelled(t, "ring") { return tactic_ring(q, step, wanted) }
+    if spelled(t, "contract") { return tactic_contract(q, step, wanted) }
+    if uses_arithmetic_premises(t) { return tactic_arithmetic(q, step) }
+    if spelled(t, "refl") || spelled(t, "rfl") { return syntax(c, S_NAME, proof_token(q, t, "refl")) }
+    if spelled(t, "assumption") {
+        var it = q.locals
+        while it != null {
+            if k_same(q.k, it.term.ty, wanted) && visible_assumption(q, it) {
+                return syntax(c, S_NAME, it.name)
+            }
+            it = it.next
+        }
+        goal_error(q, t, wanted, "no matching assumption")
+    }
+    if spelled(t, "simp") { return tactic_simp(q, step, cursor, wanted, null) }
+    if spelled(t, "calc") { return tactic_calc(q, step, wanted) }
+    if spelled(t, "congr") { return tactic_congr(q, step, cursor, wanted) }
+    if spelled(t, "rw") { return tactic_rewrite(q, step, cursor, wanted) }
+    if spelled(t, "cases") { return tactic_cases(q, step, cursor, wanted) }
+    if spelled(t, "decide") { return tactic_decide(q, step, wanted) }
+    if spelled(t, "symm") || spelled(t, "trans") || spelled(t, "funext") {
+        let s = syntax(c, S_REVERSE, t)
+        s.a = proof_hole(q, cursor)
+        if spelled(t, "trans") {
+            s.kind = S_CONCAT
+            s.name = step.name
+            s.b = proof_hole(q, cursor)
+            s.c = step.a
+        }
+        if spelled(t, "funext") {
+            s.kind = S_POINTWISE
+            s.name = step.name
+            s.a = bind_section(q, step.a, s.a)
+        }
+        return s
+    }
+    if spelled(t, "split") || spelled(t, "constructor") || spelled(t, "exists") {
+        if wanted.kind != K_SIGMA { goal_error(q, t, wanted, "expected a Sigma goal") }
+        let s = syntax(c, S_PAIR, t)
+        if step.a != null { s.a = step.a } else { s.a = proof_hole(q, cursor) }
+        s.b = proof_hole(q, cursor)
+        return s
+    }
+    error_guided(t, advice.TACTIC, "unknown tactic")
+    return null
+}
+
+// A single focused tactic after an operand has the same syntax as a
+// shorthand field, e.g. `apply use(P, x) { refl }`. Resolve this on
+// the copied step, where the goal and local record aliases are known.
+// Nested arguments, explicit fields and ordinary expressions stay intact.
+fn focus_after_operand(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) {
+    if step.kind != S_TACTIC { return }
+    let t = step.site
+    let operand = if spelled(t, "rw") && step.b != null { &step.b } else { &step.a }
+    let literal = *operand
+    if literal == null || literal.kind != S_RECORD_VALUE { return }
+    let field = literal.b
+    if field == null || field.next != null || field.a.site != field.name ||
+        !spelled(field.name.next, "}") || !standalone_tactic(field.name) { return }
+    var expected: *Term = null
+    if spelled(t, "apply") || spelled(t, "exact") { expected = wanted }
+    else if spelled(t, "exists") && wanted.kind == K_SIGMA { expected = wanted.b }
+    else if spelled(t, "trans") && wanted.kind == K_PATH { expected = wanted.a }
+    else if !spelled(t, "congr") && !spelled(t, "rw") && !spelled(t, "injection") && !spelled(t, "discriminate") { return }
+    if expected != null && expected.kind == K_DATA && finite_runtime(expected.data).kind == TY_RECORD &&
+        check_expr(q, literal.a, null).ty.kind == K_UNIV { return }
+    let group = syntax(q.compiler, S_BY, literal.site)
+    group.a = syntax(q.compiler, S_TACTIC, field.name)
+    group.name = field.name.next
+    group.next = cursor.a
+    cursor.a = group
+    *operand = literal.a
+}
+
+fn solve_goal(q: *Logic, hole: *Syntax, wanted: *Term) -> *Judgment {
+    let cursor = hole.a
+    while cursor.a != null && spelled(cursor.a.site, "trace_state") {
+        trace_goal(q, cursor, wanted, true)
+        cursor.a = cursor.a.next
+    }
+    let shown = trace_goal(q, cursor, wanted, false)
+    if cursor.a == null { goal_error(q, cursor.name, wanted, "unsolved goal") }
+    // A question always stops before constructing or replaying proof syntax.
+    if spelled(cursor.a.site, "?") { question_error(q, cursor, wanted, shown) }
+    q.k.site = cursor.a.site
+    let step = copy_expression(q, cursor.a, 0)
+    cursor.a = cursor.a.next
+    focus_after_operand(q, step, cursor, wanted)
+    if step.kind == S_TACTIC && step.name != null && spelled(step.name, "?") {
+        search_step(q, step, wanted)
+    }
+    if step.kind == S_TACTIC && spelled(step.site, "apply") {
+        return tactic_apply(q, step, cursor, hole, wanted)
+    }
+    let proof = expand_step(q, step, cursor, wanted)
+    let result = check_expr(q, proof, wanted)
+    fill_hole(hole, proof)
+    return result
+}

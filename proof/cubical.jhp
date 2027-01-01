@@ -1,0 +1,391 @@
+// Independent checker for the closed terms carried by JCUBE. Neither
+// compiler syntax, a conversion oracle nor proof-search hints are inputs.
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" { length, equal, equal_bytes, ascii_digit }
+import "../lib/std/io.jhp" *
+import "../lib/std/internal/binary.jhp" {
+    Mantissa, init_magnitude, magnitude_order, magnitude_sum, digit_step, scale_power, LIMB_BITS
+}
+import "vc.jhp" as vc
+
+const MAX_SCOPE = 60
+const ENUMS = 128
+const LEVELS = 32
+const MAX_LEVEL = 1000000
+const MAX_FACES = 128
+const FAMILIES = 128
+const CELL_LIMIT = 128
+const MAX_THEOREMS = 1024
+const MAX_BYTES = 8388608
+
+const SORT = 1
+const BOOL = 2
+const FALSE = 3
+const TRUE = 4
+const VAR = 5
+const PI = 6
+const SIGMA = 7
+const LAMBDA = 8
+const APPLY = 9
+const PAIR = 10
+const FIRST = 11
+const SECOND = 12
+const PATH = 13
+const LINE = 14
+const AT = 15
+const DIM = 16
+const CASE = 17
+const COMP = 18
+const HCOMP = 19
+const ENUM = 20
+const TAG = 21
+const SWITCH = 22
+const ARM = 23
+const GLUE = 24
+const PACK = 25
+const UNGLUE = 26
+const SYSTEM = 27
+const VALUE = 28
+const OUT = 29
+const ENTRY = 30
+const UINT = 31
+const WORD = 32
+const WORD_OP = 33
+const DECIDE = 34
+const PREMISE = 35
+const BIT_CALL = 36
+const BIT_RECEIPT = 37
+const ARGUMENT = 38
+const INDUCTIVE = 39
+const CONSTRUCTOR = 40
+const FIELD = 41
+const INDUCTION = 42
+const MOTIVE = 43
+const METHOD = 44
+const CLAUSE = 45
+const HTRANS = 46
+const ICOE = 47
+const CAP = 48
+const SEALED = 49
+const ASCRIPTION = 50
+const FOCUS = 51
+const SLOT = 52
+const MAX_SEALS = 1024
+
+// Resolve nominal declarations at the reader boundary. The integer
+// index still identifies them in hashes, conversions and certificates.
+struct Nominal {
+    family: *Inductive
+    finite: *Enumeration
+    seal: *Expr
+}
+
+// Both ordinary and interval binders count toward a de Bruijn index.
+// Pi, Sigma, Path, transports and compositions bind only in a. A case
+// motive, if present, binds a Boolean in d. Edges of a composition or
+// of a projection from a universe box bind a dimension in their bodies.
+struct Expr {
+    serial: i64
+    memo: *Judgment
+    // Upper bound on the free indices in raw syntax, plus one. Zero is unknown.
+    // Kept separate from the free variables in a checked normal form.
+    written: i64
+    kind: i64
+    index: i64
+    nominal: *Nominal
+    a: *Expr
+    b: *Expr
+    c: *Expr
+    d: *Expr
+    level: *Level
+    dim: *Clause
+    edges: *Edge
+    free: i64
+    // Subset of free indices that occur as dimensions or face constraints.
+    axes: i64
+    height: i64
+}
+
+struct Edge {
+    face: *Clause
+    body: *Expr
+    next: *Edge
+}
+
+struct Level {
+    floor: i64
+    // Zero for absence. Otherwise the offset plus one.
+    offset: [LEVELS]i64
+}
+
+struct State {
+    mem: *Arena
+    parameters: i64
+    enums: [ENUMS]Enumeration
+    enum_count: i64
+    families: [FAMILIES]*Inductive
+    sealed: [MAX_SEALS]SealedType
+    seals: i64
+    work: i64
+    bit_work: i64
+    decisions: i64
+    programs: *vc.BVProgram
+    integers: *vc.SignedProgram
+    layouts: *SignedLayout
+    linear: *vc.LinearProof
+    guarded: *bool
+    calls: i64
+    allocations: i64
+    // Serials follow the reader's allocations. Producer-only scratch
+    // still counts toward the total allocation and work limits.
+    serial: i64
+    recursion: i64
+    revision: i64
+    stamp: i64
+    contexts: *ContextKey
+    eliminators: *EliminatorMemo
+    forms: **Expr
+    renamings: *Renaming
+    shift_sources: *ShiftSource
+    changes: *ChangeMemo
+    comparisons: *Comparison
+    instances: *InstanceMemo
+    variables: [MAX_SCOPE]*Expr
+    nodes: **Expr
+    boxes: **Expr
+    sides: **Edge
+    clauses: **Clause
+    dimensions: [256]*Expr
+    sorts: [128]*Expr
+    zero: *Expr
+    one: *Expr
+    boolean: *Expr
+    signed: *Expr
+    math: *Expr
+    small: *Expr
+    yes: *Expr
+    no: *Expr
+}
+
+fn step(k: *State) {
+    k.work += 1
+    if k.work > 4000000 { fatal("cubical replay work limit exceeded") }
+}
+
+fn charge_node(k: *State) {
+    step(k)
+    k.allocations += 1
+    if k.allocations > 500000 { fatal("cubical replay allocation limit exceeded") }
+}
+
+fn reserve_node(k: *State) {
+    charge_node(k)
+    k.serial += 1
+}
+
+fn raw(k: *State, tag: i64) -> *Expr {
+    reserve_node(k)
+    let e = alloc_one(Expr, k.mem)
+    e.kind = tag
+    e.serial = k.serial
+    e.height = 1
+    e
+}
+
+// Level vectors are often identical even across large signatures.
+// Keep a private copy only when a new universe actually survives.
+fn universe(k: *State, l: *Level) -> *Expr {
+    step(k)
+    var hash = l.floor
+    var i = 0
+    while i < LEVELS && i < k.parameters { hash = (hash * 31 + l.offset[i]) & 127; i += 1 }
+    let slot = hash & 127
+    let prior = k.sorts[slot]
+    if prior != null && prior.level.floor == l.floor {
+        i = 0
+        while i < LEVELS && prior.level.offset[i] == l.offset[i] { i += 1 }
+        if i == LEVELS { return prior }
+    }
+    let t = raw(k, SORT)
+    reserve_node(k)
+    t.level = alloc_one(Level, k.mem)
+    *t.level = *l
+    k.sorts[slot] = t
+    t
+}
+
+fn maximum(k: *State, x: *Expr, y: *Expr) -> *Expr {
+    if x == y || y == k.small { return x }
+    if x == k.small { return y }
+    var l = zeroed(Level)
+    l.floor = if x.level.floor > y.level.floor { x.level.floor } else { y.level.floor }
+    var i = 0
+    while i < LEVELS {
+        let a = x.level.offset[i]
+        let b = y.level.offset[i]
+        l.offset[i] = if a > b { a } else { b }
+        i += 1
+    }
+    universe(k, &l)
+}
+
+fn successor(k: *State, x: *Expr) -> *Expr {
+    if x.level.floor >= MAX_LEVEL { fatal("cubical universe successor overflow") }
+    var l = zeroed(Level)
+    l.floor = x.level.floor + 1
+    var i = 0
+    while i < LEVELS {
+        let n = x.level.offset[i]
+        if n > 0 { l.offset[i] = n + 1 }
+        i += 1
+    }
+    universe(k, &l)
+}
+
+include "cubical/interval.jhp"
+include "cubical/terms.jhp"
+include "cubical/kan.jhp"
+include "cubical/universe.jhp"
+include "cubical/transport.jhp"
+include "cubical/parameters.jhp"
+include "cubical/check.jhp"
+include "cubical/read.jhp"
+include "cubical/enums.jhp"
+include "cubical/higher.jhp"
+include "cubical/signature.jhp"
+include "cubical/induction.jhp"
+include "cubical/glue.jhp"
+include "cubical/integers.jhp"
+include "cubical/words.jhp"
+include "cubical/programs.jhp"
+include "cubical/signed.jhp"
+include "cubical/ring.jhp"
+include "cubical/arithmetic.jhp"
+
+pub struct Report {
+    theorems: i64
+    goals: *Buffer
+}
+
+// Only the producer uses this entry point, followed by ordinary replay.
+// Keep branch evidence separate from the reviewed statements.
+pub fn certify_arithmetic(mem: *Arena, data: *u8, size: i64, context: *u8,
+    solve: fn(*u8, *vc.Problem)) -> *Buffer {
+    let evidence = arena()
+    let scratch = arena()
+    let proof = vc.propose_linear(evidence, scratch, context, solve)
+    check_file(evidence, data, size, null, proof);
+    release(scratch)
+    let result = buffer(mem)
+    let header = "JCUBE 1\n"
+    append_string(result, header)
+    append_string(result, "arithmetic ")
+    append_int(result, proof.output.len)
+    append_string(result, "\n")
+    append(result, proof.output.data, proof.output.len)
+    append(result, data + length(header), size - length(header))
+    release(evidence)
+    result
+}
+
+pub fn replay(mem: *Arena, data: *u8, size: i64, expected: *Buffer) -> Report {
+    check_file(mem, data, size, expected, null)
+}
+
+fn check_file(mem: *Arena, data: *u8, size: i64, expected: *Buffer, proof: *vc.LinearProof) -> Report {
+    if size < 1 || size > MAX_BYTES { fatal("invalid cubical certificate size") }
+    var k = zeroed(State)
+    k.mem = mem
+    k.zero = raw(&k, DIM)
+    k.one = raw(&k, DIM)
+    k.one.dim = clause(&k, 0, 0, null)
+    k.boolean = raw(&k, BOOL)
+    k.signed = raw(&k, INT64)
+    k.math = raw(&k, MATHINT)
+    k.no = raw(&k, FALSE)
+    k.yes = raw(&k, TRUE)
+    var bottom = zeroed(Level)
+    k.small = universe(&k, &bottom)
+    var r = zeroed(Reader)
+    r.k = &k
+    r.data = data
+    r.size = size
+    var report = zeroed(Report)
+    let goals = buffer(mem)
+    report.goals = goals
+    expect(&r, "JCUBE 1\n")
+    k.linear = proof
+    if starts(&r, "arithmetic ") {
+        if proof != null { fatal("unexpected producer arithmetic evidence") }
+        expect(&r, "arithmetic")
+        let n = number(&r, MAX_BYTES)
+        expect(&r, "\n")
+        if n > r.size - r.pos { fatal("truncated cubical linear evidence") }
+        k.linear = vc.read_linear(mem, data + r.pos, n)
+        r.pos += n
+    }
+    append_string(goals, "JGOALS 1\n")
+    var types = r.pos
+    while starts(&r, "enum ") { read_enum(&r) }
+    if starts(&r, "words ") { read_programs(&r) }
+    if starts(&r, "signed ") {
+        append(goals, data + types, r.pos - types)
+        read_signed_programs(&r, goals)
+        types = r.pos
+    }
+    var families = 0
+    while starts(&r, "hit ") || starts(&r, "mutual ") || starts(&r, "sealed ") {
+        if starts(&r, "sealed ") { read_seal(&r) }
+        else {
+            families += read_inductive(&r)
+            // Completing a family can enable discrete box reduction.
+            k.revision += 1
+        }
+    }
+    if families > FAMILIES { fatal("too many cubical inductive families") }
+    while families > 0 {
+        families -= 1
+        if k.families[families] == null { fatal("missing cubical inductive family") }
+    }
+    append(goals, data + types, r.pos - types)
+    var names = zeroed([MAX_THEOREMS]*u8)
+    while starts(&r, "theorem ") {
+        let count = report.theorems
+        if count < 0 || count >= MAX_THEOREMS { fatal("too many cubical theorems") }
+        let start = r.pos
+        expect(&r, "theorem")
+        let name = token(&r, 256)
+        var prior = 0
+        while prior < count {
+            step(&k)
+            if equal(name, names[prior]) { fatal("duplicate cubical theorem") }
+            prior += 1
+        }
+        names[count] = name
+        k.parameters = number(&r, LEVELS)
+        expect(&r, "\ntype")
+        let statement = read_expr(&r)
+        expect(&r, "\n")
+        append(goals, data + start, r.pos - start)
+        expect(&r, "proof")
+        let proof = read_expr(&r)
+        expect(&r, "\n")
+        var context = zeroed(Context)
+        let goal = type_of(&k, &context, statement)
+        check(&k, &context, proof, goal.value);
+        report.theorems += 1
+    }
+    let end = r.pos
+    expect(&r, "end")
+    if report.theorems == 0 || number(&r, MAX_THEOREMS) != report.theorems {
+        fatal("incorrect cubical theorem count")
+    }
+    expect(&r, "\n")
+    if r.pos != r.size { fatal("trailing cubical certificate data") }
+    if k.linear != null { vc.finish_linear(k.linear) }
+    append(goals, data + end, r.pos - end)
+    if expected != null && (expected.len != goals.len || !equal_bytes(expected.data, goals.data, goals.len)) {
+        fatal("cubical statements do not match expected goals")
+    }
+    report
+}

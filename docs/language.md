@@ -1,582 +1,1861 @@
-# Programming in Jihoop 0.32
+# Language guide
 
-[한국어](language.ko.md) · [Modules](modules.md) · [Proof tactics](tactics.md) · [Memory](memory.md) · [Compiler](../compiler/) · [Build from source](bootstrap.md)
+jihoop source files use the `.jhp` extension. Save any complete example
+on this page as `demo.jhp` and run `jihoop run demo.jhp`. The first
+program prints `42`. The [standard library](packages.md#installed-libraries)
+comes with the installation.
 
-A program describes values. A theorem is an opaque definition whose type
-states a property of those values. The compiler itself passes through the
-same cubical type checker.
+## A first program
 
-## First program
-
-Try the [greeting](../examples/hello.jhl) in a source checkout. Run
-`./bootstrap/stage1` to create `out/jihoop` on Linux or Apple Silicon.
-On Windows run `.\bootstrap\stage1.ps1`. In a binary package use the
-compiler in `bin` wherever this guide says `out/jihoop`.
-
-```jhl
-import "@std/console.jhl" as Console
-
-def greeting(name: Bytes): Bytes =
-    "Hello, " ++ (if len(name) == 0 then "Jihoop" else name) ++ "!"
-
-theorem helloAda(): Path(Bytes, greeting("Ada"), "Hello, Ada!") = refl
-
-def main() = do
-    let name ← Console.readLine()
-    Console.println(greeting(name))
+```jihoop run
+println(6 * 7)
 ```
 
-```sh
-out/jihoop check examples/hello.jhl
-out/jihoop eval 'greeting("Ada")' examples/hello.jhl
-printf 'Ada\n' | out/jihoop run examples/hello.jhl
-out/jihoop prove examples/hello.jhl
+Try `println("answer", 6 * 7)`. It prints `answer 42`. The compiler picks
+a standard library function for each value. There is no runtime type lookup.
+Use `print` to stay on the same line and `println()` for a blank line.
+For a label and a number, use `println("score", n)`. The `+` operator
+does not join text. If you need the part after the first two bytes,
+use `text[2..]`. Raw pointer offsets require an explicit pointer such
+as `let p: *u8 = "abc"`.
+
+To put a calculation inside a sentence, add `f` before the opening quote
+and enclose each expression in braces. This prints three lines, starting
+with `1 * 1 = 1` and ending with `3 * 3 = 9`.
+
+```jihoop run
+fn square(n) = n * n
+for n in 1..4 {
+    println(f"{n} * {n} = {square(n)}")
+}
 ```
 
-`check` succeeds silently. `eval` displays the value `"Hello, Ada!"`.
-`run` prints the greeting and a newline. Change the greeting without
-changing the theorem and the checker reports the two different values.
+Inside `f"..."` you choose the spacing. Double the braces to print
+them literally. For example, `println(f"{{{6 * 7}}}")` prints `{42}`.
+Without the `f`, `"{n}"` prints `{n}`. Try changing the prices in the
+[receipt example](../examples/learn/receipt.jhp) to see a different total.
 
-`++` concatenates byte strings. `do` passes the rest of the block to
-the preceding function as a callback. Both `←` and `<-` work. Here the
-result is a [Process](tool.md). Only the generated host adapter interprets
-its requests. `greeting` is a plain function and needs no terminal.
-[Value lifetime](memory.md) follows the same rule inside a callback as
-in an ordinary expression.
+Write this form on one line inside the built-in `print`, `println` or
+`format`. The first two write each piece without allocating a combined
+string. To [keep the text](#building-strings) for later, use
+`format(mem, f"score={n}")`. The arena `mem` owns the result.
 
-## Build a project
+- Arguments are evaluated once from left to right before the call prints
+  anything. Adjacent values have one space between them.
+- You can print text (`str`), C strings (`*u8`), integers, floats, booleans,
+  records and sum types. `Some(42)` displays the constructor and the value
+  inside it. Only the active constructor's fields are read.
+- A record prints its public fields in declaration order. Private fields
+  appear as a single `...`, even inside their own module. For unions,
+  C records and recursive structures, pick the field you want to see.
+- `println(["ok", null])` prints `[ok, null]`. Bare `print` and `println`
+  display both `null` and a null `*u8` as `null`. Every other `*u8` you
+  print, including inside a record or constructor, must point to readable,
+  zero-terminated text.
+- Try `println([2, 4, 6])`. Arrays and slices of printable values use
+  brackets and commas. A nested array keeps its rows. An array argument
+  copies its elements. A slice captures its location and length, so a
+  later argument can still change the elements before they are printed.
+- Arrays, slices and records share one 2 KiB output buffer in the current
+  stack frame. Nested fields use the same space. The compiler emits a flush
+  at the end of the value, including when you use `print` without a newline.
+- An explicit binding wins. For example, `import std.io { println }`
+  brings in a function that takes just one string. Use `import std.io`
+  and call `io.println` to keep both forms available.
 
-```sh
-out/jihoop run examples/closure.jhl
-out/jihoop build -o out/answer examples/closure.jhl
-out/answer
-out/jihoop build --target aarch64-linux -o out/answer-arm examples/closure.jhl
-```
-
-Both local programs print `42`. Without an explicit target, `build`
-uses the host. See [targets](targets.md) for Windows, macOS and board
-images. Use a new destination for `-o`. Without an output path, a build
-writes the image to stdout unless the project specifies an output.
-A shell redirection can overwrite a file before the compiler starts.
-
-The compiler follows imports from an entry file. [File modules](modules.md)
-provide local names, aliases and public re-exports. For an explicit list,
-put all files after `--`. Plain files without imports or visibility markers
-share a namespace. Declarations may refer to later definitions. If no
-entry is given, `check` uses `jihoop.project` or reads stdin when there is
-no project entry. A source error exits 1 and reports the filename, line
-and byte column on stderr.
-
-Use a single `-` for source on stdin even inside a project. Relative
-imports start at the current directory. The project's package mappings
-still apply, while its default entry and output are ignored.
-
-```sh
-printf 'def main(): Bytes = "42\\n"\n' | out/jihoop run -
-printf 'theorem twice(): Path(U64, 21 + 21, 42) = refl\n' | out/jihoop prove -
-```
-
-This works with `check`, `prove`, `build`, `run`, `object`, `header` and
-`verify`. The compiler reads through end of input. To send input to the
-program itself, name a source file. `run - -- Ada` still passes `Ada` as
-an argument. A source lock requires files on disk.
-
-## Using libraries
-
-The [collection example](../lib/data/README.md) counts lines in input
-order. The [text example](../lib/text/README.md) validates UTF-8 and
-counts Unicode scalar values.
-
-```sh
-printf 'red\nblue\nred\n' | out/jihoop run examples/collections.jhl
-printf '한글🙂' | out/jihoop run examples/utf8.jhl
-out/jihoop run examples/slots.jhl
-out/jihoop run examples/ring.jhl
-```
-
-The [slot example](indexed.md) distinguishes empty slots from initialized
-ones using a Boolean index. The [ring tactic](ring.md) builds proofs of
-commutative ring identities. For older programs, [`jihoop port`](port.md)
-converts a supported pure `.jhp` project into a tree of `.jhl` sources.
-
-## Functions and proofs
-
-```jhl
-def plus(x: U64): U64 -> U64 = λ y: U64 => x + y
-def twice(f: U64 -> U64, n: U64): U64 = f(f(n))
-def identity(A: Type, x: A): A = x
-
-def checked(n: U64): Sigma(x: U64, Path(U64, x, n)) =
-    (n, refl)
-
-def answer(): U64 = fst(checked(twice(plus(20), identity(U64, 2))))
-theorem answerIs42(): Path(U64, answer(), 42) = refl
-```
-
-Use `\` or `λ` for a lambda, `->` or `→` for an arrow. Apply
-a function with `f(x)(y)` or `f(x, y)`. A supplied prefix may yield
-a function waiting for the remaining arguments. Use `let x = expression in body` and
-`if condition then yes else no` for local definitions and branches.
-Identifiers are ASCII. Comments begin with `//`.
-
-`Type` is `Type(0)`, whose type is `Type(1)`. A dependent function
-`Pi(x: A, B)` can mention x in B. A dependent pair `Sigma(x: A, B)`
-has projections `fst` and `snd`. `Path(A, x, y)` asks for a path from
-x to y. A reflexivity proof succeeds when the kernel can compute that
-the endpoints agree. Try changing 42 to 41.
-
-An [implicit parameter](implicit.md) can be a type or an endpoint.
-[Universe parameters](../examples/levels.jhl) range over natural levels.
-For instance, `def id.{u}[A: Type(u)](x: A): A = x` works for both
-`id(true)` and `id(Bool)`. These calls use levels 0 and 1 respectively.
-`Type.{u+1}` contains `Type(u)`. The function type between types at
-levels `u` and `v` lives at `max(u,v)`. Supply `id.{1}[Type](Bool)`
-when inference needs help. Levels do not affect generated values.
-
-```jhl
-data Empty = {}
-def absurd[A: Type](e: Empty): A = match e with end
-opaque twice(x: U64): U64 = x + x
-theorem doubleNeg(b: Bool): Path(not(not(b)), b) by decide
-theorem sym[A: Type, x: A, y: A](p: Path(x, y)): Path(y, x) by { rw p; refl }
-```
-
-An empty match needs an expected type or a motive. An `opaque` body is
-checked and executable. Conversion keeps the name opaque. In a proof
-block, use `intro` for parameters, `cases b` for both Boolean cases,
-`rw p` or `rw <- p` to rewrite along a path, and `exact e` or `refl`
-to finish. `decide` tries reflexivity and at most eight Boolean splits
-along each branch. Every generated term is checked. Write `?` to see
-the local context and goal. A hole prevents compilation.
-
-A dimension variable in `path i => body` ranges over the interval.
-Use `papp(p, i)` for path application and `i0`, `i1`, `rev`, `meet`,
-`join` for dimension expressions. The checker verifies both endpoints.
-`PathP` varies the carrier along a line. `comp` and `hcomp` check the
-base, sides and overlaps. A dimension cannot be used as a Boolean.
-The [cubical example](../examples/cubical.jhl) builds a path of types from
-an equivalence with inverse laws. Transporting along it actually negates
-a Boolean in the generated executable.
-
-The [inverse transport library](../lib/paths.jhl) derives an equivalence
-from a path in `Type`. The [round-trip proofs](../lib/path_laws.jhl)
-show that `ua(pathToEquiv(A, B, p))` equals `p` and that going the
-other way recovers both functions pointwise. The primitive `Equiv`
-also stores two supplied inverse laws. These proofs do not identify
-arbitrary choices of those laws. The [wire codec](../examples/inverse.jhl)
-computes both directions and prints `YX XY`.
-
-```sh
-out/jihoop check lib/path_laws.jhl
-out/jihoop build -o out/inverse examples/inverse.jhl
-printf 'XY' | out/inverse
-```
-
-### Univalence at every universe level
-
-The [equivalence library](../lib/equivalence.jhl) uses the usual
-contractible-fibers definition. An equivalence contains a function
-`f : A -> B`. For each `y : B` it gives a center of the fiber
-`Sigma(x: A, Path(B, f(x), y))` and a path from that center to
-every point of the fiber.
-
-The [univalence theorem](../lib/univalence.jhl) proves that sending a
-path of types to transport is itself an equivalence. For any
-`A, B : Type(u)` and `e : Equivalence(A, B)` it contracts the type
-
-```jhl
-Sigma(p: Path(Type(u), A, B), Path(Equivalence(A, B), pathToEquivalence(A, B, p), e))
-```
-
-This type lives in `Type(u+1)`. The proof uses the existing cubical
-rules for Glue and `ua`. The [pin example](../examples/univalence.jhl)
-uses both projections of the contraction in proofs. At runtime it uses
-the computational map and its chosen inverse. Input `1` prints `low 1`.
-
-```sh
-out/jihoop build -o out/pin examples/univalence.jhl
-printf 1 | out/pin
-```
-
-### Higher paths at runtime
-
-The [circle](../examples/circle.jhl) is a higher inductive type with
-point `circleBase()` and path `circleLoop()`. Both `circleRec` and
-`circleInd` check a point and a compatible loop. The example defines a
-family over the circle in which going around the loop once swaps two
-sheets. The program computes the swap, and the kernel checks that
-going around twice gives the original value.
-
-The [channel example](../examples/paths.jhl) chooses a path at runtime.
-A universe path carries maps in both directions. With empty input the
-path fixes red. With nonempty input its forward action gives green and
-its reverse gives blue. The [Kan example](../examples/kan.jhl) checks the
-order of three actions across a universe box.
-
-In the circle example an input starting with `0` selects the constant
-path. Empty input selects the generating loop. The [extractor](../compiler/lower_choice.jhl)
-computes both actions before erasing the path witness, then emits a
-branch on the input Boolean. This also works for visible choices of
-[paths through functions or pairs](../tests/choices.jhl).
-
-Specialization handles a direct `transport` over a local choice or a
-transparent definition that transports along its first value parameter.
-Each alternative must reduce to executable code. Unresolved higher
-eliminations and opaque theorems used as executable universe paths
-fail at build time. Use a checked `def` for an action.
-
-## Branch evidence
-
-```jhl
-def checkedAt(b: Bytes, i: U64, h: Path(Bool, i < len(b), true)): U64 =
-    at(b, i)
-
-def lookup(b: Bytes, i: U64): U64 =
-    if i < len(b) as h then checkedAt(b, i, h) else 256
-```
-
-In `if test as h then yes else no`, the type of `h` is
-`Path(Bool, test, true)` in the first branch and
-`Path(Bool, test, false)` in the second. Each branch sees the evidence
-for its own outcome. A witness cannot escape the scope of its branch
-in an inferred type. The code generator emits an ordinary conditional.
-
-Use `if test motive P then yes else no` when the result type depends
-on the outcome. The branches have types `P(true)` and `P(false)`,
-and the whole expression has type `P(test)`. Both annotations can
-appear together in the order `as h motive P`.
-
-## Inductive data
-
-```jhl
-data Tree(A: Type) = Leaf(value: A) | Fork(left: Tree(A), right: Tree(A))
-
-def sum(t: Tree(U64)): U64 =
-    match t with
-        Leaf(x) => x,
-        Fork(l, r) => sum(l) + sum(r)
-    end
-```
-
-Type arguments on a constructor are explicit, as in `Leaf(U64, 21)`.
-Patterns bind just its fields. Reordering branches is allowed. Each
-constructor must have exactly one branch. The [tree example](../examples/tree.jhl)
-maps a closure across a polymorphic tree. [Induction](../examples/induction.jhl)
-defines Peano numbers and proves right identity and associativity of
-addition with `match n motive (λ k: Nat => ... ) with ... end`. The
-motive specifies the result type for each possible constructor.
-[Safe byte access](../examples/safe_byte.jhl) pairs a machine word with
-a proof that it is a valid index into a particular memory image.
-
-[Transport](../examples/transport.jhl) shows how composition computes
-on functions and dependent pairs. An argument moves backwards along
-a path of domains. The second component of a dependent pair follows
-the first component through intermediate fibers. A transport through
-[lists and inductive data](../examples/transport_data.jhl) follows the
-parameters in each constructor field. The example moves a runtime
-Boolean under a nested packet constructor and a list.
-
-When the constructor is unknown at compile time, the extractor emits
-one [mapping function per family](../compiler/lower_map.jhl). Its closure
-carries an action for each type argument. Lists use two tail-recursive
-loops. The [wire example](../examples/transport_runtime.jhl) flips an input
-sequence of ASCII bits by transporting a signal through an equivalence.
-[Reverse Glue](../examples/reverse_glue.jhl) uses a path supplied by the
-inverse law when repacking a value does not compute to the original.
-
-## Proving a small compiler correct
-
-The [stack compiler](../examples/verified_stack.jhl) translates expressions
-into a stack program. Its induction theorem quantifies over an expression
-`e`, any remaining program `k` and any initial stack `s`.
+In the entry file you can leave out `fn main() {` and the matching
+`}`. For example, save these two lines and run `jihoop run demo.jhp`.
 
 ```text
-execute(emit(e, k), s) = execute(k, Push(evaluate(e), s))
+import std.io
+io.println("Hello, jihoop!")
 ```
 
-The proof connects two induction hypotheses by filling a cubical square.
-Swapping the operands in the target operation breaks the proof. This
-theorem covers the example's expression compiler. The native compiler
-has a separate set of [instruction proofs](../proof/README.md).
+Calls and declarations can appear in either order. The statements run
+from top to bottom and share local variables across declarations. Here
+the first call prints `36` and the last prints `42`.
 
-## Total recursion
+```jihoop run
+let n = 6
+println(square(n))
 
-A recursive component may call itself or another member only on a
-strictly smaller first value argument, after leading type parameters. A positive U64 admits subtraction by
-one, division by a literal at least two, or a nonzero masked right
-shift. A nonempty list admits its tail. Matching an inductive value gives access to its smaller constructor fields. The checker follows guards on
-the relevant branch. Underflow from zero and the empty-list tail would
-break the measure, so an unguarded recursive call is rejected.
+fn square(x) = x * x
 
-```jhl
-def fill(n: U64, b: Bytes): Bytes =
-    if n == 0 then b else fill(n - 1, store(b, n - 1, n + 64))
-
-def main(input: Bytes): Bytes = cat(fill(len(input), input), input)
+println(square(n) + n)
 ```
 
-For input `abc` the answer is `ABCabc`. Both versions of the input
-remain observable. The [ownership pass](../compiler/x64ownership.jhl)
-can use a private buffer for the loop and a single machine store per
-iteration.
+The compiler puts the statements in a zero-argument `main` that exits
+with status zero. Its local `n` is in scope in both calls. `square`
+has its own scope, so pass `n` as an argument. Imported and included
+files contain declarations only. Use an explicit entry when
+you need arguments, an exit code or a custom `_start`.
 
-## Machine values and the process boundary
+Every module has its own scope. Use `pub` to expose a declaration and
+`pub import` to forward an imported name. See [modules and visibility](modules.md).
 
-| Form | Meaning |
+A [package alias](packages.md) such as `@math` selects a directory.
+Relative paths start beside the file that mentions them. Native hosts
+also accept absolute paths. The [target](targets.md) can select a
+sibling file. The compiler reads each source once, reports cycles and
+keeps the original filename, line and byte column for diagnostics.
+
+The `main` function can take no arguments, `argc: i64`, or `argc: i64, argv: **u8`.
+The argument count includes the program name. On
+[Jihoox](targets.md#x86-64-jihoox), `fn main(args: []str)` receives a
+read-only slice of the arguments after the program name. A returned `i64` becomes
+the exit status. A `main` block without a result type exits with zero
+when it returns. A program that always exits directly can use
+`fn main() -> never`.
+Linux and Jihoox programs can also define their own `_start`. Its optional parameter is
+`stack: *i64` on [Linux](targets.md#linux-process-entry) and
+`launch: *Launch` on [Jihoox](targets.md#x86-64-jihoox).
+
+## Names, values and expressions
+
+The rules below apply to ordinary `fn`, `const`, `type`, `struct` and `union`
+declarations. [Cubical declarations](cubical.md)
+use `def`, `theorem`, `opaque`, [`hit`](hit.md) and [`mutual` blocks](families.md)
+in the same files, with a separate type checker.
+
+In `fn square(n) = n * n`, `square` is the name of the function and `n`
+is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
+
+- Start a name with a letter or `_`. You can add digits, as in `side2`.
+  Jihoop uses Unicode 18 `XID_Start` plus `_`, then
+  `XID_Continue`. It excludes default-ignorable characters such as
+  zero-width joiners. Names are case-sensitive and keep their exact
+  spelling without Unicode normalization. These rules also apply to
+  cubical declarations.
+- Line comments start with `//`. Block comments use `/*` and `*/` and may nest.
+- A newline, a semicolon or a closing brace can end a statement. Put a
+  binary operator at the end of a line to continue the expression. Commas
+  or newlines separate parameters, fields, arguments and match arms.
+- The last expression of a block gives its value. A trailing semicolon
+  discards that value. `return` can leave the function early. An inferred
+  result must agree across all exits, including the final expression.
+- `let` binds a copy of the value. `var` gives the copy writable storage.
+  Passing a value copies it. A copied pointer still points at the same
+  storage. Use `=` or a [compound assignment](#compound-assignments) to
+  update a writable place.
+- `if` takes a boolean condition. Its two branches can produce a value of
+  the same type. A missing `else` gives the expression no value.
+- Use `0 <= i < items.len` to check both ends of an array. A chain of
+  `<`, `<=`, `>` and `>=` compares adjacent numbers from left to right.
+  For example, `0 <= next() < 10` calls `next()` just once. A failed
+  comparison skips the remaining expressions. The first comparison
+  sets the numeric type, so write `0.0 < 1 < 2.5` to start with floats.
+  The operators `==` and `!=` do not join a chain.
+
+### Compare two values
+
+Use `==` for equality and `!=` for the opposite test. For example,
+`[1, 2, 3][1..] == [2, 3]` is `true`. After importing `Some` and `None`
+from `std.option`, `Some(42) != None` is also `true`.
+
+- Constructors such as `Red` and `Green` compare by case. For matching
+  cases, Jihoop compares the active payload. Records compare their fields.
+- Arrays and SIMD vectors compare element by element. Two fixed arrays
+  must have the same type, including the length. A slice can also be
+  compared with a slice or array of the same element type. Different
+  slice lengths give `false`.
+- Both operands run once, left to right. Comparisons stop at the first
+  difference. Floats retain their usual rules. Even inside a record,
+  `NaN` differs from itself and negative zero equals positive zero.
+- `str` compares bytes. Pointer fields compare addresses. For a union,
+  choose its active field. For private fields, define the comparison in
+  their module. Recursive views need an explicit comparison function.
+
+### Count or visit values with `for`
+
+What will this print? In `1..10`, the first number is included and the
+second is excluded. So `i` visits 1 through 9.
+
+```jihoop run
+var total = 0
+for i in 1..10 {
+    total += i
+}
+println(total)
+```
+
+The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
+`[10, 20, 12]` to add the three elements and print `42`.
+
+- `for i in start..stop` evaluates both `i64` bounds once, left to right.
+  If `start >= stop`, the body never runs. No list of numbers is built.
+- To include the last number, use `..=`. Both `1..=3` and `1..4` visit
+  1, 2 and 3. A closed range with identical endpoints runs once, even
+  at the largest `i64`.
+- `for x in values` visits an array or slice in order. It picks the
+  storage and length once, then copies one element at a time. Writes
+  to later elements are visible. Reassigning a slice variable leaves
+  the current loop on the original storage.
+- `for i, x in values` gives you a zero-based index and a copy of the
+  element. For example, `for i, x in scores { scores[i] = x + 1 }`
+  adds one to each score in a `var` array. Both names are read-only
+  and local to the body. Use `for i in 0..values.len` for indices alone.
+- Use `while condition { ... }` when the number of steps depends on a
+  condition. In either loop, `break` exits the innermost loop and
+  `continue` skips to its next iteration. A `for` loop advances for you.
+
+### Walk an iterator
+
+Try `import std.text { words }` and `for word in words("red blue") { println(word) }`.
+The [scoreboard](api.md#work-with-text) uses two loops like this.
+
+You can also make a struct iterable. Define `fn next(it: *State) -> Option(Item)`
+in the same module as `State`. Make `next` public for use from another
+module. The loop finds it through the type, so you can import just the
+function that makes a cursor. The result needs exactly two cases,
+`Some(item)` and `None`. The order of the cases does not matter.
+
+`for i, x in source` evaluates `source` once, copies the cursor and calls
+`next` on that copy until it returns `None`. A second loop starts with a
+fresh copy. Pointers inside the copy still share the original storage.
+Keep the cursor address local to the loop. To resume a saved position,
+use `while let Some(x) = next(&cursor)` on a `var` instead. Array
+comprehensions need a fixed size. Verified loops need a range or an
+indexed collection.
+
+### Scalars and operators
+
+Use the width in the name to choose how much space a number occupies.
+
+| Bytes | Signed | Unsigned | Floating point |
+| --- | --- | --- | --- |
+| 1 | `i8` | `u8` | |
+| 2 | `i16` | `u16` | |
+| 4 | `i32` | `u32` | `f32` |
+| 8 | `i64` | `u64` | `f64` |
+
+`bool` holds `true` or `false`. A single-quoted literal like `'a'`
+represents one byte. Decimal, hexadecimal (`0x`), octal (`0o`) and binary
+(`0b`) integers accept underscores between digits. An integer defaults
+to `i64`. A literal that fits can initialize a narrower type or `u64`.
+Use a suffix to fix its type anywhere, as in `-128i8`, `32u16` or
+`0xffff_ffff_ffff_ffffu64`.
+
+An `i64` destination accepts a `u8` value directly, including arguments,
+constructor payloads, returns and assignments. For example, `push(b, ' ')`
+appends one space. The conversion preserves values from 0 to 255. It occurs
+after evaluating the expression. For a byte `x` holding 255, `let n: i64 = x + 1`
+stores 0, while `let n: i64 = (x as i64) + 1` stores 256. Mixing variables of
+different integer types in arithmetic still requires a cast. Pointers and
+generic containers keep their exact types.
+
+Integer addition, subtraction and multiplication wrap at the operand width.
+Division truncates toward zero. The remainder has the dividend's sign.
+Before compiling integer `/` and `%`, Jihoop proves the divisor cannot
+be zero and the smallest `i64` cannot be paired with `-1`. An unresolved
+case is a [compile error](safety.md#prove-integer-division-safe).
+Narrow signed division
+runs in a word and wraps back to its width. Every integer width accepts
+an `i64` shift count. Shifts use only its low six bits and keep the width
+of the left operand. Right shift copies the sign bit for signed values and
+shifts zeros into unsigned values. `as` narrows to the low bits or widens
+according to the source's signedness. For example, `300 as u8` is 44.
+
+See [unsigned word verification](symbolic.md) for modular contracts and
+checks that rule out overflow.
+
+### Compound assignments
+
+Use `+=`, `-=`, `*=`, `/=` or `%=` for arithmetic, `&=`, `|=` or `^=` for
+bitwise operations and `<<=` or `>>=` for shifts. Each update follows the
+type and overflow rules of its binary operator. It produces `()`, so you
+can use it as a statement or a match arm.
+
+```jihoop run
+var flags = 0
+flags |= 1 << 3
+flags ^= 1 << 1
+flags &= ~(1 << 3)
+println(flags)
+```
+
+This prints `2`. In `items[next()] ^= mask()`, Jihoop calls `next()` once
+and reads the selected item before calling `mask()`. It writes the result
+back to that same place.
+
+### Floating point
+
+A decimal point between digits, an exponent or a suffix makes a floating
+literal. `1.25` and `2e-3` default to IEEE binary64. Use `0.1f32`,
+`1f64` or an expected type such as `let gain: f32 = 0.1`. Decimal input
+rounds directly to the chosen precision, with ties going to even.
+Overflowing literals are errors. Tiny values can round to zero.
+
+Try the same function with a whole number and a decimal.
+
+```jihoop run
+fn half(x) = x / 2
+println(half(5), half(5.0))
+```
+
+You get `2 2.5`. Two integers give integer division. The second call
+uses `2` as a float because the other operand is already a float.
+
+- An integer literal with no suffix can fill an `f32` or `f64` position,
+  as in `let speed: f32 = 3`, `2 * 1.5`, `float_sqrt(9)` or `[1, 2.5]`.
+  All-literal branches in `if` and `match` work too.
+- This only happens for exact values. `16777217` would lose a bit in
+  `f32`. Use `16777217 as f32` to round it explicitly. Use `-0.0` to
+  write negative zero.
+- Variables, integer expressions, casts and suffixed integers keep their
+  types. Write `n as f64` to convert an integer variable. Try `1 / 2.0`
+  for a floating-point quotient.
+
+Use `+`, `-`, `*`, `/`, comparisons and `float_sqrt(x)` on floats.
+Convert between numeric types with `as`. Arithmetic keeps the same
+precision throughout. Division by zero can produce infinity or NaN.
+Only `!=` is true for a comparison involving NaN. Conversion to `i64`
+or `u64` truncates toward zero, clamps to range and maps NaN to zero.
+A smaller integer destination takes the low bits of the `i64` conversion.
+
+`std.number.print_f32`, `print_f64` and `print_u64` write decimal text.
+The corresponding `format_f32`, `format_f64` and `format_u64` take a
+`*NumberBuffer` first and return a borrowed `*u8`. Finite values use
+enough digits to recover the same bits at the original precision.
+The special spellings are `-0.0`, `inf`, `-inf` and `nan`.
+
+### Precedence
+
+From lowest to highest precedence the operators are
+
+```text
+|>
+||
+&&
+==  !=  <  <=  >  >=
+|
+^
+&
+<<  >>
++  -
+*  /  %
+as
+prefix -  !  ~  *  &
+call, indexing, field access, postfix ?
+```
+
+Binary operators associate to the left. Operands and arguments are
+evaluated from left to right. `&&` and `||` short-circuit. A pipeline
+`x |> f(y) |> g` calls `g(f(x, y))` and evaluates `x` once.
+The first parameter of `f` provides the expected type of `x`, just as
+in an ordinary call. The result annotation can fill a missing type
+argument. It cannot change an already inferred payload type.
+
+If `gain` takes an `f32`, `-0.25 |> gain` rounds the input just as
+`gain(-0.25)` does. In `comptime -0.25 |> gain`, the compiler evaluates
+the input and the program calls `gain` at runtime.
+
+A stage with a `u64` parameter accepts `18446744073709551615`
+without a suffix. You can pass a function address too.
+If `apply` takes a `fn(i64) -> i64`, `&twice |> apply` specializes
+`fn twice(x) = x + x` for integers.
+
+If the stage leaves its input type open, an ungrouped negative decimal
+or large unsigned literal can keep its enclosing precision. Given
+`fn id(x) = x`, `let n: f32 = -0.25 |> id` uses `f32`. Write
+`-0.25f32` to keep that precision when grouping the input or calling
+`id` directly.
+
+You can start a program with `6 * 7 |> println`. Multiplication comes
+before the pipeline, so it prints `42`. A slice works too. After
+`import std.slice { sum }`, `[7, 14, 28][1..] |> sum |> println` prints
+the same answer.
+
+## Write a function with one expression
+
+Name the input between parentheses. Put the value you want back after `=`.
+
+```jihoop run
+fn square(x) = x * x
+println(square(6), square(1.5))
+```
+
+Try changing `6` to `7`. The first number becomes `49`. The second stays
+`2.25`. Each call tells the compiler the type of `x`. It checks the body
+once per set of input types and emits ordinary, statically typed code.
+Each unannotated input has its own type. An unused generic body is checked
+when it is specialized.
+
+Now try `square(true)`. Look for `while checking square(x: bool)`.
+The first marker points at the multiplication that failed. The next one
+points at the call that supplied the boolean. For a template in an imported
+module, the editor highlights your call and can link to the failing line.
+
+- To accept only integers, write `fn square(x: i64) = x * x`.
+- A function can take another function. For example, a typed binding
+  `let f: fn(i64) -> i64 = square` chooses the integer version.
+- Use `fn show(x) { println(x) }` for a series of actions with no result.
+- To check a contract, give the parameters and result explicit types.
+  After the contract, use `= expression` or a block.
+
+### State what a function must prove
+
+Put the contract directly on `fn`. Suppose a room has at most 50 seats.
+To reserve one, the caller must show that at least one seat remains.
+
+```jihoop run
+fn reserve(seats: i64) -> i64
+    requires 1 <= seats <= 50
+    ensures result == seats - 1
+    ensures result >= 0
+= seats - 1
+
+fn remaining(seats: i64) -> i64 {
+    if 1 <= seats <= 50 { reserve(seats) } else { 0 }
+}
+
+println(remaining(0), remaining(43))
+```
+
+The output is `0 42`. The condition in `remaining` establishes the
+`requires` clause before the call. The compiler checks each `ensures`
+clause for every permitted input. Here `result` is the number returned by
+`reserve`. Try calling `reserve(0)` directly or changing the subtraction
+to addition. The first change fails at the call and the second fails
+when checking the function body.
+
+A plain `fn` with only `requires` gets the same checks as one ending its
+contract with `ensures true`. The compiler still checks the body for
+errors such as integer overflow or indexing outside an array. Callers
+can rely only on stated guarantees. An explicit `verified fn` still needs
+a result or memory specification. Both spellings use the same verifier.
+
+For [integer contracts](symbolic.md), put local `ghost` definitions before
+the clauses. They are available only in the proof. A [recursive heap
+predicate](heap.md) starts with `predicate` and needs explicit entry and
+exit conditions. For a [finite type](kernel.md), `implements` can name
+a transparent `def` that the function must agree with.
+
+### Check which calls can change memory
+
+Use `pure fn` for a computation on values and `readonly fn` for a
+function that can also read through a pointer or a slice. For example,
+after checking a slice once, you can count values and then search it.
+
+```jihoop run
+import std.slice { count }
+import std.verified.bounds { is_sorted, lower_bound }
+
+pure fn below(x: i64, k: i64) -> bool = x < k
+
+readonly fn agree(xs: []i64, k: i64) -> bool {
+    if !is_sorted(xs) { return false }
+    let n = xs |> count(fn x => below(x, k))
+    n == lower_bound(xs, k)
+}
+
+println(agree([1, 2, 2, 5], 2))
+```
+
+The compiler infers effects for direct calls on unoptimized Core, including
+recursive calls and each specialization of a compile-time callback.
+The check works without annotations. Add a modifier to make the build fail
+if a later edit exceeds that limit. Use `check --explain` to see the inferred
+effect for each annotated function.
+
+- Both forms permit local assignments. A store through a pointer, an
+  indirect call, assembly or an unknown external call fails both checks.
+  A callback that changes the input through another view invalidates the
+  order check even when its own parameter is read-only.
+- `pure fn` also excludes indirect reads and creating addresses, including
+  addresses of local storage and string literals. An effect check alone
+  provides no guarantee about termination, arithmetic or bounds.
+  Use [contracts](symbolic.md) to prove those properties.
+
+See the [complete example](../examples/callback_effects.jhp) for a
+comparison with an upper bound search.
+
+A function that writes memory can still restrict one particular
+callback. Put `pure` or `readonly` before the callback's `fn` type.
+
+```jihoop run
+fn update(p: *i64, comptime step: pure fn(i64) -> i64) {
+    *p = step(*p)
+}
+
+var n = 40
+let k = 2
+update(&n, fn x => x + k)
+println(n)
+```
+
+This prints `42`. The callback may copy `k`. Reading through a captured
+pointer instead requires at least `readonly`. The compiler checks the
+selected callback even if the receiving function ignores the argument.
+The [example](../examples/callback_requirements.jhp) also uses a
+read-only observer.
+
+### Call a function from itself
+
+Build a [triangle of dots](../examples/learn/triangles.jhp). Start
+with one dot in the first row, two in the next and three in the third.
+How many dots do you have after each row?
+
+```jihoop run
+fn triangle(n) = if n <= 0 { 0 } else { n + triangle(n - 1) }
+println([for n in 1..=5 => triangle(n)])
+```
+
+You get `[1, 3, 6, 10, 15]`. To find `triangle(3)`, add three dots to
+`triangle(2)`. At zero rows there are no dots. This **base case** stops
+the calls. Try changing `5` to `6`. Which number comes next?
+
+Jihoop learns the result type from the first `0` returned by the function.
+An earlier `return` or a completed arm of a returned `if` or `match` can
+supply that type. All other results must fit it. If the recursive call
+comes first, write the type as in `fn triangle(n) -> i64 = ...`. For
+two functions that call each other, giving one a result type can be enough.
+
+### Return early from a block
+
+Use braces when a calculation needs several steps. What does the
+function return for a group of three?
+
+```jihoop run
+fn price(count) {
+    if count < 1 { return 0 }
+    let each = 7
+    count * each
+}
+println(price(0), price(6))
+```
+
+The first call returns `0` immediately. The second reaches the final
+expression and returns `42`. Writing `return count * each` also works.
+
+Adding an input type leaves that rule alone. Both `fn square(n) { n * n }`
+and `fn square(n: i64) { n * n }` return the square. The second accepts
+only integer inputs that fit its parameter. A function without inputs
+works the same way, as in `fn answer() { 42 }`.
+
+A declared return type can fill in a missing type in the final call.
+Suppose `count` takes a byte and returns `T`, which defaults to `u8`.
+In `fn size(last: u8) -> i64 { last + 0 |> count }`, the call selects
+`i64`, just as in `return count(last + 0)`. The addition still uses
+the input's byte type.
+
+A call whose value is discarded gets no result type from the block.
+Given `fn blank(comptime T: type = i64) -> T = zeroed(T)`, the two calls
+in `fn amount() -> f32 { blank(); blank() }` select different types.
+The semicolon discards the first result, so that call uses its default
+`i64`. The second supplies the function's result and selects `f32`.
+
+A trailing semicolon discards the last value. If an older procedure ends
+in a call like `write_all(fd, text, size)` and should still return nothing,
+write `write_all(fd, text, size);` or declare `-> ()`. Both `fn(i64)` and
+`fn(i64) -> ()` describe a callback with no result. A recursive
+procedure can omit `-> ()`.
+A `main` block needs `-> i64` to return an exit status.
+
+### Release storage when a block ends
+
+Put `defer release(mem)` beside the allocation. Both paths below release
+the arena, including the early return through `?` when the input is invalid.
+
+```jihoop run
+import std.arena { arena, release }
+import std.input { parse_int }
+import std.result { Ok }
+import std.text { replace }
+
+fn positive(text: str) {
+    let mem = arena()
+    defer release(mem)
+    let digits = replace(mem, text, "_", "")
+    let n = parse_int(digits)?
+    Ok(n > 0)
+}
+
+println(positive("42_000"), positive("oops"))
+```
+
+This prints `Ok(true) Err(InvalidInteger)`. The temporary text stays live
+through parsing. Jihoop saves the result before running the deferred call.
+The same rule applies to `return` and to the final expression of a block.
+
+Arguments are evaluated once, left to right, when execution reaches
+`defer`. A saved pointer still refers to the same storage. The call becomes
+pending only once every argument succeeds. Each block runs its pending
+calls in reverse order when it ends. A `break` or `continue` runs the calls
+in the blocks it leaves. Process exit and traps do not unwind blocks.
+
+Use a direct call to a Jihoop function that returns `()`, such as
+`defer free_cell(p)`. Wrap C calls, runtime callbacks and formatted output
+in a named Jihoop function. Use braces for a `match` arm that contains
+`defer`. The compiler inserts ordinary calls at each exit and applies the
+same checks as for a handwritten call.
+Returning `*p` can copy its value before the free. Returning `p` itself
+would leave the caller with a pointer to released storage.
+
+### Declare a function that never returns
+
+Use `-> never` when control cannot return to the caller. Here the error
+arm ends the process. Only the successful arm supplies an integer.
+
+```jihoop run
+import std.input { parse_int }
+import std.io { fatal }
+import std.result { Err, Ok }
+
+fn invalid() -> never { fatal("expected a whole number") }
+
+fn number(text: str) -> i64 {
+    match parse_int(text) {
+        Ok(n) => n
+        Err(_) => invalid()
+    }
+}
+
+println(number("42"))
+```
+
+Try `"four"` instead. The program prints the error to standard error and
+exits with status 1. Both `std.io.fatal` and `std.io.exit` have result type
+`never`. Jihoop can infer it for `invalid` too. Use `fn(i64) -> never` for
+a callback like `exit`. A native `c_callback` can also carry a type such
+as `cfn(i64) -> never`. The type `never` is only for function results.
+Use a plain `fn` without a result contract. The compiler checks the
+absence of a returning path from the body itself.
+
+The compiler rejects a reachable return, a path to the end of the body
+or an early return through `?` in a `-> never` function. A `while true`
+loop qualifies if no `break` targets it. In an `if` or `match`, only paths
+that reach the end of the expression have to agree on a value.
+
+In a declared `-> never` body, the compiler also rejects statements after
+a terminating path in the same block. In ordinary blocks it diagnoses
+statements after `return`, `break`, `continue` and calls with an explicit
+`-> never` signature. Older fallback statements after calls with an
+inferred `never` result can still compile.
+
+### Pass a calculation to another function
+
+`Some(21)` holds a number. `map` takes it out, applies `fn n => n * 2`
+and puts the result back. `value_or(0)` gives us the number to print.
+
+```jihoop run
+import std.option { Some, map, value_or }
+
+let answer = Some(21) |> map(fn n => n * 2) |> value_or(0)
+println(answer)
+```
+
+Try `fn n => n + 1` instead. You should see `22`. The `|>` operator
+passes the value on the left as the first ordinary argument on the right.
+An empty input needs a type here. Try `None |> map(i64, fn n => n * 2)`
+after adding `None` to the import list.
+
+- The caller supplies the parameter type. Without that context, write
+  `let twice = fn(n: i64) => n * 2` or name a generic function with
+  `fn twice(n) = n * 2`. Use `fn(a, b) => a + b` for two parameters.
+- To use a local value, try `let factor = 2` above the calculation and
+  `map(fn n => n * factor)`. The compiler passes a read-only copy of
+  `factor` as an extra argument. This works with `comptime` callbacks
+  such as those in `map`, `find` and `fold`. They call the function directly
+  and need no heap allocation.
+- A copy of an array includes its elements. A pointer or slice still
+  refers to the same storage. A callback cannot reassign the captured
+  binding. If you need to update a total, use the accumulator in `fold`.
+- A function stored in a runtime function pointer can use constants,
+  named functions and its own arguments. To keep a local value from
+  an enclosing call, give the function a closure type.
+
+### Return a closure
+
+Choose a calculation at runtime and keep it after `offset` returns.
+Both alternatives copy `origin` when you create the closure.
+
+```jihoop run
+fn offset(origin: i64, backwards: bool) -> fn[1](i64) -> i64 {
+    if backwards { fn n => origin - n } else { fn n => origin + n }
+}
+
+let add = offset(40, false)
+let subtract = offset(40, true)
+println(add(2), subtract(2))
+```
+
+This prints `42 38`. Try [the full example](../examples/closures.jhp)
+with `jihoop run examples/closures.jhp -- back`. It passes the chosen
+closure to a second function that applies it to an array.
+
+- The `1` in `fn[1](i64) -> i64` reserves one 64-bit word for captures.
+  Give the closure type on a binding, parameter, field or result.
+  Each distinct local takes its size rounded up to whole words, even
+  when the body reads it twice. Reading a field copies the whole record.
+- A closure owns a read-only copy of those values. Later assignments
+  to the original variables leave the copy unchanged. A closure can
+  capture another `fn[N]` value or a plain Jihoop function pointer.
+  A pointer, slice, `str` or aggregate containing addresses could keep
+  a reference to expired storage, so the compiler rejects those captures.
+- `fn[N]` occupies `8 * (N + 1)` bytes, including the code address.
+  Unused words are zero. It needs no heap allocation. The capacity is
+  part of the type, so both branches can reserve the larger amount.
+- Call a closure with parentheses. It has no equality comparison or
+  implicit conversion to a plain `fn` or `cfn` pointer. The compiler must
+  prove that the closure has a code address. It rejects calls through a
+  closure from `zeroed`. It can follow a known closure through copies
+  and direct calls. Call a named function when you need its contract.
+
+### Borrow a local for one call
+
+Here `change` calls `read` twice. In between, it updates an array
+element through a pointer. Each call to `read` sees a fresh read-only
+copy of the array, so the result is `[40, 42]`.
+
+```jihoop run
+fn change(entry: *i64, read: fn[&1]() -> i64) -> [2]i64 {
+    let before = read()
+    *entry += 2
+    [before, read()]
+}
+
+var scores = [12, 14, 14]
+println(change(&scores[1], fn() => scores[0] + scores[1] + scores[2]))
+```
+
+In [this example](../examples/borrowed_closures.jhp) the `1` counts
+one borrowed binding, `scores`. Its three elements share one address.
+The copy happens when `read` starts. Try replacing `fn[&1]` with
+`fn[3]` to copy all three words when the function expression is
+created. Both reads then give `40`.
+
+- Reserve `fn[&N]` for a parameter and supply the function expression
+  directly in the argument list. The receiving function can invoke it
+  repeatedly. It cannot save, return, forward or capture it. Call the
+  receiver by name and keep that call out of `defer`.
+- Borrow only locals that contain no addresses. This includes arrays
+  and records of plain data. A borrowed binding is read-only even when
+  the caller declared it with `var`.
+- Both closure kinds can take a pointer or slice of plain data or a
+  `str` argument. They cannot take a pointer to another address or an
+  aggregate containing addresses. Return plain data, a `fn[N]` value
+  or a Jihoop function pointer. This keeps references to local storage
+  from escaping through an indirect result or an output parameter.
+  The compiler also rejects known addresses cast to integers in captures,
+  results and writes through output parameters. Follow the
+  [raw memory rules](safety.md#know-what-was-proved).
+
+### Apply a function to each row
+
+An earlier argument can supply the input type for a generic function
+passed as a runtime function pointer. Here `rows` sets `T` to `i64`, so
+each callback takes a slice of integers. Its result determines `U`.
+
+```jihoop run
+import std.slice
+
+fn map_rows(comptime T: type, comptime U: type, rows: [3][2]T, f: fn([]T) -> U) -> [3]U {
+    [for row in rows => f(row)]
+}
+
+fn increasing(row) = row[0] < row[1]
+
+let rows = [[1, 2], [4, 3], [5, 6]]
+println(map_rows(rows, slice.sum))
+println(rows |> map_rows(increasing))
+```
+
+`slice.sum` gives `[3, 7, 11]`. The second call checks whether the
+numbers in each row increase and prints `[true, false, true]`.
+
+### See what a search found
+
+Each lamp has a name and a charge. `find` stops at the first lamp
+that meets the condition. Each search gets the current value of `minimum`.
+Try changing `[3, 8]` to `[2, 5]`.
+
+```jihoop run
+import std.slice { find }
+
+struct Lamp { name: *u8, charge: i64 }
+
+let lamps = [Lamp { name: "Oak", charge: 2 }, Lamp { name: "Pine", charge: 5 }]
+for minimum in [3, 8] {
+    println(lamps |> find(fn lamp => lamp.charge >= minimum))
+}
+```
+
+The first search prints `Some(Lamp { name: Pine, charge: 5 })`.
+The second prints `None`. You can see the difference between a missing
+result and a lamp with no charge.
+
+### Build an array with one expression
+
+The `for` inside `[ ]` makes one element per step. Read the first line
+as "for each n from 1 up to 4, put n times n in the array."
+
+```jihoop run
+let squares = [for n in 1..4 => n * n]
+println(squares)
+println([for n in squares => n + 1])
+```
+
+The output is `[1, 4, 9]` followed by `[2, 5, 10]`. Try starting at
+`-2`, or use a variable from the surrounding code instead of `1` in
+the second calculation. For an index, try
+`[for i, x in squares => x + i]`. It gives `[1, 5, 11]`.
+
+An array comprehension takes a fixed array or a nonempty range with
+compile-time bounds. Literals, `const` names and array lengths work.
+Each expression runs once per element in order. A runtime-sized slice
+needs a `for` loop or a [slice operation](#count-and-combine-values).
+The result uses the same fixed layout as an array literal. In a verified
+integer function, up to 64 iterations use the existing bounded loop
+checker. See [a checked reversal](../examples/learn/reverse.jhp).
+
+### Pick the values you want
+
+Put `if` before `=>` to keep only the values that pass a test. Here
+only even numbers reach `n * n`. The second line with `for` uses
+`if let` to keep successful conversions and skip `"oops"`.
+
+```jihoop run
+import std.input { parse_int, Ok }
+import std.slice { sum }
+
+let even_squares = [for n in 1..=6 if n % 2 == 0 => n * n]
+let texts = ["14", "oops", "28"]
+let numbers = [for text in texts if let Ok(n) = parse_int(text) => n]
+println(even_squares)
+println(numbers, sum(numbers))
+```
+
+The first line prints `[4, 16, 36]`. The next prints `[14, 28] 42`.
+Try replacing `"oops"` with `"8"`. If nothing passes, the result is
+empty and `sum` returns zero.
+
+The input still has a fixed size. The result is a read-only slice
+(`[]i64` here) with the exact number of matches. Its elements stay in
+order, in space reserved in the current function. Use the slice there.
+To return the matches, you can take a writable slice from your caller
+and return `slice.retain(xs, fn n => n % 2 == 0)`. Verified array
+comprehensions require one result per input, so leave the guard out.
+
+### Count and combine values
+
+Count the lanterns in three gardens. The first line adds the numbers.
+The second counts gardens with more than two lanterns. The last starts
+at `1` and multiplies by each number, giving `36`.
+
+```jihoop run
+import std.slice { sum, count, fold }
+
+let gardens = [1, 4, 9]
+println(sum(gardens))
+println(gardens |> count(fn n => n > 2))
+println(gardens |> fold(1, fn(product, n) => product * n))
+```
+
+[`std.slice`](../lib/std/slice.jhp) takes arrays and slices. Its read-only
+parameters borrow the elements for the call. The operations below keep
+their original order and need no extra collection.
+
+| Operation | Result on an empty slice |
 | --- | --- |
-| `U64` | Unsigned integers modulo 2⁶⁴. Division and remainder by zero both give zero. Shifts mask their count to six bits. |
-| `Bool` | `true`, `false`, `not`, short-circuit `&&` and `\|\|` |
-| `Bytes` | Counted bytes, including zero. Literals accept `\xNN`, `\n`, `\r`, `\t`, `\\`, `\"`. |
-| `len(b)`, `at(b,i)` | Length and unsigned byte. Out-of-range reads give zero. |
-| `byte(x)`, `store(b,i,x)` | Low eight bits. An out-of-range update preserves b. |
-| `slice(b,i,n)`, `a ++ b` or `cat(a,b)`, `same(a,b)`, `joinBytes(xs)` | Clamped slice, concatenation, content equality and bulk concatenation |
-| `List[A]` | `nil[A]()`, `cons(x,xs)`, `empty(xs)`, `tail(xs)`, `headOr(xs,default)` |
-| `record R(a: A, b: B)` | Strictly positive, immutable fields with constructor `R(a,b)` and projection `r.a` |
+| `sum(xs)` adds in the element type | Zero |
+| `fold(xs, initial, step)` updates the running result | `initial` |
+| `count(xs, test)` counts matches | `0` |
+| `any(xs, test)` stops on the first match | `false` |
+| `all(xs, test)` stops on the first failure | `true` |
+| `find(xs, test)` returns the first match as `Some(value)` | `None` |
 
-A simple `main` accepts any prefix of `(Bytes, List[Bytes], U64)`. These
-values are the standard input, command arguments without the executable
-name and [target identifier](targets.md). The result can be a `U64` exit
-code, `Bytes` for stdout, or `record Output(status: U64, stdout: Bytes,
-stderr: Bytes)`. The [binary frame](../examples/frame.jhl) shows how to
-return a failure.
+For a wider accumulator, try `fold(bytes, 0, fn(a, b) => a + (b as i64))`.
+To keep only the matches in a writable array, use
+`slice.retain(xs[..], fn n => n > 2)` with `import std.slice`. This moves
+the matches to the front. Use the returned slice for the new length.
+If the test writes through another view, `retain` keeps the value it
+passed to the test. Changes to later elements are visible on their turn.
 
-For [interactive I/O](tool.md) a `main` returning `Process` takes no
-arguments, a `List[Bytes]`, or a `List[Bytes]` and the target identifier.
-The generated adapter performs requests. A function never reads hidden
-process state.
+### Keep a new slice
 
-### Input files as values
+What if you only learn the length at runtime and want to keep the input?
+[Pick the readings](../examples/learn/alerts.jhp) above an alarm threshold
+with `filter`, then double each one with `transform`.
 
-A program that consumes a complete list of named inputs can use this
-entry shape. The example copies the first file and returns empty bytes
-when given an empty list.
+```jihoop run
+import std.arena { arena, release }
+import std.slice { filter, transform }
 
-```jhl
-record Source(name: Bytes, contents: Bytes)
-record Output(status: U64, stdout: Bytes, stderr: Bytes)
-def main(files: List[Source], args: List[Bytes], machine: U64): Output =
-    let file = headOr(files, Source("", "")) in
-    Output(0, file.contents, "")
+let mem = arena()
+let readings = [2, 5, 1, 4]
+let alarm = 3
+let high = readings[..] |> filter(mem, fn n => n > alarm)
+let scores = high |> transform(mem, fn n => n * 2)
+println(scores)
+println(readings)
+release(mem)
 ```
 
-Here only the caller can name a file. The adapter consumes `-o NEW`
-before the first `--` and passes through the remaining arguments before
-the separator. Every argument after it names a source, even `-o`.
-A bare `--` passes an empty list. Without the separator, the single
-source has an empty name and contains stdin. A lone `--help` or
-`--version` receives an empty list without waiting for input. These
-conventions apply only to this entry shape.
+The result is `[10, 8]` and the input still holds `[2, 5, 1, 4]`.
+Try changing `alarm` to `5`. With no matches, `high.len` is zero and
+`transform` never calls its function. Write `.len` without parentheses.
 
-With `-o`, a nonzero result leaves the destination untouched. A failed
-read exits 66. Failure to create a new file exits 73. A failed result
-write exits 74 and may leave a partial new file. Malformed or repeated
-`-o` options exit 2. The caller can never be asked by the returned
-`Output` to open an additional path.
+Each step creates a writable slice in the [arena](#records-and-memory)
+`mem`. It reserves room for the input length, even when fewer items
+match. The callback sees each input once in order. `transform` can
+change the element type. Try `fn n => n > 4`. If an element contains
+a pointer or view, copying it still shares the underlying data.
+Finish using both slices before `release(mem)`. To return one, have
+the caller pass in the arena.
 
-## Words with a checked width
+## Records and memory
 
-[Word(n)](../lib/width.md) pairs a U64 with paths showing that
-`1 <= n <= 64` and masking to n bits leaves the value unchanged.
-`exactWord` requires both proofs. `truncateWord` computes the low bits,
-and `checkedWord` returns a sum that reports a possible overflow.
-Narrowing and signed or unsigned widening check their direction.
-The [sensor example](../examples/width.jhl) decodes a signed 12-bit reading.
-The input below gives `-10.1250 C`.
+```jihoop run
+import "@std/io.jhp" { print_int, println }
 
-```sh
-out/jihoop build -o out/sensor examples/width.jhl
-printf '\365\340' | out/sensor
+struct Point { x: i64, y: i64 }
+
+fn move_right(p: *Point) { p.x += 1 }
+
+fn main() {
+    var p = Point { x: 20, y: 0 }
+    let old = p
+    move_right(&p)
+    print_int(old.x + p.x + 1)
+    println("")
+}
 ```
 
-## Exact addition and subtraction
+When a local or parameter has the field's name, write it once.
+`Point { x, y }` means `Point { x: x, y: y }`. You can mix the two forms,
+as in `Point { x, y: 0 }`.
 
-The [bit operations](../lib/bits.jhl) work on any finite number of bit
-columns. The [proofs](../lib/bits_laws.jhl) interpret words as inductive
-natural numbers. For n columns, inputs x and y, incoming bit c and
-outgoing flag f, they establish
+A record literal names each field exactly once. You can write the fields in
+any order. Each expression runs once, from left to right, and its value is
+copied before the next expression runs. Separate fields with commas or
+newlines. Give type arguments explicitly, as in
+`Pair(i64, u8) { first: 40, second: 2 }`. A literal is a value. Bind it with
+`var` to update a field or take its address.
 
-- `sum + f × 2ⁿ = c + x + y` for addition
-- `x + f × 2ⁿ = c + difference + y` for subtraction
+Use [`private` fields](modules.md#publish-an-interface) to keep a
+record or union member inside its defining module. For a complete
+example, see [module signatures](modules.md#module-signatures).
 
-Both inductions include zero columns. The example computes `1000`
-with carry 1 and `1110` with borrow 1. These proofs concern the ripple
-algorithms. The register encoders have separate proofs below.
+`zeroed(T)` returns a value whose bytes are zero. A record lays its fields
+out in declaration order with natural alignment. `size_of(T)` and
+`align_of(T)` produce byte counts. The dot operator follows a pointer to
+a record automatically. `&place` takes the address of a writable place.
+`*p` reads or writes through a pointer, `p[i]` indexes it, and `p + n`
+advances by `n` elements.
 
-```sh
-out/jihoop build -o out/ripple examples/ripple.jhl
-printf '1011 1101\n' | out/ripple
+A string literal can supply [text](#compare-and-slice-text) or a
+zero-terminated `*u8`. Treat its bytes as read-only. Source
+text may contain UTF-8 inside strings. Escapes include `\n`, `\r`, `\t`,
+`\0`, `\\`, `\"`, `\'` and `\xNN`. A pair of backticks delimits a raw string
+that preserves newlines and backslashes. The next backtick ends it.
+The helpers in [io.jhp](../lib/std/io.jhp) stop at the first zero byte.
+
+**Pointer lifetimes.** Jihoop tracks known allocations, releases, aliases
+and byte extents across ordinary code. [Require a proof](safety.md) to
+check every function in a module or file. For raw memory, maintain
+alignment and bounds and only write through pointers to writable storage.
+A local's address expires when the function returns. The compiler uses
+[arena.jhp](../lib/std/arena.jhp) for longer-lived data. `arena()` creates an
+arena, `alloc(a, n)` reserves zeroed bytes and `release(a)` frees every
+mapping in the arena. Pointers use 8 bytes on all native targets and
+4 bytes on wasm32.
+
+Use `alloc_one(Node, a)` for one zero-filled record in an arena, or
+`alloc_array(*Node, a, n)` for `n` null pointers. The result types are
+`*Node` and `**Node`. The array helper checks the element count against
+the 1 GiB allocation limit before multiplying by the target's element size.
+A zero count is valid. Resetting or releasing `a` invalidates both results.
+Use `alloc_slice(Node, a, n)` to keep the count in a writable `[var]Node`
+with checked subscripts. Its elements have the same arena lifetime.
+See [allocation bounds](safety.md) for the proof rules.
+To move its blocks to another arena, call `absorb(dst, a)`. Existing
+pointers now depend on `dst`. Both handles still need a release.
+
+For a growing array, start with a null pointer `data` and zero capacity
+`cap`. Call `reserve_array(a, &data, len, &cap, need)` with the total number
+of slots required. Growth rounds up to a power of two, copies the first
+`len` elements and clears the remaining slots. It updates the pointer and
+capacity in place. Reacquire pointers to elements after growth. Use
+`copy_array(dst, src, n)` to copy `n` elements of the same type in increasing
+index order. Both ranges must have room for all `n` elements.
+
+## Fixed arrays and unions
+
+`[4]f32` stores four consecutive values, aligned like one `f32`. A length
+is a positive integer literal or a named `i64` constant. In type signatures
+use a constant defined directly by a literal, such as `const N = 4`.
+`[2][3]i16` stores two rows of three integers. Use `zeroed([4]f32)`
+or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment and
+array parameters copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
+Read `a.len` for the number of elements, here `3`.
+
+In `let codes = [0, 1, 65535u16]`, the last element sets the type to
+`[3]u16` because both earlier literals fit. A variable or a suffixed
+integer keeps its own type. A `u8` already fits an `i64` destination,
+so `[250, 10u8]` gives `[2]i64`. Write `[250u8, 10]` for two bytes.
+
+In `let pair: [2]u8 = [[7, 14], [28, 42]][1]`, the type describes one row.
+Jihoop checks all four numbers as bytes and selects `[28, 42]`. You can
+also write `([[7, 14], [28, 42]][1..])[0]` to take a slice and select its
+first row. Indexing an existing array keeps the element type it already has.
+
+Indices are zero-based `i64` values. A literal outside the array is
+a compile error. For a dynamic index the compiler must establish
+`0 <= i < a.len` on every path to the access. This also applies to
+`(*p)[i]` for an array pointer. `&a[0]` gives a raw element pointer. The compiler checks known
+extents, but a raw pointer carries no runtime count.
+Types and the entire virtual frame of one function each have a 1 MiB
+limit. Use an arena and a pointer for large collections.
+
+A `union` gives every field offset zero. Its size is the largest member
+size rounded up to the strictest member alignment. Initialize exactly
+one field in a literal. The remaining bytes start at zero. Writing a
+member updates only its bytes. Reading a different member interprets
+the shared bytes as the new type. There is no tag or validity check.
+Use a sum type and `match` if the program must track the active variant.
+
+## Slices
+
+A slice borrows part of an array or another slice. Use `a[lo..hi]` for
+the half-open interval from `lo` up to but excluding `hi`. Either end
+can be omitted. `a[..]` borrows the whole array. The two endpoints are
+evaluated once, left to right. Both endpoints and indices are `i64`.
+To include the last element at a given index, use `a[lo..=last]`.
+For example, `a[..=1]` takes the first two elements. The last index
+must be present and satisfy `0 <= last < a.len`. As with `a[lo..last + 1]`,
+`lo == last + 1` gives an empty slice.
+An invalid literal array range is a compile error. Dynamic ranges must
+satisfy `0 <= lo <= hi <= length`. Indexing requires `0 <= i < s.len`.
+The compiler requires both proofs even when the result is unused.
+
+[This example](../examples/slices.jhp) prints `52`. The write through
+`middle` also changes `xs[1]` to 22.
+
+```jihoop run
+import std.io { print_int, println }
+
+fn sum(xs: []i64) -> i64 {
+    var total = 0
+    var i = 0
+    while i < xs.len {
+        total += xs[i]
+        i += 1
+    }
+    total
+}
+
+fn main() {
+    var xs = [10, 20, 30, 40]
+    let middle = xs[1..3]
+    middle[0] += 2
+    print_int(sum(middle))
+    println("")
+}
 ```
 
-## Multiplication with a high word
+A `let` array gives a read-only `[]T`. A writable array gives a
+`[var]T`, which also passes to a `[]T` parameter. A subrange preserves
+the same permissions. A `let` binding fixes the view itself. The view's
+type controls element writes. Reading a pointer element still lets you
+follow the pointer. Both views store a pointer and an aligned length in
+16 bytes on all targets. Passing a slice copies those two words.
 
-The [natural number model](../lib/product.jhl) splits each argument into
-two parts at a positive radix b. The value of the first argument is
-`xl + b × xh`. The same definition applies to the second. For their
-product, `exactProduct` computes lo, hi and a distance d together with
-proofs of both equations.
+Given `var a = [1, 2]` and `let b = [3]`, both `[a[..], b[..]]` and
+`[b[..], a[..]]` hold two read-only `[]i64` views. Changes through `a`
+stay visible. Mixing a `str` and a `[]u8` in an array gives two byte
+slices, preserving the length of each.
 
-- `lo + b² × hi = (xl + b × xh) × (yl + b × yh)`
-- `d + lo = b² − 1`
+With `let grid = [[1, 2], [3, 4]]`, the expression
+`[for i in 0..2 => grid[i][..]]` gives a separate view of each row.
+`let copy = grid[i]` instead copies a complete row. Take a view of
+the original row if later updates should be visible.
 
-The second equation bounds the low word and makes hi the exact quotient.
-The [decimal example](../examples/product.jhl) uses b = 10. The input
-`9973` multiplies 99 by 73 and prints `7227`. The example uses unary
-numbers for clarity. Use [mulWide](../lib/word.jhl) for machine words.
-The [instruction checks](../proof/README.md) describe the remaining assumptions.
+You can pass `xs` directly to a parameter declared as `[]T`. This borrows
+the storage just like `xs[..]`. Later arguments can still change its
+elements through another reference. The caller must keep the array alive
+while any resulting view is in use. A parameter declared as `[var]T`
+always requires an explicit writable view. A plain generic parameter `T`
+still takes the whole array by value.
 
-```sh
-out/jihoop build -o out/product examples/product.jhl
-printf '9973\n' | out/product
+If you plan to **return a slice**, write `fn tail(xs: []i64) = xs[1..]`.
+Then `tail([1, 2, 3])` borrows the caller's array. With `fn tail(xs)`,
+the parameter would be a private copy. Its storage goes away at return.
+Jihoop reports `JH1035` for a view of that copy or a local array.
+For a new array, return its elements together and slice the result in
+the caller. The same lifetime rule applies to `str(bytes)`.
+
+A comprehension also reuses the space for its loop variable. If you
+see `JH1036` for `[for row in grid => row[..]]`, borrow `grid[i][..]`
+by index as above. These checks follow copies, branches and direct
+calls. If a fixed table holds slices, returning `table[i][j]` requires
+every slice those indices can select to outlive the function.
+In a one-element array, a write to `rows[i]` that passes the bounds
+check always replaces `rows[0]`. Returning `rows[0]` then checks the new view.
+Keep track of storage yourself across raw memory accesses,
+indirect calls and foreign functions.
+
+Use `slice_from(p, count)` for a writable range at a raw `*T`. The
+compiler checks the byte count against the target limit and permits
+null only at length zero. A writable view exposes its raw pointer as
+`s.data`. You must supply aligned writable storage for all elements and
+keep it alive. Never return a view into a local array or use a view after
+its arena is released or reset. A view cannot track storage moved by a
+growing collection. Reacquire it after growth.
+
+To see what changed in 0.26.0, compare
+`jihoop emit-core --runtime-checks -O0 examples/slices.jhp` with
+`jihoop emit-core -O0 examples/slices.jhp`. The default output has
+no `index` instructions. See [bounds proofs](safety.md#require-bounds-at-compile-time).
+
+## Function pointers and SIMD
+
+The [sample processor](../examples/samples.jhp) places the same four
+samples in an array and a vector. It passes a function at runtime and
+prints `21.0 42.0 63.0 84.0`.
+
+```jihoop run
+import std.io
+import std.number
+
+union Samples { values: [4]f32, lanes: f32x4 }
+
+fn amplify(x: f32x4) -> f32x4 { x * f32x4(1.5) }
+
+fn process(samples: [4]f32, filter: fn(f32x4) -> f32x4) -> [4]f32 {
+    let input = Samples { values: samples }
+    let output = Samples { lanes: filter(input.lanes) }
+    output.values
+}
+
+fn main() {
+    let result = process([14.0, 28.0, 42.0, 56.0], amplify)
+    var i = 0
+    while i < 4 {
+        if i != 0 { io.print(" ") }
+        number.print_f32(result[i])
+        i += 1
+    }
+    io.println("")
+}
 ```
 
-## Memory indexed by length
+A concrete function name or `&amplify` produces a typed function pointer.
+`fn(f32x4) -> f32x4` fixes the parameter and result types. Omit the arrow
+for a function returning no value. You can store a pointer in a record,
+put it in an array, return it or call it with ordinary parentheses.
+Check nullable pointers before calling them. A function pointer carries
+no captured variables. Use [`cfn`](targets.md#calling-c-on-linux) for
+a C calling convention on Linux, Jihoox, macOS or Windows.
 
-In the [bounded memory library](../lib/bounded.jhl), `Image(n)` stores bytes
-and a length proof. `Address(n)` requires an index below n. A write of
-a `Word(8)` returns another `Image(n)`, preserving the validity of
-all existing addresses. The [laws](../lib/bounded_laws.jhl) show that
-reading the updated address gives the written value and that a distinct
-address retains its old value. Further proofs apply those two rules to
-a byte exchange.
+| Lanes | Vector types |
+| --- | --- |
+| 16 | `i8x16`, `u8x16` |
+| 8 | `i16x8`, `u16x8` |
+| 4 | `i32x4`, `u32x4`, `f32x4` |
+| 2 | `i64x2`, `u64x2`, `f64x2` |
 
-The [port example](../examples/ports.jhl) exchanges the two UDP ports.
-It requires at least eight bytes and prints
-`00 35 1f 90 00 09 00 00 58` in the following test.
+A vector occupies 16 bytes with alignment 8. Supply one value to evaluate
+it once and repeat it, or one value per lane in memory order. Index lanes
+like array elements. `+`, `-` and `*` work lane by lane on matching vectors.
+Integer lanes also support `&`, `|` and `^`. Float lanes support `/` and
+`float_sqrt`. The [target notes](optimization.md) cover generated instructions.
 
-```sh
-out/jihoop build -o out/ports examples/ports.jhl
-printf '\037\220\000\065\000\011\000\000X' | out/ports | od -An -tx1
+What if the same operation applies to every sample?
+
+```jihoop run
+let samples = f32x4(14, 28, 42, 56)
+let louder = samples * 1.5
+println(louder)
+println([for x in louder => x / 3])
 ```
 
-## Reactive programs and freestanding code
+A scalar on either side acts like a single-argument vector constructor.
+`samples * 1.5` uses the same lane operations as `samples * f32x4(1.5)`.
+The scalar runs once and must fit the lane type. The first line of output
+is `[21.0, 42.0, 63.0, 84.0]`. The comprehension builds a fixed array.
+You can use `for x in louder` and `louder.len` to visit or count the four
+lanes. A vector does not provide a slice view.
 
-The [stream example](../examples/stream.jhl) normalizes CR, LF and CRLF.
-It declares `record Transition(next: U64, output: Bytes)` and a pure
-`main(state: U64, input: U64): Transition`. The driver starts at state
-zero and calls the function once per byte. It writes each response
-without waiting for EOF. Only the next U64 crosses the step boundary,
-so the driver can reclaim all temporary storage after each response.
+## Compare and slice text
 
-```sh
-out/jihoop build -o out/filter examples/stream.jhl
-printf 'one\r\ntwo\r' | out/filter
-out/jihoop object -o out/pages.o examples/object.jhl
+Give a move a score. Jihoop infers an array of five `str` values and
+checks each command by its bytes. What happens if you replace `"slide"`
+with `"Slide"` in the array?
+
+```jihoop run
+fn points(move) = match move {
+    "jump" => 10,
+    "turn" => 1,
+    "slide" => 20,
+    _ => 0
+}
+
+let moves = ["jump", "turn", "slide", "jump", "turn"]
+var total = 0
+for move in moves {
+    total += points(move)
+}
+println(total)
 ```
 
-The [object example](../examples/object.jhl) defines page rounding with
-an overflow-safe formula. [`object` and `header`](abi.md) emit a matching
-object and header for the selected C ABI. `jihoop_main` accepts up to six
-`U64` or `Bool` arguments. An optional leading `Bytes` takes two argument
-slots, leaving space for up to four more words.
+The five moves score `42`. The change takes the score down to `22`.
+An unrecognized command takes the `_` branch. Every string match needs
+a final wildcard. Two spellings of the same bytes, like `"A"` and
+`"\x41"`, count as the same pattern.
 
-The [UDP example](../examples/object_bytes.jhl)
-exports `uint64_t jihoop_main(const unsigned char *data, uint64_t length, uint64_t offset)`.
-The caller must keep the range readable and unchanged for the whole call.
-The view uses a stack descriptor and borrows the bytes without copying.
-A null pointer is valid only when the length is zero. The compiler rejects a reachable computation that
-requires an allocator or OS runtime. The emitted object has no startup
-code, syscalls or external library dependencies.
+- `let name: str = "Ada"` gives you a read-only view of three bytes.
+  Try `name == "Ada"`, `name.len` and `name[1..]`. The last expression
+  is another `str` containing `"da"`. Slicing never copies the bytes.
+- `str` measures **bytes**. `"☀".len` is `3`. Indexing and iteration give
+  `u8` values. `==` and `!=` compare every byte, including zeros, with no
+  case folding or Unicode normalization. `println("A\0B")` writes
+  all three bytes and a newline.
+- `str(bytes)` borrows a `u8` array or slice. Keep the underlying storage
+  alive as long as you use the view. Edits to that storage are visible.
+  Pass a `str` or a quote to a function expecting `[]u8` to read its
+  bytes. For example, `let bytes: []u8 = "A\0B"` gives `[65, 0, 66]`.
+  A byte slice compares with text by content. When a function returns
+  `str` on one path and `[]u8` on another, it infers `[]u8` in either
+  order. The result borrows the bytes and keeps the original length.
+- A list of quotes such as `["Ada", "Lin"]` becomes `[2]str`. An
+  untyped parameter in `fn size(s) = s.len` receives a `str` when
+  you call `size("Ada")`. An inferred function result, an `if` or a
+  `match` that chooses between quotes also keeps the length.
+- Write `var name: str = "Ada"` for editable text. An unannotated
+  `var name = "Ada"` keeps the C pointer type `*u8` and can later hold
+  an arbitrary pointer. An immutable `let` or `const` that names a
+  literal keeps its length for text operations. Indexing a known literal
+  checks the bounds and lets you read the terminator at `name.len`.
+  With `str` or `[]u8` the last readable byte is at `name.len - 1`.
+  Raw pointer operations still require you to check the bounds.
+- For a C interface, use `fn title() -> *u8 = "Game"` and
+  `let args: [2]*u8 = ["one", "two"]`. A list ending in `null` also
+  infers pointers. A `[]*u8` parameter accepts both `["git", "status"]`
+  and `["git", "status"][..]`. If you already have an array of `str`,
+  slicing it still produces `[]str`. A literal or an immutable choice of literals can fill
+  a `*u8` parameter. A slice of text has no such guarantee.
+- Two ordinary `*u8` pointers compare addresses. If `p` points to a
+  readable NUL-terminated string, `str(p)` scans to the first zero.
+  The compiler requires proof that `p` is non-null. Use a byte slice when you already have a length,
+  as in `str(buffer[..n])` after reading `n` bytes.
 
-A [12-bit adder](../examples/object_width.jhl) uses the same checked
-`Word(12)` definitions as the sensor. The compiler checks the whole
-call graph before representing a value with erased trailing fields as
-one machine word. No allocation is needed in the resulting object.
+## Building strings
 
-```sh
-out/jihoop object -o out/bias.o examples/object_width.jhl
+[Make a greeting](../examples/learn/message.jhp) for each name. Change
+`Ada` to `Jo` in the array. What will the second line print?
+
+```jihoop run
+import std.arena { arena, release }
+
+fn greet(mem, name) = format(mem, f"Hello, {name}!")
+
+let mem = arena()
+let greetings = [for name in ["Ada", "Lin"] => greet(mem, name)]
+println(greetings)
+println(greetings[0] == "Hello, Ada!")
+release(mem)
 ```
 
-### Higher-order functions without a heap
+Each call to `format` stores new text in `mem`. You can compare, slice
+and return that `str`. Use it before `release(mem)` or `reset_arena(mem)`.
+The example prints `[Hello, Ada!, Hello, Lin!]` and `true`. Changing the
+first name makes the second line `false`.
 
-The [two-channel example](../examples/object_fold.jhl) calls the same
-recursive accumulator twice with different functions. For each complete
-pair of bytes it adds `a × left + b × right` modulo 2⁶⁴. An odd byte
-at the end is ignored. One of its functions captures another function.
+`format(mem, "answer", 42)` produces `"answer 42"`. It spaces and formats
+the values exactly like `print` and preserves zero bytes in counted text.
+Use `format(mem, f"{left}{right}")` to join two pieces without a space.
+If you only need to display them, `print` needs no arena.
 
-```sh
-out/jihoop object -o out/fold.o examples/object_fold.jhl
-out/jihoop test object
+### Working with C strings and buffers
+
+Use `std.bytes.has_prefix`, `has_suffix` and `compare` with NUL-terminated
+strings. An empty prefix or suffix always matches. The sign of `compare`
+gives lexicographic order by unsigned byte. `ascii_digit` and `ascii_lower`
+only recognize ASCII digits and uppercase letters respectively.
+`ascii_space` accepts a space or a byte from 9 through 13.
+`equal_bytes(left, right, count)` compares a fixed number of bytes,
+including any zeros. Both ranges must contain at least `count` bytes.
+`copy_bytes(dst, src, count)` copies in increasing address order. If
+`dst` starts inside `src`, later reads see earlier writes. For example,
+`copy_bytes(p + 2, p, 4)` turns a writable buffer containing `abcdef`
+into `ababab`. Both functions accept any byte alignment.
+
+For slices, `std.bytes.copy_into(dst, src)` accepts a writable `[var]u8`
+destination and a read-only `[]u8` source, including a `str`. It copies
+all source bytes in the same forward order, including embedded zeros,
+and leaves the remaining destination bytes alone. A short destination
+returns `false` before the first write.
+
+Use `std.bytes.move_within(data, to, from, count)` when an overlapping copy must preserve
+the original source bytes. For example, shifting the first four bytes of
+`abcdef` two places to the right produces `ababcd`. The length check and
+the treatment of any unused destination bytes are the same as for `copy_into`.
+
+```jihoop run
+import std.bytes { copy_into }
+
+var packet = [0u8, 0, 0, '!']
+let source: str = "abc"
+let replacement: str = "xyz"
+println(copy_into(packet[..], source), str(packet[..]))
+println(copy_into(packet[..2], replacement), str(packet[..]))
 ```
 
-```c
-#include <stdint.h>
-extern uint64_t jihoop_main(const unsigned char *samples, uint64_t length,
-                            uint64_t a, uint64_t b);
+This prints `true abc!` followed by `false abc!`. The second destination
+has space for just two bytes.
+
+```jihoop run
+import std.arena *
+import std.io { println }
+
+fn main() {
+    let a = arena()
+    let b = buffer(a)
+    append_string(b, "score =")
+    push(b, ' ')
+    append_int(b, -42)
+    println(as_c_string(b))
+    release(a)
+}
 ```
 
-When the compiler can determine the function at each call site, it
-[specializes the callee](../compiler/lower_object.jhl) and passes captured
-values as ordinary arguments. A recursive call can reuse the same code
-with different values. A closed function takes no environment slots.
-The freestanding subset excludes calls through a function selected at
-runtime and recursion that grows the captured environment indefinitely.
-Ordinary executables can allocate closures for both cases.
+The program prints `score = -42`. `as_c_string` borrows the buffer until its
+next mutation. It writes a trailing zero without changing `b.len`. Use
+`append(b, data, count)` and `write_all(fd, b.data, b.len)` for binary data
+that can contain zeros. To keep a copy, use `substring(a, b.data, b.len)`.
 
-### Returning a state and a result
+`int_string(a, value)` returns an arena-owned decimal string. For a local
+temporary, pass the address of a `std.bytes.IntBuffer` to
+`std.bytes.format_int` for a NUL-terminated pointer or
+`std.bytes.format_int_text` for a `str`. Both results borrow the buffer
+until its next use and handle the entire signed 64-bit range.
 
-A two-field record of `U64` or `Bool` returns two 64-bit integers in
-field order. Linux x86-64 uses RAX and RDX. ARM64 uses X0 and X1. On Windows
-the caller supplies a hidden pointer to the result. A Boolean occupies a full
-word with value 0 or 1. The [ring reader](../examples/object_pair.jhl)
-returns the next cursor and a byte. An invalid cursor is preserved and
-the byte slot contains 256.
+```jihoop run
+import std.bytes { IntBuffer, format_int_text }
 
-```sh
-out/jihoop object -o out/ring.o examples/object_pair.jhl
+var digits = zeroed(IntBuffer)
+let text = format_int_text(&digits, -42)
+println(text, text.len)
 ```
 
-```c
-#include <stdint.h>
-struct sample { uint64_t next, value; };
-extern struct sample jihoop_main(const unsigned char *, uint64_t, uint64_t);
+This prints `-42 3`. The length counts the sign and digits.
+
+## Inline assembly
+
+A native `asm` expression names its input registers, gives a sequence of
+instructions and optionally selects one result register. This x86-64
+function doubles its argument.
+
+```text
+fn twice(n: i64) -> i64 {
+    asm {
+        in rax = n
+        add rax, rax
+        out rax
+    }
+}
 ```
 
-Build a pair in return position, including under `let` and `if`.
-A tail call can forward the result of a recognized arithmetic operation
-such as `mulWide`. Some [local records](../tests/storage-fields.jhl) can
-be split into fields. Others need a representation that freestanding
-code cannot provide. With a system C compiler, try the [multifunction
-ABI test](../tests/formats/README.md).
+The [AArch64 version](../examples/native/double.aarch64.jhp) uses
+`in x1 = n`, `add x0, x1, x1` and `out x0`. Use a target-specific
+[source file](targets.md) when building for both architectures.
 
-## Check and reproduce the compiler
+- Each `in` takes an integer, boolean or pointer expression. The compiler
+  evaluates and copies inputs once from left to right before loading the
+  registers together. Each register can have one input.
+- Separate instructions with newlines or semicolons. Explicit register
+  reads require a preceding input or write. Use a final `out` for an
+  `i64` result. Omitting it gives the block no value.
+- The compiler treats every block as having side effects, including
+  possible memory writes. The caller is responsible for addresses and
+  the operating system's register conventions. Ordinary inline blocks
+  have no labels, jumps, calls or stack manipulation.
 
-The [compiler proofs](../proof/README.md) relate 16 scalar programs and
-the [lamp function](../examples/kernel/lamp.jhl) to models of their
-object code on all four targets. Induction covers lowering expression
-trees up to a checked depth. Start with the smaller
-[stack machine](../examples/verified_stack.jhl).
+| Target | Registers | Instructions |
+| --- | --- | --- |
+| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov movzx xchg add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
+| AArch64 | `x0` through `x12` | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
-```sh
-out/jihoop prove examples/verified_stack.jhl
-out/jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
-out/jihoop build selfhost -o out/next
-cmp out/jihoop out/next
-out/jihoop test
+Use `syscall` on x86-64 Linux or Jihoox and `svc` on AArch64 Linux.
+Operands default to 64 bits. Use `mov rax, [rdi]` or `ldr x0, [x1]` for a load,
+and `mov [rdi], rax` or `str x0, [x1]` for a store. An immediate shift
+count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64
+`syscall` overwrites `rcx` and `r11`. The block must define them again
+before reading them. Inline assembly is unavailable in `comptime` and
+on wasm32.
+
+For an 8-bit or 16-bit x86-64 device register, use `movzx eax, byte [rcx]`
+or `movzx eax, word [rcx]`. Both read only the requested width and
+zero-extend the result to all of `rax`. Use `out rax` to return it.
+For a store, bind the value to `rax` and use `mov [rcx], al` for its low
+byte or `mov [rcx], ax` for its low 16 bits. Neither reads the destination.
+
+On x86-64, use `mov eax, [rcx]` or `mov [rcx], eax` to access exactly
+four bytes, for example a 32-bit device register. The load clears the
+upper half of `rax`. The store writes its low 32 bits. Bind `rax` for
+inputs and results. Use `mfence` to order memory reads and writes.
+
+On x86-64, `xchg [rcx], rax` atomically replaces an aligned 64-bit word
+with the value in `rax` and returns the previous word in `rax`. Both
+registers need initial values. Use [`std.atomic.exchange`](../lib/std/atomic.jhp)
+for the same operation in Jihoop code on x86-64.
+
+`rdtsc` puts the high and low halves of the time-stamp counter in
+`rdx` and `rax`. It does not serialize instruction execution. See the
+[UEFI timing example](targets.md#x86-64-uefi) for how to combine the halves.
+
+### x86-64 system instructions and entry points
+
+The UEFI target also accepts `cli`, `sti`, `hlt`, `int n`, `lgdt [reg]`,
+`lidt [reg]`, `ltr ax`, `invlpg [reg]`, `mov` to and from `cr0`, `cr2`,
+`cr3` and `cr4`, `rdmsr` and `wrmsr`. Set `rcx` to the MSR number and
+use `rdx:rax` for its high and low 32-bit halves.
+
+For port I/O, bind the port number to `rdx` and any value to write to
+`rax`. Reads zero-extend the result into `rax`. Choose the width that
+matches the register.
+
+| Width | Read | Write |
+| --- | --- | --- |
+| 8 bits | `inb al, dx` | `outb dx, al` |
+| 16 bits | `inw ax, dx` | `outw dx, ax` |
+| 32 bits | `inl eax, dx` | `outl dx, eax` |
+
+```text
+fn read_byte(port: u16) -> u8 {
+    asm { in rdx = port; inb al, dx; out rax } as u8
+}
 ```
 
-The [bootstrap guide](bootstrap.md) describes the four native seeds
-and their provenance. `build selfhost` reads the sources in `compiler`
-in bytewise name order. Jihoop's own `main` goes through the regular
-program entry checks and code generation.
+Use `asm entry` for a hardware entry point that needs to save registers
+before a function prologue. Evaluating it returns a `*u8` pointing to its
+first instruction. The compiler skips the body during evaluation.
 
-## Trust and limits
+```text
+fn switch_stack() -> *u8 {
+    asm entry {
+        mov [-4096], rsp
+        mov rsp, [-4088]
+        jmp [-4080]
+    }
+}
+```
 
-This is an experimental cubical calculus. It supports explicit universe
-levels, Pi, Sigma, positive records, lists, computational paths, a
-free De Morgan interval, composition and a computational fragment of
-Glue and univalence. The checker may leave open computations stuck or
-reject a term at an implementation limit. The extractor rejects a
-reachable cubical eliminator that cannot be reduced to executable code.
-Universe paths can have an observable runtime action.
+This example presumes an OS has mapped the last virtual page with a slot
+for the old stack, a new stack pointer and a continuation address. The
+entry receives all 16 integer registers directly, without `in` or `out`.
+It can use `[base + displacement]` and `[displacement]` with signed
+32-bit displacements, `push` (register, memory or signed 32-bit value),
+`pop` (register), `cld`, `mov` from `ax` to `ds`, `es` or `ss`,
+`fxsave64` and `fxrstor64` on aligned memory, and `call reg` or
+`call [address]`. A callback received in `r8` can be invoked with
+`call r8`. End the entry with `ret`, `retfq`, `iretq`, `jmp reg`,
+`jmp [address]` or `ud2`.
+The caller supplies a valid stack, alignment and saved state. A call to
+a UEFI `c_callback` requires the x64 calling convention, including
+32 bytes of home space. The compiler cannot verify this contract.
 
-The [instruction selector](../compiler/x64select.jhl) recognizes complete
-arithmetic expression trees, including flag formulas. All other trees
-take the general compilation path. A scope or kernel judgement about a
-source term does not establish machine-code correctness. The seed,
-kernel, extraction, emitter and process boundary still require trust.
-Byte-for-byte bootstrap comparison tests reproducibility.
+`import "@std/prelude.jhp" *` provides I/O and allocation on hosted targets.
+On [x86-64 UEFI](targets.md#x86-64-uefi), use the firmware console and boot services.
+The [Linux wrappers](../lib/libjihoop/linux.jhp) use the target's
+[assembly routine](../lib/libjihoop/crt.jhp). Existing Linux calls to
+`syscall(number, ...)` use the same routine, accepting up to six integer
+or pointer arguments and filling missing words with zero. Wasm uses WASI.
 
-[Collection](memory.md) can pause execution. Large inputs, deep recursion
-and allocations can still exhaust resources. [Board and C entries](stack.md)
-must be compilable without a heap. The [systems examples](../lib/README.md)
-cover a 128-bit accumulator, endian conversion and ELF entry lookup.
+## Sum types and patterns
+
+```jihoop run
+type Token = End | Number(i64) | Pair(i64, i64)
+
+var total = 0
+for token in [Number(19), Pair(20, 3), End, Number(4)] {
+    match token {
+        Number(n) => total += n
+        Pair(a, b) => total += a + b
+        End => break
+    }
+}
+println(total)
+```
+
+The loop stops at `End`, so it prints `42`. Move `End` past `Number(4)` to
+get `46`. Each arm can give a value, make one assignment or leave with
+`return`, `break` or `continue`. Use braces for several statements.
+An assignment has type `()`. Only arms that reach the end of the match
+have to agree on a result type.
+
+A constructor creates an ordinary value with a tag and enough inline space
+for the largest payload. No allocation is implicit. Use explicit pointers
+for recursive data as in [tree.jhp](../examples/tree.jhp).
+
+A `match` evaluates the subject once. The compiler checks constructor
+names, payload arity, duplicate bindings, result types and coverage. The
+pattern `_` handles remaining constructors. A payload binding can also
+be `_`. Use a second match for a nested sum. Constructors share the
+scope of their defining module. Use `opt.Some(n)` in a pattern when
+you import the Option module as `opt`.
+
+You can also match booleans and integers in ordinary code. For example,
+`match ready { true => "go", false => "wait" }` covers both values.
+For numbers, use literal patterns and a final `_` for the remaining values.
+
+```jihoop run
+fn label(n) = match n {
+    0 => "none"
+    1 => "one"
+    _ => "many"
+}
+println(label(0), label(1), label(12))
+```
+
+The compiler checks that each literal fits the input type and rejects
+duplicates, even when written differently (`1` and `0x01`). A byte
+subject can also use a pattern like `'a'`. A final `_` becomes unnecessary
+if every value of a small integer type is covered.
+
+### Open a single case
+
+Which score is the first to reach the minimum? Use `if let` to name
+the value inside `Some` only when the search succeeds.
+
+```jihoop run
+import std.slice { find }
+import std.option { Some }
+
+let scores = [1, 4, 9]
+for minimum in [3, 10] {
+    if let Some(score) = scores |> find(fn n => n >= minimum) {
+        println(score)
+    } else {
+        println("no score")
+    }
+}
+```
+
+The first search prints `4`. No score reaches 10, so the second search
+prints `no score`. Change `10` to `9` and predict the next result.
+
+- The expression after `=` runs once. Only the matching block can use
+  `score`. The `else` is optional. Use `match` to check every case.
+- Use the same constructor patterns as in `match`. For example,
+  `if let Pair(x, _) = p { println(x) }` ignores the second value.
+- `while let` repeats the test before every iteration. With `read_int`
+  and `Ok` from [`std.input`](api.md#read-a-number-or-a-line),
+  `while let Ok(n) = read_int() { println(n) }` echoes integers up to
+  the first invalid line or end of input. Use `match` for a distinct
+  error message on invalid input.
+
+## Compile-time execution
+
+```jihoop run
+import "@std/io.jhp" { print_int, println }
+
+const SIX = 2 * 3
+
+fn twice(n: i64) -> i64 { n + n }
+
+fn main(argc: i64) {
+    let base = comptime { twice(SIX) + 28 }
+    print_int(base + twice(argc))
+    println("")
+}
+```
+
+The compiler evaluates `const` initializers and explicit `comptime`
+expressions. Use parentheses or a block to include a whole calculation.
+The example computes `base` as 40 and then reads `argc` at runtime.
+
+Functions with contracts and [verified modules](modules.md) can use
+compile-time results. Their constant expressions must call verified
+functions directly. The compiler follows dependencies through ordinary
+constants, imports and array lengths.
+
+```jihoop run
+fn columns(n: i64) -> i64 requires 0 <= n < 10 = n + 1
+const WIDTH = columns(5)
+const ROW = WIDTH * 2
+
+fn cells() -> i64 ensures result == 12 = comptime ROW
+println(cells())
+```
+
+This prints `12`. Remove the `requires` clause and `columns` becomes an
+ordinary function. The compiler then rejects the use of `ROW` in `cells`
+and names `WIDTH` as the source of the unchecked call. A signed `i64`
+overflow or raw pointer cast used to compute a constant also prevents
+its use in verified code. Unsigned arithmetic still wraps at its declared width.
+
+To name a string, write `const HELLO = "Hello"`. A second name such as
+`const GREETING = HELLO` refers to the same zero-terminated bytes. The
+default type is `*u8`. Use `const HELLO: str = "Hello"` to keep the length
+with the address. The compiler emits the literal once when used and
+does no pointer arithmetic or memory reads at compile time.
+
+You can also name a whole list. With `const MOVES = ["jump", "turn", "slide"]`,
+the type of `MOVES` is `[3]str`. A literal index selects another constant,
+as in `const LAST = MOVES[2]`. Its byte count `LAST.len` is available at
+compile time. Nested lists work the same way. This support covers literal
+data and copies. Read the bytes themselves at runtime.
+
+The calculation supports local bindings, loops, recursive calls, matches,
+fixed arrays, union fields, floating-point arithmetic and explicit vectors. You can read and write fields of local records, including
+nested records. The following calculation returns a record by value.
+
+```jihoop run
+import "@std/io.jhp" { print_int, println }
+
+struct Pair(A, B) { first: A, second: B }
+
+const DATA = comptime {
+    var p = Pair(i64, u8) { first: 39, second: 2 }
+    p.first += 1
+    p
+}
+
+fn main() {
+    print_int(DATA.first + DATA.second as i64)
+    println("")
+}
+```
+
+The expression cannot read its enclosing function's runtime
+locals. System calls, string addresses and memory operations through
+pointers are unavailable. Runtime function addresses and indirect calls
+are unavailable as well. The result must contain no pointer types.
+Each evaluation has a budget of one million units for instructions,
+frame slots and copied words, plus a call-depth limit of 128. Cyclic
+dependencies between constants or unfinished function bodies are errors.
+
+## Types and functions as compile-time arguments
+
+```jihoop run
+import "@std/io.jhp" { print_int, println }
+import "@std/option.jhp" { Option, Some, map, value_or }
+
+fn double(n: i64) -> i64 { n * 2 }
+
+fn main() {
+    let x: Option(i64) = Some(21)
+    let answer = x |> map(double) |> value_or(0)
+    print_int(answer)
+    println("")
+}
+```
+
+The declaration `type Option(T) = None | Some(T)` defines a family of sum
+types. Records and sums can have several type parameters. Type applications
+supply them in order, as in `Pair(i64, u8)`. `Some(21)` gives
+`Option(i64)`. A payload-free constructor may use an expected type, as
+in `let x: Option(i64) = None`, or a qualifier such as `Option(i64).None`.
+
+In `[None, Some(42)]`, the second element tells the compiler what the
+first one could contain. The same rule works across `if` branches, `match`
+arms and returns in one function. For example, `if ready { None } else
+{ Some(42) }` gives `Option(i64)`. If both branches give `None`, supply
+the type yourself.
+
+An empty branch also leaves the expected type available to a call in
+another branch. Suppose `read()` returns `Option(T)`. In
+`let n: i64 = value_or(if offline { None } else { read() }, 0u8)`,
+`read()` can infer `T` as `i64` in either branch order.
+
+A generic function can start with several parameters such as
+`comptime T: type, comptime U: type`. You can supply a leading prefix of
+the type arguments explicitly. For example, `map(i64, Some(21), double)`
+leaves the output type to inference. The compiler uses ordinary arguments
+in order, then the callback signatures in order. An expected
+result type can fill remaining gaps.
+
+In `None |> value_or(42)`, the fallback `42` makes the missing value an
+`Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error
+for one type and the fallback for the other. The compiler checks all
+arguments in their original order. A callback can also supply a type
+missing from the payload. For example, if
+`even` takes an `i64` and returns a `bool`, both `map(None, even)` and
+`None |> map(even)` give `Option(bool)`. A bare `null` gives no type information.
+Type-checking the body happens once for each concrete instance used.
+
+In `let n: i64 = value_or(None, 255u8)`, the fallback selects `u8` and
+the caller widens the result to `i64`. Arithmetic inside a generic
+function still uses the selected width. To use `i64` inside the function,
+pass it explicitly, as in `value_or(i64, None, 255u8)`.
+
+The fallback also selects `u8` after an earlier `?`. For example, if
+`x` has type `Option(i64)`, then `let prior = x?` followed by
+`let n = value_or(None, 255u8)` still gives a byte. When `x` is
+`Some(42)`, adding one to `n` gives 0.
+
+Declare one or more `comptime` function parameters after the ordinary
+parameters. In [map](../lib/std/option.jhp) the parameter
+`comptime f: fn(T) -> U` can change the element type. Pass a function expression or the
+name of a function with a matching signature. You can forward that name
+to another function taking a compile-time callback.
+
+An expected result can also fill a gap in a generic callback's signature.
+In `let total: Option(i64) = None |> map(slice.sum)`, the result tells
+[`slice.sum`](../lib/std/slice.jhp) to return an `i64`. It takes a
+slice of that same type, so the missing row has type `[]i64`. A callback
+such as `fn twice(x) = x + x` does not declare that relationship. Give
+the input type explicitly with `None |> map(i64, twice)`.
+
+In the [fold example](../examples/callbacks.jhp), `fold` takes two callbacks,
+`comptime success: fn(T) -> R` and `comptime failure: fn(E) -> R`.
+`Ok(21) |> fold(twice, fallback)` calls `twice` and returns `42`.
+`fold(Err(true), twice, fallback)` calls `fallback` and returns `7`.
+Both calls share one specialization. The compiler uses the type arguments
+and the identity of each callback in argument order. It emits direct calls
+and passes no runtime arguments for the callbacks.
+
+### Choose code by type
+
+Give a type parameter a default when callers can leave it out entirely.
+For example, `fn blank(comptime T: type = i64) -> T = zeroed(T)` returns
+`0` for `blank()`. Writing `blank(bool)` or `let ready: bool = blank()`
+gives `false`. Explicit arguments, values and a known result type take
+priority. A default may use an earlier type parameter. When a named
+callback or a lambda still needs an input type, the compiler can use the
+enclosing call's result type or default. It keeps any type already
+selected by the callback's own signature and defaults.
+
+In `let n: i64 = (read()) + 1`, the annotation applies to the sum.
+Parentheses around the call leave its type arguments alone. If `read`
+defaults to `u8` and returns 255, both `read() + 1` and `(read()) + 1`
+give 0. Write `read(i64) + 1` to get 256. Supply the type explicitly
+when the call has no default or other way to infer it.
+
+The same rule applies when an `if` or `match` supplies the byte.
+In `let n: i64 = (if ready { read() } else { 0u8 }) + 1`, the selected
+byte is incremented before the result widens. With the same `read` as
+above, `n` is 0 when ready and 1 otherwise.
+
+Prefix operators also use the operand's width. For the same byte,
+`let n: i64 = -read()` gives 1 and `~read()` gives 0. To negate in
+`i64`, write `-read(i64)` and the result is `-255`.
+
+An `f32` or `u64` destination can still guide numeric literals, as in
+`let rate: f32 = 1 + 0.25` or `let next: u64 = 18446744073709551615 + 1`.
+This precision alone cannot supply a generic operand's type. Given
+`fn quarter(comptime T: type = f64) -> T = 0.25`, the `1` in
+`1 + quarter()` leaves the call at its default `f64`. In
+`1f32 + quarter() + 1`, the first operand supplies `f32` to the call.
+You can also write `1 + quarter(f32)`.
+
+Inside the function, `if comptime T == bool { !x } else { x + 1 }`
+chooses a block using the exact type of `T`. You can use `!=` too. The
+compiler checks and emits the selected block for that specialization.
+There is no type test at runtime. Test both cases because a call using
+one type leaves the other block unchecked.
+
+[Parsing an integer](api.md#read-a-number-or-a-line) uses this feature
+to handle both a text view with a known length and a C string.
+
+## Returning a value or an error
+
+[Result](../lib/std/result.jhp) defines `type Result(T, E) = Ok(T) | Err(E)`.
+An annotation on a variable, argument or function result can supply both
+types. In isolation, `Ok(42)` leaves the error type unknown. Use a
+qualified constructor such as `Result(i64, u8).Ok(42)` in that case.
+
+```jihoop run
+import "@std/io.jhp" { println }
+import "@std/result.jhp" { Ok, Result, map_ok, result_or }
+
+fn even(n: i64) -> bool { n % 2 == 0 }
+
+fn main() {
+    let parity: Result(bool, *u8) = Ok(42) |> map_ok(even)
+    if result_or(parity, false) { println("42") }
+}
+```
+
+Here `42` determines the input type `i64`, `even` returns `bool` and the
+annotation supplies the missing error type `*u8`. The direct call
+`map_ok(Ok(42), even)` works with the same annotation. Removing it
+leaves the error type unknown. The callback runs only on a
+success. Use `map_err` to transform an error, or `and_then` to call another
+function that can fail with the same error type. Use `is_ok` and `is_err`
+for a boolean test. `result_or` takes an eagerly evaluated fallback.
+The [division example](../examples/result.jhp) handles both paths with
+a match.
+
+The next stage can also supply the missing type. Here `show` takes a
+`Result(i64, *u8)`, so the successful input needs no error annotation.
+The two lines print `42` and `sold out`.
+
+```jihoop run
+import std.result { Result, Ok, Err, map_ok }
+
+fn twice(n: i64) = n * 2
+fn show(item: Result(i64, *u8)) {
+    match item { Ok(n) => println(n), Err(message) => println(message) }
+}
+
+Ok(21) |> map_ok(twice) |> show
+Err("sold out") |> map_ok(twice) |> show
+```
+
+### Stop at the first missing value or error
+
+A ticket costs seven credits. Before multiplying, check that enough
+seats are available.
+
+```jihoop run
+import std.result { Ok, Err }
+
+fn tickets(count) {
+    if count < 1 { return Err("choose at least one seat") }
+    if count > 6 { return Err("not enough seats") }
+    Ok(count)
+}
+
+fn cost(count) = Ok(tickets(count)? * 7)
+
+println(cost(6))
+println(cost(0))
+println(cost(8))
+```
+
+You get `Ok(42)`, `Err(choose at least one seat)` and `Err(not enough seats)`.
+In `tickets(count)?` the call runs once. `Ok(n)` gives you `n`. An `Err`
+immediately returns from `cost` with the same error, skipping the
+multiplication. In `tickets`, `Ok(count)` supplies the success type and
+the two `Err` returns supply the error type. `cost` inherits that error type.
+
+The same operator works for `Option`. Use `Some(x? + y?)` inside an
+option-returning function. If `x` is `None` the function returns `None`
+without evaluating `y`. Chain operations such as `find(items, ready)?.name`
+or `items |> find(ready)?`. A question mark exits the innermost function,
+including an anonymous callback. At the entry point use `match` to decide
+what to show.
+
+A left operand with a known type can also guide a call through `?`.
+Suppose `rate(day)` returns `Option(T)` and `T` defaults to `f64`.
+Both `1f32 + rate(day)?` and `1f32 + (day |> rate)?` use `f32`.
+Writing `1 + rate(day)?` leaves the call at its default `f64`.
+
+In `let n: i64 = last |> count?`, the annotation guides `count` just
+as in `let n: i64 = count(last)?`. If `count` returns `Option(T)` and
+its input leaves `T` unknown, both calls select `i64` even inside a
+function that returns `Option(u8)`.
+
+If `T` defaults to `u8`, both `let n = count(last)?` and
+`let n = (count(last))?` keep that default, even in a function returning
+`Option(i64)`. The function can return a different success type. With
+`Result`, the error type must match, so it takes priority over a default.
+
+In a function returning `Result(bool, *u8)`, you can write
+`let n = (if ready { Ok(42) } else { Ok(0) })?`. The two arms supply
+`i64` and the function supplies the missing error type `*u8`.
+An explicit `Err` in either arm must carry that exact error type.
+
+The two types can come from different places. Suppose `x` has type
+`Result(u8, *u8)` and `count` returns `Result(T, E)`. In
+`let n: i64 = count(x?)?`, the binding supplies `T` and the inner
+`?` supplies `E` as `*u8`, even when the function's result is inferred.
+
+Both the operand and the surrounding function result must come from the
+same sum declaration. Its only two constructors must be `Some(T)` and
+`None`, or `Ok(T)` and `Err(E)`, in either order. The success type can
+change. The error type must agree exactly. Use `map_err` first if you
+need a conversion. The operator lowers to an ordinary tag test and return.
+The separate proof notation `by ?` still reports an unfinished goal.

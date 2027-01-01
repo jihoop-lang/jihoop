@@ -1,0 +1,230 @@
+// A spatial precondition is a separating conjunction of initialized
+// one-word cells. Both permissions require a distinct live location.
+// Only owns permits updates. Both permissions return to the caller.
+struct Resource {
+    length: i64
+    view: bool
+    ordered: bool
+    slot: i64
+    writable: bool
+    next: *Resource
+}
+
+struct Location {
+    allocation: *ArenaAllocation
+    node: i64
+    edge: i64
+    dynamic: bool
+    buffer: *Resource
+    start: *Linear
+    index: *Linear
+    slot: i64
+    writable: bool
+}
+
+fn symbolic_function(f: *Function) -> bool {
+    return f != null && f.contract_item != null && f.contract_item.contract.integer != null
+}
+
+fn cell_type(c: *Compiler, ty: *Ty) -> bool {
+    return ty.kind == TY_PTR && ty.base == c.int_ty
+}
+
+fn resource_at(law: *IntContract, slot: i64) -> *Resource {
+    var r = law.resources
+    while r != null && r.slot != slot { r = r.next }
+    return r
+}
+
+fn parameter_cell(scope: *FormulaScope, t: *Token) -> i64 {
+    let slot = parameter_slot(scope.c, scope.f, t)
+    if !cell_type(scope.c, find_field(scope.f.args, t.text).ty) {
+        error(t, "expected a pointer to an i64 cell")
+    }
+    return slot
+}
+
+fn spatial_contract(scope: *FormulaScope) {
+    let c = scope.c
+    let law = scope.law
+    let spatial = spelled(c.tok, "requires") && c.tok.next.kind == TK_NAME && spelled(c.tok.next.next, "(")
+    if spatial && spelled(c.tok.next, "buffer") {
+        take(c)
+        take(c)
+        buffer_clause(scope)
+    } else if spatial && (spelled(c.tok.next, "owns") || spelled(c.tok.next, "reads")) {
+        take(c)
+        while true {
+            let r = alloc_one(Resource, c.mem)
+            r.writable = eat(c, "owns")
+            if !r.writable { expect(c, "reads") }
+            expect(c, "(")
+            let name = identifier(c)
+            r.slot = parameter_cell(scope, name)
+            expect(c, ")")
+            if resource_at(law, r.slot) != null { error(name, "duplicate cell in separating conjunction") }
+            r.next = law.resources
+            law.resources = r
+            if !eat(c, "*") { break }
+            expect(c, "*")
+        }
+    }
+    parameter_resources(scope)
+}
+
+fn parameter_resources(scope: *FormulaScope) {
+    let c = scope.c
+    let law = scope.law
+    var tail: *Resource = null
+    var p = scope.f.args
+    while p != null {
+        if slice_kind(p.ty) {
+            if law.resources != null && tail == null { error(p.name, "cannot mix slices with pointer permissions") }
+            let r = alloc_one(Resource, c.mem)
+            r.view = true
+            r.slot = parameter_slot(c, scope.f, p.name)
+            r.length = r.slot + 1
+            r.writable = p.ty.kind == TY_WRITABLE_SLICE
+            if tail == null {
+                law.buffer = r
+                law.resources = r
+            } else { tail.next = r }
+            tail = r
+        }
+        if cell_type(c, p.ty) && resource_at(law, parameter_slot(c, scope.f, p.name)) == null {
+            error(p.name, "pointer parameter needs owns or reads")
+        }
+        p = p.next
+    }
+}
+
+// Mutable borrows must be separate from every other live argument.
+// The source must state each such obligation. Immutable views can alias.
+struct Separation {
+    first: *Resource
+    second: *Resource
+    next: *Separation
+}
+
+fn declared_disjoint(law: *IntContract, a: *Resource, b: *Resource) -> bool {
+    var pair = law.separate
+    while pair != null {
+        if (a == pair.first && b == pair.second) || (b == pair.first && a == pair.second) { return true }
+        pair = pair.next
+    }
+    false
+}
+
+fn disjoint_clause(scope: *FormulaScope) {
+    let c = scope.c
+    let site = take(c)
+    expect(c, "(")
+    let a = buffer_name(scope)
+    expect(c, ",")
+    let b = buffer_name(scope)
+    expect(c, ")")
+    if a == b { error(site, "disjoint needs two different slices") }
+    if !a.writable && !b.writable { error(site, "disjoint needs a writable slice") }
+    if declared_disjoint(scope.law, a, b) { error(site, "duplicate disjoint requirement") }
+    let pair = alloc_one(Separation, c.mem)
+    pair.first = a
+    pair.second = b
+    pair.next = scope.law.separate
+    scope.law.separate = pair
+}
+
+fn check_separation(scope: *FormulaScope) {
+    var a = scope.law.buffer
+    while a != null {
+        var b = a.next
+        while b != null {
+            if (a.writable || b.writable) && !declared_disjoint(scope.law, a, b) {
+                error(scope.f.name, "each writable slice needs requires disjoint with every other slice")
+            }
+            b = b.next
+        }
+        a = a.next
+    }
+}
+
+// Only the verifier creates location tags. Numeric constants, including
+// null, can never be used as proof of a live allocation.
+fn location_word(v: *Prover, slot: i64, writable: bool) -> *Linear {
+    let x = alloc_one(Linear, v.mem)
+    x.location = alloc_one(Location, v.mem)
+    x.location.slot = slot
+    x.location.writable = writable
+    return x
+}
+
+fn require_cell(v: *Prover, frame: **Linear, word: *Linear, write: bool) -> i64 {
+    if word == null || word.location == null { error(v.site, "pointer has no live cell permission") }
+    if word.location.node != 0 { error(v.site, "expected a scalar cell") }
+    if word.location.allocation != null {
+        let object = word.location.allocation
+        require_arena_storage(v, frame, object)
+        if object.kind != ARENA_ONE || word.location.start != null { error(v.site, "use alloc_one for a cell permission") }
+    }
+    if word.location.dynamic && frame[word.location.slot] == null { error(v.site, "use of released cell") }
+    if word.location.buffer != null { error(v.site, "buffer cannot supply a cell permission") }
+    if write && !word.location.writable { error(v.site, "write requires exclusive cell ownership") }
+    return word.location.slot
+}
+
+// Instantiate the separating conjunction at a call. The complement of
+// these slots is the frame and cannot be modified by a verified callee.
+fn bind_resources(v: *Prover, law: *IntContract, frame: **Linear, args: **Linear, view: **Linear) {
+    var r = law.resources
+    while r != null {
+        var slot = 0
+        if law.buffer != null {
+            let loc = args[r.slot].location
+            if loc == null || loc.buffer == null || loc.index != null { error(v.site, "expected buffer base") }
+            slot = loc.slot
+        } else {
+            slot = require_cell(v, frame, args[r.slot], r.writable)
+            // A callee uses each granted location in the separating
+            // conjunction, including cells paired with an arena child.
+            let loc = args[r.slot].location
+            if loc.dynamic || loc.allocation != null { borrow_allocation(v, v.current, slot) }
+        }
+        // Buffer ranges are checked at calls, where the path facts and
+        // both lengths are available. Scalar cells still need distinct bases.
+        if law.buffer == null {
+            var prior = law.resources
+            while prior != r {
+                if slot == args[prior.slot].location.slot { error(v.site, "separation requires disjoint cells") }
+                prior = prior.next
+            }
+        }
+        view[r.slot] = read_int(v, frame, slot)
+        r = r.next
+    }
+}
+
+fn apply_footprint(e: *Execution, path: *IntPath, i: *Ins, view: **Linear) {
+    let law = i.func.contract_item.contract.integer
+    var r = law.resources
+    while r != null {
+        if r.writable {
+            path.initial_points = null
+            let arg = path.frame[i.x + r.slot]
+            let slot = if law.buffer != null { arg.location.slot } else { require_cell(e.prover, path.frame, arg, true) }
+            fresh_integer(e, path, slot)
+            view[r.slot] = path.frame[slot]
+        }
+        r = r.next
+    }
+}
+
+fn check_local_address(c: *Compiler, place: *Value, site: *Token) {
+    if !symbolic_function(c.body.func) { return }
+    var l = c.body.locals
+    while l != null {
+        if place.mode == LOCAL && l.slot == place.pos && l.ty == c.int_ty && l.writable && l.outer_block {
+            return
+        }
+        l = l.next
+    }
+    error(site, "verified address needs a function-scope i64 variable")
+}

@@ -1,0 +1,523 @@
+// One point at the cursor and one at the resolved declaration. The
+// definition can be in a different module or file.
+struct Selection {
+    site: facts.Span, target: facts.Span, definition: *facts.Record
+    field: *facts.Record, ambiguous: bool
+}
+
+fn inside(span: facts.Span, at: i64) -> bool {
+    span.start <= at && at < span.start + span.size
+}
+
+fn declaration(f: *File, start: i64) -> *facts.Record {
+    value_or(map.get(f.declarations, start), null)
+}
+
+fn reference_at(head: *Link, at: i64) -> *Link {
+    var l = head
+    while l != null {
+        if inside(l.site, at) { return l }
+        l = l.next
+    }
+    null
+}
+
+fn follow(g: *Graph, start: facts.Span) -> facts.Span {
+    var target = start
+    var depth = 0
+    while depth < 32 && valid(g, target) && target.size > 0 {
+        let f = g.files[target.file]
+        if declaration(f, target.start) != null { break }
+        var next = reference_at(f.refs, target.start)
+        if next == null { next = reference_at(f.directives, target.start) }
+        if next == null { break }
+        target = next.target
+        depth += 1
+    }
+    target
+}
+
+// In Point { x } the checker resolves the same token to the field
+// and to a local. Both must agree on the source spelling.
+fn shorthand_peer(g: *Graph, decl: *facts.Record, ref: *Link) -> *facts.Record {
+    if ref.site.size != decl.site.size { return null }
+    let other = declaration(g.files[ref.target.file], ref.target.start)
+    if other == null || !equal(other.name, decl.name) { return null }
+    if (decl.kind == facts.FIELD && other.kind == facts.VARIABLE) ||
+        (decl.kind == facts.VARIABLE && other.kind == facts.FIELD) { return other }
+    null
+}
+
+fn builtin_at(f: *File, at: i64) -> *facts.Record {
+    var e = f.builtins
+    while e != null {
+        if inside(e.record.site, at) { return &e.record }
+        e = e.next
+    }
+    null
+}
+
+fn selection_at(f: *File, at: i64) -> Selection {
+    var found = zeroed(Selection)
+    if f == null || at < 0 { return found }
+    let g = f.graph
+    var e = f.first
+    while e != null {
+        if inside(e.record.site, at) {
+            found.site = e.record.site
+            found.target = found.site
+            found.definition = &e.record
+            return found
+        }
+        e = e.next
+    }
+    var ref = reference_at(f.refs, at)
+    if ref == null { ref = reference_at(f.directives, at) }
+    if ref != null {
+        found.site = ref.site
+        found.target = follow(g, ref.target)
+        if found.target.size > 0 { found.definition = declaration(g.files[found.target.file], found.target.start) }
+        let decl = found.definition
+        if decl != null && (decl.kind == facts.VARIABLE || decl.kind == facts.FIELD) && has_suffix(f.path, ".jhp") {
+            var l = ref.next
+            while l != null {
+                if l.site.start == ref.site.start {
+                    let peer = shorthand_peer(g, decl, l)
+                    if peer != null {
+                        if decl.kind == facts.FIELD {
+                            found.field = decl
+                            found.definition = peer
+                            found.target = peer.site
+                        } else { found.field = peer }
+                        break
+                    }
+                }
+                l = l.next
+            }
+        }
+        return found
+    }
+    found.definition = builtin_at(f, at)
+    if found.definition != null { found.site = found.definition.site }
+    found
+}
+
+fn name_byte(c: u8) -> bool {
+    let ch = ascii_lower(c)
+    (ch >= 'a' && ch <= 'z') || ascii_digit(c) || ch == '_' || c >= 128
+}
+
+// A library's own check may leave a generic body uninstantiated. Resolve
+// a missing token only if the callers that checked it agree, and the
+// declaration is present in the library's graph at the same revision.
+fn imported_selection(w: *Server, f: *File, at: i64) -> Selection {
+    var found = zeroed(Selection)
+    if !f.graph.complete || !has_suffix(f.path, ".jhp") || at >= f.text.size ||
+        !name_byte(f.text.data[at]) { return found }
+    let start = word_start(f.text.data, at)
+    var seen_builtin = false
+    var conflict = zeroed(Selection)
+    conflict.ambiguous = true
+    var i = 0
+    let docs = open_documents(w)
+    while i < docs.len {
+        let g = docs[i].graph
+        i += 1
+        if g == f.graph || !g.complete { continue }
+        let source = find_file(g, f.path)
+        if source == null { continue }
+        var ref = reference_at(source.refs, at)
+        // Neither .len nor a built-in output call has a declaration.
+        // Both must disagree with an ordinary name in another caller.
+        let output = builtin_at(source, at)
+        var detail: *Entry = null
+        if source.details != null { detail = value_or(map.get(source.details, start), null) }
+        let builtin = output != null || (detail != null && detail.record.tag == facts.BUILTIN)
+        if (ref == null && !builtin) || !same_snapshot(f, source) { continue }
+        if builtin { seen_builtin = true }
+        if seen_builtin && (ref != null || found.target.file != 0) { return conflict }
+        if output != null {
+            // Borrow the caller's label only for this request. Output has
+            // a local site for hover and no target to follow or rename.
+            if found.definition != null && (found.definition.scope != output.scope ||
+                !equal(found.definition.detail, output.detail)) { return conflict }
+            found.site = output.site
+            found.site.file = f.id
+            found.definition = output
+        }
+        while ref != null {
+            if inside(ref.site, at) {
+                let target = follow(g, ref.target)
+                if target.size == 0 { return conflict }
+                let other = g.files[target.file]
+                let dest = if other == source { f } else { find_file(f.graph, other.path) }
+                if !same_snapshot(other, dest) { return conflict }
+                let decl = declaration(dest, target.start)
+                if decl == null || (found.definition != null && found.definition != decl) { return conflict }
+                found.site = ref.site
+                found.site.file = f.id
+                found.target = decl.site
+                found.definition = decl
+            }
+            ref = ref.next
+        }
+    }
+    found
+}
+
+fn selected(w: *Server, f: *File, at: i64) -> Selection {
+    var s = selection_at(f, at)
+    if s.site.file != 0 || f == null || at < 0 || at > f.text.size { return s }
+    var pos = at
+    if at > 0 && name_byte(f.text.data[at - 1]) && (at == f.text.size || !name_byte(f.text.data[at])) {
+        pos -= 1
+        s = selection_at(f, pos)
+    }
+    if s.site.file != 0 { return s }
+    imported_selection(w, f, pos)
+}
+
+fn site_range(b: *Buffer, w: *Server, f: *File, s: facts.Span) {
+    wire.range(b, &f.text, s.start, s.start + s.size, w.encoding)
+}
+
+fn earlier_path(a: *Link, b: *Link) -> bool { a.site.start < b.site.start }
+
+// Keep the actual files selected by the checker and convert positions
+// in source order, including grouped imports on a single long line.
+fn document_links(b: *Buffer, w: *Server, f: *File) -> i64 {
+    if f == null || f.paths == null { append_string(b, "[]"); return 0 }
+    let paths = vec.view(f.paths)
+    sort.by(paths, earlier_path)
+    var cursor = zeroed(wire.PositionCursor)
+    var previous = -1
+    push(b, 91)
+    for i in 0..paths.len {
+        let path = paths[i]
+        var start = path.site.start
+        var end = start + path.site.size
+        if start == previous || end <= start { continue }
+        let quote = f.text.data[start]
+        if quote == 34 || quote == 96 {
+            if end - start <= 2 || f.text.data[end - 1] != quote { continue }
+            start += 1
+            end -= 1
+        }
+        if previous >= 0 { push(b, 44) }
+        previous = path.site.start
+        append_string(b, `{"range":`)
+        wire.next_range(b, &f.text, start, end, w.encoding, &cursor)
+        append_string(b, `,"target":`)
+        json.quote(b, uri_of(w, b.arena, f.graph.files[path.target.file]))
+        push(b, 125)
+        if b.len >= wire.MAX_BODY { return -32803 }
+    }
+    push(b, 93)
+    0
+}
+
+fn begin_location(b: *Buffer, uri: *u8) {
+    append_string(b, "{\"uri\":")
+    json.quote(b, uri)
+    append_string(b, ",\"range\":")
+}
+
+fn location(b: *Buffer, w: *Server, f: *File, s: facts.Span) {
+    begin_location(b, uri_of(w, b.arena, f))
+    site_range(b, w, f, s)
+    push(b, 125)
+}
+
+fn declared_type(g: *Graph, r: *facts.Record, owner: *facts.Span) -> bool {
+    if r == null { return false }
+    if r.kind == facts.STRUCT || r.kind == facts.ENUM { *owner = r.site; return true }
+    if r.kind == facts.VARIABLE || r.kind == facts.MEMBER || (r.kind == facts.PARAMETER && r.target.file != 0) {
+        *owner = r.target
+        return true
+    }
+    if r.kind == facts.CONSTANT {
+        let entry = type_at(g.files[r.site.file], r.site.start)
+        if entry != null { *owner = *entry }
+        return true
+    }
+    false
+}
+
+// Missing information is different from a checked scalar, which rules
+// out a named destination even if another caller supplied one.
+fn checked_type(f: *File, start: i64, owner: *facts.Span) -> bool {
+    // A built-in .len can share the same token with a user field even
+    // within one graph. It always returns i64.
+    if f.details != null {
+        var e = value_or(map.get(f.details, start), null)
+        while e != null {
+            if e.record.tag == facts.BUILTIN { return true }
+            e = e.next
+        }
+    }
+    if builtin_at(f, start) != null { return true }
+    let result = type_at(f, start)
+    if result != null { *owner = *result; return true }
+    let g = f.graph
+    let decl = declaration(f, start)
+    if decl != null { return declared_type(g, decl, owner) }
+    // R.Cursor in a module template can refer to several declarations
+    // in a single graph. Compare all the resolved targets at this byte.
+    var found = false
+    var ref = f.refs
+    while ref != null {
+        let link = ref
+        ref = ref.next
+        if link.site.start != start { continue }
+        let target = follow(g, link.target)
+        if !valid(g, target) || target.size == 0 { continue }
+        var next = zeroed(facts.Span)
+        if !declared_type(g, declaration(g.files[target.file], target.start), &next) { continue }
+        if found && !same_target(*owner, next) { *owner = zeroed(facts.Span); return true }
+        *owner = next
+        found = true
+    }
+    found
+}
+
+// A generic library can be given a record defined only in its caller.
+// Resolve in each graph's own file table and compare source identities
+// before returning a location, never a type name or a graph-local ID.
+fn type_definition(b: *Buffer, w: *Server, f: *File, at: i64) {
+    if f == null || at > f.text.size { return }
+    let start = word_start(f.text.data, at)
+    if start >= f.text.size || !name_byte(f.text.data[start]) { return }
+    var dest: *File = null
+    var span = zeroed(facts.Span)
+    let docs = if f.graph.complete { open_documents(w) } else { zeroed([var]Document) }
+    var i = -1
+    while i < docs.len {
+        let own = i < 0
+        let g = if own { f.graph } else { docs[i].graph }
+        i += 1
+        if !own && (g == f.graph || !g.complete) { continue }
+        let source = if own { f } else { find_file(g, f.path) }
+        if !same_snapshot(f, source) { continue }
+        var owner = zeroed(facts.Span)
+        if !checked_type(source, start, &owner) { continue }
+        if !valid(g, owner) { return }
+        let file = g.files[owner.file]
+        let decl = declaration(file, owner.start)
+        if decl == null || (decl.kind != facts.STRUCT && decl.kind != facts.ENUM) { return }
+        if dest != null && (span.start != owner.start || !equal(dest.path, file.path) || !same_snapshot(dest, file)) {
+            return
+        }
+        dest = file
+        span = decl.site
+    }
+    if dest == null { return }
+    let open = find_doc(w, dest.path)
+    if open != null && !same_snapshot(dest, open.graph.root) { return }
+    location(b, w, dest, span)
+}
+
+// The library's own check can leave a generic body untouched. Its open
+// importers can supply checked signatures and lengths for these positions.
+// Look up the byte first, then compare snapshots only for actual hits.
+fn details_at(a: *Arena, w: *Server, f: *File, start: i64) -> *Entry {
+    var first: *Entry = null
+    var count = 0
+    let docs = if f.graph.complete && has_suffix(f.path, ".jhp") { open_documents(w) } else { zeroed([var]Document) }
+    var i = -1
+    while i < docs.len && count < 8 {
+        let own = i < 0
+        let g = if own { f.graph } else { docs[i].graph }
+        i += 1
+        if !own && (g == f.graph || !g.complete) { continue }
+        let source = if own { f } else { find_file(g, f.path) }
+        if source == null || source.details == null { continue }
+        var e = value_or(map.get(source.details, start), null)
+        if e == null || !same_snapshot(f, source) { continue }
+        // File IDs belong to one graph. Remap the declaration by path,
+        // checking it too if the callee lives in a different module.
+        let original = g.files[e.record.target.file]
+        var target = f
+        if original != source {
+            target = if own { original } else { find_file(f.graph, original.path) }
+            if !same_snapshot(original, target) {
+                if e.record.tag == facts.RECEIVER { return null }
+                continue
+            }
+        }
+        while e != null && count < 8 {
+            var r = e.record
+            e = e.next
+            if r.target.file != original.id { return null }
+            r.site.file = f.id
+            r.target.file = target.id
+            if first != null {
+                let prior = &first.record
+                if r.tag != prior.tag || r.target.file != prior.target.file ||
+                    r.target.start != prior.target.start { return null }
+                if r.tag == facts.RECEIVER {
+                    if r.scope != prior.scope { prior.scope = 0 }
+                    continue
+                }
+                if r.tag == facts.BUILTIN {
+                    if !equal(r.detail, prior.detail) { prior.detail = "len: i64" }
+                    continue
+                }
+            }
+            var other = first
+            while other != null && !equal(other.record.detail, r.detail) { other = other.next }
+            if other == null { attach(a, &first, &r); count += 1 }
+        }
+    }
+    first
+}
+
+// Keep the ordinary reference authoritative. Fill a missing selection
+// only for read-only requests, never for edits to the source.
+fn inspect_reference(a: *Arena, w: *Server, f: *File, hit: *Selection, at: i64) -> *Entry {
+    if hit.ambiguous || f == null || at < 0 || at > f.text.size { return null }
+    if hit.site.file != 0 && (hit.definition == null || hit.target.file == 0 ||
+        (hit.site.file == hit.target.file && hit.site.start == hit.target.start)) { return null }
+    let start = if hit.site.file != 0 { hit.site.start } else { word_start(f.text.data, at) }
+    if start >= f.text.size || !name_byte(f.text.data[start]) { return null }
+    let first = details_at(a, w, f, start)
+    if first == null || first.record.site.start != start || first.record.site.size == 0 { return null }
+    let r = &first.record
+    if r.tag == facts.BUILTIN {
+        if hit.definition == null { hit.definition = r; hit.site = r.site }
+        return null
+    }
+    let decl = declaration(f.graph.files[r.target.file], r.target.start)
+    if decl == null || (hit.definition != null && hit.definition != decl) { return null }
+    hit.site = r.site
+    hit.target = decl.site
+    hit.definition = decl
+    first
+}
+
+fn hover(b: *Buffer, w: *Server, f: *File, selection: *Selection, at: i64) {
+    if f == null { return }
+    var calls: *Entry = null
+    if selection.definition == null || selection.definition.kind == facts.FUNCTION ||
+        selection.definition.kind == facts.PARAMETER {
+        calls = inspect_reference(b.arena, w, f, selection, at)
+    }
+    var site = selection.site
+    let title = buffer(b.arena)
+    let rec = selection.definition
+    if rec != null {
+        if calls != null {
+            while calls != null {
+                if title.len > 0 { push(title, 10) }
+                append_string(title, calls.record.detail)
+                calls = calls.next
+            }
+        } else if rec.tag == facts.BUILTIN && rec.kind == facts.FIELD && equal(rec.name, "len") && has_suffix(f.path, ".jhp") {
+            append_string(title, rec.detail)
+            append_string(title, "\n\n")
+            append_string(title, source_docs.length_help())
+        } else {
+            append_string(title, rec.detail)
+            if rec.tag == facts.BUILTIN && has_suffix(f.path, ".jhp") {
+                let help = source_docs.output_help(rec.name)
+                if help != null { append_string(title, "\n\n"); append_string(title, help) }
+            }
+        }
+        if selection.field != null {
+            let owner = selection.field.target
+            append_string(title, "\n\nInitializes ")
+            if valid(f.graph, owner) {
+                let ty = declaration(f.graph.files[owner.file], owner.start)
+                if ty != null { append_string(title, ty.name); push(title, 46) }
+            }
+            append_string(title, selection.field.detail)
+        }
+        if selection.target.file != 0 && rec.scope == 0 {
+            let source = &f.graph.files[selection.target.file].text
+            source_docs.comments(title, source.data, wire.line_start(source, wire.line_at(source, selection.target.start)), null)
+        }
+    }
+    // An operator inside a tactic can have its own diagram. Prefer an
+    // exact token over the enclosing step and include each restriction
+    // when one source expression was checked on several faces.
+    var enclosing: *facts.Record = null
+    var hits = 0
+    var g = f.goals
+    while g != null {
+        let goal = &g.record
+        if inside(goal.site, at) {
+            if hits >= 8 { append_string(title, "\n... more contexts"); break }
+            if title.len != 0 { append_string(title, "\n\n") }
+            append_string(title, goal.detail)
+            site = goal.site
+            hits += 1
+        } else if enclosing == null && goal.site.start <= at && goal.target.file == f.id && at < goal.target.start {
+            enclosing = goal
+        }
+        g = g.next
+    }
+    if title.len == 0 && enclosing != null {
+        append_string(title, enclosing.detail)
+        site = enclosing.site
+    }
+    if title.len == 0 { return }
+    append_string(b, "{\"contents\":{\"kind\":\"plaintext\",\"value\":")
+    json.quote_bytes(b, title.data, title.len)
+    append_string(b, "},\"range\":")
+    site_range(b, w, f, site)
+    push(b, 125)
+}
+
+fn matches(name: *u8, query: *u8) -> bool {
+    if query == null || query[0] == 0 { return true }
+    var i = 0
+    while name[i] != 0 {
+        var n = 0
+        while query[n] != 0 && ascii_lower(name[i + n]) == ascii_lower(query[n]) { n += 1 }
+        if query[n] == 0 { return true }
+        i += 1
+    }
+    false
+}
+
+fn symbols(b: *Buffer, w: *Server, f: *File, query: *u8, count: *i64) {
+    if f == null { return }
+    let hierarchical = query == null && w.hierarchical
+    var e = f.first
+    while e != null && *count < 8192 && b.len < 0x800000 {
+        let r = &e.record
+        e = e.next
+        if r.scope != 0 || r.kind == facts.FIELD || r.kind == facts.MEMBER || !matches(r.name, query) { continue }
+        if *count > 0 { push(b, 44) }
+        *count += 1
+        append_string(b, "{\"name\":")
+        json.quote(b, r.name)
+        append_string(b, ",\"kind\":")
+        append_int(b, r.kind)
+        if hierarchical {
+            append_string(b, ",\"detail\":")
+            json.quote(b, r.detail)
+            append_string(b, ",\"selectionRange\":")
+            site_range(b, w, f, r.site)
+            append_string(b, ",\"range\":")
+            var end = r.site.start + r.site.size
+            if r.finish > end && r.finish <= f.text.size { end = r.finish }
+            wire.range(b, &f.text, r.site.start, end, w.encoding)
+        } else {
+            append_string(b, ",\"location\":")
+            location(b, w, f, r.site)
+        }
+        push(b, 125)
+    }
+}
+
+fn workspace_symbols(b: *Buffer, w: *Server, query: *u8) {
+    push(b, 91)
+    var count = 0
+    var i = 0
+    let docs = open_documents(w)
+    while i < docs.len {
+        symbols(b, w, docs[i].graph.root, query, &count)
+        i += 1
+    }
+    push(b, 93)
+}

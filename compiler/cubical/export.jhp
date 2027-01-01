@@ -1,0 +1,636 @@
+// Only the normal forms cross the checker boundary. Named binders,
+// compiler IDs, layout details and cached typing evidence stay local.
+struct CubeExport {
+    c: *Compiler
+    mem: *Arena
+    output: *Buffer
+    table: *Buffer
+    signatures: *Buffer
+    sharing: *CubeSharing
+    sealed: [1024]*Global
+    seals: i64
+    plan: *CubePlan
+    preparing: bool
+    higher: [128]*Higher
+    orders: [128]*CubeOrder
+    families: i64
+    types: [128]*Ty
+    count: i64
+    site: *Token
+    parameters: *UniverseParam
+    binders: [60]*Term
+    size: i64
+    nodes: i64
+    linear: bool
+    examined: i64
+    tests: *CubeTest
+}
+
+include "export_dependencies.jhp"
+include "export_sharing.jhp"
+include "export_higher.jhp"
+include "export_signed.jhp"
+
+// JCUBE labels are measured in bytes. Point to the declaration before
+// the independent reader would have to reject the entire artifact.
+fn cube_name(b: *Buffer, name: *Token) {
+    if length(name.text) > 256 {
+        error(name, "cubical token too long (exported names must fit in 256 UTF-8 bytes)")
+    }
+    append_string(b, name.text)
+}
+
+fn cube_depth(n: i64) -> i64 {
+    if n < 0 || n > 60 { fatal("invalid cubical certificate scope") }
+    n
+}
+
+fn cube_index(w: *CubeExport, x: *Term) -> i64 {
+    var i = cube_depth(w.size)
+    while i > 0 {
+        i -= 1
+        if w.binders[i] == x {
+            w.sharing.references = w.sharing.references | (1 << i)
+            return w.size - 1 - i
+        }
+    }
+    error(w.site, "open term in cubical certificate")
+    0
+}
+
+fn cube_number(b: *Buffer, n: i64) {
+    append_string(b, " ")
+    append_int(b, n)
+}
+
+fn cube_universe(w: *CubeExport, t: *Term) {
+    let b = w.output
+    append_string(b, " u")
+    cube_number(b, t.n)
+    var p = t.a
+    var n = 0
+    while p != null { p = p.b; n += 1 }
+    cube_number(b, n)
+    p = t.a
+    // Module and member levels can be allocated in either order.
+    // The file orders the maximum by its declaration telescope.
+    var i = 0
+    var param = w.parameters
+    while param != null && n > 0 {
+        p = t.a
+        while p != null && param.sort.a.a != p.a { p = p.b }
+        if p != null {
+            cube_number(b, i)
+            cube_number(b, p.n)
+            n -= 1
+        }
+        param = param.next
+        i += 1
+    }
+    if n != 0 { error(w.site, "open universe in cubical certificate") }
+}
+
+fn cube_seal_id(w: *CubeExport, g: *Global) -> i64 {
+    var i = 0
+    while i < w.sealed.len && w.sealed[i] != null {
+        if w.sealed[i] == g { return i }
+        i += 1
+    }
+    -1
+}
+
+fn cube_seal(w: *CubeExport, g: *Global) -> i64 {
+    let id = cube_seal_id(w, g)
+    if id >= 0 { return id }
+    if w.plan != null {
+        let slot = w.seals
+        if slot < 0 || slot >= w.sealed.len { error(w.site, "too many opaque cubical dependencies") }
+        cube_request(w.plan, null, g, null)
+        w.sealed[slot] = g
+        w.seals = slot + 1
+        return slot
+    }
+    cube_prepare(w, null, g)
+    cube_seal_id(w, g)
+}
+
+// Only checked declarations reach the output. Their references remain
+// neutral, with the universe arguments supplied at each use.
+fn cube_write_seal(w: *CubeExport, g: *Global) {
+    let d = g.logic
+    if d.sealed_body == null { error(w.site, "missing checked opaque body") }
+    let output = w.output
+    let parameters = w.parameters
+    let saved = w.binders
+    let size = w.size
+    let b = buffer(w.mem)
+    w.output = b
+    w.parameters = d.universes
+    w.size = 0
+    var levels = 0
+    var p = d.universes
+    while p != null { levels += 1; p = p.next }
+    append_string(b, "\ntype")
+    cube_root(w, d.checked.ty)
+    append_string(b, "\nbody")
+    cube_root(w, d.sealed_body)
+    append_string(b, "\n")
+    let id = w.seals
+    if id < 0 || id >= w.sealed.len { error(w.site, "too many opaque cubical dependencies") }
+    w.sealed[id] = g
+    w.seals += 1
+    append_string(w.signatures, "sealed")
+    cube_number(w.signatures, id)
+    append_string(w.signatures, " ")
+    cube_name(w.signatures, g.token)
+    cube_number(w.signatures, levels)
+    if b.len + w.signatures.len > 8388608 { error(w.site, "cubical certificate size limit exceeded") }
+    append(w.signatures, b.data, b.len)
+    w.output = output
+    w.binders = saved
+    w.parameters = parameters
+    w.size = size
+}
+
+fn cube_push(w: *CubeExport, x: *Term) {
+    let n = w.size
+    if n < 0 || n >= w.binders.len { error(w.site, "cubical certificate binder limit exceeded") }
+    w.binders[n] = x
+    if w.sharing.mem != null { cube_scope(w.sharing, n, x) }
+    w.size = n + 1
+}
+
+fn cube_body(w: *CubeExport, t: *Term, depth: i64) {
+    cube_push(w, t.x)
+    cube_expr(w, t.a, depth)
+    w.size -= 1
+}
+
+fn cube_box(w: *CubeExport, t: *Term, depth: i64) {
+    let b = w.output
+    if t.kind == K_COMP {
+        append_string(b, " comp")
+        cube_body(w, t.a, depth)
+    } else {
+        append_string(b, if t.kind == K_CAP { " cap" } else { " hcomp" })
+        cube_expr(w, t.a, depth)
+    }
+    cube_expr(w, t.b, depth)
+    var edge = t.c
+    var count = 0
+    while edge != null { count += 1; edge = edge.c }
+    cube_number(b, count)
+    edge = t.c
+    while edge != null {
+        cube_expr(w, edge.a, depth)
+        cube_body(w, edge.b, depth)
+        edge = edge.c
+    }
+}
+
+// Number each nominal finite sum at its first occurrence. The table is
+// emitted before the proofs, in the same order for independent review.
+fn cube_data(w: *CubeExport, ty: *Ty) -> i64 {
+    if !logical_data(ty) || ty.symbol == null || ty.count < 1 {
+        error(w.site, "cubical export needs a nonempty finite sum")
+    }
+    var i = 0
+    while i < w.types.len && w.types[i] != null {
+        if w.types[i] == ty { return i }
+        if equal(w.types[i].symbol.token.text, ty.symbol.token.text) {
+            error(w.site, "ambiguous finite type name in cubical export")
+        }
+        i += 1
+    }
+    if i >= w.types.len { error(w.site, "too many finite types in cubical export") }
+    w.types[i] = ty
+    w.count += 1
+    if w.plan != null { cube_request(w.plan, null, null, ty); return i }
+    let b = w.table
+    append_string(b, "enum ")
+    cube_name(b, ty.symbol.token)
+    cube_number(b, ty.count)
+    var f = ty.fields
+    var n = 0
+    while f != null {
+        if f.index != n { error(w.site, "unexpected cubical constructor order") }
+        append_string(b, " ")
+        cube_name(b, f.name)
+        f = f.next
+        n += 1
+    }
+    if n != ty.count { error(w.site, "incomplete cubical enumeration") }
+    append_string(b, "\n")
+    i
+}
+
+fn cube_pair(w: *CubeExport, pair: *Term, d: i64) {
+    if pair.kind == K_PAIR {
+        cube_expr(w, pair.a, d)
+        cube_expr(w, pair.b, d)
+        return
+    }
+    append_string(w.output, " fst")
+    cube_expr(w, pair, d + 1)
+    append_string(w.output, " snd")
+    cube_expr(w, pair, d + 1)
+}
+
+fn cube_system(w: *CubeExport, t: *Term, d: i64) {
+    let b = w.output
+    let pack = t.kind == K_SYSTEM_PACK
+    append_string(b, if pack { " value" } else { " system" })
+    cube_expr(w, t.a, d)
+    var edge = t.b
+    var n = 0
+    while edge != null { n += 1; edge = edge.c }
+    cube_number(b, n)
+    edge = t.b
+    while edge != null {
+        cube_expr(w, edge.a, d)
+        if pack { cube_expr(w, edge.b, d) }
+        else { cube_pair(w, edge.b, d) }
+        edge = edge.c
+    }
+}
+
+// The kernel accumulates premises in reverse order. Preserve the
+// original implication order, including guards for division.
+fn cube_premises(w: *CubeExport, p: *Term, depth: i64) {
+    if p == null { return }
+    cube_premises(w, p.b, depth)
+    cube_expr(w, p.c, depth)
+    cube_expr(w, p.a, depth)
+}
+
+// A shared selector can occur in both arms of another Boolean term.
+// Reuse a classification only at a depth with at least as much room.
+struct CubeTest {
+    term: *Term
+    depth: i64
+    kind: i64
+}
+
+// The same kernel node represents all arithmetic tactics. Distinguish
+// integer claims from Boolean and unsigned-word decisions by inspecting
+// the checked path and every premise, including contradictory contexts.
+fn cube_integer_test(w: *CubeExport, t: *Term, depth: i64) -> i64 {
+    w.examined += 1
+    if depth > 192 || w.examined > 500000 { error(w.site, "cubical arithmetic formula too large") }
+    if t.kind == K_TAG { return 0 }
+    if t.kind == K_INTEGER_OP || signed_boolean_call(t) { return 1 }
+    if t.kind != K_CASE || t.data != w.c.bool_ty || t.c != null { return -1 }
+    if w.tests == null { w.tests = alloc_array(CubeTest, w.mem, 1024) }
+    let slot = w.tests + (t.node_id & 1023)
+    if slot.term == t && slot.depth >= depth { return slot.kind }
+    let d = depth + 1
+    // Bit zero denotes an integer comparison. Bit one selects the
+    // shared Boolean rules. An unsupported leaf still dominates as -1.
+    let result = 2 | cube_integer_test(w, t.a, d) | cube_integer_test(w, t.b.a, d) | cube_integer_test(w, t.b.b.a, d)
+    slot.term = t
+    slot.depth = depth
+    slot.kind = result
+    result
+}
+
+fn cube_integer_path(w: *CubeExport, goal: *Term) -> i64 {
+    if goal.a.kind == K_WORD_TYPE || goal.a.kind == K_MATH_TYPE { return 1 }
+    if goal.a.kind != K_DATA || goal.a.data != w.c.bool_ty { return -1 }
+    cube_integer_test(w, goal.b, 0) | cube_integer_test(w, goal.c, 0)
+}
+
+fn cube_word(w: *CubeExport, t: *Term, depth: i64) {
+    let b = w.output
+    if t.kind == K_BITS_TYPE {
+        append_string(b, " uint")
+        cube_number(b, unsigned_width(t.data))
+    } else if t.kind == K_BITS {
+        append_string(b, " word")
+        cube_number(b, unsigned_width(t.data))
+        var digits = zeroed(NumberBuffer)
+        append_string(b, " ")
+        append_string(b, format_u64(&digits, t.n as u64))
+    } else if t.kind == K_BITS_OP {
+        if t.n == OP_EXTRACT {
+            append_string(b, " cast")
+            cube_number(b, unsigned_width(t.data))
+            cube_expr(w, t.a, depth)
+        } else {
+            append_string(b, " binary ")
+            append_string(b, opcode(t.n))
+            cube_expr(w, t.a, depth)
+            cube_expr(w, t.b, depth)
+        }
+    } else {
+        var arithmetic = cube_integer_path(w, t.a)
+        var n = 0
+        var p = t.b
+        while p != null {
+            arithmetic = arithmetic | cube_integer_path(w, p.c)
+            n += 1
+            p = p.b
+        }
+        if arithmetic == 1 || arithmetic == 3 {
+            w.linear = true
+            append_string(b, if arithmetic == 3 { " linear shared" } else { " linear" })
+        } else { append_string(b, " decide") }
+        cube_expr(w, t.a, depth)
+        cube_number(b, n)
+        cube_premises(w, t.b, depth)
+    }
+}
+
+fn cube_integer(w: *CubeExport, t: *Term, d: i64) {
+    let tag = t.kind
+    let b = w.output
+    if tag == K_WORD_TYPE { append_string(b, " int64"); return }
+    if tag == K_MATH_TYPE { append_string(b, " mathint"); return }
+    if tag == K_WORD { append_string(b, " i64"); cube_number(b, t.n); return }
+    if tag == K_INTEGER {
+        var digits = zeroed([MATH_DIGITS]u8)
+        append_string(b, " integer ")
+        append_string(b, integer_decimal(t, &digits[0]))
+        return
+    }
+    if tag == K_EMBED { append_string(b, " embed"); cube_expr(w, t.a, d); return }
+    if tag == K_INTEGER_OP {
+        append_string(b, " arith ")
+        append_string(b, opcode(t.n))
+        cube_expr(w, t.a, d)
+        cube_expr(w, t.b, d)
+        return
+    }
+    error(w.site, "invalid cubical integer")
+}
+
+// Arithmetic proofs retain their checked path and premises. A pure
+// polynomial identity needs no producer-supplied coefficients.
+fn cube_identity(goal: *Term) -> bool {
+    if goal.a.kind == K_MATH_TYPE { return true }
+    var test = goal.b
+    var tag = goal.c
+    if test.kind == K_TAG { test = goal.c; tag = goal.b }
+    tag.kind == K_TAG && test.kind == K_INTEGER_OP &&
+        ((test.n == OP_EQ && tag.n == 1) || (test.n == OP_NE && tag.n == 0))
+}
+
+fn cube_expr(w: *CubeExport, t: *Term, depth: i64) {
+    let b = w.output
+    w.nodes += 1
+    if depth >= 192 || w.nodes > 500000 || b.len > 8388608 {
+        error(w.site, "cubical certificate size limit exceeded")
+    }
+    let s = w.sharing
+    let prior = s.last
+    if cube_seen(w, t) { return }
+    let pending = s.last
+    if pending == prior { cube_emit(w, t, depth); return }
+    let before = s.references
+    s.references = 0
+    cube_emit(w, t, depth)
+    pending.outer = s.references & ((1 << pending.depth) - 1)
+    s.references = before | pending.outer
+}
+
+fn cube_emit(w: *CubeExport, t: *Term, depth: i64) {
+    let b = w.output
+    let tag = t.kind
+    let d = depth + 1
+    if tag == K_ARITHMETIC_PROOF && t.b == null && cube_identity(t.a) {
+        append_string(b, " ring")
+        cube_expr(w, t.a, d)
+        return
+    }
+    if tag >= K_WORD_TYPE && tag <= K_INTEGER_OP {
+        cube_integer(w, t, d)
+        return
+    }
+    if tag == K_BITS_MODEL || tag == K_BITS_PROOF || tag == K_INTEGER_MODEL || tag == K_INTEGER_PROOF {
+        let signed = tag == K_INTEGER_MODEL || tag == K_INTEGER_PROOF
+        let graph = if signed { w.c.cubical.integers } else { w.c.cubical.programs }
+        var id = 0
+        let arity = graph_size(graph)
+        while id < arity && graph.functions[id] != t.symbol.func { id += 1 }
+        if id == arity { error(w.site, "unbound program in cubical certificate") }
+        if signed {
+            append_string(b, if tag == K_INTEGER_MODEL { " icall" } else { " ireceipt" })
+        } else { append_string(b, if tag == K_BITS_MODEL { " call" } else { " receipt" }) }
+        cube_number(b, id)
+        if tag == K_BITS_MODEL || tag == K_INTEGER_MODEL {
+            var field = t.a
+            while field != null { cube_expr(w, field.a, d); field = field.b }
+        }
+        return
+    }
+    if tag == K_BITS_TYPE || tag == K_BITS || tag == K_BITS_OP || tag == K_ARITHMETIC_PROOF {
+        cube_word(w, t, d)
+        return
+    }
+    if tag == K_HIT || tag == K_CELL { cube_constructor(w, t, d); return }
+    if tag == K_ELIM { cube_induction(w, t, d); return }
+    if tag == K_HTRANS || tag == K_ICOE {
+        append_string(b, if tag == K_HTRANS { " htrans" } else { " icoe" })
+        cube_body(w, t.a, d)
+        cube_expr(w, t.b, d)
+        cube_expr(w, t.c, d)
+        return
+    }
+    if tag == K_OPAQUE {
+        let id = cube_seal(w, t.symbol)
+        append_string(b, " ref")
+        cube_number(b, id)
+        cube_fields(w, t.a, d)
+        return
+    }
+    if tag == K_UNIV { cube_universe(w, t); return }
+    if tag == K_VAR || tag == K_DIM {
+        append_string(b, if tag == K_VAR { " v" } else { " d" })
+        cube_number(b, cube_index(w, t))
+        return
+    }
+    if tag == K_LOW || tag == K_HIGH {
+        append_string(b, if tag == K_LOW { " i0" } else { " i1" })
+        return
+    }
+    if tag == K_DATA || tag == K_TAG || tag == K_CASE {
+        if tag == K_CASE && t.b != null && t.b.c != null {
+            let first = t.b.a.kind
+            if first == K_LAM || first == K_PAIR || first == K_LINE ||
+                first == K_PACK || first == K_SYSTEM_PACK {
+                append_string(b, " as")
+                cube_expr(w, t.b.c, d)
+            }
+        }
+        if t.data == w.c.bool_ty {
+            if tag == K_DATA { append_string(b, " bool"); return }
+            if tag == K_TAG { append_string(b, if t.n == 0 { " false" } else { " true" }); return }
+            append_string(b, if t.c == null { " case" } else { " dcase" })
+        } else {
+            let id = cube_data(w, t.data)
+            if tag == K_DATA { append_string(b, " data"); cube_number(b, id); return }
+            if tag == K_TAG {
+                append_string(b, " tag")
+                cube_number(b, id)
+                cube_number(b, t.n)
+                return
+            }
+            append_string(b, if t.c == null { " cases" } else { " dcases" })
+            cube_number(b, id)
+        }
+        cube_expr(w, t.a, d)
+        var arm = t.b
+        while arm != null { cube_expr(w, arm.a, d); arm = arm.b }
+        if t.c != null {
+            if t.c.kind == K_LAM { cube_body(w, t.c, d) }
+            else {
+                // Eta-expanded motive in the proof format.
+                cube_push(w, null)
+                append_string(b, " app")
+                cube_expr(w, t.c, d + 1)
+                append_string(b, " v 0")
+                w.size -= 1
+            }
+        }
+        return
+    }
+    if tag == K_PI || tag == K_SIGMA {
+        append_string(b, if tag == K_PI { " pi" } else { " sigma" })
+        cube_expr(w, t.b, d)
+        cube_body(w, t, d)
+        return
+    }
+    if tag == K_LAM || tag == K_LINE {
+        append_string(b, if tag == K_LAM { " lam" } else { " line" })
+        cube_body(w, t, d)
+        return
+    }
+    if tag == K_PATH {
+        append_string(b, " path")
+        cube_body(w, t, d)
+        cube_expr(w, t.b, d)
+        cube_expr(w, t.c, d)
+        return
+    }
+    if tag == K_FST || tag == K_SND || tag == K_REV {
+        append_string(b, if tag == K_FST { " fst" } else if tag == K_SND { " snd" } else { " rev" })
+        cube_expr(w, t.a, d)
+        return
+    }
+    if tag == K_GLUE || tag == K_PACK {
+        append_string(b, if tag == K_GLUE { " glue" } else { " pack" })
+        cube_expr(w, t.a, d)
+        cube_pair(w, t.c, d)
+        if tag == K_GLUE { cube_expr(w, t.b, d) }
+        return
+    }
+    if tag == K_UNGLUE || tag == K_SYSTEM_UNGLUE {
+        append_string(b, " unglue")
+        cube_expr(w, t.c, d)
+        return
+    }
+    if tag == K_SYSTEM_GLUE || tag == K_SYSTEM_PACK { cube_system(w, t, d); return }
+    if tag == K_COMP || tag == K_HCOMP || tag == K_HBOX || tag == K_UBOX || tag == K_CAP {
+        cube_box(w, t, d)
+        return
+    }
+    if tag == K_APP { append_string(b, " app") }
+    else if tag == K_PAIR { append_string(b, " pair") }
+    else if tag == K_AT { append_string(b, " at") }
+    else if tag == K_MEET { append_string(b, " meet") }
+    else if tag == K_JOIN { append_string(b, " join") }
+    else { error(w.site, "unsupported term in cubical certificate") }
+    cube_expr(w, t.a, d)
+    cube_expr(w, t.b, d)
+}
+
+fn propose_cube_linear(context: *u8, problem: *vc.Problem) {
+    let state = context as *VcContext
+    solve_linear_rows(state, state.scope.k.site, problem)
+}
+
+fn cube_artifact(c: *Compiler, goals: bool) -> *Buffer {
+    var w = zeroed(CubeExport)
+    w.c = c
+    w.mem = c.mem
+    let b = buffer(c.mem)
+    w.output = b
+    w.table = buffer(c.mem)
+    w.signatures = buffer(c.mem)
+    append_string(w.table, "JCUBE 1\n")
+    var item = c.items
+    var count = 0
+    while item != null {
+        let g = item.symbol
+        if selected_theorem(c, item) {
+            let d = g.logic
+            w.site = g.token
+            w.parameters = d.universes
+            var p = d.universes
+            var n = 0
+            while p != null { n += 1; p = p.next }
+            append_string(b, "theorem ")
+            cube_name(b, g.token)
+            cube_number(b, n)
+            append_string(b, "\ntype")
+            cube_root(&w, d.checked.ty)
+            append_string(b, "\nproof")
+            cube_root(&w, d.checked.val)
+            append_string(b, "\n")
+            count += 1
+        }
+        item = item.next
+    }
+    if count == 0 && c.cubical.theorem_name != null { fatal("no matching entry theorem") }
+    if count == 0 { fatal("no entry-module theorems to export") }
+    append_string(b, "end")
+    cube_number(b, count)
+    append_string(b, "\n")
+    // A successful export is always independently replayable. Even the
+    // goals-only path must fail before writing a partial certificate.
+    let core = c.cubical.program_data
+    if core != null {
+        append_string(w.table, "words")
+        cube_number(w.table, core.len)
+        append_string(w.table, "\n")
+        append(w.table, core.data, core.len)
+        // JBV treats an omitted guard and an explicit true alike. Keep
+        // the source binder shape in the reviewed goals for every use.
+        append_string(w.table, "guards")
+        let programs = c.cubical.programs
+        var id = 0
+        let entries = graph_size(programs)
+        while id < entries {
+            let law = programs.functions[id].contract_item.contract.bits
+            cube_number(w.table, (law.guard != null) as i64)
+            id += 1
+        }
+        append_string(w.table, "\n")
+    }
+    let signed = c.cubical.integer_data
+    if signed != null {
+        append_string(w.table, "signed")
+        cube_number(w.table, signed.len)
+        append_string(w.table, "\n")
+        append(w.table, signed.data, signed.len)
+        cube_layouts(w.table, c, c.cubical.integers)
+    }
+    append(w.table, w.signatures.data, w.signatures.len)
+    append(w.table, b.data, b.len)
+    if w.linear {
+        var q = zeroed(Logic)
+        q.k = c.kernel
+        q.compiler = c
+        var context = vc_context(c.mem, &q, null)
+        let saved = begin_work(q.k, w.site, "cubical arithmetic export")
+        w.table = cube.certify_arithmetic(c.mem, w.table.data, w.table.len, &context as *u8, propose_cube_linear)
+        end_work(q.k, saved)
+    }
+    let scratch = arena()
+    let report = cube.replay(scratch, w.table.data, w.table.len, null)
+    if goals {
+        w.table.len = 0
+        append(w.table, report.goals.data, report.goals.len)
+    }
+    release(scratch)
+    w.table
+}

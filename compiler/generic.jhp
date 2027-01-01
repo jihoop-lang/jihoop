@@ -1,0 +1,679 @@
+// Type and function instances are interned by the ordered vector of
+// arguments. Distinct formal parameters may have the same concrete type.
+fn is_template(f: *Function) -> bool {
+    return f.params != null || f.callbacks != null
+}
+
+fn register_func(c: *Compiler, f: *Function) {
+    if c.last_func == null { c.funcs = f } else { c.last_func.next = f }
+    c.last_func = f
+}
+
+fn bound_type(bindings: *TypeBinding, name: *u8) -> *Ty {
+    var a = bindings
+    while a != null {
+        if !a.inferred && equal(a.param.name, name) { return a.ty }
+        a = a.next
+    }
+    return null
+}
+
+// Each omitted parameter type introduces an independent compile-time type.
+// It has no spelling in the function body and no explicit call argument.
+fn parameter_type(c: *Compiler, owner: *Function, name: *Token) -> *Ty {
+    let a = alloc_one(TypeBinding, c.mem)
+    a.param = new_ty(c, name.text, TY_PARAM, 0)
+    a.ty = a.param
+    a.inferred = true
+    var link = &owner.params
+    while *link != null { link = &(*link).next }
+    *link = a
+    return a.ty
+}
+
+fn type_parameters(c: *Compiler, function: bool) -> *TypeBinding {
+    var head: *TypeBinding = null
+    var link = &head
+    while !spelled(c.tok, ")") {
+        if function {
+            let t = c.tok
+            if !spelled(t, "comptime") || t.next.kind != TK_NAME ||
+                !spelled(t.next.next, ":") || !spelled(t.next.next.next, "type") { break }
+            take(c)
+        }
+        let name = identifier(c)
+        if spelled(name, "never") { error(name, "never cannot be a type parameter") }
+        if bound_type(head, name.text) != null { report(name, "duplicate type parameter ", name.text) }
+        if eat(c, ":") { expect(c, "type") }
+        let a = alloc_one(TypeBinding, c.mem)
+        a.param = new_ty(c, name.text, TY_PARAM, 0)
+        a.ty = a.param
+        // Only earlier parameters can appear in a default. Leave the
+        // type in the declaration until ordinary inference is finished.
+        if function && eat(c, "=") {
+            let outer = c.bindings
+            c.bindings = head
+            a.fallback = type_ref(c)
+            c.bindings = outer
+        }
+        *link = a
+        link = &a.next
+        separator(c, ")")
+    }
+    if !function && head == null { error(c.tok, "expected a type parameter") }
+    return head
+}
+
+fn fresh_args(c: *Compiler, params: *TypeBinding) -> *TypeBinding {
+    var p = params
+    var head: *TypeBinding = null
+    var link = &head
+    while p != null {
+        let a = alloc_one(TypeBinding, c.mem)
+        a.param = p.param
+        a.inferred = p.inferred
+        *link = a
+        link = &a.next
+        p = p.next
+    }
+    return head
+}
+
+fn same_args(left: *TypeBinding, right: *TypeBinding) -> bool {
+    var a = left
+    var b = right
+    while a != null && b != null {
+        if a.ty != b.ty { return false }
+        a = a.next
+        b = b.next
+    }
+    return a == null && b == null
+}
+
+fn applied(c: *Compiler, family: *Ty, args: *TypeBinding) -> *Ty {
+    var it = family.instances
+    while it != null {
+        if same_args(it.type_args, args) { return it }
+        it = it.sibling
+    }
+    let name = buffer(c.mem)
+    append_string(name, family.name)
+    push(name, '(' as i64)
+    var a = args
+    while a != null {
+        if a.ty == null { report(c.prev, "missing type argument ", a.param.name) }
+        append_string(name, a.ty.name)
+        if name.len > 0x100000 { error(c.prev, "expanded type name exceeds 1 MiB") }
+        if a.next != null { append(name, ", ", 2) }
+        a = a.next
+    }
+    push(name, ')' as i64)
+    let ty = new_ty(c, as_c_string(name), family.kind, 0)
+    ty.overlap = family.overlap
+    ty.family = family
+    ty.type_args = args
+    ty.sibling = family.instances
+    family.instances = ty
+    return ty
+}
+
+fn type_application(c: *Compiler, site: *Token, family: *Ty) -> *Ty {
+    c.type_depth += 1
+    if c.type_depth > 64 { error(site, "type argument nesting too deep") }
+    expect(c, "(")
+    let args = fresh_args(c, family.params)
+    var a = args
+    while !eat(c, ")") {
+        if a == null { report(c.tok, "too many type arguments for ", family.name) }
+        a.ty = type_ref(c)
+        a = a.next
+        separator(c, ")")
+    }
+    if a != null { report(site, "too few type arguments for ", family.name) }
+    c.type_depth -= 1
+    return applied(c, family, args)
+}
+
+fn concrete_type(c: *Compiler) -> *Ty {
+    let site = c.tok
+    let ty = type_ref(c)
+    layout(c, ty, site, 0)
+    return ty
+}
+
+// A null result means that this part of a signature still depends on
+// unresolved parameters. Never intern an incomplete type application.
+fn substitute(c: *Compiler, ty: *Ty, args: *TypeBinding) -> *Ty {
+    if args == null || ty == c.str_ty { return ty }
+    if ty.kind == TY_PARAM {
+        var a = args
+        while a != null {
+            if ty == a.param { return a.ty }
+            a = a.next
+        }
+        return ty
+    }
+    if callable_type(ty) {
+        let result = substitute(c, ty.base, args)
+        if result == null { return null }
+        let params = specialize_fields(c, ty.fields, args)
+        var p = params
+        while p != null {
+            if p.ty == null { return null }
+            p = p.next
+        }
+        return callable_signature(c, params, result, ty.kind, closure_words(ty), c.prev)
+    }
+    if ty.kind == TY_PTR || ty.kind == TY_ARRAY || slice_kind(ty) {
+        let base = substitute(c, ty.base, args)
+        if base == null { return null }
+        if slice_kind(ty) { return slice_type(c, base, ty.kind == TY_WRITABLE_SLICE) }
+        if ty.kind == TY_ARRAY { return array_type(c, base, ty.count, c.prev) }
+        return pointer(c, base)
+    }
+    if ty.family != null {
+        let concrete = fresh_args(c, ty.family.params)
+        var p = ty.type_args
+        var a = concrete
+        while p != null {
+            a.ty = substitute(c, p.ty, args)
+            if a.ty == null { return null }
+            a = a.next
+            p = p.next
+        }
+        return applied(c, ty.family, concrete)
+    }
+    return ty
+}
+
+fn specialize_fields(c: *Compiler, first: *Field, args: *TypeBinding) -> *Field {
+    var src = first
+    var head: *Field = null
+    var link = &head
+    while src != null {
+        let f = alloc_one(Field, c.mem)
+        f.name = src.name
+        f.hidden = src.hidden
+        f.index = src.index
+        if src.ty != null { f.ty = substitute(c, src.ty, args) }
+        if src.payload != null { f.payload = specialize_fields(c, src.payload, args) }
+        *link = f
+        if first.by_name != null { register_field_name(c.mem, head, f) }
+        link = &f.next
+        src = src.next
+    }
+    return head
+}
+
+// Collect evidence in argument order. The final concrete signature checks
+// every occurrence, including repeated parameters and integer literals.
+fn infer(args: *TypeBinding, pattern: *Ty, got: *Ty) {
+    if args == null || pattern == null || got == null || got.kind == TY_NULL || got.kind == TY_UNIT || got.kind == TY_NEVER { return }
+    // A downstream map_err can tell a preceding map_ok the missing
+    // error type. Only unpack matching sums, never bind a hint itself.
+    if got.kind == TY_HINT && (got.family == null || pattern.family != got.family) { return }
+    if pattern.kind == TY_PARAM {
+        var a = args
+        while a != null {
+            if a.param == pattern {
+                if a.ty == null { a.ty = got }
+                return
+            }
+            a = a.next
+        }
+    } else if (pattern.kind == TY_PTR && got.kind == TY_PTR) ||
+        (slice_kind(pattern) && slice_kind(got)) ||
+        (pattern.kind == TY_ARRAY && got.kind == TY_ARRAY && pattern.count == got.count) {
+        infer(args, pattern.base, got.base)
+    } else if callable_type(pattern) && pattern.kind == got.kind && closure_words(pattern) == closure_words(got) {
+        var p = pattern.fields
+        var q = got.fields
+        while p != null && q != null {
+            infer(args, p.ty, q.ty)
+            p = p.next
+            q = q.next
+        }
+        infer(args, pattern.base, got.base)
+    } else if pattern.family != null && pattern.family == got.family {
+        var p = pattern.type_args
+        var q = got.type_args
+        while p != null {
+            infer(args, p.ty, if q.ty == null { q.fallback } else { q.ty })
+            p = p.next
+            q = q.next
+        }
+    }
+}
+
+fn explicit_type(c: *Compiler) -> bool {
+    var t = c.tok
+    while spelled(t, "*") { t = t.next }
+    if spelled(t, "fn") && spelled(t.next, "[") { return true }
+    if (spelled(t, "fn") || spelled(t, "cfn")) && spelled(t.next, "(") { return !starts_lambda(t) }
+    if spelled(t, "[") && (spelled(t.next, "]") || spelled(t.next, "var")) { return true }
+    if spelled(t, "[") && t.close != null && (t.close.next.kind == TK_NAME || spelled(t.close.next, "*")) { return true }
+    if t.kind != TK_NAME || has_local_value(c, t) { return false }
+    t = member_name(c, t)
+    let g = lookup(c, t)
+    if g == null || g.ty == null || g.variant != null || g.init != null {
+        if t.resolved != null || bound_type(c.bindings, t.text) == null { return false }
+    }
+    if spelled(t.next, "(") {
+        // A monomorphic name with parentheses is a value constructor
+        // such as str(bytes) or f32x4(...), never a type application.
+        if t.next.close == null || g == null || g.ty == null || g.ty.params == null { return false }
+        t = t.next.close
+    }
+    let after = t.next
+    return spelled(after, ",") || spelled(after, ")") ||
+        (!spelled(after, ".") && after.line != t.line)
+}
+
+// A function may receive a leading prefix of explicit types. Infer the
+// remaining arguments from values and concrete callback signatures.
+fn read_types(c: *Compiler, args: *TypeBinding) {
+    var a = args
+    while a != null && !a.inferred && explicit_type(c) {
+        a.ty = concrete_type(c)
+        a = a.next
+        separator(c, ")")
+    }
+    if args != null && (a == null || a.inferred) && explicit_type(c) { error(c.tok, "too many explicit type arguments") }
+}
+
+// Calls can be checked later than their callers. Keep the original
+// specialization chain on each instance, independent of the current stack.
+// A lambda inside the instance inherits its context without a new call.
+struct Instantiation {
+    func: *Function
+    site: *Token
+    parent: *Instantiation
+}
+
+fn instance_label(a: *Arena, f: *Function) -> *u8 {
+    let b = buffer(a)
+    append_string(b, "while checking ")
+    if f.name.size > 120 { append_string(b, "...") }
+    else { append_string(b, f.name.text) }
+    push(b, '(')
+    var p = f.args
+    while p != null {
+        if p != f.args { append_string(b, ", ") }
+        if p.name == null || p.ty.name == null || p.name.size > 120 || b.len + p.name.size + length(p.ty.name) > 320 {
+            append_string(b, "...")
+            break
+        }
+        append_string(b, p.name.text)
+        append_string(b, ": ")
+        append_string(b, p.ty.name)
+        p = p.next
+    }
+    push(b, ')')
+    as_c_string(b)
+}
+
+// Keep the immediate cause and the outermost call even in a long chain.
+fn next_instance(frame: *Instantiation, depth: i64) -> *Instantiation {
+    var next = frame.parent
+    if depth == 5 && next != null {
+        while next.parent != null { next = next.parent }
+    }
+    next
+}
+
+fn show_instantiations(t: *Token) {
+    var frame = t.src.checking
+    if frame == null { return }
+    let a = arena()
+    var depth = 0
+    while frame != null {
+        source_location(frame.site)
+        put(2, ": note: ")
+        put(2, instance_label(a, frame.func))
+        put(2, "\n")
+        show_excerpt(frame.site)
+        depth += 1
+        frame = next_instance(frame, depth)
+    }
+    release(a)
+}
+
+// A constant can call a later function, which can in turn name a constant.
+// Keep the caller's cursor and bindings separate from this nested request.
+fn resolve(c: *Compiler, f: *Function, g: *Global) {
+    if f != null {
+        if f.code != null || f.lowering { return }
+        if f.start == null { report(f.name, "undefined C function ", f.name.text) }
+    } else {
+        if g.value != null || g.literal != null { return }
+        if g.evaluating { report(g.token, "cycle evaluating constant ", g.name) }
+    }
+    if c.instance_depth >= 32 { error(c.tok, "definition nesting too deep") }
+    c.instance_depth = c.instance_depth + 1
+    var tok = c.tok
+    var prev = c.prev
+    var body = c.body
+    let bindings = c.bindings
+    var depth = c.depth
+    var expected = c.expected
+    var active = c.active
+    let scope = c.scope
+    // An inline function shares the lexical module scope and consumes an
+    // expression at the caller's cursor. Its locals and Core are separate.
+    let lambda = f != null && spelled(f.start, "=>")
+    if !lambda { c.scope = null }
+    let source = if f != null { f.start.src } else { g.token.src }
+    let saved = source.checking
+    source.checking = if f == null { null } else { f.instantiation }
+    c.active = f
+    c.depth = 0
+    c.expected = null
+    if f != null {
+        c.bindings = f.type_args
+        f.lowering = true
+        lower_function(c, f)
+        f.lowering = false
+    } else {
+        c.bindings = null
+        g.evaluating = true
+        lower_constant(c, g.definition)
+        g.evaluating = false
+    }
+    source.checking = saved
+    c.active = active
+    c.scope = scope
+    c.expected = expected
+    if !lambda {
+        c.tok = tok
+        c.prev = prev
+    }
+    c.body = body
+    c.bindings = bindings
+    c.depth = depth
+    c.instance_depth = c.instance_depth - 1
+}
+
+// An annotated generic callee can close a cycle of inferred results.
+// Its signature suffices for the call. Check its body as soon as the
+// outermost result is known, even if the caller will be optimized away.
+struct PendingInstance {
+    target: *Function
+    depth: i64
+    next: *PendingInstance
+}
+
+fn resolve_function(c: *Compiler, f: *Function) {
+    if f.result != null || c.inference_tail != null {
+        resolve(c, f, null)
+        return
+    }
+    var pending: *PendingInstance = null
+    c.inference_tail = &pending
+    resolve(c, f, null)
+    c.inference_tail = null
+    let depth = c.instance_depth
+    while pending != null {
+        // Deferring a body must not reset the specialization depth limit.
+        // A comptime call may already have forced and checked this body.
+        c.instance_depth = pending.depth
+        resolve(c, pending.target, null)
+        pending = pending.next
+    }
+    c.instance_depth = depth
+}
+
+// A forward call can need the result before the normal lowering pass
+// reaches the definition. Resolve the body once and reuse its checked Core.
+// A recursive call needs an exact signature to allocate its result. Only
+// direct recursion can see a base case in the body we are checking.
+fn function_result(c: *Compiler, f: *Function, site: *Token) -> *Ty {
+    if f.result == null {
+        if f.lowering {
+            if c.body != null && c.body.func == f {
+                let base = recursive_result(c)
+                if base != null {
+                    f.result = base
+                    return base
+                }
+            }
+            if !spelled(f.start, "{") { recursive_result_error(site, f) }
+            if c.body != null && c.body.func == f { procedure_exits(c, c.body) }
+            f.result = c.unit
+            return c.unit
+        }
+        resolve_function(c, f)
+    }
+    return f.result
+}
+
+fn bound_function(c: *Compiler, name: *Token) -> *Function {
+    let f = c.active
+    if f == null { return null }
+    var b = f.bound
+    while b != null {
+        if equal(b.parameter.name.text, name.text) { return b.target }
+        b = b.next
+    }
+    return null
+}
+
+fn has_local_value(c: *Compiler, name: *Token) -> bool {
+    return lookup_local(c, name.text) != null || bound_function(c, name) != null
+}
+
+// The callback and pipeline parsers read a name, not a full expression.
+// Match ordinary calls: check the prefix for shadowing before consuming
+// the dot, during both contextual type inference and lowering.
+fn function_token(c: *Compiler, name: *Token, consume: bool) -> *Token {
+    if consume {
+        if value_local(c, name) != null || bound_function(c, name) != null { return name }
+    } else if has_local_value(c, name) { return name }
+    if consume { return reference(c, name) }
+    return member_name(c, name)
+}
+
+fn function_named(c: *Compiler, name: *Token) -> *Function {
+    if name.resolved == null {
+        if lookup_local(c, name.text) != null { return null }
+        let bound = bound_function(c, name)
+        if bound != null { return bound }
+    }
+    let g = lookup(c, name)
+    if g == null { return null }
+    if g.logic != null { return runtime_def(c, g, name) }
+    return g.func
+}
+
+fn contextual_function(c: *Compiler, target: *Function, signature: *Ty, site: *Token) -> *Function {
+    if signature != null && signature.callback != null {
+        let hint = signature.callback
+        return contextual_callback(c, target, hint.signature, hint.types, hint.callee, hint.destination, site)
+    }
+    return contextual_callback(c, target, signature, null, null, null, site)
+}
+
+fn infer_callback_target(c: *Compiler, target: *Function, args: *TypeBinding,
+    signature: *Ty, types: *TypeBinding, site: *Token) {
+    var p = signature.fields
+    var q = target.args
+    while p != null && q != null {
+        infer(args, q.ty, substitute(c, p.ty, types))
+        p = p.next
+        q = q.next
+    }
+    if p != null || q != null { error(site, "wrong number of callback parameters") }
+    infer(args, target.result, substitute(c, signature.base, types))
+    default_types(c, target, args)
+}
+
+// First try the callback's own signature and defaults. If it still needs
+// a type, let the caller's destination or defaults fill the hole, as for
+// a lambda. For example, map(None, slice.sum) with result Option(i64)
+// needs sum to return i64, so its missing input must be []i64.
+fn contextual_callback(c: *Compiler, target: *Function, signature: *Ty, types: *TypeBinding,
+    callee: *Function, destination: *Ty, site: *Token) -> *Function {
+    if target == null || target.params == null || target.callbacks != null ||
+        signature == null || !callable_type(signature) { return target }
+    let args = fresh_args(c, target.params)
+    infer_callback_target(c, target, args, signature, types, site)
+    var missing = args
+    while missing != null && missing.ty != null { missing = missing.next }
+    if missing != null && callee != null {
+        let extra = copy_evidence(c, callee, types)
+        // A written input or result can determine a dependent default.
+        var p = signature.fields
+        var q = target.args
+        while p != null {
+            infer(extra, p.ty, substitute(c, q.ty, args))
+            p = p.next
+            q = q.next
+        }
+        if target.result != null { infer(extra, signature.base, substitute(c, target.result, args)) }
+        infer(extra, callee.result, destination)
+        let inherited = fill_defaults(c, callee, extra, false)
+        infer_callback_target(c, target, args, signature, extra, site)
+        // Give a declared relationship such as fn(T) -> T a chance to
+        // resolve the input before borrowing an earlier success type.
+        if inherited {
+            default_types(c, callee, extra)
+            infer_callback_target(c, target, args, signature, extra, site)
+        }
+    }
+    return instance(c, target, args, null, site)
+}
+
+fn infer_callback(args: *TypeBinding, parameter: *Field, target: *Function, site: *Token) {
+    require_callback_target(target, site)
+    var p = parameter.ty.fields
+    var q = target.args
+    while p != null && q != null {
+        infer(args, p.ty, q.ty)
+        p = p.next
+        q = q.next
+    }
+    if p != null || q != null { error(site, "wrong number of callback parameters") }
+    infer(args, parameter.ty.base, target.result)
+}
+
+fn check_callback(c: *Compiler, args: *TypeBinding, b: *BoundCallback) {
+    var p = b.parameter.ty.fields
+    var q = b.target.args
+    while p != null {
+        let wanted = substitute(c, p.ty, args)
+        if wanted != q.ty { bad_type(b.site, wanted, q.ty) }
+        p = p.next
+        q = q.next
+    }
+    let result = substitute(c, b.parameter.ty.base, args)
+    if result != b.target.result { bad_type(b.site, result, b.target.result) }
+}
+
+fn same_callbacks(first: *BoundCallback, second: *BoundCallback) -> bool {
+    var a = first
+    var b = second
+    while a != null && b != null {
+        if a.target != b.target { return false }
+        a = a.next
+        b = b.next
+    }
+    return a == null && b == null
+}
+
+// Defaults on a declaration precede an inherited success or error type.
+// Never replace evidence from an argument or its destination.
+fn default_types(c: *Compiler, proto: *Function, args: *TypeBinding) {
+    fill_defaults(c, proto, args, true)
+}
+
+// Report whether a missing parameter has an inherited type.
+fn fill_defaults(c: *Compiler, proto: *Function, args: *TypeBinding, inherit: bool) -> bool {
+    var parameter = proto.params
+    var a = args
+    var inherited = false
+    while a != null {
+        if a.ty == null && parameter.fallback != null { a.ty = substitute(c, parameter.fallback, args) }
+        if a.ty == null && a.inherited != null {
+            if inherit { a.ty = a.inherited }
+            inherited = true
+        }
+        parameter = parameter.next
+        a = a.next
+    }
+    inherited
+}
+
+fn instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCallback, site: *Token) -> *Function {
+    call_instance(c, proto, args, bound, site, null)
+}
+
+fn call_instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCallback, site: *Token, first: *Arg) -> *Function {
+    var a = args
+    while a != null {
+        if a.ty == null && a.inferred { report_guided(site, advice.PARAMETER, "cannot infer the type of parameter ", a.param.name) }
+        if a.ty == null { report_guided(site, advice.TYPE_ARGUMENT, "cannot infer type argument ", a.param.name) }
+        a = a.next
+    }
+    // An ordinary caller can supply an effectful callback. Never share
+    // such a body with a checked scan in either instantiation order.
+    let finite = bound != null && proto.contract_item == null && proto.result != null && finite_program(c.active)
+    let scan = scan_candidate(c, proto, args, bound)
+    var test: *IntExpr = null
+    if scan && bound != null { test = ordered_scan_candidate(c, first, bound.target) }
+    var existing = proto.instances
+    while existing != null {
+        let checked_scan = symbolic_function(existing) && existing.contract_item.contract.integer.inferred_range
+        // Keep the precondition of a sorted specialization local to
+        // callers that can supply it. The same callback can serve both.
+        let ordered = checked_scan && existing.contract_item.contract.integer.scan_test != null
+        let checked_finite = proto.contract_item == null && finite_program(existing)
+        if scan == checked_scan && ordered == (test != null) && finite == checked_finite &&
+            same_args(existing.type_args, args) && same_callbacks(existing.bound, bound) {
+            return existing
+        }
+        existing = existing.sibling
+    }
+    var b = bound
+    while b != null {
+        check_callback(c, args, b)
+        b = b.next
+    }
+    let f = alloc_one(Function, c.mem)
+    let frame = alloc_one(Instantiation, c.mem)
+    frame.func = f
+    frame.site = site
+    if c.active != null { frame.parent = c.active.instantiation }
+    f.instantiation = frame
+    f.name = proto.name
+    f.effect_site = proto.effect_site
+    f.start = proto.start
+    f.finish = proto.finish
+    f.label = alloc_one(Label, c.mem)
+    f.type_args = args
+    f.infer_result = proto.infer_result
+    f.bound = bound
+    if bound != null { inherit_captures(c, f, bound) }
+    f.args = specialize_fields(c, proto.args, args)
+    if proto.result != null { f.result = substitute(c, proto.result, args) }
+    if proto.contract_item != null { instantiate_contract(c, proto, f) }
+    else if scan { infer_scan_contract(c, proto, f, test) }
+    else if finite { check_finite_instance(c, proto, f) }
+    f.sibling = proto.instances
+    proto.instances = f
+    register_func(c, f)
+    if f.result != null && c.inference_tail != null && c.active != null && c.active.result == null {
+        // Slot counts and callback types are needed immediately, including
+        // for return values containing specialized records or arrays.
+        layout(c, f.result, f.name, 0)
+        var p = f.args
+        while p != null {
+            layout(c, p.ty, p.name, 0)
+            p = p.next
+        }
+        let deferred = alloc_one(PendingInstance, c.mem)
+        deferred.target = f
+        deferred.depth = c.instance_depth
+        *c.inference_tail = deferred
+        c.inference_tail = &deferred.next
+    } else { resolve_function(c, f) }
+    return f
+}

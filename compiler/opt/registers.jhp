@@ -1,0 +1,467 @@
+// A conservative linear scan for x86-64. RAX, RCX and RDX are scratch
+// registers for division, variable shifts and instructions with spills.
+const RBX: i64 = 3
+const R11: i64 = 11
+const R12: i64 = 12
+const R15: i64 = 15
+
+struct SavedSlot {
+    pos: i64
+    next: *SavedSlot
+}
+
+// Bucket heads are consumed before the same word is used for the
+// liveness event and eventually the mask in force at this position.
+struct XPosition { calls: i64, mask: i64 }
+
+struct XCode {
+    thread_exit: i64
+    debug: *DebugInfo
+    refs: *x_vec.Vec(XReference)
+    moves: *Move
+    move_count: i64
+    live: [var]XPosition
+    promoted: *i64
+    restore_at: *Ins
+    spills: *SavedSlot
+    b: *Buffer
+    image: *Buffer
+    literal_base: i64
+    s: *Slot
+    cpu: i64
+    windows: bool
+    optimize: bool
+    base: i64
+    saved: i64
+    saved_base: i64
+    pad_saves: bool
+    epilogue: *Label
+    last_return: *Ins
+    frameless: bool
+    startup: bool
+}
+
+fn preserved(reg: i64) -> bool { return reg == RBX || reg >= R12 }
+
+fn allocatable(reg: i64) -> bool {
+    return reg == RBX || (reg >= RSI && reg <= R15)
+}
+
+fn clobbers(i: *Ins) -> bool {
+    if i.kind == OP_CALL || i.kind == OP_INVOKE || i.kind == OP_ASM { return true }
+    if i.kind == OP_COPY && i.y > 4 { return true }
+    return (i.kind == OP_LOAD || i.kind == OP_STORE) && !scalar_width(i.y)
+}
+
+struct XBank { regs: [16]PhysicalRegister }
+
+fn select_register(bank: *XBank, begin: i64, across: bool, preferred: i64) -> i64 {
+    if preferred == RBX && bank.regs[RBX].end < begin { return RBX }
+    if preferred >= RSI && preferred <= R15 {
+        if bank.regs[preferred].end < begin && (!across || preserved(preferred)) { return preferred }
+    }
+    if !across {
+        var r = R11
+        while r >= RSI {
+            if bank.regs[r].end < begin { return r }
+            r = r - 1
+        }
+    }
+    if bank.regs[RBX].end < begin { return RBX }
+    var r = R12
+    while r <= R15 {
+        if bank.regs[r].end < begin { return r }
+        r = r + 1
+    }
+    return 0
+}
+
+// Allocate in first-touch order. If pressure is high, evict a value that
+// stays live longer than the incoming interval. Spills are decided before
+// emission, so an evicted slot consistently uses its frame location.
+fn victim(bank: *XBank, slot: *Slot, across: bool) -> i64 {
+    var reg = 0
+    var best = slot.end
+    var r = RBX
+    while r <= R15 {
+        if allocatable(r) && (!across || preserved(r)) {
+            let old = bank.regs[r].owner
+            if old.end > best {
+                best = old.end
+                reg = r
+            }
+        }
+        r = r + 1
+    }
+    return reg
+}
+
+// Large immediates need a separate movabs. Keep reused ones in registers
+// when their definitions dominate the loop. A literal in the loop itself
+// may also be used by the vector preheader or a rotated test.
+fn register_candidate(slot: *Slot) -> bool {
+    if !scalar(slot) { return false }
+    if !known(slot) { return true }
+    return !slot.loop_def && slot.reads > 1 && !fits_i32(slot.definition.x)
+}
+
+// Keep the argument snapshot and its final input in the same register
+// when both die at the copy or call. The allocator still checks overlaps.
+fn x_hint(s: *Slot, i: *Ins, pos: i64, reg: i64) {
+    if s[pos].end != i.position { return }
+    s[pos].scratch = reg
+    let d = single_def(s + pos)
+    if d != null && d.kind == OP_COPY && d.y == 1 && s[d.x].end == d.position {
+        s[d.x].scratch = reg
+    }
+}
+
+// RAX is the normal result scratch. Its value can survive into the
+// next operation if that operation reads it before using any scratch
+// registers. A known scalar literal in between is either elided or
+// written to its own allocated register. Discarded results need no slot.
+const X_ACCUMULATOR: i64 = -1
+
+fn x_accumulator(s: *Slot, slot: *Slot) -> bool {
+    let d = single_def(slot)
+    if d == null || d.kind == OP_IMM { return false }
+    if slot.reads == 0 { return true }
+    let use = next_op(s, d)
+    if slot.reads != 1 || use == null || use.x != d.dst || slot.end != use.position { return false }
+    let k = use.kind
+    if k == OP_COPY && use.y == 1 {
+        return !scalar(s + use.dst) || d.kind == OP_CALL || d.kind == OP_ASM || d.kind == OP_FLOAT
+    }
+    return (k == OP_RETURN && use.y == 1) || k == OP_FALSE || k == OP_BOUNDS || (k >= OP_EQ && k <= OP_GE)
+}
+
+fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
+    x.moves = alloc_array(Move, a, MAX_ASM_INPUTS)
+    x.startup = body.func.startup
+    // A goto may enter a block without passing through its loop header.
+    // Retain every word in the frame instead of assuming nested lifetimes.
+    if body.unstructured {
+        x.s = alloc_array(Slot, a, body.slots)
+        for n in 0..body.slots {
+            x.s[n].frame = n
+            x.s[n].addressable = true
+        }
+        let extra = if words(body.func.result) > 2 { 8 } else { 0 }
+        x.base = -align_up(body.slots * 8 + extra, 16)
+        return
+    }
+    let s = allocation_facts(a, body, x.optimize, false)
+    x.s = s
+    let bank = alloc_one(XBank, a)
+    let positions = body.last.position + 3
+    let points = alloc_slice(XPosition, a, positions)
+    var i = body.first
+    var count = 0
+    var returns = 0
+    var calls_function = false
+    // Read events precede the call's clobber, write events follow it.
+    var position = 1
+    while position < points.len {
+        points[position].calls = count
+        let read = position
+        position += 1
+        if i == null || read != i.position { continue }
+        if i.kind == OP_CALL {
+            calls_function = true
+            var arg = 0
+            while arg < i.y && arg < 6 {
+                x_hint(s, i, i.x + arg, argument_register(arg))
+                arg += 1
+            }
+        } else if i.kind == OP_INVOKE {
+            calls_function = true
+        } else if i.kind == OP_RETURN {
+            x.last_return = i
+            returns += 1
+        } else if i.kind == OP_ASM {
+            var arg = 0
+            while arg < i.y {
+                x_hint(s, i, i.x + arg, i.assembly.inputs[arg])
+                arg += 1
+            }
+        }
+        if clobbers(i) { count += 1 }
+        i = i.next
+    }
+    if i != null { fatal("inconsistent x86 instruction positions") }
+    var n = body.slots
+    while n > 0 {
+        n = n - 1
+        let slot = s + n
+        if x_accumulator(s, slot) { slot.frame = X_ACCUMULATOR }
+        else if needs_location(slot, n, body.inputs) && register_candidate(slot) {
+            let start = slot.begin
+            if start < 1 || start >= points.len { fatal("invalid register interval") }
+            slot.next_interval = points[start].mask
+            points[start].mask = n + 1
+        }
+    }
+    var begin = 1
+    while begin < points.len {
+        let base = points[begin].calls
+        var node = points[begin].mask
+        points[begin].mask = 0
+        while node != 0 {
+            n = node - 1
+            let slot = s + n
+            var preferred = slot.scratch
+            if n < body.inputs && n < 6 { preferred = argument_register(n) }
+            else if !allocatable(preferred) && slot.definition != null && slot.definition.kind == OP_COPY {
+                preferred = s[slot.definition.x].reg
+            }
+            let end = slot.end
+            if end < 0 || end >= points.len { fatal("invalid x86 live interval") }
+            let spans = points[end].calls - base
+            slot.scratch = spans
+            var reg = select_register(bank, begin, spans != 0, preferred)
+            if reg == 0 && spans == 1 { reg = select_register(bank, begin, false, preferred) }
+            if reg == 0 && !known(slot) {
+                reg = victim(bank, slot, spans > 1)
+            }
+            if reg != 0 {
+                if reg < RBX || reg > R15 { fatal("invalid x86 register allocation") }
+                let chosen = &bank.regs[reg]
+                if chosen.end >= begin { chosen.owner.reg = 0 }
+                slot.reg = reg
+                chosen.owner = slot
+                chosen.end = slot.end
+            }
+            node = slot.next_interval
+        }
+        begin = begin + 1
+    }
+    // Reuse the now-empty bucket heads for register liveness events.
+    x.live = points
+    x.promoted = alloc_array(i64, a, 16)
+    // Assign consecutive frame positions to the words that actually
+    // need storage. Scanning in slot order keeps each aggregate intact.
+    n = 0
+    var memory = 0
+    var saved = 0
+    while n < body.slots {
+        let slot = s + n
+        if ((!x.optimize && n < body.inputs) || needs_location(slot, n, body.inputs)) &&
+            slot.frame != X_ACCUMULATOR && (slot.reg != 0 || !known(slot)) {
+            let reg = slot.reg
+            var store = reg == 0
+            if reg != 0 {
+                let start = slot.begin
+                let stop = slot.end + 1
+                if start < 1 || start >= points.len { fatal("invalid register entry") }
+                if stop < 1 || stop >= points.len { fatal("invalid register exit") }
+                points[start].mask = points[start].mask ^ (1 << reg)
+                points[stop].mask = points[stop].mask ^ (1 << reg)
+            }
+            if preserved(reg) {
+                if (x.saved & (1 << reg)) == 0 { saved += 1 }
+                x.saved = x.saved | (1 << reg)
+            } else if reg != 0 && slot.scratch != 0 {
+                let spill = alloc_one(SavedSlot, a)
+                spill.pos = n
+                spill.next = x.spills
+                x.spills = spill
+                store = true
+            }
+            if store {
+                slot.frame = memory
+                memory += 1
+            }
+        }
+        n = n + 1
+    }
+    // No caller needs the preserved registers at process entry.
+    if x.startup { saved = 0; x.saved = 0 }
+    let result = words(body.func.result)
+    x.frameless = memory == 0 && (!calls_function || x.startup) && body.inputs <= 6 && saved == 0 && result <= 1
+    // Fall through on the final return. Share only sequences longer
+    // than a five-byte near JMP, even before shortening local branches.
+    if x.optimize && returns > 1 && (result > 2 || saved >= 3 || (saved != 0 && memory != 0)) {
+        x.epilogue = alloc_one(Label, a)
+    }
+    if result > 2 { saved += 1 }
+    x.pad_saves = memory == 0 && (saved & 1) != 0
+    x.base = -align_up((memory + saved) * 8, 16)
+    var pos = 1
+    var live = 0
+    while pos < points.len {
+        live = live ^ points[pos].mask
+        points[pos].mask = live
+        pos += 1
+    }
+}
+
+fn x_push_register(b: *Buffer, r: i64) {
+    if r >= 8 { push(b, 0x41) }
+    push(b, 0x50 + (r & 7))
+}
+
+fn x_save_registers(x: *XCode, top: i64) -> i64 {
+    // Put an otherwise empty frame's alignment word above the saves.
+    // Then POP can read the first register directly and LEAVE drops the pad.
+    var offset = top
+    if x.pad_saves { push(x.b, 0x50); offset -= 8 } // push rax
+    let first = offset - 8
+    var r = RBX
+    while r <= R15 {
+        if (x.saved & (1 << r)) != 0 {
+            x_push_register(x.b, r)
+            offset -= 8
+        }
+        r += 1
+    }
+    x.saved_base = offset
+    if x.debug != null { debug_preserved(x.debug, x.b.len, x.saved, first) }
+    offset
+}
+
+fn x_restore_registers(x: *XCode) {
+    // With locals and only one save, a single load beats LEA followed by POP.
+    let direct = x.base != x.saved_base && (x.saved & (x.saved - 1)) == 0
+    if x.base != x.saved_base && !direct { mem_op(x.b, 0x8d, RSP, RBP, x.saved_base) }
+    var r = R15
+    while r >= RBX {
+        if (x.saved & (1 << r)) != 0 {
+            if direct { mem_op(x.b, 0x8b, r, RBP, x.saved_base); return }
+            if r >= 8 { push(x.b, 0x41) }
+            push(x.b, 0x58 + (r & 7))
+        }
+        r -= 1
+    }
+}
+
+fn x_prologue(x: *XCode, f: *Function) {
+    x_frame_start(x, f)
+    x_arguments(x, f.code.inputs)
+    if x.debug != null { debug_frame(x.debug, f, x.b.len, x.base, x.s) }
+}
+
+fn move_reg(b: *Buffer, dst: i64, src: i64) {
+    if dst != src { reg_op(b, 0x89, src, dst) }
+}
+
+fn x_read(x: *XCode, reg: i64, pos: i64) {
+    let slot = x.s + pos
+    if slot.reg != 0 { move_reg(x.b, reg, slot.reg) }
+    else if known(slot) { x_constant(x.b, reg, slot.definition.x) }
+    else if slot.frame == X_ACCUMULATOR { move_reg(x.b, reg, RAX) }
+    else { slot_load(x.b, x.base, reg, slot.frame) }
+}
+
+fn x_input(x: *XCode, pos: i64, scratch: i64) -> i64 {
+    let reg = x.s[pos].reg
+    if reg != 0 { return reg }
+    x_read(x, scratch, pos)
+    return scratch
+}
+
+fn x_write(x: *XCode, pos: i64, reg: i64) {
+    let slot = x.s + pos
+    if slot.reg != 0 { move_reg(x.b, slot.reg, reg) }
+    else if slot.frame == X_ACCUMULATOR {
+        if slot.reads != 0 { move_reg(x.b, RAX, reg) }
+    } else { slot_store(x.b, x.base, slot.frame, reg) }
+}
+
+fn x_return(x: *XCode, i: *Ins) {
+    if x.startup { le(x.b, 0x0b0f, 2); return } // ud2
+    if i.y == 1 { x_read(x, RAX, i.x) }
+    if i.y > 1 { x_result_source(x.b, x.base, x.s[i.x].frame, i.y) }
+    if x.frameless { push(x.b, 0xc3); return }
+    if x.epilogue != null {
+        // Loop rotation can emit a second copy of a return instruction.
+        if i != x.last_return || x.epilogue.bound { x_relative(x, 0xe9, x.epilogue); return }
+        bind(x.b, x.epilogue)
+    }
+    x_return_end(x, i.y)
+}
+
+fn save_live(x: *XCode, i: *Ins, restore: bool) {
+    var entry = x.spills
+    while entry != null {
+        let slot = x.s + entry.pos
+        let replaced = i.dst == entry.pos && written(i) != 0
+        if !replaced && slot.begin < i.position && slot.end > i.position {
+            if restore { slot_load(x.b, x.base, slot.reg, slot.frame) }
+            else { slot_store(x.b, x.base, slot.frame, slot.reg) }
+        }
+        entry = entry.next
+    }
+}
+
+// Without a liveness map (unstructured control flow), conservatively
+// reserve every register before borrowing scratch storage.
+fn live_registers(points: []XPosition, pos: i64) -> i64 {
+    if pos < 0 || pos >= points.len { return -1 }
+    points[pos].mask
+}
+
+// A long interval spanning calls elsewhere in the function can spill
+// even when a loop has free registers. Borrow only registers that are
+// free for the whole interval, including instructions that define a
+// temporary without reading it. Large literals can also be hoisted.
+fn promote_value(x: *XCode, pos: i64, head: *Ins, free: i64) -> i64 {
+    let slot = x.s + pos
+    if free == 0 || slot.reg != 0 || !scalar(slot) { return free }
+    if known(slot) {
+        if fits_i32(slot.definition.x) { return free }
+    } else if slot.begin >= head.position { return free }
+    var r = RBX
+    while (free & (1 << r)) == 0 { r += 1 }
+    x_read(x, r, pos)
+    slot.reg = r
+    x.promoted[r] = pos + 1
+    x.restore_at = head.target
+    return free ^ (1 << r)
+}
+
+fn promote_loop(x: *XCode, l: *Counted) {
+    let head = l.head
+    if head.label.incoming != 1 || head.target.label.incoming != 1 { return }
+    let test = next_op(x.s, head).next
+    var i = test.next
+    while i != head.target && i.kind != OP_JUMP {
+        let k = i.kind
+        if !alu(k) && k != OP_IMM && k != OP_COPY && k != OP_LOAD && k != OP_STORE { return }
+        if clobbers(i) || (k == OP_COPY && i.y != 1) { return }
+        i = i.next
+    }
+    if i.kind != OP_JUMP || i.target != head || i.next != head.target { return }
+    // RSI through R11, plus any callee-saved registers in the prologue.
+    var free = 0xfc0 | x.saved
+    var p = head.position
+    while p < head.target.position && free != 0 {
+        free = free & (-1 ^ live_registers(x.live, p))
+        p += 1
+    }
+    i = head.next
+    while i != head.target && free != 0 {
+        let k = i.kind
+        if alu(k) || k == OP_COPY || k == OP_LOAD || k == OP_STORE {
+            free = promote_value(x, i.x, head, free)
+            if alu(k) { free = promote_value(x, i.y, head, free) }
+            if k == OP_STORE { free = promote_value(x, i.dst, head, free) }
+        }
+        i = i.next
+    }
+}
+
+fn restore_promoted(x: *XCode) {
+    var r = RBX
+    while r <= R15 {
+        if x.promoted[r] != 0 {
+            let slot = x.s + x.promoted[r] - 1
+            slot.reg = 0
+            if slot.writes > 1 && slot.end > x.restore_at.position {
+                slot_store(x.b, x.base, slot.frame, r)
+            }
+            x.promoted[r] = 0
+        }
+        r += 1
+    }
+    x.restore_at = null
+}

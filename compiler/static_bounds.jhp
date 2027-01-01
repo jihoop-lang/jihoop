@@ -1,0 +1,183 @@
+// Bounds are explicit in Core. The same three instructions also protect
+// one-past endpoints, dynamic slice lengths and non-null constructors.
+// Never infer a proof just from the spelling or the opcode of a check.
+fn bounds_check(i: *Ins) -> bool {
+    i.kind == OP_BOUNDS || i.kind == OP_INDEX || i.kind == OP_END
+}
+
+fn integer_division(i: *Ins) -> bool {
+    let k = i.kind
+    k == OP_DIV || k == OP_MOD || k == OP_UDIV || k == OP_UMOD
+}
+
+fn require_division_proof(i: *Ins) {
+    if integer_division(i) && !i.proved_division {
+        error_guided(i.token, advice.INTEGER_DIVISION, "--static-safety could not prove integer division safe")
+    }
+}
+
+// Ordinary code needs only definedness, not a symbolic quotient. Test
+// the joint exceptional pair so a branch excluding just that pair works.
+fn prove_guarded_division(e: *Execution, p: *IntPath, i: *Ins) {
+    let v = e.prover
+    let d = guard_value(e, p, i.y)
+    if d.location != null || !guard_relation(v, p.facts, OP_NE, d, linear_number(v, 0)) {
+        error_guided(i.token, advice.INTEGER_DIVISION, "--static-safety could not prove the divisor is nonzero")
+    }
+    if i.kind == OP_DIV || i.kind == OP_MOD {
+        let minus = relation(v, p.facts, OP_EQ, d, linear_number(v, -1)).facts
+        if !excluded(v, p.facts, minus) {
+            let x = guard_value(e, p, i.x)
+            if x.location != null || !guard_relation(v, minus, OP_NE, x, e.minimum) {
+                error_guided(i.token, advice.INTEGER_DIVISION, "--static-safety could not prove signed division safe for i64 minimum and -1")
+            }
+        }
+    }
+    i.proved_division = true
+}
+
+// A verified precondition is available only where the compiler checks
+// every caller. At an open boundary the ordinary analysis must establish
+// the bounds again without assuming the caller obeyed a contract.
+fn proved_subscripts(c: *Compiler, f: *Function) -> bool {
+    if f.code.memory_proved { return true }
+    if f.callback_label != null || f.export_symbol != null || f.c_declaration { return false }
+    let bits = f.bits_checked && bit_program(f)
+    if !bits && (!f.integer_checked || !symbolic_function(f)) { return false }
+    if c.entry == null && c.checking_contracts { return true }
+    // Only a complete, Jihoop-only static build closes the set of
+    // callers of a pub declaration. Library clients can enter elsewhere.
+    if f.contract_item.symbol.public && (!c.static_safety || c.entry == null) { return false }
+    if bits { return !guarded_call(f) || (f != c.entry && !f.startup) }
+    let law = f.contract_item.contract.integer
+    if law.shape != 0 || law.transform != 0 || law.sorting || law.delegated { return false }
+    if law.requires == null && law.input_points == null { return true }
+    f != c.entry && !f.startup && guarded_call(f)
+}
+
+fn static_bound_error(i: *Ins) {
+    if i.kind == OP_END {
+        if spelled(i.token, "slice_from") {
+            error_guided(i.token, advice.VIEW_LENGTH, "--static-safety could not prove the slice length fits the target")
+        }
+        error_guided(i.token, advice.SLICE_END,
+            "--static-safety could not prove the slice range. Check 0 <= start <= end <= length")
+    }
+    if i.kind == OP_BOUNDS && i.guard_only {
+        if spelled(i.token, "slice_from") || spelled(i.token, "str") {
+            error_guided(i.token, advice.VIEW_POINTER, "--static-safety could not prove the pointer is non-null when needed")
+        }
+        error_guided(i.token, advice.EMPTY_CLOSURE, "--static-safety could not prove the closure is non-null")
+    }
+    error_guided(i.token, advice.INDEX,
+        "--static-safety could not prove the index is in bounds. Check 0 <= i < length or use a verified precondition")
+}
+
+// Prove each incoming path independently. In particular, facts learned
+// from a successful runtime check cannot justify erasing that same check.
+fn prove_guarded_index(e: *Execution, p: *IntPath, i: *Ins) {
+    let v = e.prover
+    let index = guard_value(e, p, i.x)
+    let end = if i.kind == OP_BOUNDS { linear_number(v, i.y) } else { guard_value(e, p, i.y) }
+    let op = if i.kind == OP_END { OP_LE } else { OP_LT }
+    if index.location != null || end.location != null ||
+        !guard_relation(v, p.facts, OP_GE, index, linear_number(v, 0)) ||
+        !guard_relation(v, p.facts, op, index, end) {
+        static_bound_error(i)
+    }
+    i.proved_index = true
+}
+
+// Reuse the installed arena's allocation contract. A function with
+// the same spelling in user code cannot supply the result guarantee.
+fn guard_array_allocation(c: *Compiler, i: *Ins) -> bool {
+    let ty = i.func.result
+    i.y == 2 && (ty.kind == TY_PTR || ty.kind == TY_WRITABLE_SLICE) &&
+        ty.base.size > 0 && arena_operation(c, i.func) == ARENA_ARRAY
+}
+
+fn guard_array_result(g: *GuardFlow, p: *IntPath, i: *Ins) -> bool {
+    let e = g.exec
+    let v = e.prover
+    let ty = i.func.result
+    let count = guard_value(e, p, i.x + 1)
+    if count.location != null { return true }
+    // array_bytes validates this snapshot before returning. The arena
+    // either returns live storage (even at count zero) or terminates.
+    let size = ty.base.size
+    if size <= 0 { return true }
+    let limit = linear_number(v, ARENA_ALLOC_LIMIT / size)
+    p.facts = linear_fact(v, count, p.facts)
+    p.facts = relation(v, p.facts, OP_LE, count, limit).facts
+    if ty.kind == TY_WRITABLE_SLICE && g.needed[i.dst + 1] { p.frame[i.dst + 1] = count }
+    if !g.needed[i.dst] { return true }
+    guard_branch(e, p, p.pc, OP_NE, guard_value(e, p, i.dst))
+    false
+}
+
+// Compatibility builds may retain an unvisited trap. Static builds
+// require a proof for every check, even in an unoptimized function.
+fn erase_proved_bounds(body: *Body, strict: bool) {
+    var link = &body.first
+    body.last = null
+    while *link != null {
+        let i = *link
+        let check = bounds_check(i)
+        if strict { require_division_proof(i) }
+        if strict && check && !i.proved_index { static_bound_error(i) }
+        let drop = if strict { check || i.guard_only }
+        else { check && !i.guard_only && i.proved_index && i.token != null && spelled(i.token, "[") }
+        if drop {
+            // A debug scope boundary denotes the preceding instruction.
+            // Keep its replacement on the detached node until remapping.
+            i.target = body.last
+            *link = i.next
+            continue
+        }
+        body.last = i
+        link = &i.next
+    }
+    if body.debug != null && strict {
+        var item = body.debug.first
+        while item != null {
+            if item.start != null && (bounds_check(item.start) || item.start.guard_only) { item.start = item.start.target }
+            if item.end != null && (bounds_check(item.end) || item.end.guard_only) {
+                item.end = item.end.target
+                if item.end == item.start { item.ty = null }
+            }
+            item = item.next
+        }
+    }
+}
+
+// Do not edit any body until every caller has been checked on original
+// Core. Reset temporary reachability before the normal lowering pass.
+fn finish_static_safety(c: *Compiler) {
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            if !f.c_declaration { erase_proved_bounds(f.code, true) }
+            f.live = false
+            f.pending = null
+        }
+        f = f.next
+    }
+}
+
+// Audit the exact live graph consumed by emit-core and every backend.
+// A later optimizer that introduces a check must not silently weaken the
+// guarantee, even when the original program passed verification.
+fn audit_static_safety(c: *Compiler) {
+    var f = c.funcs
+    while f != null {
+        if f.live && !f.c_declaration {
+            var i = f.code.first
+            while i != null {
+                require_division_proof(i)
+                if bounds_check(i) { static_bound_error(i) }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+}
