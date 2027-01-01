@@ -4,11 +4,12 @@
 
 The `Lambda` branch builds a purely functional systems language. Functions,
 types and proofs share a cubical kernel. The compiler is written in Lambda.
-It emits static Linux x86-64 executables directly. No assembler, linker,
+It emits static Linux executables for x86-64 and AArch64 directly.
+No assembler, linker,
 C compiler, LLVM, packages or network are needed for the build.
 
 ```sh
-./bootstrap/jihoop-x86_64-linux build lambda --offline -O3
+./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
 out/jihoop-lambda check < lambda/examples/cubical.jhl
 out/jihoop-lambda < lambda/examples/cubical.jhl > out/cubical
 chmod +x out/cubical

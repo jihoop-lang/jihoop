@@ -5,7 +5,7 @@ and then check the compiler and library against it. A successful check
 is silent.
 
 ```sh
-./bootstrap/jihoop-x86_64-linux build lambda --offline
+./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline
 cat lambda/proof/x86.jhl lambda/proof/laws.jhl | out/jihoop-lambda check
 
 cat lambda/compiler/common.jhl lambda/compiler/x64code.jhl \

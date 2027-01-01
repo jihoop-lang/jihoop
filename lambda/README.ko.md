@@ -8,10 +8,10 @@ IO 모나드, 임의의 고정점, 인라인 어셈블리를 지원하지 않습
 
 ## 처음 빌드하기
 
-Linux x86-64 환경에서 저장소 최상위 디렉터리로 이동해 실행하세요.
+Linux x86-64 또는 AArch64 환경에서 저장소 최상위 디렉터리로 이동해 실행하세요.
 
 ```sh
-./bootstrap/jihoop-x86_64-linux build lambda --offline -O3
+./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
 out/jihoop-lambda check < lambda/examples/closure.jhl
 out/jihoop-lambda build < lambda/examples/closure.jhl > out/answer
 chmod +x out/answer
@@ -24,6 +24,18 @@ out/answer
 소스에 오류가 있으면 표준 오류에 위치와 이유를 쓰고 1로 종료합니다.
 셸에서 `>`를 쓰면 컴파일을 시작하기 전에 대상 파일의 내용이 사라지므로
 새 파일 이름을 사용하세요.
+
+기본 대상은 실행 중인 컴파일러의 CPU입니다. 진입점을
+`main(input: Bytes, args: List[Bytes], machine: U64)`로 정의하면 세 번째
+인자로 ELF 기계 번호를 받습니다. x86-64는 62, AArch64는 183입니다.
+컴파일러도 이 명시적인 입력값으로 기본 대상을 정합니다. 다음 명령은
+같은 소스에서 두 CPU용 실행 파일을 만듭니다.
+
+```sh
+out/jihoop-lambda build --target aarch64 < out/lambda.jhl > out/compiler-arm
+out/jihoop-lambda build --target x86_64 < out/lambda.jhl > out/compiler-amd
+chmod +x out/compiler-arm out/compiler-amd
+```
 
 ## 함수와 증명
 
@@ -171,6 +183,7 @@ printf '\365\340' | out/sensor
 
 ## 입력에 즉시 반응하거나 다른 프로그램에 연결하기
 
+스트림과 오브젝트 모드는 현재 x86-64를 대상으로 합니다.
 [스트림 예제](examples/stream.jhl)는 줄바꿈을 LF로 통일합니다.
 `record Transition(next: U64, output: Bytes)`를 정의하고 순수함수
 `step(state: U64, input: U64): Transition`을 작성합니다. 실행 어댑터는

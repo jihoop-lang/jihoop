@@ -9,10 +9,10 @@ effect rows, IO actions, general fixed point or inline assembly.
 
 ## Build and run
 
-From the repository root on x86-64 Linux, use the pinned compiler once.
+From the repository root on x86-64 or AArch64 Linux, use the pinned compiler once.
 
 ```sh
-./bootstrap/jihoop-x86_64-linux build lambda --offline -O3
+./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline -O3
 out/jihoop-lambda check < lambda/examples/closure.jhl
 out/jihoop-lambda build < lambda/examples/closure.jhl > out/answer
 chmod +x out/answer
@@ -25,6 +25,18 @@ The default action is `build`. A successful `check` is silent. A source
 error exits 1 with a location on stderr and no bytes on stdout. Build to
 a fresh file because a shell redirect truncates an existing file before
 starting the compiler.
+
+The default output targets the CPU of the running compiler. A third
+optional parameter, `main(input: Bytes, args: List[Bytes], machine: U64)`,
+receives the ELF machine number, 62 on x86-64 and 183 on AArch64. The
+compiler itself uses this explicit input for the default. Cross-compile
+the exact same source using either target name.
+
+```sh
+out/jihoop-lambda build --target aarch64 < out/lambda.jhl > out/compiler-arm
+out/jihoop-lambda build --target x86_64 < out/lambda.jhl > out/compiler-amd
+chmod +x out/compiler-arm out/compiler-amd
+```
 
 ## Functions and proofs
 
@@ -152,7 +164,8 @@ iteration.
 | `record R(a: A, b: B)` | Strictly positive, immutable fields with constructor `R(a,b)` and projection `r.a` |
 
 A process entry takes no arguments, stdin as Bytes, or stdin followed
-by `List[Bytes]` of command arguments excluding argv[0]. It returns a
+by `List[Bytes]` of command arguments excluding argv[0] and optionally
+the ELF machine number. It returns a
 U64 exit status, Bytes for stdout, or a record declared as
 `record Output(status: U64, stdout: Bytes, stderr: Bytes)`. See
 [frame.jhl](examples/frame.jhl) for an input-dependent failure.
@@ -178,6 +191,7 @@ printf '\365\340' | out/sensor
 
 ## Reactive programs and freestanding code
 
+The stream and object modes currently target x86-64.
 The [stream example](examples/stream.jhl) normalizes CR, LF and CRLF.
 It declares `record Transition(next: U64, output: Bytes)` and a pure
 `step(state: U64, input: U64): Transition`. The driver starts at state

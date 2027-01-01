@@ -1,0 +1,99 @@
+// The process boundary uses the Linux AArch64 syscall ABI. The allocator
+// preserves X0..X8 and returns fresh space in X3. Service routines that
+// call it preserve their incoming link on the aligned stack.
+def aSys(number: U64): Bytes = cat(aImm(8, number), le32(0xd4000001))
+def aExit(status: U64): Bytes = cat(aImm(0, status), aSys(93))
+def aCheck(status: U64): Bytes = cat(aTest(0), aWhen(aMi(), aExit(status)))
+
+def aMap(): Bytes =
+    let save = cat3(aPushPair(0, 1), aPushPair(2, 3), cat(aPushPair(4, 5), aPushPair(8, 9))) in
+    let restore = cat3(aPopPair(8, 9), aPopPair(4, 5), cat(aPopPair(2, 3), aPopPair(0, 1))) in
+    // Round the requested size up to a multiple of one MiB.
+    let size = cat3(aImm(9, 0xfffff), aAdd(1, 3, 9), aReg(0x8a200000, 1, 1, 9)) in
+    let prot = cat3(aImm(0, 0), aImm(2, 3), aImm(3, 0x22)) in
+    let map = cat3(aImm(4, 0 - 1), aImm(5, 0), aSys(222)) in
+    let range = cat3(aCheck(71), aMov(28, 0), aAdd(27, 0, 1)) in
+    cat3(save, cat3(size, prot, map), cat(range, restore))
+
+def aArena(map: Bytes): Bytes =
+    let fail = cat(aTest(3), aWhen(aMi(), aExit(71))) in
+    let align = cat3(aAdjust(3, 3, 7), aImm(9, 7), aReg(0x8a200000, 3, 3, 9)) in
+    let fits = cat3(aSub(9, 27, 28), aCmp(9, 3), aWhen(aLo(), map)) in
+    let bump = cat3(aMov(9, 28), aAdd(28, 28, 3), aMov(3, 9)) in
+    cat3(cat(fail, align), cat(fail, fits), cat(bump, aRet()))
+
+def aAllocating(): Bytes = cat3(aPush(30), aCall(xAllocate()), aPop(30))
+
+// A descriptor holds the length followed by a displacement to the first
+// payload byte. Slices can therefore share either literals or heap values.
+def aPayload(reg: U64): Bytes = cat(aLoad(9, reg, 8), aAdd(reg, reg, 9))
+def aFlat(): Bytes = cat(aImm(9, 16), aSave(3, 8, 9))
+def aBuffer(): Bytes =
+    cat3(aAdjust(3, 4, 16), aAllocating(), cat(aSave(3, 0, 4), aFlat()))
+
+// Copy X7 bytes from X5 to X6. Use unaligned word transfers only while
+// at least eight bytes remain. The tail never reads past the source.
+def aMove(): Bytes =
+    let test = le32(0xf10020ff) in
+    let word = cat3(le32(0xf84084a9), le32(0xf80084c9), aAdjust(7, 7, 0 - 8)) in
+    let bulk = cat(test, aWhen(aHs(), aRepeat(aHs(), cat(word, test)))) in
+    let bytes = cat3(le32(0x384014a9), le32(0x380014c9), le32(0xf10004e7)) in
+    cat3(bulk, aTest(7), aWhen(aNe(), aRepeat(aNe(), bytes)))
+
+def aCopy(): Bytes = cat3(aLoad(7, 5, 0), aPayload(5), aMove())
+def aDone(): Bytes = cat(aMov(0, 3), aRet())
+
+def aConcatBody(): Bytes =
+    let first = cat3(aLoad(4, 0, 0), aTest(4), aWhen(aEq(), cat(aMov(0, 1), aRet()))) in
+    let second = cat3(aLoad(7, 1, 0), aTest(7), aWhen(aEq(), aRet())) in
+    let allocate = cat3(aAdd(4, 4, 7), aBuffer(), aAdjust(6, 3, 16)) in
+    let copy = cat(cat(aMov(5, 0), aCopy()), cat(aMov(5, 1), aCopy())) in
+    cat3(cat(first, second), allocate, cat(copy, aDone()))
+
+def aViewBody(): Bytes =
+    let allocate = cat(aImm(3, 16), aAllocating()) in
+    let start = cat3(aLoad(4, 0, 0), aCmp(1, 4), aChooseReg(1, 1, 4, aLo())) in
+    let size = cat3(aSub(4, 4, 1), aCmp(2, 4), aChooseReg(2, 2, 4, aLo())) in
+    let offset = cat3(aPayload(0), aAdd(0, 0, 1), aSub(0, 0, 3)) in
+    let save = cat3(aSave(3, 0, 2), aSave(3, 8, 0), aDone()) in
+    cat3(cat(allocate, start), cat(size, offset), save)
+
+def aStoreBody(): Bytes =
+    let guard = cat3(aLoad(4, 0, 0), aCmp(1, 4), aWhen(aHs(), aRet())) in
+    let copy = cat3(aAdjust(6, 3, 16), aMov(5, 0), aCopy()) in
+    let patch = cat3(aAdjust(6, 3, 16), aAdd(6, 6, 1), aSaveByte(6, 2)) in
+    cat3(cat(guard, aBuffer()), copy, cat(patch, aDone()))
+
+// The same ownership analysis as on x86 licenses this in-place write.
+// The destination is private and all scalar operands have been evaluated.
+def aWriteByte(): Bytes =
+    let address = cat3(aLoad(9, 0, 8), aAdd(9, 0, 9), aAdd(9, 9, 1)) in
+    cat3(aLoad(4, 0, 0), aCmp(1, 4), aWhen(aLo(), cat(address, aSaveByte(9, 2))))
+
+def aGatherBody(): Bytes =
+    let init = cat3(aImm(4, 0), aMov(8, 0), aTest(8)) in
+    let add = cat3(aLoad(5, 8, 0), aLoad(7, 5, 0), aReg(0xab000000, 4, 4, 7)) in
+    let next = cat(aLoad(8, 8, 8), aTest(8)) in
+    let sum = aWhen(aNe(), aRepeat(aNe(), cat3(add, aWhen(6, aExit(71)), next))) in
+    let begin = cat3(aBuffer(), aAdjust(6, 3, 16), cat(aMov(8, 0), aTest(8))) in
+    let copy = aWhen(aNe(), aRepeat(aNe(), cat3(aLoad(5, 8, 0), aCopy(), next))) in
+    cat3(cat(init, sum), begin, cat(copy, aDone()))
+
+def aSame(): Bytes =
+    let lengths = cat3(aLoad(2, 0, 0), aLoad(4, 1, 0), aCmp(2, 4)) in
+    let begin = cat3(aPayload(0), aPayload(1), aTest(2)) in
+    // LDRB W4,[X0],#1 and LDRB W5,[X1],#1. Stop at a different byte
+    // or after the last comparison. In either case ZF encodes equality.
+    let compare = cat3(le32(0x38401404), le32(0x38401425), aCmp(4, 5)) in
+    let advance = cat(aJumpIf(aNe(), 12), le32(0xf1000442)) in
+    let loop = aWhen(aNe(), aRepeat(aNe(), cat(compare, advance))) in
+    cat3(lengths, aWhen(aEq(), cat(begin, loop)), aBool(0, aEq()))
+
+def aRuntime(index: U64, needs: U64): Bytes =
+    if (needs & (1 << index)) == 0 then ""
+    else if index == xAllocate() then aArena(aMap())
+    else if index == xConcat() then aConcatBody()
+    else if index == xView() then aViewBody()
+    else if index == xStore() then aStoreBody()
+    else if index == xGather() then aGatherBody()
+    else cat(aSame(), aRet())

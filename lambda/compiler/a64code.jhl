@@ -1,0 +1,115 @@
+// AArch64 instructions are little-endian words. Every code block has
+// length divisible by four. Address displacements are measured in bytes
+// here and converted to the instruction's unit at the encoding boundary.
+//
+// X0..X2 carry operands and X0 carries the result. X3 is the allocation
+// cursor returned by the arena service. X16 and X17 are scratch registers.
+// X26 remembers the initial SP. X27/X28 hold the heap limit and cursor.
+// X29 is the frame pointer. X30 holds the link. SP stays 16-byte aligned.
+def aReg(op: U64, dst: U64, left: U64, right: U64): Bytes =
+    le32(op | (right << 16) | (left << 5) | dst)
+
+def aMov(dst: U64, src: U64): Bytes =
+    if dst == 31 || src == 31 then le32(0x91000000 | (src << 5) | dst)
+    else aReg(0xaa000000, dst, 31, src)
+
+def aHalf(dst: U64, n: U64, half: U64): Bytes =
+    let part = (n >> (half * 16)) & 0xffff in
+    if half != 0 && part == 0 then "" else
+    let op = if half == 0 then 0xd2800000 else 0xf2800000 in
+    le32(op | (half << 21) | (part << 5) | dst)
+
+def aImm(dst: U64, n: U64): Bytes =
+    let low = aHalf(dst, n, 0) in
+    if n <= 0xffff then low else
+    cat(low, cat3(aHalf(dst, n, 1), aHalf(dst, n, 2), aHalf(dst, n, 3)))
+
+def aAdd(dst: U64, x: U64, y: U64): Bytes = aReg(0x8b000000, dst, x, y)
+def aSub(dst: U64, x: U64, y: U64): Bytes = aReg(0xcb000000, dst, x, y)
+
+// The extended-register form admits SP in the source and destination.
+def aAdjust(dst: U64, src: U64, delta: U64): Bytes =
+    let sub = delta >> 63 != 0 in
+    let n = if sub then 0 - delta else delta in
+    if n < 4096 then
+        let op = if sub then 0xd1000000 else 0x91000000 in
+        le32(op | (n << 10) | (src << 5) | dst)
+    else cat(aImm(17, n), aReg(if sub then 0xcb206000 else 0x8b206000, dst, src, 17))
+
+def aStack(delta: U64): Bytes = if delta == 0 then "" else aAdjust(31, 31, delta)
+
+def aCmp(x: U64, y: U64): Bytes = aReg(0xeb000000, 31, x, y)
+def aTest(x: U64): Bytes = le32(0xf100001f | (x << 5))
+
+// AArch64 unsigned conditions. Complement a condition by toggling bit 0.
+def aEq(): U64 = 0
+def aNe(): U64 = 1
+def aHs(): U64 = 2
+def aLo(): U64 = 3
+def aMi(): U64 = 4
+def aHi(): U64 = 8
+def aLs(): U64 = 9
+
+def aBool(dst: U64, cc: U64): Bytes =
+    le32(0x9a9f07e0 | ((cc ^ 1) << 12) | dst)
+
+def aChooseReg(dst: U64, yes: U64, no: U64, cc: U64): Bytes =
+    aReg(0x9a800000 | (cc << 12), dst, yes, no)
+
+def aMem(write: Bool, reg: U64, base: U64, offset: U64): Bytes =
+    let code = (base << 5) | reg in
+    let load = if write then 0 else 0x400000 in
+    if (offset & 7) == 0 && offset < 32768 then
+        le32(0xf9000000 | load | ((offset >> 3) << 10) | code)
+    else if offset + 256 < 512 then
+        le32(0xf8000000 | load | ((offset & 511) << 12) | code)
+    else cat(aAdjust(17, base, offset), le32(0xf9000000 | load | (17 << 5) | reg))
+
+def aLoad(dst: U64, base: U64, offset: U64): Bytes = aMem(false, dst, base, offset)
+def aSave(base: U64, offset: U64, src: U64): Bytes = aMem(true, src, base, offset)
+def aLoadByte(dst: U64, base: U64): Bytes = le32(0x39400000 | (base << 5) | dst)
+def aSaveByte(base: U64, src: U64): Bytes = le32(0x39000000 | (base << 5) | src)
+
+def aPush(reg: U64): Bytes = le32(0xf81f0fe0 | reg)
+def aPop(reg: U64): Bytes = le32(0xf84107e0 | reg)
+def aPushPair(a: U64, b: U64): Bytes = le32(0xa9bf03e0 | (b << 10) | a)
+def aPopPair(a: U64, b: U64): Bytes = le32(0xa8c103e0 | (b << 10) | a)
+def aRet(): Bytes = le32(0xd65f03c0)
+def aBranchReg(reg: U64, link: Bool): Bytes =
+    le32((if link then 0xd63f0000 else 0xd61f0000) | (reg << 5))
+
+// Branch displacements are relative to the branch itself. The ELF and
+// object writers reject text larger than the signed B range. A long
+// conditional branch uses a short inverted test around a full-width B.
+def aJump(offset: U64): Bytes = le32(0x14000000 | ((offset >> 2) & 0x3ffffff))
+def aJumpIf(cc: U64, offset: U64): Bytes =
+    le32(0x54000000 | (((offset >> 2) & 0x7ffff) << 5) | cc)
+
+def aWhen(cc: U64, body: Bytes): Bytes =
+    if len(body) + 4 < 0x100000 then cat(aJumpIf(cc ^ 1, len(body) + 4), body)
+    else cat3(aJumpIf(cc, 8), aJump(len(body) + 4), body)
+
+def aChoose(cc: U64, yes: Bytes, no: Bytes): Bytes =
+    if len(no) == 0 then aWhen(cc, yes) else
+    if len(yes) == 0 then aWhen(cc ^ 1, no) else
+    cat(aWhen(cc, cat(yes, aJump(len(no) + 4))), no)
+
+// Used only by the fixed-size loops in the native runtime.
+def aRepeat(cc: U64, body: Bytes): Bytes =
+    cat(body, aJumpIf(cc, 0 - len(body)))
+
+def aTarget(index: U64): Bytes =
+    let address = xCell(index) in
+    let distance = address - xBase() in
+    if distance < 32768 then
+        cat(le32(0xd2a00810), aLoad(16, 16, distance))
+    else cat(aImm(16, address), aLoad(16, 16, 0))
+
+def aCall(index: U64): Bytes = cat(aTarget(index), aBranchReg(16, true))
+
+// XText and the service numbers describe code dependencies on either
+// architecture. Only this layer chooses the actual call instructions.
+def aService(index: U64): XText =
+    XText(aCall(index), (1 << index) | (if index == xCompare() then 0 else 1))
+def aReserve(n: U64): XText =
+    XText(cat(aImm(3, n), aCall(xAllocate())), 1)

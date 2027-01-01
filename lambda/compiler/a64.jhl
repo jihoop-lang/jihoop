@@ -1,0 +1,186 @@
+// Lower a checked function into strict AArch64 expressions. Arguments
+// are evaluated left to right and pushed in 16-byte slots. The standard
+// saved FP/LR pair occupies one slot above the local variables. Locals
+// use eight-byte cells and the entire frame is rounded to 16 bytes.
+def aSlot(f: XFrame, i: U64): U64 =
+    if i < f.xArity then 16 * (f.xArity - i) else 8 * (f.xArity - i - 1)
+
+def aLeave(): Bytes = cat(aMov(31, 29), aPopPair(29, 30))
+
+def aBytes(data: Bytes): Bytes =
+    let pad = slice(le32(0), 0, (0 - len(data)) & 3) in
+    let literal = cat3(le64(len(data)), le64(16), cat(data, pad)) in
+    // ADR X0,.+8 and a branch over the descriptor and bytes.
+    cat3(le32(0x10000040), aJump(len(literal) + 4), literal)
+
+def aByte(): XText =
+    let desc = cat3(aImm(4, 1), aSave(3, 0, 4), aFlat()) in
+    let write = cat3(aAdjust(4, 3, 16), aSaveByte(4, 0), aMov(0, 3)) in
+    xAppend(aReserve(24), xText(cat(desc, write)))
+
+def aUnary(op: Bytes): XText =
+    if same(op, "not") || same(op, "empty") then xText(cat(aTest(0), aBool(0, aEq()))) else
+    if same(op, "tail") then xText(cat(aTest(0), aWhen(aNe(), aLoad(0, 0, 8)))) else
+    if same(op, "len") then xText(aLoad(0, 0, 0)) else
+    if same(op, "byte") then aByte() else
+    if same(op, "joinBytes") then aService(xGather()) else xError()
+
+def aCondition(op: Bytes): U64 =
+    if same(op, "==") then aEq() else
+    if same(op, "!=") then aNe() else
+    if same(op, "<") then aLo() else
+    if same(op, ">=") then aHs() else
+    if same(op, "<=") then aLs() else
+    if same(op, ">") then aHi() else 16
+
+def aBinary(op: Bytes): XText =
+    if same(op, "+") then xText(aAdd(0, 0, 1)) else
+    if same(op, "-") then xText(aSub(0, 0, 1)) else
+    if same(op, "*") then xText(le32(0x9b017c00)) else
+    if same(op, "/") then xText(le32(0x9ac10800)) else
+    if same(op, "%") then
+        // UDIV yields zero on division by zero. MSUB would then return
+        // the dividend, so explicitly select zero for the remainder.
+        let quotient = le32(0x9ac10802) in
+        let remainder = le32(0x9b018040) in
+        xText(cat3(cat(quotient, remainder), aTest(1), aChooseReg(0, 0, 31, aNe())))
+    else if same(op, "<<") then xText(le32(0x9ac12000)) else
+    if same(op, ">>") then xText(le32(0x9ac12400)) else
+    if same(op, "&") then xText(aReg(0x8a000000, 0, 0, 1)) else
+    if same(op, "|") then xText(aReg(0xaa000000, 0, 0, 1)) else
+    if same(op, "^") then xText(aReg(0xca000000, 0, 0, 1)) else
+    if same(op, "at") then
+        let load = cat3(aPayload(0), aAdd(0, 0, 1), aLoadByte(0, 0)) in
+        xText(cat3(aLoad(2, 0, 0), aCmp(1, 2), aChoose(aLo(), load, aImm(0, 0))))
+    else if same(op, "headOr") then
+        xText(cat(aTest(0), aChoose(aNe(), aLoad(0, 0, 0), aMov(0, 1))))
+    else if same(op, "cat") then aService(xConcat())
+    else if same(op, "same") then aService(xCompare())
+    else
+        let cc = aCondition(op) in
+        if cc == 16 then xError() else xText(cat(aCmp(0, 1), aBool(0, cc)))
+
+// Pop into an aggregate in reverse field order or into the caller's
+// argument slots in increasing address order. Use X9 as a transfer word.
+def aTransfer(n: U64, base: U64, offset: U64, stride: U64, chunks: List[Bytes]): Bytes =
+    if n == 0 then finishBytes(chunks) else
+    let move = cat(aPop(9), aSave(base, offset, 9)) in
+    aTransfer(n - 1, base, offset + stride, stride, cons(move, chunks))
+
+def aRecord(n: U64, closure: Bool, target: U64): XText =
+    let bytes = if closure then 8 * (n + 1) else 8 * n in
+    if bytes == 0 then xText(aImm(0, 0)) else
+    let address = if closure then cat(aTarget(xServices() + target), aSave(3, 0, 16)) else "" in
+    let fields = aTransfer(n, 3, bytes - 8, 0 - 8, nil[Bytes]()) in
+    xAppend(aReserve(bytes), xText(cat3(address, fields, aMov(0, 3))))
+
+def aInvoke(n: U64, indirect: Bool, target: U64, reuse: Bool, skip: U64): XText =
+    if indirect && n == 0 then xError() else
+    let address =
+        if indirect then cat(aLoad(16, 31, (n - 1) * 16), aLoad(16, 16, 0))
+        else aTarget(xServices() + target)
+    in
+    if reuse then
+        let move = aTransfer(n, 29, 16, 16, nil[Bytes]()) in
+        let adjust = if skip == 0 then "" else aAdjust(16, 16, skip) in
+        xText(cat3(cat(address, adjust), move, cat(aLeave(), aBranchReg(16, false))))
+    else xText(cat3(address, aBranchReg(16, true), aStack(n * 16)))
+
+def aFinishArgs(f: XFrame, c: Code, last: Bool, n: U64): XText =
+    if same(c.op, "call") || same(c.op, "apply") then
+        aInvoke(n, same(c.op, "apply"), c.imm, last && n <= f.xArity, xLoopSkip(f, c, last))
+    else aRecord(n, same(c.op, "closure"), c.imm)
+
+def aArgs(fuel: U64, f: XFrame, c: Code, last: Bool, xs: List[Code],
+          chunks: List[Bytes], n: U64, used: U64): XText =
+    if fuel == 0 then xError() else
+    if empty(xs) then xAppend(XText(finishBytes(chunks), used), aFinishArgs(f, c, last, n)) else
+    let e = headOr(xs, literal(0)) in
+    let part =
+        if empty(tail(xs)) && same(e.op, "store") && xLoopSkip(f, c, last) != 0 then
+            aUpdate(fuel - 1, f, e, true)
+        else aEmit(fuel - 1, f, e, false)
+    in
+    let push = cat(part.xCode, aPush(0)) in
+    aArgs(fuel - 1, f, c, last, tail(xs), cons(push, chunks), n + 1, used | part.xNeeds)
+
+def aPair(fuel: U64, f: XFrame, c: Code): XText =
+    if fuel == 0 then xError() else
+    let left = aEmit(fuel - 1, f, operand(c, 0), false) in
+    let rhs = operand(c, 1) in
+    if same(rhs.op, "lit") then xAppend(left, xText(aImm(1, rhs.imm))) else
+    if same(rhs.op, "local") && rhs.imm < f.xSlots then
+        xAppend(left, xText(aLoad(1, 29, aSlot(f, rhs.imm))))
+    else
+        let right = aEmit(fuel - 1, f, rhs, false) in
+        let spill = cat3(aPush(0), right.xCode, cat(aMov(1, 0), aPop(0))) in
+        xAppend(left, XText(spill, right.xNeeds))
+
+def aBranch(fuel: U64, f: XFrame, c: Code, last: Bool): XText =
+    if fuel == 0 then xError() else
+    let test = operand(c, 0) in
+    let cc = aCondition(test.op) in
+    let condition =
+        if cc == 16 then xAppend(aEmit(fuel - 1, f, test, false), xText(aTest(0)))
+        else xAppend(aPair(fuel - 1, f, test), xText(aCmp(0, 1)))
+    in
+    let yes = aEmit(fuel - 1, f, operand(c, 1), last) in
+    let no = aEmit(fuel - 1, f, operand(c, 2), last) in
+    let arms = aChoose(if cc == 16 then aNe() else cc, yes.xCode, no.xCode) in
+    XText(cat(condition.xCode, arms), condition.xNeeds | yes.xNeeds | no.xNeeds)
+
+def aUpdate(fuel: U64, f: XFrame, c: Code, owned: Bool): XText =
+    if fuel == 0 then xError() else
+    let pair = aPair(fuel - 1, f, c) in
+    let third = aEmit(fuel - 1, f, operand(c, 2), false) in
+    let values = cat3(aPushPair(0, 1), third.xCode, cat(aMov(2, 0), aPopPair(0, 1))) in
+    let operation =
+        if same(c.op, "slice") then aService(xView()) else
+        if owned then xText(aWriteByte()) else aService(xStore())
+    in
+    xThree(pair, XText(values, third.xNeeds), operation)
+
+def aEmit(fuel: U64, f: XFrame, c: Code, last: Bool): XText =
+    if fuel == 0 then xError() else
+    let op = c.op in
+    if same(op, "lit") then xText(aImm(0, c.imm)) else
+    if same(op, "bytes") then xText(aBytes(c.data)) else
+    if same(op, "local") then
+        if c.imm >= f.xSlots then xError() else xText(aLoad(0, 29, aSlot(f, c.imm)))
+    else if same(op, "let") then
+        if c.imm < f.xArity || c.imm >= f.xSlots then xError() else
+        let term = operand(c, 0) in
+        let body = operand(c, 1) in
+        let value = aEmit(fuel - 1, f, term, false) in
+        let bind = xText(aSave(29, aSlot(f, c.imm), 0)) in
+        xThree(value, bind, aEmit(fuel - 1, xBinding(f, c.imm, term, body), body, last))
+    else if same(op, "if") then aBranch(fuel - 1, f, c, last)
+    else if same(op, "field") then
+        xAppend(aEmit(fuel - 1, f, operand(c, 0), false), xText(aLoad(0, 0, c.imm * 8)))
+    else if same(op, "call") || same(op, "pack") || same(op, "cons") ||
+            same(op, "closure") || same(op, "apply") then
+        aArgs(fuel - 1, f, c, last, c.operands, nil[Bytes](), 0, 0)
+    else if same(op, "slice") || same(op, "store") then
+        aUpdate(fuel - 1, f, c, xFresh(512, operand(c, 0), f.xOwned))
+    else if empty(tail(c.operands)) then
+        xAppend(aEmit(fuel - 1, f, operand(c, 0), false), aUnary(op))
+    else xAppend(aPair(fuel - 1, f, c), aBinary(op))
+
+// The copy precedes the frame prologue. A proven private self tail call
+// skips this prefix while an external call always copies its input.
+def aLoopPrefix(f: Fun, id: U64): Bytes =
+    if f.arity == 0 || not(xHasUpdate(4096, f.body, id)) then "" else
+    if not(xPrivateLoop(4096, f.body, f.arity - 1, id)) then "" else
+    let source = cat(aLoad(5, 31, 0), aLoad(4, 5, 0)) in
+    let target = cat(aSave(31, 0, 3), aAdjust(6, 3, 16)) in
+    cat3(source, aBuffer(), cat(target, aCopy()))
+
+def aFunction(f: Fun, index: U64): XText =
+    if f.slots < f.arity || f.slots > 1048575 then xError() else
+    let prefix = aLoopPrefix(f, index) in
+    let locals = (f.slots - f.arity + 1) / 2 * 16 in
+    let frame = cat3(aPushPair(29, 30), aMov(29, 31), aStack(0 - locals)) in
+    let context = XFrame(f.arity, f.slots, index, len(prefix), nil[U64](), false) in
+    let body = aEmit(8192, context, f.body, true) in
+    let text = cat3(cat(prefix, frame), body.xCode, cat(aLeave(), aRet())) in
+    XText(text, body.xNeeds | (if len(prefix) == 0 then 0 else 1))
