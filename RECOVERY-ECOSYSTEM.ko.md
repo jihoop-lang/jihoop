@@ -1,36 +1,45 @@
 # Jihoop 생태계 복구 지도
 
-이 문서는 저장소를 다시 만드는 대신, 기존 기록을 보존하고 0.29 계열의
-호환성을 확인하며 필요한 프로젝트를 복구하기 위한 지도입니다.
-공식 릴리스와 기존 `main`은 변경하지 않았습니다.
+이 문서는 기존 기록을 보존하면서 0.29 계열에서 호환성을 확인하고
+Jihoop 생태계를 복구한 과정을 기록합니다. 현재 정식
+[v0.33.0 릴리스](https://github.com/jihoop-lang/jihoop/releases/tag/v0.33.0)가
+게시되었고, 아래 표의 14개 앱·도구 저장소가 활성화되어 복구된 `main`을
+사용합니다. 이전 `main`과 태그의 이력은 보존합니다. 아래 검사는 당시의
+고정된 소스와 도구에 대한 기록이며 모든 현재 버전의 동작을 보장하지 않습니다.
 
 ## 컴파일러와 수학
 
-- 컴파일러: [dot/recovery-compiler](https://github.com/jihoop-lang/jihoop/tree/dot/recovery-compiler).
+- 컴파일러: 공식 [v0.33.0](https://github.com/jihoop-lang/jihoop/tree/v0.33.0) 및
+  역사적 [0.29 복구 소스 72ecd0a](https://github.com/jihoop-lang/jihoop/tree/72ecd0a617558ba74e8d7d291b5eb10e836d8f8f).
   `v0.29.0` 이후의 유지보수 커밋 4개가 포함된
   [80f1d06](https://github.com/jihoop-lang/jihoop/commit/80f1d06c6e946b5f9a994e2e12bbf9b096c556ab)이
   컴파일러·표준 라이브러리 소스의 기준입니다. 새 통합 예제, 정상 및 거부 회귀 테스트와
   [전용 CI](https://github.com/jihoop-lang/jihoop/actions/runs/53187290213)를 추가했습니다.
   이 CI는 코드 기준 커밋 `fcb3200d391f3b6e50a3131709576523fc26a0b4`에서 성공했습니다.
-- [libmath 복구 브랜치](https://github.com/jihoop-lang/libmath/tree/dot/recovery-libmath):
+  [0.33.0 릴리스 후보 bbb30e4](https://github.com/jihoop-lang/jihoop/tree/bbb30e4bd93c099b958e2214d8534cecc19d0c50)의
+  [전체 CI·릴리스 리허설](https://github.com/jihoop-lang/jihoop/actions/runs/53193329413)과
+  [생태계·설치 검사](https://github.com/jihoop-lang/jihoop/actions/runs/53193329409)도 통과했습니다.
+- [libmath main](https://github.com/jihoop-lang/libmath)과
+  [역사적 복구 소스 3eb50069](https://github.com/jihoop-lang/libmath/tree/3eb50069bfab64e005d72f18c2794686b729f7f7):
   원래 `.jhp` 정리와 Lambda `.jhl` 연구를 보존합니다. 전등 법칙 및 오프라인
   패키지 소비자 예제만 0.29의 문법으로 이식했습니다. 대상별 전체 검사 결과는
-  [복구 CI](https://github.com/jihoop-lang/libmath/actions/workflows/recovery.yml)에서 확인합니다.
+  [복구 CI 실행 기록](https://github.com/jihoop-lang/libmath/actions/runs/53188071818)에서 확인합니다.
   [3eb50069의 실제 CI 로그](https://github.com/jihoop-lang/libmath/actions/runs/53188071818/job/164706853663)는
   639개 통과, 실패 0개를 기록했으며 공용 `.jhp` 파일 개별 검사도 통과했습니다.
-- Lambda는 [Lambda 브랜치](https://github.com/jihoop-lang/jihoop/tree/Lambda)와
-  [v0.32.0 릴리스](https://github.com/jihoop-lang/jihoop/releases/tag/v0.32.0)에 보존합니다.
-  복구 코드와 Lambda 코드를 섞지 않습니다.
+- Lambda는 독립 [jihoop-lambda 저장소](https://github.com/jihoop-lang/jihoop-lambda)로
+  분리했으며, 기존 [v0.32.0 릴리스](https://github.com/jihoop-lang/jihoop/releases/tag/v0.32.0)와
+  Git 이력도 보존합니다. 복구 코드와 Lambda 코드를 섞지 않습니다.
 
-## 아카이브 저장소의 후보
+## 복구된 앱·도구 저장소의 검사 기준
 
-아래 표는 아카이브의 최신 main을 무조건 되돌리거나 재활성화하는 대신,
-필요한 시점에 체크아웃할 후보 커밋입니다. Linux x86-64에서 원래 0.29.0으로
+아래 표는 복구 과정에서 호환성을 검사했던 고정 커밋입니다. 14개 저장소의
+`main`은 복구된 계열로 통합했으며, 이 표의 커밋은 과거 체크아웃 및 결과
+재현을 위해 보존합니다. Linux x86-64에서 원래 0.29.0으로
 `jihoop ci --offline`을 실행한 결과를 따로 기록합니다. 종종 같은 테스트를
 -O0와 -O3에서 반복하므로 합산한 실행 횟수는 서로 다른 정리 개수가 아닙니다.
 그래픽·물리 장치·다른 플랫폼 동작 전체를 검사한 것은 아닙니다.
 
-| 저장소 | 후보 커밋 | 이번 확인 |
+| 저장소 | 당시 검사 커밋 | 검사 결과 |
 | --- | --- | --- |
 | [compress](https://github.com/jihoop-lang/compress/tree/4e6bfe3baa8ad15837142559cfd422146b20c6a9) | `4e6bfe3baa8ad15837142559cfd422146b20c6a9` | CI 명령 성공 |
 | [image](https://github.com/jihoop-lang/image/tree/b8e5aa26717fffceeef5f1b3ba090789172bcd21) | `b8e5aa26717fffceeef5f1b3ba090789172bcd21` | CI 명령 성공, 잠금된 의존성 준비 |
@@ -51,7 +60,7 @@
 
 같은 Jway의 [과거 CI](https://github.com/jihoop-lang/jway/actions/runs/52762796098/job/163307546496)와
 JWC의 [과거 CI](https://github.com/jihoop-lang/jwc/actions/runs/52762800273/job/163307559288) 로그에서는
-이 소켓 테스트들이 양쪽 최적화 수준에서 통과했습니다. 당시 컴파일러는 0.26.0이었습니다. 이후 복구 브랜치의 0.29 컴파일러로
+이 소켓 테스트들이 양쪽 최적화 수준에서 통과했습니다. 당시 컴파일러는 0.26.0이었습니다. 이후 고정된 복구 소스의 0.29 컴파일러로
 [Jway 91+91개](https://github.com/jihoop-lang/jihoop/actions/runs/53190485442/job/164714474359)와
 [JWC 58+58개](https://github.com/jihoop-lang/jihoop/actions/runs/53190485442/job/164714474687)를
 다시 실행해 모두 통과했습니다.
@@ -67,22 +76,23 @@ Jihoox는 정확한 v0.29.0에서 좁은 x86-64 인라인 어셈블리 명령 `m
 jihoop-boot도 무조건 더 오래된 버전으로 돌아가지 않습니다. 예전
 `d4dbce44edcfe01e7b9489bc5849b8b904784409`는 0.29 표준 라이브러리의
 `signature TerminalDriver`를 번역하지 못합니다. 위 표의 더 최근 커밋은
-이 검사를 통과했습니다. 독립적으로 컴파일러 전체 바이너리를 재현하는
-검사는 아직 별도입니다.
+이 검사를 통과했습니다. 별도로 실행한 독립 바이너리 재현 검사는
+아래 추가 검증을 참고하세요.
 
 jpm, jbuild, jihoop-script는 기존 통합 CLI와 중복되는 역사적 프로젝트이므로
 아카이브 상태로 유지합니다. 다른 백업 저장소도 변경하지 않습니다.
 
 ## 복구 순서
 
-1. 이 컴파일러 브랜치와 libmath 복구 브랜치를 별도로 사용합니다.
-2. OS 작업을 재개할 때 위 Jihoox 후보와 정확한 컴파일러 소스 버전을 짝지어
-   QEMU와 필요한 실제 하드웨어 테스트를 진행합니다.
-3. GUI와 앱을 재개할 때 각 저장소의 잠금 파일을 유지하고 필요한 의존성을
-   먼저 복구합니다. 아카이브 상태여도 고정된 커밋은 읽을 수 있습니다.
+1. 현재 공식 v0.33.0의 컴파일러와 libmath의 복구된 `main`을 사용합니다.
+   과거 결과를 재현할 때는 위의 고정된 커밋을 사용합니다.
+2. OS 작업을 재개할 때 [Jihoox main](https://github.com/jihoop-lang/jihoox)과
+   공식 v0.33.0 컴파일러를 짝지어 QEMU 및 필요한 실제 하드웨어에서 검사합니다.
+3. GUI와 앱을 재개할 때 각 저장소의 잠금 파일을 유지하고 의존성의
+   호환성을 확인합니다. 아카이브 상태여도 고정된 커밋은 읽을 수 있습니다.
 4. 새 릴리스나 기본 브랜치를 바꾸기 전 공개 버전·의존성·문서 경로를
-   일관되게 정리하고 검증합니다. 호환성이 확인된 프로젝트부터 선별적으로
-   아카이브 해제를 고려합니다.
+   일관되게 정리하고 검증합니다. 이 저장소의 `main`에서 복구 통합 검사와
+   생태계·설치 검사는 GitHub Actions의 수동 실행으로 다시 확인할 수 있습니다.
 
 ## 추가 검증: 독립 부트스트랩과 설치
 
@@ -94,10 +104,18 @@ jihoop-boot `90d1ac4`를 사용하여 격리된 Linux 환경에서 `../jihoop-bo
 - x86-64: `efad621cec9b7f281979121c77c631a4eaf8b7278ea06814ac6d5e4aad5085bd`
 - AArch64: `dc8fa1f10a05071a91e767b9b8ef031097170cb6c580b5d8351bfadf5c261c61`
 
-이것은 **v0.29.0 시드**의 독립적 재현 확인이지 컴파일러 의미론이나 복구 브랜치의
-새 바이너리 전체를 형식증명한 것이 아닙니다.
+이것은 **v0.29.0 시드**의 독립적 재현 확인입니다. 이후 정식 v0.33.0 릴리스
+후보의 두 Linux 시드도 같은 C11 변환기로 독립 재현해 모든 바이트가
+일치했습니다. 압축을 푼 바이너리의 SHA-256은 다음과 같습니다.
+
+- x86-64: `70223fc4ba5d114673049dce7ad3cd9d2b602b21c2266920f005890b9e99b962`
+- AArch64: `a71c3f83e902c2c6dafde14e1a9de1d758d3108ae36623fcd4f6951dd90ff45d`
+
+두 검사는 컴파일러 의미론이나 새 바이너리 전체의 형식증명이 아닙니다.
 
 Linux x86-64 복구 커밋 `e5dc246`에서 최적화된 jihoop과 jproof, 같은 버전의
 라이브러리와 문서를 별도 디렉터리에 설치하고 압축·추출·이동한 뒤, 원본 소스가
 없는 환경과 빈 PATH에서도 실행, 독립 증명 검사, 프로젝트 생성 및 CI를 확인했습니다.
-공개 릴리스나 기존 사용자 설치를 변경하지 않는 개발 패키지로 사용합니다.
+당시 공개 릴리스나 기존 사용자 설치를 변경하지 않는 개발 패키지였습니다.
+정식 v0.33.0 후보에서도 같은 [생태계·설치 검사](https://github.com/jihoop-lang/jihoop/actions/runs/53193329409)가
+통과했으며, 공식 배포 파일은 위 릴리스 페이지에서 확인할 수 있습니다.
