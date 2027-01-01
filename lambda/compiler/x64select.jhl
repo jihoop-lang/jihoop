@@ -1,0 +1,117 @@
+// Instruction selection over the same checked IR as ordinary functions.
+// Match the complete equation, including operand order, constants, flags
+// and let slots. No identifier, declaration name or hash selects an opcode.
+// Any unrecognized or incomplete match takes the general expression path.
+
+def xMatch(fuel: U64, a: Code, b: Code): Bool =
+    if fuel == 0 then false else
+    same(a.op, b.op) && a.imm == b.imm && same(a.data, b.data) &&
+    xMatchAll(fuel - 1, a.operands, b.operands)
+
+def xMatchAll(fuel: U64, a: List[Code], b: List[Code]): Bool =
+    if fuel == 0 then false else
+    if empty(a) || empty(b) then empty(a) && empty(b) else
+    xMatch(fuel - 1, headOr(a, literal(0)), headOr(b, literal(0))) &&
+    xMatchAll(fuel - 1, tail(a), tail(b))
+
+def xVar(i: U64): Code = Code("local", i, "", noCode())
+def xOp(op: Bytes, a: Code, b: Code): Code = Code(op, 0, "", list2(a, b))
+def xLet(i: U64, a: Code, b: Code): Code = Code("let", i, "", list2(a, b))
+def xIf(a: Code, b: Code, c: Code): Code = Code("if", 0, "", list3(a, b, c))
+
+// For unsigned addition, the carry is exactly the wraparound predicate.
+// Adding one to an all-ones partial result can cause a second wrap. These
+// two predicates cannot both hold. Subtraction has the dual borrow rule.
+def xFlagModel(sub: Bool, incoming: Bool): Code =
+    let x = xVar(0) in
+    let y = xVar(1) in
+    let op = if sub then "-" else "+" in
+    let partial = xOp(op, x, y) in
+    if not(incoming) then
+        if sub then xOp("pack", partial, xOp("<", x, y))
+        else xLet(2, partial, xOp("pack", xVar(2), xOp("<", xVar(2), x)))
+    else
+        let bit = xIf(xVar(2), literal(1), literal(0)) in
+        let firstFlag = if sub then xOp("<", x, y) else xOp("<", xVar(3), x) in
+        let secondFlag = if sub then xOp("<", xVar(3), xVar(4)) else xOp("<", xVar(4), xVar(3)) in
+        let result = if sub then xOp("-", xVar(3), xVar(4)) else xVar(4) in
+        let pair = xOp("pack", result, xIf(firstFlag, literal(1), secondFlag)) in
+        xLet(3, partial, xLet(4, if sub then bit else xOp("+", xVar(3), bit), pair))
+
+// With B = 2^32 the product is xl*yl + B*(xh*yl + xl*yh) + B^2*xh*yh.
+// The middle terms are added in two steps so each intermediate fits U64.
+def xProductModel(): Code =
+    let bits = literal(32) in
+    let mask = xVar(2) in
+    let xl = xVar(3) in
+    let xh = xVar(4) in
+    let yl = xVar(5) in
+    let yh = xVar(6) in
+    let p = xVar(7) in
+    let q = xVar(8) in
+    let r = xVar(9) in
+    let low = xOp("|", xOp("<<", r, bits), xOp("&", p, mask)) in
+    let upper = xOp("+", xOp("*", xh, yh), xOp(">>", q, bits)) in
+    let high = xOp("+", upper, xOp(">>", r, bits)) in
+    let result = xOp("pack", low, high) in
+    let last = xLet(9, xOp("+", xOp("*", xl, yh), xOp("&", q, mask)), result) in
+    let middle = xLet(8, xOp("+", xOp("*", xh, yl), xOp(">>", p, bits)), last) in
+    let terms = xLet(7, xOp("*", xl, yl), middle) in
+    let y = xLet(5, xOp("&", xVar(1), mask), xLet(6, xOp(">>", xVar(1), bits), terms)) in
+    let x = xLet(3, xOp("&", xVar(0), mask), xLet(4, xOp(">>", xVar(0), bits), y)) in
+    xLet(2, literal(0xffffffff), x)
+
+def xRotateModel(left: Bool): Code =
+    let primary = xOp(if left then "<<" else ">>", xVar(0), xVar(1)) in
+    let other = xOp(if left then ">>" else "<<", xVar(0), xOp("-", literal(0), xVar(1))) in
+    xOp("|", primary, other)
+
+def xExchange(value: Code, mask: U64, step: U64): Code =
+    let left = xOp("<<", xOp("&", value, literal(mask)), literal(step)) in
+    let right = xOp("&", xOp(">>", value, literal(step)), literal(mask)) in
+    xOp("|", left, right)
+
+def xSwapModel(): Code =
+    let a = xExchange(xVar(0), 0x00ff00ff00ff00ff, 8) in
+    let b = xExchange(xVar(1), 0x0000ffff0000ffff, 16) in
+    let halves = xOp("|", xOp("<<", xVar(2), literal(32)), xOp(">>", xVar(2), literal(32))) in
+    xLet(1, a, xLet(2, b, halves))
+
+// Leaf instruction arguments are read before creating a stack frame.
+// The result record has exactly the layout of two ordinary fields.
+def xWordArgs(n: U64): Bytes =
+    cat(xLoad(0, 4, n * 8), xLoad(1, 4, (n - 1) * 8))
+
+def xWordResult(prefix: Bytes): XText =
+    let fields = cat(xSave(7, 0, 0), xSave(7, 8, 2)) in
+    xThree(xText(prefix), xReserve(16), xText(cat3(fields, xMov(0, 7), "\xc3")))
+
+def xFlags(sub: Bool, incoming: Bool): XText =
+    let op = (if sub then 0x29 else 0x01) in
+    let carryOp = if sub then 0x19 else 0x11 in
+    // BT copies the low bit to CF. SETB captures the outgoing carry/borrow
+    // before the allocator can clobber the flags.
+    let setup = if incoming then cat(xLoad(2, 4, 8), "\x48\x0f\xba\xe2\x00") else "" in
+    let args = xWordArgs(if incoming then 3 else 2) in
+    let compute = xRegister(if incoming then carryOp else op, 0, 1) in
+    let capture = "\x0f\x92\xc2\x0f\xb6\xd2" in
+    xWordResult(cat3(args, setup, cat(compute, capture)))
+
+def xSelect(f: Fun): XText =
+    if f.arity == 2 && same(f.body.op, "|") then
+        if xMatch(256, f.body, xRotateModel(true)) then xText(cat(xWordArgs(2), "\x48\xd3\xc0\xc3"))
+        else if xMatch(256, f.body, xRotateModel(false)) then xText(cat(xWordArgs(2), "\x48\xd3\xc8\xc3"))
+        else xText("")
+    else if f.arity == 1 && f.slots == 3 && xMatch(256, f.body, xSwapModel()) then
+        xText(cat(xLoad(0, 4, 8), "\x48\x0f\xc8\xc3"))
+    else if f.arity == 2 && f.slots == 2 && xMatch(256, f.body, xFlagModel(true, false)) then
+        xFlags(true, false)
+    else if f.arity == 2 && f.slots == 3 && xMatch(256, f.body, xFlagModel(false, false)) then
+        xFlags(false, false)
+    else if f.arity == 3 && f.slots == 5 && xMatch(256, f.body, xFlagModel(false, true)) then
+        xFlags(false, true)
+    else if f.arity == 3 && f.slots == 5 && xMatch(256, f.body, xFlagModel(true, true)) then
+        xFlags(true, true)
+    else if f.arity == 2 && f.slots == 10 && xMatch(256, f.body, xProductModel()) then
+        xWordResult(cat(xWordArgs(2), "\x48\xf7\xe1"))
+    else xText("")
