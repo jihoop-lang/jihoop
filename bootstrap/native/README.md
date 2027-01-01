@@ -1,10 +1,12 @@
 # Native seed
 
 Run `./bootstrap/native/stage1` from the checkout to build
-`out/jihoop-lambda` on x86-64 or AArch64 Linux. The two seeds implement
+`out/jihoop` on x86-64 or AArch64 Linux. The two seeds implement
 the same pure language as the compiler sources. The one for the host
-reads the sorted source files in an empty environment. The other allows
-a native build on that architecture. No translator, old compiler, C
+compiles the sorted sources to a temporary compiler, which builds the
+command line as a native tool. Both steps run in an empty environment.
+Use `out/jihoop --help` and `out/jihoop run lambda/examples/modules/main.jhl`.
+No translator, old compiler, C
 toolchain, assembler, linker, network or package installation is used.
 
 [SOURCE](SOURCE) pins the last pre-transition input. The

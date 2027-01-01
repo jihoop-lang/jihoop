@@ -1,0 +1,64 @@
+// Discover exactly the source closure requested by the user. Parse import
+// headers with the same parser as the kernel. Retain the entry prefix in
+// command line order even when entries also import one another.
+record Loaded(files: List[Source], entries: U64, issue: Output)
+record SourcesTodo(seen: SourcePaths, pending: List[Bytes])
+
+def cliImports(xs: List[FileImport], todo: SourcesTodo): SourcesTodo =
+    if empty(xs) then todo else
+    let name = headOr(xs, noImport()).target in
+    if pathKnown(todo.seen, name) then cliImports(tail(xs), todo) else
+    let next = SourcesTodo(pathAdd(todo.seen, name), cons(name, todo.pending)) in
+    cliImports(tail(xs), next)
+
+def cliEntries(xs: List[Bytes], todo: SourcesTodo): SourcesTodo =
+    if empty(xs) then todo else
+    let spelling = headOr(xs, "") in
+    let name = modulePath(spelling) in
+    if pathKnown(todo.seen, name) then cliEntries(tail(xs), todo) else
+    let next = SourcesTodo(pathAdd(todo.seen, name), cons(spelling, todo.pending)) in
+    cliEntries(tail(xs), next)
+
+def cliReadFailure(name: Bytes): Loaded =
+    Loaded(nil[Source](), 0, Output(66, "", cat3("jihoop: cannot read ", name, "\n")))
+
+record Discovery(roots: List[PackageRoot], flat: Bool, entries: U64, resume: Loaded -> Process)
+
+// The queue is breadth first. A missing dependency is left for the
+// resolver to report at the importing line. A missing entry is an I/O
+// error. The limit also bounds a symlink cycle that changes file names.
+def cliRead(n: U64, config: Discovery, batch: List[Bytes], todo: SourcesTodo,
+            sources: List[Source], initial: Bool): Process =
+    if n == 0 then config.resume(Loaded(nil[Source](), 0, Output(1, "", "jihoop: too many source files\n"))) else
+    if empty(batch) then
+        if empty(todo.pending) then config.resume(Loaded(cliReverse(sources, nil[Source]()), config.entries, cliEmpty()))
+        else cliRead(n - 1, config, revBytes(todo.pending, nil[Bytes]()),
+                     SourcesTodo(todo.seen, nil[Bytes]()), sources, false)
+    else
+        let name = headOr(batch, "") in
+        askHost(1, name, "", λ r: Reply =>
+            if r.status != 0 then
+                if initial then config.resume(cliReadFailure(name))
+                else cliRead(n - 1, config, tail(batch), todo, sources, false)
+            else
+                let src = Source(name, r.body) in
+                let files = cons(src, sources) in
+                if config.flat then cliRead(n - 1, config, tail(batch), todo, files, initial) else
+                let key = modulePath(name) in
+                let unit = readUnit(len(r.body) + 1, moduleCursor(src, key), freshUnit(key, 0, 0), true, config.roots) in
+                let issue = unit.scope.issue in
+                if failed(issue) then
+                    config.resume(Loaded(nil[Source](), 0, namedDiagnostic(name, r.body, issue.where, issue.error)))
+                else cliRead(n - 1, config, tail(batch), cliImports(unit.uses, todo), files, initial))
+
+def loadSources(names: List[Bytes], roots: List[PackageRoot], flat: Bool, resume: Loaded -> Process): Process =
+    if empty(names) then
+        askHost(2, "", "", λ r: Reply =>
+            if r.status != 0 then resume(cliReadFailure("<stdin>"))
+            else resume(Loaded(cons(Source("<stdin>", r.body), nil[Source]()), 1, cliEmpty())))
+    else
+        let blank = SourcesTodo(pathSet(), nil[Bytes]()) in
+        let todo = if flat then blank else cliEntries(names, blank) in
+        let batch = if flat then names else revBytes(todo.pending, nil[Bytes]()) in
+        let config = Discovery(roots, flat, optionCount(batch, 0), resume) in
+        cliRead(131073, config, batch, SourcesTodo(todo.seen, nil[Bytes]()), nil[Source](), true)

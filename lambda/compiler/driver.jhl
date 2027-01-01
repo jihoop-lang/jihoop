@@ -1,0 +1,108 @@
+def versionText(): Bytes = "jihoop 0.32.0\n"
+
+def cliHelp(): Bytes =
+    let head = cat(versionText(), "Pure functional programs and checked proofs (.jhl)\n\n") in
+    let inspect = cat("  jihoop check [ENTRY...]         Check types and proofs\n",
+                      "  jihoop prove [ENTRY...]         Check and count theorems\n") in
+    let create = cat("  jihoop build [-o NEW] [ENTRY]   Compile a native program\n",
+                     "  jihoop run ENTRY [-- ARG...]    Compile and run with stdin intact\n") in
+    let emit = cat("  jihoop object|stream|tool [-o NEW] [ENTRY]\n",
+                   "  jihoop imports ENTRY...         Write NUL-separated direct imports\n") in
+    let flags = cat("  --target x86_64-linux|aarch64-linux   Select a build target\n",
+                    "  --package NAME DIR                    Resolve @NAME/ locally\n") in
+    let files = cat("With no entry, read stdin. Use -- FILE... to supply all modules explicitly.\n",
+                    "Without -o, compilation writes the image to stdout. Files are never replaced.\n") in
+    cat3(head, cat3(inspect, create, emit), cat3("\n", flags, cat("\n", files)))
+
+def cliInvalid(reason: Bytes): Process =
+    cliFail(2, cat(reason, "\nRun 'jihoop --help' for usage."))
+
+def cliEmit(action: Bytes): Bool =
+    same(action, "build") || same(action, "stream") || same(action, "object") || same(action, "tool")
+
+def countedProofs(xs: List[Global], total: U64): U64 =
+    if empty(xs) then total else
+    let g = headOr(xs, missing()) in
+    let lemma = same(g.gKind, "theorem") || same(g.gKind, "lemma") in
+    countedProofs(tail(xs), if lemma then total + 1 else total)
+
+def proveSources(files: List[Source], roots: List[PackageRoot]): Output =
+    let result = verify(parseSources(files, roots)) in
+    if failed(result.problem) then sourceDiagnostic(files, result.problem.where, result.problem.error) else
+    let n = countedProofs(result.checked, 0) in
+    if n == 0 then Output(1, "", "jihoop: no theorems in the checked sources\n") else
+    let noun = if n == 1 then " theorem" else " theorems" in
+    let moduleCount = sourceCount(files, 0) in
+    let units = if moduleCount == 1 then " file\n" else " files\n" in
+    Output(0, cat3(cat3("proved ", decimal(n), noun), " in ", cat(decimal(moduleCount), units)), "")
+
+record Invocation(action: Bytes, host: U64, target: U64, roots: List[PackageRoot],
+                  dest: Bytes, files: List[Bytes], flat: Bool, arguments: List[Bytes])
+
+def cliLoaded(inv: Invocation, group: Loaded): Process =
+    if group.issue.status != 0 then cliDone(group.issue) else
+    let action = inv.action in
+    if same(action, "imports") then cliDone(sourceImports(group.files, inv.roots, nil[Bytes]())) else
+    if same(action, "prove") then cliDone(proveSources(group.files, inv.roots)) else
+    let result = compile(group.files, if same(action, "run") then "build" else action, inv.target, inv.roots) in
+    if same(action, "run") then cliExecute(headOr(inv.files, "jihoop"), inv.arguments, result)
+    else cliWrite(inv.dest, result)
+
+def cliStart(inv: Invocation): Process =
+    if same(inv.action, "run") && (empty(inv.files) || not(empty(tail(inv.files)))) then
+        cliInvalid("run expects one entry followed by optional -- ARG...")
+    else if same(inv.action, "imports") && empty(inv.files) then cliInvalid("imports expects named files")
+    else loadSources(inv.files, inv.roots, inv.flat || same(inv.action, "imports"),
+                     λ group: Loaded => cliLoaded(inv, group))
+
+def cliValue(s: Bytes): Bool =
+    len(s) != 0 && not(same(s, "--") || same(s, "-o") || same(s, "--target") ||
+                       same(s, "--package") || same(s, "--offline"))
+
+def cliNames(xs: List[Bytes], host: U64, rev: List[Bytes]): List[Bytes] =
+    if empty(xs) then revBytes(rev, nil[Bytes]()) else
+    cliNames(tail(xs), host, cons(hostPath(host, headOr(xs, "")), rev))
+
+def cliOptions(n: U64, args: List[Bytes], action: Bytes, host: U64, target: U64, dest: Bytes,
+               roots: List[PackageRoot], rev: List[Bytes]): Process =
+    let arch = if target == 0 then host else target in
+    if empty(args) then
+        cliStart(Invocation(action, host, arch, roots, dest, revBytes(rev, nil[Bytes]()), false, nil[Bytes]()))
+    else if n == 0 then cliInvalid("too many options") else
+    let s = headOr(args, "") in
+    let next = tail(args) in
+    let name = headOr(next, "") in
+    let rest = tail(next) in
+    if same(s, "--") then
+        if same(action, "run") then
+            cliStart(Invocation(action, host, arch, roots, dest, revBytes(rev, nil[Bytes]()), false, next))
+        else if not(empty(rev)) || empty(next) then cliInvalid("use -- before the complete list of source files")
+        else cliStart(Invocation(action, host, arch, roots, dest, cliNames(next, host, nil[Bytes]()), true, nil[Bytes]()))
+    else if same(s, "--offline") then cliOptions(n - 1, next, action, host, target, dest, roots, rev)
+    else if same(s, "--target") then
+        let code = targetCode(name) in
+        if not(cliEmit(action)) || target != 0 then cliInvalid("unexpected --target") else
+        if code == 0 then cliInvalid(cat("unknown target ", name))
+        else cliOptions(n - 1, rest, action, host, code, dest, roots, rev)
+    else if same(s, "-o") then
+        if not(cliEmit(action) && cliValue(name)) || len(dest) != 0 then cliInvalid("expected one new output path after -o")
+        else cliOptions(n - 1, rest, action, host, target, hostPath(host, name), roots, rev)
+    else if same(s, "--package") then
+        let dir = headOr(rest, "") in
+        if not(cliValue(name) && cliValue(dir)) then cliInvalid("expected --package NAME DIR") else
+        if not(validPackageName(len(name), name)) then cliInvalid(cat("invalid package name ", name)) else
+        if len(packageDirectory(roots, name)) != 0 then cliInvalid(cat("duplicate package name ", name)) else
+        let root = PackageRoot(name, modulePath(hostPath(host, dir))) in
+        cliOptions(n - 1, tail(rest), action, host, target, dest, cons(root, roots), rev)
+    else if at(s, 0) == 45 || len(s) == 0 then cliInvalid(cat("unexpected option ", s))
+    else cliOptions(n - 1, next, action, host, target, dest, roots, cons(hostPath(host, s), rev))
+
+def driver(args: List[Bytes], machine: U64): Process =
+    let action = headOr(args, "--help") in
+    let options = tail(args) in
+    if (same(action, "--help") || same(action, "-h") || same(action, "help")) && empty(options)
+        then Done(0, cliHelp(), "") else
+    if same(action, "--version") && empty(options) then Done(0, versionText(), "") else
+    if not(cliEmit(action) || same(action, "run") || same(action, "check") ||
+           same(action, "imports") || same(action, "prove")) then cliInvalid(cat("unknown command ", action))
+    else cliOptions(optionCount(options, 0), options, action, machine, 0, "", nil[PackageRoot](), nil[Bytes]())
