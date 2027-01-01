@@ -1,0 +1,78 @@
+// A focused proof is an ordinary expression at the place where its
+// argument belongs. Lower binders and applications before resolving
+// names so references, shadowing and termination stay visible.
+def tacticType(fuel: U64, t: Term): Term =
+    if fuel == 0 then t else
+    if isOperator(t, "==") then node("Path", "", 0, t.pos, t.kids) else
+    if not(is(t, "pi")) then t else
+    let a = tacticType(fuel - 1, child(t, 0)) in
+    replaceKids(t, terms2(a, tacticType(fuel - 1, child(t, 1))))
+
+def tacticHave(fuel: U64, r: Cursor): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let key = advance(r) in
+    let after = identifier(key) in
+    let typed = sees(after, ":") && not(sees(advance(after), "=")) in
+    let ty = if typed then expression(fuel - 1, advance(after), 1) else Parsed(none(), after) in
+    let start = if sees(ty.rest, ":") then advance(ty.rest) else ty.rest in
+    let proof = if sees(start, "by") then parseProof(fuel - 1, advance(start))
+                else expression(fuel - 1, expect(start, "="), 1) in
+    let rhs = if typed then located(two("annotation", tacticType(1024, ty.tree), proof.tree), key.token.pos)
+              else proof.tree in
+    let rest = tacticBlock(fuel - 1, nextTactic(proof.rest)) in
+    Parsed(node("let", bindingName(key), 0, r.token.pos, terms2(rhs, rest.tree)), rest.rest)
+
+// One continuation can use the surrounding block. Braces let each of
+// several arguments have its own tactic script and its own local scope.
+def tacticGoals(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let next = nextTactic(r) in
+    if errorAt(next) then Parsed(none(), next) else
+    if sees(next, "}") then Parsed(replaceKids(atom("goals"), reversed(acc)), next) else
+    if sees(next, "{") then
+        let block = parseProof(fuel - 1, next) in
+        tacticGoals(fuel - 1, block.rest, cons(block.tree, acc))
+    else
+        let last = tacticBlock(fuel - 1, next) in
+        Parsed(replaceKids(atom("goals"), reversed(cons(last.tree, acc))), last.rest)
+
+def tacticApply(xs: List[Term], f: Term): Term =
+    if empty(xs) then f else
+    if is(f, "var") || is(f, "call") || is(f, "member") then
+        node(if is(f, "member") then "member" else "call", f.name, f.num, f.pos, appendTerms(f.kids, xs))
+    else tacticApply(tail(xs), located(two("app", f, first(xs)), f.pos))
+
+// Traverse the template only. A question mark in a supplied proof
+// remains a request for that proof's own context and expected type.
+record TacticPlug(parts: List[Term], waiting: List[Term])
+
+def tacticPlug(fuel: U64, xs: List[Term], goals: List[Term], acc: List[Term]): TacticPlug =
+    if fuel == 0 then TacticPlug(terms1(cPoison()), goals) else
+    if empty(xs) || empty(goals) then TacticPlug(reverseTermsOnto(acc, xs), goals) else
+    let t = first(xs) in
+    if is(t, "hole") then tacticPlug(fuel - 1, tail(xs), tail(goals), cons(first(goals), acc)) else
+    let inner = tacticPlug(fuel - 1, t.kids, goals, nil[Term]()) in
+    if cFailedList(inner.parts) then inner else
+    let term = if empty(t.kids) then t else replaceKids(t, inner.parts) in
+    tacticPlug(fuel - 1, tail(xs), inner.waiting, cons(term, acc))
+
+def tacticFocused(fuel: U64, r: Cursor): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let arg = if sees(r, "constructor") then Parsed(none(), advance(r))
+              else expression(fuel - 1, advance(r), 1) in
+    let blocks = tacticGoals(fuel - 1, arg.rest, nil[Term]()) in
+    if errorAt(blocks.rest) then blocks else
+    let xs = blocks.tree.kids in
+    if sees(r, "constructor") then
+        Parsed(node("constructor", "", 0, r.token.pos, xs), blocks.rest)
+    else if sees(r, "apply") then Parsed(tacticApply(xs, arg.tree), blocks.rest)
+    else if sees(r, "refine") then
+        let filled = tacticPlug(2048, terms1(arg.tree), xs, nil[Term]()) in
+        if cFailedList(filled.parts) then tooDeep(r) else
+        if not(empty(filled.waiting)) then parseFail(arg.rest, "refine has more proofs than holes") else
+        Parsed(first(filled.parts), blocks.rest)
+    else
+        if arityOf(xs) != 1 then parseFail(arg.rest, cat(r.token.name, " expects one subproof")) else
+        let change = sees(r, "change") in
+        let left = if change then tacticType(1024, arg.tree) else arg.tree in
+        Parsed(node(if change then "change" else "pair", "", 0, r.token.pos, cons(left, xs)), blocks.rest)
