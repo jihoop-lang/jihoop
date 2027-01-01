@@ -6,45 +6,82 @@ def cCarry(axis: Bytes, field: Term, value: Term): Term =
     if not(cMentions(4096, field, axis)) then value else
     two("transport", cLine(axis, field), value)
 
-def cCarryList(axis: Bytes, family: Term, x: Term): Term =
-    let a = child(family, 0) in
-    if is(x, "nil") then one("nil", cEnd(a, axis, true)) else
-    if cCalls(x, "cons") then
-        let head = cCarry(axis, a, child(x, 0)) in
-        let rest = cCarry(axis, family, child(x, 1)) in
-        cCall("cons", terms2(head, rest))
-    else none()
+// Open boxes also require the same constructor throughout each side.
+// Observe each line at a fresh variable. Matching endpoints alone cannot
+// justify projecting the interior of a neutral path.
+record CConstructorBox(axis: Bytes, family: Term, rows: List[Term])
 
-def cCarryFields(fields: List[Term], args: List[Term], axis: Bytes,
-                 params: List[Term], family: Term): List[Term] =
+def cConstructorRows(fuel: U64, work: U64, env: Env, axis: Bytes, head: Term,
+                     xs: List[Term], acc: List[Term]): CReduction =
+    if fuel == 0 then cBlocked(work) else
+    if empty(xs) then cReduct(replaceKids(atom("$rows"), reversed(acc)), work) else
+    let side = cAtLine(termAt(xs, 1), variable(axis)) in
+    let result = cRun(fuel - 1, work, env, side) in
+    if result.cWork == 0 then cExhausted() else
+    let y = result.cResult in
+    if not(same(y.tag, head.tag) && same(y.name, head.name) && y.num == head.num &&
+           arityOf(y.kids) == arityOf(head.kids)) then cBlocked(result.cWork) else
+    let row = two("$row", first(xs), y) in
+    cConstructorRows(fuel - 1, result.cWork, env, axis, head, cNextSide(xs), cons(row, acc))
+
+def cFieldSides(rows: List[Term], axis: Bytes, index: U64): List[Term] =
+    if empty(rows) then nil[Term]() else
+    let row = first(rows) in
+    let line = cLine(axis, child(child(row, 1), index)) in
+    cAddSide(child(row, 0), line, cFieldSides(tail(rows), axis, index))
+
+def cCarryField(ctx: CConstructorBox, index: U64, ty: Term, x: Term): Term =
+    if empty(ctx.rows) then cCarry(ctx.axis, ty, x) else
+    if cBad(ty) then cPoison() else
+    cBox(cLine(ctx.axis, ty), x, cFieldSides(ctx.rows, ctx.axis, index))
+
+def cCarryList(ctx: CConstructorBox, x: Term): Term =
+    let a = child(ctx.family, 0) in
+    if is(x, "nil") then one("nil", cEnd(a, ctx.axis, true)) else
+    let head = cCarryField(ctx, 0, a, child(x, 0)) in
+    let rest = cCarryField(ctx, 1, ctx.family, child(x, 1)) in
+    cCall("cons", terms2(head, rest))
+
+def cCarryFields(fields: List[Term], args: List[Term], params: List[Term],
+                 ctx: CConstructorBox, index: U64): List[Term] =
     if empty(fields) then
         if empty(args) then nil[Term]() else terms1(cPoison())
     else if empty(args) then terms1(cPoison()) else
-    let ty = instantiate(first(first(fields).kids), params, family.kids) in
-    let value = cCarry(axis, ty, first(args)) in
+    let ty = instantiate(first(first(fields).kids), params, ctx.family.kids) in
+    let value = cCarryField(ctx, index, ty, first(args)) in
     if cBad(value) then terms1(cPoison()) else
-    let rest = cCarryFields(tail(fields), tail(args), axis, params, family) in
+    let rest = cCarryFields(tail(fields), tail(args), params, ctx, index + 1) in
     if cFailedList(rest) then rest else cons(value, rest)
 
-def cCarryData(env: Env, axis: Bytes, family: Term, x: Term): Term =
-    if not(is(x, "ctor")) then none() else
-    let data = global(env, family.name) in
+def cCarryData(env: Env, ctx: CConstructorBox, x: Term): Term =
+    let data = global(env, ctx.family.name) in
     let ctor = global(env, x.name) in
     if not(same(data.gKind, "data") && same(ctor.gKind, "ctor") &&
-           same(ctor.gResult.name, family.name)) then cPoison() else
-    let stop = cEnd(family, axis, true) in
+           same(ctor.gResult.name, ctx.family.name)) then cPoison() else
+    let stop = cEnd(ctx.family, ctx.axis, true) in
     if cBad(stop) then cPoison() else
-    let args = skipTerms(arityOf(data.gParams), x.kids) in
-    let fields = cCarryFields(ctor.gBody.kids, args, axis, data.gParams, family) in
+    let n = arityOf(data.gParams) in
+    let args = skipTerms(n, x.kids) in
+    let fields = cCarryFields(ctor.gBody.kids, args, data.gParams, ctx, n) in
     if cFailedList(fields) then cPoison() else
     replaceKids(x, appendTerms(stop.kids, fields))
 
-// A neutral element may specialize to any constructor. Wait for it to
-// reduce before choosing a payload. Open boxes keep their side equations.
-def cDataTransport(fuel: U64, work: U64, env: Env, p: Term, family: Term, x: Term): CReduction =
+def cDataKan(fuel: U64, work: U64, env: Env, p: Term, family: Term,
+             x: Term, sides: List[Term]): CReduction =
     if fuel == 0 then cBlocked(work) else
     let base = cRun(fuel - 1, work, env, x) in
     if base.cWork == 0 then cExhausted() else
-    let value = if is(family, "List") then cCarryList(p.name, family, base.cResult)
-                else cCarryData(env, p.name, family, base.cResult) in
-    cReduct(value, base.cWork)
+    let head = base.cResult in
+    let list = is(family, "List") in
+    let known = if list then is(head, "nil") || cCalls(head, "cons") else is(head, "ctor") in
+    if not(known) then cBlocked(base.cWork) else
+    let used = cons(p, cons(family, cons(head, sides))) in
+    let axis = if empty(sides) then p.name else cFresh(512, used, "$i") in
+    if len(axis) == 0 then cExhausted() else
+    let ty = if empty(sides) then family else subst(family, p.name, variable(axis)) in
+    if cBad(ty) then cExhausted() else
+    let rows = cConstructorRows(fuel - 1, base.cWork, env, axis, head, sides, nil[Term]()) in
+    if rows.cWork == 0 || not(has(rows.cResult)) then rows else
+    let ctx = CConstructorBox(axis, ty, rows.cResult.kids) in
+    let value = if list then cCarryList(ctx, head) else cCarryData(env, ctx, head) in
+    cReduct(value, rows.cWork)
