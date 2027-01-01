@@ -1,0 +1,124 @@
+// A constant-valued match lowers to a sequence of
+//     key, equality, unless next, value, jump done, next:
+// with one subject and one result slot. Inspect simplified Core so that
+// folded constants qualify, but arm effects, traps and extra edges do not.
+const TABLE_MIN_KEYS = 8
+
+struct MatchTable {
+    first: *Ins, last: *Ins, done: *Ins
+    subject: i64, result: i64, count: i64
+    low: i64, high: i64, width: i64
+}
+
+fn table_arm(s: *Slot, key: *Ins, m: *MatchTable) -> bool {
+    if key == null || key.kind != OP_IMM || !transient(s, key) { return false }
+    let eq = key.next
+    if eq == null || eq.kind != OP_EQ || eq.y != key.dst || !compare_branch(s, eq) { return false }
+    let value = eq.next.next
+    if value == null || value.kind != OP_IMM { return false }
+    let jump = value.next
+    if jump == null || jump.kind != OP_JUMP || jump.next != eq.next.target { return false }
+    let next = jump.next
+    if next.target != null || next.label.incoming != 1 { return false }
+    if m.count == 0 {
+        m.first = key
+        m.subject = eq.x
+        m.result = value.dst
+        m.low = key.x
+        m.high = key.x
+        m.done = jump.target
+    } else if eq.x != m.subject || value.dst != m.result || jump.target != m.done { return false }
+    if key.x < m.low { m.low = key.x }
+    if key.x > m.high { m.high = key.x }
+    m.last = next
+    m.count += 1
+    true
+}
+
+// A signed subtraction that wraps here represents a span of at least
+// 2^63. Bound the storage by the number of arms before adding one.
+fn table_data(c: *Compiler, a: *Arena, m: *MatchTable) -> *Token {
+    let distance = m.high - m.low
+    if distance < 0 || distance >= 2 * m.count { return null }
+    let fallback = m.last.next
+    if fallback != m.done && (fallback == null || fallback.kind != OP_IMM ||
+        fallback.dst != m.result || fallback.next != m.done) { return null }
+
+    let n = distance + 1
+    let values = alloc_slice(*Ins, a, n)
+    var key = m.first
+    while key != fallback {
+        let offset = key.x - m.low
+        if offset < 0 || offset >= values.len || values[offset] != null { return null }
+        let miss = key.next.next
+        values[offset] = miss.next
+        key = miss.target.next
+    }
+    var bits = 0
+    for i in 0..values.len {
+        if values[i] == null {
+            if fallback == m.done { return null }
+            values[i] = fallback
+        }
+        bits = bits | values[i].x
+    }
+    // All scalar loads zero-extend. Negative results need all eight bytes.
+    var width = 1
+    while width < 8 && bits >> (8 * width) != 0 { width *= 2 }
+    m.width = width
+    let literal = alloc_one(Token, c.mem)
+    literal.kind = TK_STR
+    literal.size = n * width
+    literal.text = alloc(c.mem, literal.size + 1)
+    var data = Buffer { arena: c.mem, data: literal.text, len: 0, cap: literal.size + 1 }
+    for i in 0..values.len { le(&data, values[i].x, width) }
+    literal
+}
+
+// Flipping the sign bit orders the wrapping difference as an unsigned
+// word. Only offsets in [0,n) reach the load, including at either i64
+// extreme. A miss still takes the original final edge.
+fn table_lookup(c: *Compiler, body: *Body, m: *MatchTable, literal: *Token) -> *Ins {
+    let saved = c.body
+    let site = c.prev
+    c.prev = m.first.token
+    let fragment = loop_fragment(c, body)
+    let n = m.high - m.low + 1
+    let width = m.width
+    var index = m.subject
+    if m.low != 0 { index = binary(c, OP_SUB, index, immediate(c, m.low)) }
+    let sign = -9223372036854775808
+    let adjusted = binary(c, OP_XOR, index, immediate(c, sign))
+    branch(c, OP_FALSE, binary(c, OP_LT, adjusted, immediate(c, sign + n)), m.last)
+    let table = slots(c, 1)
+    emit_string(c, table, literal, null)
+    if width != 1 { index = binary(c, OP_MUL, index, immediate(c, width)) }
+    let address = pointer_slot(c, binary(c, OP_ADD, table, index))
+    emit(c, OP_LOAD, m.result, address, width)
+    branch(c, OP_JUMP, 0, m.done)
+    fragment.last.next = m.last
+    body.has_strings = true
+    c.prev = site
+    finish_fragment(c, body, saved)
+}
+
+fn optimize_matches(c: *Compiler, a: *Arena, body: *Body) {
+    reset_arena(a)
+    let s = analyze(a, body)
+    var link = &body.first
+    while *link != null && body.slots <= MAX_SLOTS - 16 {
+        let first = *link
+        if first.kind != OP_IMM { link = &first.next; continue }
+        var m = zeroed(MatchTable)
+        var key = first
+        while table_arm(s, key, &m) { key = m.last.next }
+        if m.count == 0 { link = &first.next; continue }
+        if m.count >= TABLE_MIN_KEYS {
+            let literal = table_data(c, a, &m)
+            if literal != null { *link = table_lookup(c, body, &m, literal) }
+        }
+        // Skip the entire run even on a density miss. New temporaries are
+        // never inspected through the original body's slot analysis.
+        link = &m.last.next
+    }
+}

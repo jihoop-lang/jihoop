@@ -73,6 +73,26 @@ A result used later keeps its value.
 Negating a comparison can invert the comparison directly when no operand
 can change in between.
 
+### Dense matches
+
+An integer or sum tag can select a constant in a [read-only table](../compiler/opt/match.jhp).
+At `-O3`, the compiler looks for at least eight comparisons with a common
+result slot. At least half the keys between the smallest and largest must
+occur. Missing keys use the wildcard value. One unsigned range test guards
+the load, even if subtracting the smallest key wraps. The table stores one,
+two, four or eight bytes per entry, depending on the results.
+
+The compiler keeps ordinary control flow for calls and other effects.
+Functions with contracts and proof-carrying builds keep their comparisons
+because Core replay has no literal pool. The [tests](../tests/cases/match_tables.jhp)
+exercise both integer extremes, all 256 bytes and independent replay.
+On Linux x86-64, compare the same generated programs with a previous build.
+The benchmark checks each run against an arithmetic reference.
+
+```sh
+out/jihoop bench/match.jhp -- path/to/previous/jihoop --json out/match.json
+```
+
 ### Replay word rewrites
 
 At `-O3`, a pair of operations such as `(x + y) - y`,

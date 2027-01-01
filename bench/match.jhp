@@ -1,0 +1,83 @@
+// Compare executable size and whole-process time for the same dense
+// dispatch. Check against the arithmetic definition on every run.
+import "common.jhp" *
+import "report.jhp" *
+import std.vec
+
+fn result(key: i64) -> i64 = ((key * 37) ^ (key >> 3)) & 255
+
+fn program(mem: *Arena, n: i64, calls: i64) -> str {
+    let rows = vec.new(str, mem)
+    vec.push(rows, "fn decode(code: i64) -> i64 = match code {")
+    for i in 0..n { vec.push(rows, format(mem, f"    {i} => {result(i)}")) }
+    vec.push(rows, "    _ => -1\n}")
+    vec.push(rows, "var total = 0")
+    vec.push(rows, format(mem, f"for i in 0..{calls} {{"))
+    // Select higher bits so the periodic reduction pass cannot replace
+    // a million calls with just the first few iterations.
+    vec.push(rows, format(mem, f"    let key = (((i * 48271) >> 11) & {2 * n - 1}) - {n / 2}"))
+    vec.push(rows, "    total += decode(key)")
+    vec.push(rows, "}\nprintln(total)\n")
+    join(mem, vec.view(rows), "\n")
+}
+
+fn measure(ctx: *Context, opts: Options, dir: str, n: i64, calls: i64) -> Report {
+    let mem = ctx.mem
+    let src = format(mem, f"{dir}/match-{n}.jhp")
+    write(ctx, src, program(mem, n, calls))
+    let programs = [format(mem, f"{dir}/previous"), format(mem, f"{dir}/current")]
+    for i, compiler in [opts.previous, opts.compiler] {
+        capture(ctx, [compiler, "build", "--offline", "-O3", src, "-o", programs[i]])
+    }
+    var sum = 0
+    for i in 0..calls {
+        let key = (((i * 48271) >> 11) & (2 * n - 1)) - n / 2
+        sum += if 0 <= key < n { result(key) } else { -1 }
+    }
+    let expected = format(mem, f"{sum}\n")
+    var samples = [sample(mem, "previous"), sample(mem, "current")]
+    for trial in -1..opts.repeats {
+        for step in 0..2 {
+            let i = if trial % 2 == 0 { step } else { 1 - step }
+            let run = timed(ctx, [programs[i]])
+            expect_equal(run.stdout, expected)
+            record(samples[i], trial, run.elapsed)
+        }
+    }
+    let data = report(mem)
+    let before = file_size(ctx, programs[0])
+    let after = file_size(ctx, programs[1])
+    put(data, "previous_bytes", before)
+    put(data, "current_bytes", after)
+    put(data, "checksum", sum)
+    put(data, "source_sha256", sha256(ctx, src))
+    milliseconds(data, samples[..])
+    let previous = samples[0].median
+    let current = samples[1].median
+    println(f"{right(mem, format(mem, n), 5)}{fixed(mem, previous, 12, 3)}{fixed(mem, current, 11, 3)}{fixed(mem, previous / current, 10, 2)}x    {before} -> {after}")
+    data
+}
+
+fn compare(ctx: *Context, opts: Options, dir: str) {
+    let data = report(ctx.mem)
+    let calls = if opts.quick { 65536 } else { 1048576 }
+    let cpu = model(ctx)
+    put(data, "model", cpu)
+    put(data, "cpu", opts.cpu)
+    put(data, "repeats", opts.repeats)
+    put(data, "calls", calls)
+    put(data, "previous_sha256", sha256(ctx, opts.previous))
+    put(data, "current_sha256", sha256(ctx, opts.compiler))
+    println(f"{cpu}, CPU {opts.cpu}, {calls} calls, {opts.repeats} trials, median milliseconds at -O3")
+    println(" keys    previous    current      ratio    executable bytes")
+    for n in [4, 16, 256, 1024] {
+        put(data, format(ctx.mem, n), measure(ctx, opts, dir, n, calls))
+    }
+    save(ctx, opts.json, data)
+}
+
+fn main(argc: i64, argv: **u8) {
+    benchmark(argc, argv, Paired,
+        "jihoop bench/match.jhp -- PREVIOUS_COMPILER [--current FILE] [--cpu N] [--repeats N] [--quick] [--json FILE]",
+        compare)
+}

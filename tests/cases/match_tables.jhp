@@ -1,0 +1,120 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke, build_targets }
+import std.text { contains, count, join }
+
+fn run_both(ctx: *Context, source: str, expected: str) {
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", "--offline", level, "-e", source], 0, exact(expected), exact(""))
+    }
+}
+
+fn core(ctx: *Context, source: str) -> str {
+    invoke(ctx, [ctx.compiler, "emit-core", "-O3", "-e", source])
+}
+
+// A permuted set of keys includes a hole, a folded arm and two outside misses.
+pub fn test_holes(ctx: *Context) {
+    let source: str = `fn score(n: i64) -> i64 {
+    match n { 4 => 255, -1 => 11, 2 => 2 * 21, -4 => 14, 0 => 0, -2 => 12, 3 => 23, -3 => 13, _ => 99 }
+}
+println([for i in -5..6 => score(i)])`
+    run_both(ctx, source, "[99, 14, 13, 12, 11, 0, 99, 42, 23, 255, 99]\n")
+    expect(contains(core(ctx, source), " = string 9\n"))
+}
+
+// Exercise wrapping subtraction at both ends of the signed range and across unsigned zero.
+pub fn test_edges(ctx: *Context) {
+    let source: str = `fn low(x: i64) -> i64 {
+    match x {
+        -9223372036854775808 => 9223372036854775807, -9223372036854775807 => 2,
+        -9223372036854775806 => 3, -9223372036854775805 => 4,
+        -9223372036854775804 => 5, -9223372036854775803 => 6,
+        -9223372036854775802 => 7, -9223372036854775801 => -9223372036854775808, _ => -1
+    }
+}
+fn high(x: i64) -> i64 {
+    match x {
+        9223372036854775800 => 65536, 9223372036854775801 => 2,
+        9223372036854775802 => 3, 9223372036854775803 => 4,
+        9223372036854775804 => 5, 9223372036854775805 => 6,
+        9223372036854775806 => 7, 9223372036854775807 => 4294967295, _ => -2
+    }
+}
+fn wrap(x: u64) -> u64 {
+    match x {
+        18446744073709551614 => 256, 18446744073709551615 => 257, 0 => 65535,
+        1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5, _ => 0
+    }
+}
+println(low(-9223372036854775808), low(-9223372036854775801), low(9223372036854775807))
+println(high(9223372036854775800), high(9223372036854775807), high(-9223372036854775808))
+println(wrap(18446744073709551614), wrap(18446744073709551615), wrap(0), wrap(6))`
+    run_both(ctx, source, "9223372036854775807 -9223372036854775808 -1\n65536 4294967295 -2\n256 257 65535 0\n")
+    let ir = core(ctx, source)
+    for size in [16, 32, 64] { expect(contains(ir, format(ctx.mem, f" = string {size}\n"))) }
+}
+
+// Keep effects in their selected arm and evaluate a mutable subject exactly once.
+pub fn test_effects(ctx: *Context) {
+    let source: str = `fn tick(n: *i64) -> i64 { *n += 1; *n }
+fn pick(n: *i64) -> i64 {
+    match tick(n) {
+        1 => 11, 2 => 12, 3 => 13, 4 => 14, 5 => tick(n), 6 => 16, 7 => 17, 8 => 18, _ => tick(n)
+    }
+}
+var n = 0
+for i in 0..8 { println(pick(&n), n) }`
+    run_both(ctx, source, "11 1\n12 2\n13 3\n14 4\n6 6\n17 7\n18 8\n10 10\n")
+}
+
+// Preserve all key comparisons when the signed span cannot fit in one word.
+pub fn test_sparse(ctx: *Context) {
+    let source: str = `fn main(n: i64) -> i64 {
+    match n { -9223372036854775808 => 1, -4 => 2, -3 => 3, -2 => 4, -1 => 5, 0 => 6, 1 => 7, 9223372036854775807 => 8, _ => 0 }
+}`
+    expect_equal(count(core(ctx, source), " = eq "), 8)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 7, exact(""), exact(""))
+}
+
+// An exhaustive byte match needs no wildcard. Check every result against arithmetic.
+pub fn test_bytes(ctx: *Context) {
+    let keys = join(ctx.mem, [for i in 0..256 => format(ctx.mem, f"{i} => {(i * 37 + 5) & 255}")], ", ")
+    let src = format(ctx.mem, f"fn decode(n: u8) -> i64 = match n {{ {keys} }}\n", `fn main() -> i64 {
+    for i in 0..256 {
+        if decode(i as u8) != ((i * 37 + 5) & 255) { return 1 }
+    }
+    0
+}`)
+    run_both(ctx, src, "")
+    expect_equal(count(core(ctx, src), " = string 256\n"), 1)
+    let path = format(ctx.mem, f"{ctx.tmp}/decode.jhp")
+    write(ctx, path, src)
+    build_targets(ctx, path, ["-O3"])
+}
+
+// Match the tag even when other variants have payloads.
+pub fn test_tags(ctx: *Context) {
+    let source: str = `type Token = A | B | C | D | E | F | G | Number(i64)
+fn weight(t: Token) -> i64 {
+    match t { G => 7, A => 1, B => 2, Number(_) => 8, C => 3, E => 5, F => 6, D => 4 }
+}
+println(weight(A), weight(Number(200)), weight(F))`
+    run_both(ctx, source, "1 8 6\n")
+    expect(contains(core(ctx, source), " = string 8\n"))
+}
+
+// Verified functions keep the same comparisons when exporting optimized Core and building.
+pub fn test_replay(ctx: *Context) {
+    let source: str = `verified fn label(n: i64) -> i64 ensures 0 <= result <= 8 {
+    match n { 0 => 8, 1 => 7, 2 => 6, 3 => 5, 4 => 4, 5 => 3, 6 => 2, 7 => 1, _ => 0 }
+}
+fn main(n: i64) -> i64 { label(n) }`
+    expect_equal(count(core(ctx, source), " = eq "), 8)
+    let path = format(ctx.mem, f"{ctx.tmp}/label.jhp")
+    let proof = format(ctx.mem, f"{ctx.tmp}/label.jvc")
+    let pair = format(ctx.mem, f"{ctx.tmp}/label.jvir")
+    write(ctx, path, source)
+    jihoop(ctx, ["check", "-O3", "--vc-proof", proof, path])
+    jihoop(ctx, ["check", "-O3", "--vc-core", pair, path])
+    expect_command(ctx, [proof_checker(ctx), proof, pair], 0, includes("matched expected Core"), exact(""))
+}
