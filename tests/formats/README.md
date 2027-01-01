@@ -1,6 +1,6 @@
 # Calling several Jihoop functions
 
-[Calling convention](../../docs/abi.md) · [한국어](../../docs/abi.ko.md)
+[Calling convention](../../docs/abi.md) · [한국어](../../docs/abi.ko.md) · [Compiler proof comparison](objects.md)
 
 Run this check in a POSIX shell after bootstrapping. It links five generated
 objects into each caller. [The caller](exports.c) replays a sequence,

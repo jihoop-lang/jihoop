@@ -2,11 +2,12 @@
 
 [한국어](README.ko.md)
 
-Jihoop checks the source-to-function result for **16 concrete source
-programs on x86-64 and AArch64**. Their proofs quantify over every pair
-of `U64` inputs. A structural induction proof also covers the compiler's
-lowering pass for arbitrary expression trees within its depth limit.
-A separate stack model composes the 16 compiled functions.
+Jihoop checks the object code for **16 scalar programs and a lamp
+controller** on Linux x86-64, Linux ARM64, Windows x64 and Apple Silicon.
+The proofs cover every input word under the instruction models below.
+Structural induction also covers the compiler's lowering pass for
+expression trees within its depth limit. A separate stack model
+composes the 16 scalar functions.
 
 From the repository root, build the checker and submit the real compiler
 sources together with the word library and proofs.
@@ -16,9 +17,8 @@ sources together with the word library and proofs.
 out/jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
 ```
 
-Either host can check both instruction sets. The machine-code proofs
-end at one collected function body under the calling convention described
-below. A full compiler correctness theorem remains open.
+Any supported host can check all four targets. A full compiler
+correctness theorem remains open.
 
 ## From source text to a result
 
@@ -51,6 +51,26 @@ instruction sequence, including the x86-64 division guard and the
 AArch64 remainder selection. The models start with valid arguments in
 the expected stack slots.
 
+## Reading back the object code
+
+The [object reader](object_text.jhl) calls the compiler's `compileEntry`
+on a single source declaration. It checks for successful compilation
+without diagnostics, reads selected ELF, COFF or Mach-O header fields and
+extracts the code section using the recorded offset and length.
+
+- [`scalarObjectCorrect`](scalar_object.jhl) checks the bytes for the C
+  calling convention and relative function table. It proves the remaining
+  bytes equal the collected body for each of the 64 target and operator
+  combinations. The body model then gives the source result for every pair
+  of `U64` inputs.
+- [`lampCorrect`](lamp_machine.jhl) covers `light` from the
+  [lamp example](../examples/kernel/lamp.jhl). The model recognizes the
+  entire code section and interprets the two branches. For every triple
+  of C words, its result matches `light` with each nonzero input taken as
+  true. A [separate test](../tests/formats/objects.md) compares both
+  declarations with the example and checks the bytes when the CLI compiles
+  the full module with its imports.
+
 ## Lowering a whole expression into one function
 
 [`checkedLowering`](scalar_depth.jhl) covers every binary tree of the
@@ -81,12 +101,14 @@ in the model of the intermediate representation (IR).
 The example `nestedGate()` represents `if x + y < x * 13 then 1 else 0`.
 At depth 8 the test fails and the compiler stops. Depth 9 suffices.
 Inspect the test and the specified IR on inputs 2 and 4 with these commands.
-They print `true` and `ReturnedScalar(1)`.
+The first two queries print `true` and `ReturnedScalar(1)`. The last
+reports the byte length of the Windows lamp code section, `139`.
 
 ```sh
 cat compiler/*.jhl lib/word.jhl proof/*.jhl > out/word-proofs.jhl
 out/jihoop eval 'fitsLowering(nestedGate(), 9)' out/word-proofs.jhl
 out/jihoop eval 'evalIR(9, expressionIR(nestedGate()), 2, 4)' out/word-proofs.jhl
+out/jihoop eval 'len(lampText(WinX))' out/word-proofs.jhl
 ```
 
 This induction starts after parsing and type checking and ends at IR.
@@ -173,12 +195,12 @@ These independent changes to the original copy should also fail.
 
 ## What remains outside the proofs
 
-The kernel, primitive word and byte semantics, stack convention and
-instruction models are trusted. The proofs exercise actual compiler
-functions through an explicit driver. They do not verify the CLI, module
-loader, object wrapper, file headers, linker, operating system or CPU.
-Other source programs, general instruction selection, memory allocation
-and the correctness of the compiler on its own source remain open.
+The proof checker, primitive word and byte semantics, calling conventions
+and instruction models are trusted. The models assign behavior to
+recognized byte sequences. The proofs do not verify individual CPU steps,
+the CLI, module loader, complete object metadata, linker or operating
+system. General instruction selection, memory allocation and the
+correctness of the compiler on its own source remain open.
 
 ### The arithmetic behind the high product word
 

@@ -128,14 +128,15 @@ dependencies and builds `hello` (`hello.exe` on Windows). Edit
 `src/greeting.jhl` and try `jihoop prove` again. Open `jihoop repl`
 for interactive work, or use `jihoop lsp` with a language client.
 
-## What the compiler proves
+## What the compiler proofs cover
 
-[Compiler proofs](proof/README.md) connect 16 concrete programs to
-modeled x86-64 and ARM64 function bodies for every pair of `U64` inputs.
-A separate induction proof covers lowering bounded expression trees to
-intermediate code. These results leave general compiler correctness,
-the checker and the runtime open. See the [guide index](docs/README.md)
-for examples, proof boundaries and ways to reproduce the checks.
+The [compiler proofs](proof/README.md) check the generated object code for
+`light` and 16 scalar programs on all four targets. For every input, the
+instruction models give the same result as the source. A separate induction
+proof covers translation of bounded expression trees to intermediate code.
+The models, checker and runtime still require trust. General compiler
+correctness remains open. See the [guide index](docs/README.md) for
+examples and ways to reproduce the checks.
 
 0.32 breaks compatibility with [0.31](https://github.com/jihoop-lang/jihoop/releases/tag/v0.31.0).
 Use [`jihoop port`](docs/port.md) for the supported pure `.jhp` subset.

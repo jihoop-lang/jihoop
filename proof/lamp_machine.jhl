@@ -1,0 +1,117 @@
+// Use the real CLI compiler pipeline on an isolated declaration from
+// examples/kernel/lamp.jhl. The link tests also check the text section
+// from compiling the whole example with its imports and proofs.
+def lampSource(): Bytes =
+    "def light(lit: Bool, held: Bool, pressed: Bool): Bool =\n    if pressed && not(held) then not(lit) else lit\n"
+
+def lampText(host: ObjectHost): Bytes = compiledText(host, lampSource(), "light")
+
+theorem lampRejectsWrongHost():
+    Path(Bytes, objectSection(WinX, compileObject(ELFX, lampSource(), "light").stdout), "") = refl
+
+// Recognize the entire text section, including the external calling
+// convention and the single relative table entry. These constants do
+// not call the instruction encoders or the object emitters.
+
+// Both x86-64 adapters leave lit, held and pressed at RSP + 16, 8 and 0.
+// XOR EAX,EAX, CMP RAX,[slot], SETNE AL, MOV [slot],RAX for each slot.
+def lampXFlags(): Bytes =
+    let a = "\x31\xc0\x48\x3b\x44\x24\x10\x0f\x95\xc0\x48\x89\x44\x24\x10" in
+    let b = "\x31\xc0\x48\x3b\x44\x24\x08\x0f\x95\xc0\x48\x89\x44\x24\x08" in
+    let c = "\x31\xc0\x48\x3b\x04\x24\x0f\x95\xc0\x48\x89\x04\x24" in
+    a ++ b ++ c
+
+def lampXWrapper(windows: Bool): Bytes =
+    // Save R13 and address the table. Windows also preserves RDI and
+    // RSI and copies RCX,RDX,R8. System V pushes RDI,RSI,RDX.
+    let sysv = "\x41\x55\x4c\x8d\x2d\x43\x00\x00\x00\x48\x83\xc4\xf8\x57\x56\x52" in
+    let win = "\x41\x55\x57\x56\x48\x83\xc4\xe0\x4c\x8d\x2d\x4c\x00\x00\x00" ++
+              "\x48\x89\x4c\x24\x10\x48\x89\x54\x24\x08\x4c\x89\x04\x24" in
+    // MOVSXD R11,[R13], ADD R11,R13, CALL R11. Restore the frame.
+    let invoke = "\x4d\x63\x5d\x00\x4d\x01\xeb\x41\xff\xd3\x48\x83\xc4\x20" in
+    let leave = if windows then "\x5e\x5f\x41\x5d\xc3" else "\x41\x5d\xc3" in
+    (if windows then win else sysv) ++ lampXFlags() ++ invoke ++ leave
+
+def lampXBody(): Bytes =
+    let start = "\x55\x48\x89\xe5\x48\x8b\x45\x10" in
+    // TEST pressed. If zero clear EAX, else load held and XOR 1.
+    let down = "\x48\x85\xc0\x74\x09\x48\x8b\x45\x18\x83\xf0\x01\xeb\x02\x31\xc0" in
+    // TEST the result. Load lit on both arms and XOR 1 on the taken press.
+    let result = "\x48\x85\xc0\x74\x09\x48\x8b\x45\x20\x83\xf0\x01\xeb\x04\x48\x8b\x45\x20" in
+    start ++ down ++ result ++ "\xc9\xc3"
+
+def lampAWrapper(): Bytes =
+    // Save FP/LR, set FP, ADR X15 to the table, push X0,X1,X2.
+    let frame = "\xfd\x7b\xbf\xa9\xfd\x03\x00\x91\x2f\x03\x00\x10" in
+    let args = "\xe0\x0f\x1f\xf8\xe1\x0f\x1f\xf8\xe2\x0f\x1f\xf8" in
+    // LDR X9, CMP X9,#0, MOV X9,#1, CSEL X9,X9,XZR,NE, STR X9.
+    let nonzero = "\x3f\x01\x00\xf1\x29\x00\x80\xd2\x29\x11\x9f\x9a" in
+    let a = "\xe9\x13\x40\xf9" ++ nonzero ++ "\xe9\x13\x00\xf9" in
+    let b = "\xe9\x0b\x40\xf9" ++ nonzero ++ "\xe9\x0b\x00\xf9" in
+    let c = "\xe9\x03\x40\xf9" ++ nonzero ++ "\xe9\x03\x00\xf9" in
+    // Load the offset through X15, BLR X16 and restore SP, FP and LR.
+    let call = "\xf0\x01\x40\xb9\xf0\x01\x10\x8b\x00\x02\x3f\xd6" in
+    frame ++ args ++ a ++ b ++ c ++ call ++ "\xbf\x03\x00\x91\xfd\x7b\xc1\xa8\xc0\x03\x5f\xd6"
+
+def lampABody(): Bytes =
+    let start = "\xfd\x7b\xbf\xa9\xfd\x03\x00\x91\xa0\x0b\x40\xf9" in
+    // CMP X0,#0, B.EQ +20. The nonzero arm uses CSET EQ and B +8.
+    let branch = "\x1f\x00\x00\xf1\xa0\x00\x00\x54" in
+    let invert = "\x1f\x00\x00\xf1\xe0\x17\x9f\x9a\x02\x00\x00\x14" in
+    let down = branch ++ "\xa0\x13\x40\xf9" ++ invert ++ "\x00\x00\x80\xd2" in
+    let lit = "\xa0\x1b\x40\xf9" in
+    start ++ down ++ branch ++ lit ++ invert ++ lit ++ "\xbf\x03\x00\x91\xfd\x7b\xc1\xa8\xc0\x03\x5f\xd6"
+
+def lampExpected(host: ObjectHost): Bytes =
+    let delta = "\x04\x00\x00\x00" in
+    if objectARM(host) then lampAWrapper() ++ delta ++ lampABody()
+    else lampXWrapper(objectTarget(host) == 0x8664) ++ delta ++ lampXBody()
+
+theorem lampEmits(host: ObjectHost): Path(Bool, same(lampText(host), lampExpected(host)), true) by {
+    induction host
+    refl
+}
+
+// Give the two recognized branch sequences a word-level interpretation.
+// XOR EAX,1 and CMP X0,#0 followed by CSET EQ both invert a Boolean.
+// Inputs are arbitrary C words. Each wrapper first maps nonzero to 1.
+def lampFlip(arm: Bool, word: U64): U64 =
+    if arm then irFlag(word == 0) else word ^ 1
+
+def lampBranches(arm: Bool, lit: U64, held: U64, pressed: U64): U64 =
+    let toggle = if pressed == 0 then 0 else lampFlip(arm, held) in
+    if toggle == 0 then lit else lampFlip(arm, lit)
+
+def lampCall(valid: Bool, arm: Bool, lit: U64, held: U64, pressed: U64): ScalarRun =
+    if valid then ReturnedScalar(lampBranches(arm, irFlag(lit != 0), irFlag(held != 0), irFlag(pressed != 0)))
+    else InvalidScalar
+
+def runLampText(host: ObjectHost, text: Bytes, lit: U64, held: U64, pressed: U64): ScalarRun =
+    lampCall(same(text, lampExpected(host)), objectARM(host), lit, held, pressed)
+
+// Keep the source-level meaning independent of the register operations.
+def light(lit: Bool, held: Bool, pressed: Bool): Bool =
+    if pressed && not(held) then not(lit) else lit
+
+theorem lampBoolean(arm: Bool, lit: Bool, held: Bool, pressed: Bool):
+    Path(U64, lampBranches(arm, irFlag(lit), irFlag(held), irFlag(pressed)),
+         irFlag(light(lit, held, pressed))) by decide
+
+theorem lampCorrect(host: ObjectHost, lit: U64, held: U64, pressed: U64):
+    Path(ScalarRun, runLampText(host, lampText(host), lit, held, pressed),
+         ReturnedScalar(irFlag(light(lit != 0, held != 0, pressed != 0)))) by {
+    change Path(ScalarRun,
+        lampCall(same(lampText(host), lampExpected(host)), objectARM(host), lit, held, pressed),
+        ReturnedScalar(irFlag(light(lit != 0, held != 0, pressed != 0))))
+    rw lampEmits(host)
+    exact path i => ReturnedScalar(papp(lampBoolean(objectARM(host), lit != 0, held != 0, pressed != 0), i))
+}
+
+// Flip the condition code of the first branch in the x86-64 body.
+// A wrong image is distinct from a well-formed function returning zero.
+theorem lampRejectsWrongJump():
+    Path(ScalarRun, runLampText(ELFX, store(lampExpected(ELFX), 91, 0x75), 1, 0, 1),
+         InvalidScalar) = refl
+
+theorem lampRejectsExtraCode():
+    Path(ScalarRun, runLampText(MacA, lampExpected(MacA) ++ "\x00", 0, 0, 0), InvalidScalar) = refl

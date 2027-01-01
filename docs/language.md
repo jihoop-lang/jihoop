@@ -540,10 +540,11 @@ ABI test](../tests/formats/README.md).
 
 ## Check and reproduce the compiler
 
-The [compiler proofs](../proof/README.md) connect 16 selected scalar source
-forms to generated function bodies on both architectures. An induction
-argument covers lowering expression trees up to a checked depth. Start
-with the smaller [stack machine](../examples/verified_stack.jhl).
+The [compiler proofs](../proof/README.md) relate 16 scalar programs and
+the [lamp function](../examples/kernel/lamp.jhl) to models of their
+object code on all four targets. Induction covers lowering expression
+trees up to a checked depth. Start with the smaller
+[stack machine](../examples/verified_stack.jhl).
 
 ```sh
 out/jihoop prove examples/verified_stack.jhl

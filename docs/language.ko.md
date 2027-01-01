@@ -521,9 +521,10 @@ extern struct sample jihoop_main(const unsigned char *, uint64_t, uint64_t);
 
 ## 컴파일러 검증과 재현
 
-[컴파일러 증명](../proof/README.ko.md)은 선택한 스칼라 소스 16종의 처리
-과정과 두 아키텍처에서 생성한 함수 본문을 검사합니다. 식 트리를 낮추는
-과정은 정해진 깊이 한도 안에서 귀납법으로 증명합니다. 이 예보다 작은
+[컴파일러 증명](../proof/README.ko.md)은 스칼라 프로그램 16개와
+[전등 함수](../examples/kernel/lamp.jhl)를 네 환경용으로 컴파일한 뒤
+오브젝트 코드의 모델과 소스의 결과를 연결합니다. 식 트리를 중간 표현으로
+바꾸는 과정은 정해진 깊이 한도 안에서 귀납법으로 증명합니다. 이 예보다 작은
 [스택 기계 예제](../examples/verified_stack.jhl)도 직접 확인할 수 있습니다.
 
 ```sh
