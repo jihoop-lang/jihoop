@@ -326,6 +326,12 @@ try {
     ['let n = 6\nn += 1\nprintln(n)', 'var n = 6\nn += 1\nprintln(n)'],
     ['if 1 = 1 { println(42) }', 'if 1 == 1 { println(42) }'],
     ['println(true | false)', 'println(true || false)'],
+    ['println("🐇", 42]', 'println("🐇", 42)'],
+    ['println([1,2)', 'println([1,2])'],
+    ['println(42', 'println(42)'],
+    ['println(`first\n줄` // )', 'println(`first\n줄`) // )'],
+    ['#!/usr/bin/env jihoop\n\nprintln(sum([14,28]))',
+      '#!/usr/bin/env jihoop\nimport std.slice { sum }\n\nprintln(sum([14,28]))'],
     ['println("🐇", [4, 2].length)', 'println("🐇", [4, 2].len)'],
     ['println([4, 2][..].size)', 'println([4, 2][..].len)'],
     ['fn tail(xs) = xs[1..]\nprintln(tail([1,2]))', 'fn tail(xs: []i64) = xs[1..]\nprintln(tail([1,2]))'],
@@ -357,6 +363,7 @@ try {
   await undoFix.click()
   assert.equal(await exercise.inputValue(), pipeline)
   for (const bad of [pipeline + '\nprintln(missing)', 'theorem bad(b: bool) -> b == !b by ?',
+    'println([1,2)]', 'println(unknown]', 'println(42 +',
     'fn tail(xs) = xs[1..]\nprintln(tail([1,2]), tail(["a","b"]))']) {
     await exercise.fill(bad)
     await find('#run').click()

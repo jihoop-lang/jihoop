@@ -8,24 +8,34 @@ function suggestedEdit(source, output, code, row, column) {
   const line = Number(lineText), col = Number(columnText)
   const lines = source.split('\n')
   if (row < 1 || row > lines.length || line > lines.length) return
-  const offset = (line, col) => {
-    const text = lines[line - 1]
+  const offset = (line, col, canAppend = false) => {
+    const text = lines[line - 1].replace(/\r$/, '')
     const bytes = new TextEncoder().encode(text)
-    if (col < 1 || col > bytes.length || (bytes[col - 1] & 192) === 128) return -1
+    if (col < 1 || col > bytes.length + Number(canAppend) || (bytes[col - 1] & 192) === 128) return -1
     const prefix = new TextDecoder('utf-8', {ignoreBOM: true}).decode(bytes.subarray(0, col - 1))
     return lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + prefix.length
   }
-  const start = offset(line, col)
+  const insert = code === 'JH1018' && label.startsWith('insert ')
+  const start = offset(line, col, insert || code === 'JH1010')
   const error = offset(row, column)
   if (start < 0 || error < 0) return
 
   // Only allow the compiler's small edit vocabulary. Never turn a prose
   // message, a quoted source line or an arbitrary insertion into an edit.
-  if (code === 'JH1010' && start === 0 && label.length <= 256) {
+  const first = source.startsWith('#!') ? 2 : 1
+  if (code === 'JH1010' && line === first && col === 1 && label.length <= 256) {
     const members = label.match(/^import std\.[a-z_][a-z0-9_]* \{ ([A-Za-z_]\w*)(?:, [A-Za-z_]\w*){0,7} \}$/)
     if (members && source.startsWith(members[1], error)) {
-      return {raw, line, label, start, before: '', after: label + '\n'}
+      const newline = lines[0].endsWith('\r') ? '\r\n' : '\n'
+      return {raw, line, label, start, before: '', after: label + newline}
     }
+  }
+  if (insert) {
+    const after = {'(': ')', '[': ']', '{': '}'}[source[error]]
+    if (after && start > error && label === 'insert ' + after) {
+      return {raw, line, label, start, before: '', after}
+    }
+    return
   }
   if (start !== error && !(code === 'JH1002' && start < error)) return
   const parts = label.split(' → ')
@@ -33,6 +43,7 @@ function suggestedEdit(source, output, code, row, column) {
   const [before, after] = parts
   if (!source.startsWith(before, start) || before === after) return
   const name = s => /^[_\p{XID_Start}][_\p{XID_Continue}]*$/u.test(s)
+  const closer = c => c?.length === 1 && ')]}'.includes(c)
   const valid = {
     JH1001: name(before) && name(after),
     JH1002: before === 'let' && after === 'var',
@@ -41,6 +52,8 @@ function suggestedEdit(source, output, code, row, column) {
     JH1009: before === '?' && (name(after) || after === 'exact?' || after === '{ exact? }'),
     JH1010: name(before) && (name(after) ||
       (after.endsWith('.' + before) && name(after.slice(0, -before.length - 1)))),
+    JH1018: closer(before) && closer(after[0]) && before !== after[0] &&
+      (after.length === 1 || after.slice(1) === before),
     JH1035: name(before) && after.startsWith(before + ': []') && name(after.slice(before.length + 4)),
     JH1039: (before === 'length' || before === 'size') && after === 'len'
   }
