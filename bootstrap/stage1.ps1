@@ -25,11 +25,16 @@ Push-Location -LiteralPath $root
 try {
     [void][IO.Directory]::CreateDirectory($outDir)
     $work = [IO.Path]::Combine($outDir, '.stage1-' + [IO.Path]::GetRandomFileName())
+    $first = [IO.Path]::Combine($work, 'first.exe')
     $candidate = [IO.Path]::Combine($work, 'jihoop.exe')
     # Claim a new directory beside the destination for a same-volume rename.
     $null = New-Item -ItemType Directory -Path $work
     try {
-        & $seed build selfhost -o $candidate
+        & $seed build selfhost -o $first
+        if ($LASTEXITCODE -ne 0) {
+            throw "Windows seed compilation failed with exit code $LASTEXITCODE."
+        }
+        & $first build selfhost -o $candidate
         if ($LASTEXITCODE -ne 0) {
             throw "Windows bootstrap failed with exit code $LASTEXITCODE."
         }
@@ -53,6 +58,7 @@ try {
         Write-Output 'Built out/jihoop.exe from the native Windows seed.'
     } finally {
         [IO.File]::Delete($candidate)
+        [IO.File]::Delete($first)
         [IO.Directory]::Delete($work)
     }
 } finally {

@@ -95,9 +95,8 @@ the platform register X18 untouched.
 
 ## Process behavior
 
-Batch programs, named-file programs, `stream` and [tools](tool.md) share
-the same runtime services. The machine ID is `0x100000c`. A tool can
-recover it with `hostMachine(machine)` after a [restart](tool.md#restarting-a-tool).
+Batch programs, named-file programs, byte streams and [tools](tool.md) share
+the same runtime services. The machine ID is `0x100000c`.
 Paths and OS arguments may contain spaces and non-ASCII bytes. Embedded
 NUL ends the process with status 2 before that path or argument reaches
 the OS.

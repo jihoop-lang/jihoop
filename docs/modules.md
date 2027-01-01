@@ -39,7 +39,7 @@ In the example, the program gets two arguments, including an empty string.
 This program ignores them. See [targets](targets.md) for the execution
 method on each system.
 
-Use `--target TARGET` with `build`, `object`, `stream` or `tool` to generate
+Use `--target TARGET` with `build` or `object` to generate
 code for a different platform. `out/jihoop targets` lists the hosts.
 Use `out/jihoop targets kernel` for bootable targets.
 With an explicit entry, output goes to stdout unless you specify `-o NEW`.
@@ -170,15 +170,12 @@ definitions count. Two definitions with the chosen name are ambiguous.
 | Command | Entry |
 | --- | --- |
 | `build` for a host, `run` | `main` if present. Otherwise exactly one of `step` and `driver`. |
-| `build --target x86_64-multiboot`, `build --target aarch64-virt` or `kernel` | `kernel` if present, otherwise `main` |
+| `build --target x86_64-multiboot`, `build --target aarch64-virt` | `kernel` if present, otherwise `main` |
 | `object` | `main` |
-| `stream` | `step` |
-| [`tool`](tool.md) | `driver` |
 
 A host `main` can return `Process` for interactive I/O or
 `Transition` for a byte stream. For example, the [line reader](../examples/tool.jhl)
-defines `driver` and the [newline converter](../examples/stream.jhl)
-defines `step`. Both work with `run` directly.
+and the [newline converter](../examples/stream.jhl) each define `main`. Both work with `run` directly.
 
 ```sh
 printf 'one\ntwo\n' | out/jihoop run examples/tool.jhl

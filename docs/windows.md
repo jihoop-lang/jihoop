@@ -52,9 +52,7 @@ checks above.
 
 ## Process boundary
 
-- The machine ID is `0x8664`. A tool can recover it after a
-  [restart](tool.md#restarting-a-tool) with `hostMachine(machine)`.
-  Programs receive the arguments after their executable name.
+- The machine ID is `0x8664`. Programs receive the arguments after their executable name.
   Windows uses the low 32 bits of an exit status.
 - Arguments and paths use UTF-8 in Jihoop and UTF-16 at the Win32
   boundary. Embedded NULs and malformed names are rejected. Windows
@@ -62,7 +60,7 @@ checks above.
 - Files and redirected handles carry raw bytes. Ordinary console input
   and UTF-8 output use the wide console APIs. End console input with
   Ctrl+Z on its own line. Use redirection for byte protocols, including
-  `stream` and the exact reads described in [Native tools](tool.md).
+  byte streams and the exact reads described in [Native tools](tool.md).
 - `run` and tool request 4 create a new temporary executable, call
   `CreateProcessW` directly with inherited standard handles, wait for
   the child and return its status. The host attempts to delete the

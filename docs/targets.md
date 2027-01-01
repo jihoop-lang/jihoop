@@ -18,7 +18,7 @@ when supplying the entire source list yourself.
 
 ## Programs and objects
 
-`build`, `stream`, `tool` and `object` accept `--target` and default to the
+`build` and `object` accept `--target` and default to the
 host. `run` always builds for the host. A cross-build writes a file that
 you can transfer to the selected system.
 
@@ -31,36 +31,36 @@ you can transfer to the selected system.
 
 The aliases `x86_64` and `aarch64` always select Linux. `windows` selects
 Windows x64 and `macos` selects Apple Silicon. The optional third argument
-of `main` identifies the running program's target. A tool can recover the
-same ID with `hostMachine(machine)` even after a [restart](tool.md#restarting-a-tool).
+of `main` identifies the running program's target. A `main(args, machine)` returning
+`Process` receives the same identifier.
 
 ```sh
 out/jihoop build --target x86_64-windows -o out/compass.exe examples/modules/main.jhl
 out/jihoop build --target aarch64-macos -o out/compass-mac examples/modules/main.jhl
-out/jihoop stream --target aarch64-linux -o out/lines-arm examples/stream.jhl
-out/jihoop tool --target x86_64-linux -o out/echo-x64 examples/tool.jhl
+out/jihoop build --target aarch64-linux -o out/lines-arm examples/stream.jhl
+out/jihoop build --target x86_64-linux -o out/echo-x64 examples/tool.jhl
 out/jihoop object --target aarch64-linux -o out/ring-arm.o examples/object_pair.jhl
 out/jihoop build selfhost --target x86_64-windows -o out/compiler-win.exe
 ```
 
 - `build` uses `main`. `build selfhost` sorts the files in [compiler](../compiler/)
   by name and builds Jihoop itself as a tool for the chosen target.
-- `stream` calls [`step`](../examples/stream.jhl) once per byte with a
-  running `U64` state. `tool` interprets the requests returned by `driver`.
+- Return `Transition` from [`main`](../examples/stream.jhl) to handle
+  one byte at a time with a `U64` state. Return [`Process`](tool.md) to
+  request input, file access and other services.
 - `object` exports `jihoop_main` for a C caller. The [ring reader](../examples/object_pair.jhl)
   borrows a byte range and returns a pair of words. Use the selected
   target's C ABI when linking. The compiler rejects heap dependencies.
 
 ## Bootable kernels
 
-`kernel` has its own targets and defaults to `x86_64-multiboot` on every
-host. The same [scheduling policy](../examples/kernel/round_robin.jhl)
+Choose a board with `build --target`. The same [scheduling policy](../examples/kernel/round_robin.jhl)
 can run on either single-core QEMU board.
 
 ```sh
 out/jihoop targets kernel
-out/jihoop kernel --target x86_64-multiboot -o out/schedule.bin examples/kernel/round_robin.jhl
-out/jihoop kernel --target aarch64-virt -o out/schedule.elf examples/kernel/round_robin.jhl
+out/jihoop build --target x86_64-multiboot -o out/schedule.bin examples/kernel/round_robin.jhl
+out/jihoop build --target aarch64-virt -o out/schedule.elf examples/kernel/round_robin.jhl
 ```
 
 The compiler emits startup code, timer interrupt handling and task

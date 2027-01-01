@@ -39,7 +39,7 @@ out/jihoop run examples/modules/main.jhl -- "두 단어" ""
 나침반 프로그램은 두 인자를 사용하지 않습니다. 시스템별 실행 방식은
 [빌드 대상 안내](targets.ko.md)에서 확인하세요.
 
-다른 플랫폼용 코드를 생성하려면 `build`, `object`, `stream`, `tool`에
+다른 플랫폼용 코드를 생성하려면 `build`나 `object`에
 `--target TARGET`을 지정하세요. `out/jihoop targets`로 지원하는 호스트를,
 `out/jihoop targets kernel`로 부팅 가능한 대상을 확인할 수 있습니다.
 진입 파일을 명시하면 기본 출력은 표준 출력입니다. 파일로
@@ -171,15 +171,13 @@ Jihoop은 파일 최상위의 `def`를 이름으로 선택하고 그 함수의 �
 | 명령 | 진입점 |
 | --- | --- |
 | 호스트용 `build`, `run` | `main`을 우선합니다. 없으면 `step`과 `driver` 중 하나만 있어야 합니다. |
-| `build --target x86_64-multiboot`, `build --target aarch64-virt` 또는 `kernel` | `kernel`이 있으면 `kernel`, 없으면 `main` |
+| `build --target x86_64-multiboot`, `build --target aarch64-virt` | `kernel`이 있으면 `kernel`, 없으면 `main` |
 | `object` | `main` |
-| `stream` | `step` |
-| [`tool`](tool.ko.md) | `driver` |
 
 호스트에서 실행하는 프로그램의 `main`은 대화형 입출력을 위해 `Process`를,
 바이트 스트림을 위해 `Transition`을 반환할 수 있습니다.
-[한 줄 읽기 예제](../examples/tool.jhl)는 `driver`를,
-[줄바꿈 변환 예제](../examples/stream.jhl)는 `step`을 정의합니다.
+[한 줄 읽기 예제](../examples/tool.jhl)는 `Process`를,
+[줄바꿈 변환 예제](../examples/stream.jhl)는 `Transition`을 반환하는 `main`을 정의합니다.
 두 예제 모두 `run`으로 바로 실행할 수 있습니다.
 
 ```sh

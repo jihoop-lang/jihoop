@@ -5,7 +5,8 @@
 A checkout or source release contains four native seed compilers. The
 build selects the host seed, checks its [SHA-256 digest](../bootstrap/SHA256SUMS),
 compiles the `.jhl` files in [compiler](../compiler/) in bytewise name order
-and runs the resulting executable before replacing the previous build.
+and uses that compiler to rebuild itself with the current runtime.
+It checks the new executable before replacing the previous build.
 It needs local file utilities and no package downloads, C compiler,
 assembler or linker.
 

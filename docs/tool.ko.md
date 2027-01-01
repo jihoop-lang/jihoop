@@ -2,10 +2,20 @@
 
 [English](tool.md) · [타깃](targets.ko.md) · [프로세스 라이브러리](../lib/process.jhl)
 
-실행 중에 다음으로 무엇을 읽고 쓰거나 실행할지 결정하는 프로그램은
-`tool`로 빌드합니다. 진입점은 `def driver(args: List[Bytes], machine: U64): Process`입니다.
-처음 호출될 때 실행 파일 이름을 제외한 명령줄 인자와 [호스트 식별자](targets.ko.md)를
-받습니다. `driver`가 다음 작업을 값으로 반환하면 호스트 어댑터가 입출력을 수행합니다.
+함수는 다음 작업을 `Process` 값으로 표현합니다. 진입점은 `main()`,
+`main(args: List[Bytes])`, `main(args: List[Bytes], machine: U64)` 중
+필요한 형태로 쓰세요. 인자에서 실행 파일 이름은 빠집니다. 마지막 형태는
+[호스트 식별자](targets.ko.md)도 받습니다. 컴파일러가 검사한 타입을 보고
+실행 방식을 고릅니다. [콘솔 라이브러리](../lib/console.jhl)의 간단한 요청에는
+`do`를 사용할 수 있습니다.
+
+```jhl
+import "@std/console.jhl" as Console
+
+def main() = do
+    let name ← Console.readLine()
+    Console.println("Hello, " ++ name ++ "!")
+```
 
 ## 한 줄 또는 파일 읽기
 
@@ -14,7 +24,7 @@
 
 ```sh
 out/jihoop prove examples/tool.jhl
-out/jihoop tool -o out/echo-line examples/tool.jhl
+out/jihoop build -o out/echo-line examples/tool.jhl
 printf 'one\ntwo\n' | out/echo-line
 out/echo-line examples/tool.jhl
 ```
@@ -34,7 +44,7 @@ out/echo-line examples/tool.jhl
   `error`를 표준 오류에 쓰고 지정한 상태 코드로 종료합니다.
 - `Request(op, name, payload, args, resume)`는 한 작업을 요청합니다.
   응답이 돌아오면 호스트가 `resume(Reply(status, body))`를 한 번 호출합니다.
-  요청 4와 15가 성공하면 `resume`을 호출하지 않고 제어권을 넘깁니다.
+  요청 4가 성공하면 `resume`을 호출하지 않고 제어권을 넘깁니다.
 
 | 번호 | 작업 | 요청 필드 | 성공 시 결과 |
 |---|---|---|---|
@@ -52,7 +62,6 @@ out/echo-line examples/tool.jhl
 | 12 | 현재 실행 파일 경로 찾기 | | 호스트 경로 |
 | 13 | 표준 오류에 쓰기 | `payload` | 빈 값 |
 | 14 | 표준 입력에서 정확히 `len(name)`바이트 읽기 | `name` | 완전한 메시지 |
-| 15 | `driver` 다시 호출하기 | `payload` | 복사한 바이트열을 담은 인자 하나 |
 
 응답 상태는 0이면 성공, 1이면 경로가 없거나 입력이 끝난 경우, 2이면
 대상이 이미 있는 경우입니다. 그 밖의 오류는 3, 지원하지 않는 요청은
@@ -64,29 +73,18 @@ out/echo-line examples/tool.jhl
   내용은 무관합니다. 도중에 입력이 끝나면 상태 1과 빈 바이트열을 돌려줍니다.
   [Windows](windows.ko.md)에서 바이트 단위로 통신할 때는 파이프나 파일을 사용하세요.
 - 디렉터리를 순회하기 전에 `.`과 `..`을 걸러내세요. 경로나 운영체제에
-  전달할 인자에는 NUL을 넣을 수 없습니다. 파일 내용과 다시 시작할 때
-  전달할 데이터에는 임의의 바이트를 넣을 수 있습니다.
+  전달할 인자에는 NUL을 넣을 수 없습니다. 파일 내용에는 임의의 바이트를 넣을 수 있습니다.
 
-## 도구 다시 시작하기
+## 요청 사이에 값 유지하기
 
-콜백은 이전 응답을 계속 참조할 수 있습니다. 오래 실행되는 도구라면
-독립적인 작업 사이에 `restart(payload)`를 사용하세요. 호스트가 바이트열을
-새 메모리에 복사하고 이전 작업에 할당한 메모리 영역을 해제한 뒤 같은
-프로세스에서 `driver`를 다시 호출합니다. 표준 스트림의 위치는 유지됩니다.
-이전 콜백이나 원래 명령줄 인자, 그 밖의 메모리 상태는 이어지지 않습니다.
-
-새 인자 목록에는 바이트열이 비어 있어도 원소가 정확히 하나 들어갑니다.
-`machine`의 32번 비트가 1로 설정됩니다. `restarted(machine)`으로 다시 호출됐는지
-확인하고 `hostMachine(machine)`으로 원래 호스트 식별자를 얻으세요.
-다음 작업에서 필요한 상태는 `payload`에 담고 한 번에 처리할 작업량을 제한하세요.
-
-[다시 시작 테스트](../tests/fixtures/restart.jhl)는 빈 바이트열, 중간에 NUL이
-있는 값, 바이트열의 일부, 대용량 데이터의 반복 전송을 검사합니다.
-성공하면 `ok`를 출력합니다.
+다음 작업에 필요한 값은 콜백에서 그대로 참조하세요.
+[메모리 관리자](memory.ko.md)는 프로그램이 실행되는 동안 사용이 끝난 공간을
+회수할 수 있습니다. 언어 서버도 이 방법으로 열린 문서를 유지합니다.
+[회귀 테스트](../tests/fixtures/turns.jhl)는 요청 15만 건을 처리한 뒤 클로저와
+바이트 조각을 담은 목록이 그대로인지 검사합니다.
 
 ```sh
-out/jihoop tool -o out/restart-tool tests/fixtures/restart.jhl
-out/restart-tool
+out/jihoop run tests/fixtures/turns.jhl -- xyz
 ```
 
 도구는 사용자 권한으로 실행되므로 신뢰하는 도구만 실행하세요. 호스트 코드와

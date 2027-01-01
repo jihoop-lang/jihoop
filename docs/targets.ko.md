@@ -20,7 +20,7 @@ out/jihoop run examples/modules/main.jhl
 
 ## 프로그램과 오브젝트 파일
 
-`build`, `stream`, `tool`, `object`에서 `--target`을 생략하면 현재 호스트가
+`build`, `object`에서 `--target`을 생략하면 현재 호스트가
 선택됩니다. `run`은 항상 호스트용으로 컴파일합니다. 교차 컴파일로 만든
 파일은 선택한 환경으로 옮겨서 사용할 수 있습니다.
 
@@ -34,22 +34,22 @@ out/jihoop run examples/modules/main.jhl
 별칭 `x86_64`와 `aarch64`는 어느 호스트에서나 Linux를 가리킵니다.
 `windows`는 Windows x64, `macos`는 Apple Silicon입니다. `main`의 선택적
 세 번째 인자에는 실행 중인 프로그램의 머신 식별자가 들어갑니다.
-도구에서는 [다시 시작한 뒤](tool.ko.md#도구-다시-시작하기)에도
-`hostMachine(machine)`으로 같은 식별자를 얻을 수 있습니다.
+`Process`를 반환하는 `main(args, machine)`도 같은 식별자를 받습니다.
 
 ```sh
 out/jihoop build --target x86_64-windows -o out/compass.exe examples/modules/main.jhl
 out/jihoop build --target aarch64-macos -o out/compass-mac examples/modules/main.jhl
-out/jihoop stream --target aarch64-linux -o out/lines-arm examples/stream.jhl
-out/jihoop tool --target x86_64-linux -o out/echo-x64 examples/tool.jhl
+out/jihoop build --target aarch64-linux -o out/lines-arm examples/stream.jhl
+out/jihoop build --target x86_64-linux -o out/echo-x64 examples/tool.jhl
 out/jihoop object --target aarch64-linux -o out/ring-arm.o examples/object_pair.jhl
 out/jihoop build selfhost --target x86_64-windows -o out/compiler-win.exe
 ```
 
 - `build`의 진입점은 `main`입니다. `build selfhost`는 [컴파일러 소스](../compiler/)를
   파일 이름순으로 정렬하고 선택한 타깃용 도구로 Jihoop 자체를 빌드합니다.
-- `stream`은 입력 바이트마다 [`step`](../examples/stream.jhl)을 호출하며
-  `U64` 상태를 이어 갑니다. `tool`은 `driver`가 반환하는 요청을 처리합니다.
+- [`main`](../examples/stream.jhl)이 `Transition`을 반환하면 한 바이트씩
+  처리하며 `U64` 상태를 이어 갑니다. [`Process`](tool.ko.md)를 반환해 입력,
+  파일 접근 등의 작업을 요청할 수도 있습니다.
 - `object`는 C에서 호출할 `jihoop_main`을 내보냅니다.
   [링 버퍼 예제](../examples/object_pair.jhl)는 바이트 범위를 빌려 읽고
   두 워드를 반환합니다. 링크할 때는 선택한 타깃의 C ABI를 따르세요.
@@ -57,14 +57,13 @@ out/jihoop build selfhost --target x86_64-windows -o out/compiler-win.exe
 
 ## 부팅 가능한 커널
 
-`kernel`에는 별도의 타깃 목록이 있고 모든 호스트에서 기본값은
-`x86_64-multiboot`입니다. 같은 [스케줄링 정책](../examples/kernel/round_robin.jhl)을
+`build --target`으로 보드를 선택하세요. 같은 [스케줄링 정책](../examples/kernel/round_robin.jhl)을
 두 종류의 단일 코어 QEMU 보드에서 실행할 수 있습니다.
 
 ```sh
 out/jihoop targets kernel
-out/jihoop kernel --target x86_64-multiboot -o out/schedule.bin examples/kernel/round_robin.jhl
-out/jihoop kernel --target aarch64-virt -o out/schedule.elf examples/kernel/round_robin.jhl
+out/jihoop build --target x86_64-multiboot -o out/schedule.bin examples/kernel/round_robin.jhl
+out/jihoop build --target aarch64-virt -o out/schedule.elf examples/kernel/round_robin.jhl
 ```
 
 컴파일러가 초기화 코드와 타이머 인터럽트 처리, 태스크 전환 코드를 생성합니다.

@@ -2,11 +2,20 @@
 
 [한국어](tool.ko.md) · [Targets](targets.md) · [Process library](../lib/process.jhl)
 
-Use `tool` for programs that decide what to read, write or run as they go.
-The entry point is `def driver(args: List[Bytes], machine: U64): Process`.
-Its first call receives the command-line arguments after the executable
-name and the [host ID](targets.md). It returns a value describing the
-next action. The host adapter performs the I/O.
+A function can describe what to do next by returning `Process`. Write
+`main()`, `main(args: List[Bytes])`, or `main(args: List[Bytes], machine: U64)`.
+The arguments exclude the executable name. The last form receives a
+[host ID](targets.md). The compiler infers how to run the program from
+its checked type. The [console library](../lib/console.jhl) works with
+`do` notation for common requests.
+
+```jhl
+import "@std/console.jhl" as Console
+
+def main() = do
+    let name ← Console.readLine()
+    Console.println("Hello, " ++ name ++ "!")
+```
 
 ## Read a line or a file
 
@@ -15,7 +24,7 @@ or, given a path, reads the entire file. Run from the checkout root.
 
 ```sh
 out/jihoop prove examples/tool.jhl
-out/jihoop tool -o out/echo-line examples/tool.jhl
+out/jihoop build -o out/echo-line examples/tool.jhl
 printf 'one\ntwo\n' | out/echo-line
 out/echo-line examples/tool.jhl
 ```
@@ -35,8 +44,8 @@ constructors, the reply and the callback before emitting a tool.
   to stderr, then exits with the supplied status.
 - `Request(op, name, payload, args, resume)` asks the host for one
   operation. When it returns a reply, the host calls
-  `resume(Reply(status, body))` once. Successful operations 4 and 15
-  transfer control without calling `resume`.
+  `resume(Reply(status, body))` once. Successful operation 4
+  transfers control without calling `resume`.
 
 | Op | Service | Request fields | Success |
 |---|---|---|---|
@@ -54,7 +63,6 @@ constructors, the reply and the callback before emitting a tool.
 | 12 | Locate this executable | | Host path |
 | 13 | Write stderr | `payload` | Empty body |
 | 14 | Read exactly `len(name)` bytes from stdin | `name` | Complete message |
-| 15 | Start a new call to `driver` | `payload` | One argument containing the copied bytes |
 
 Reply status 0 means success, 1 means a missing path or end of input,
 2 means the destination already exists, 3 means another error and 4
@@ -67,29 +75,17 @@ exit status in `Done`.
   Early EOF returns status 1 and an empty body. Use a pipe or file for
   byte protocols on [Windows](windows.md).
 - Filter `.` and `..` when traversing a directory. Paths and OS arguments
-  must exclude NUL. File contents and restart data may contain any bytes.
+  must exclude NUL. File contents may contain any bytes.
 
-## Restarting a tool
+## Keeping values across requests
 
-A callback can keep earlier replies alive. For a long-lived tool, use
-`restart(payload)` between independent units of work. The host copies
-the payload into fresh storage, releases the previous allocation arena
-and calls `driver` again in the same process. Standard streams keep their
-positions. The old callback, command-line arguments and other in-memory
-state are gone.
-
-The new argument list contains exactly one element, even for an empty
-payload. Bit 32 of `machine` is set. Use `restarted(machine)` to detect
-this call and `hostMachine(machine)` to get the original host ID. Encode
-any state you need in the payload and bound the work between restarts.
-
-[The restart test](../tests/fixtures/restart.jhl) exercises an empty
-payload, embedded NUL, byte slices and repeated large transfers. It
-prints `ok` on success.
+Capture the values you need in the continuation. The [memory manager](memory.md)
+can reclaim storage while the program is running. The language server keeps
+open documents this way. The [regression test](../tests/fixtures/turns.jhl)
+checks a closure and a list of views after 150,000 requests.
 
 ```sh
-out/jihoop tool -o out/restart-tool tests/fixtures/restart.jhl
-out/restart-tool
+out/jihoop run tests/fixtures/turns.jhl -- xyz
 ```
 
 Run only tools you trust. They have your permissions. Host code, file
