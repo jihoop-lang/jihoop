@@ -27,7 +27,7 @@ Jihoop 0.33.0은 기존 언어로 복구하는 릴리스 계열입니다. `v0.29
 ## Linux에서 복구 후보 재현하기
 
 ```sh
-git clone --branch dot/recovery-v0.33.0 --single-branch https://github.com/jihoop-lang/jihoop.git
+git clone --branch v0.33.0 --single-branch https://github.com/jihoop-lang/jihoop.git
 cd jihoop
 ./bootstrap/stage1
 out/jihoop --version
@@ -37,8 +37,7 @@ out/jihoop test verified_argmax --offline
 out/jihoop test system_asm --offline
 ```
 
-컴파일러 버전은 `0.33.0`입니다. 공식 릴리스가 게시되면 `v0.33.0`
-태그를 사용하세요.
+컴파일러 버전은 `0.33.0`입니다. 공식 릴리스는 `v0.33.0` 태그에서 받을 수 있습니다.
 저장소 안의 시드를 사용해 부트스트랩할 수 있습니다. Lambda의 `.jhl` 라이브러리와
 섞지 말고 같은 체크아웃의 컴파일러와 라이브러리를 사용하세요. 다른 플랫폼과
 시드 재현, 추가 테스트는 [기존 부트스트랩 안내](docs/ko/bootstrap.md)를 참고하세요.
