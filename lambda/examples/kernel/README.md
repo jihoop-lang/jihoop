@@ -1,0 +1,91 @@
+# A bootable Jihoop kernel
+
+[한국어](README.ko.md) · [Scheduling policy](round_robin.jhl) · [Preemption](preempt.jhl) · [Board operations](../../lib/kernel.jhl)
+
+From the checkout root, compile a complete Multiboot v1 image. The
+compiler writes the startup code, page tables setup, interrupt handling,
+scheduler entry and thread bodies. QEMU is only needed to boot it.
+
+```sh
+out/jihoop prove examples/kernel/round_robin.jhl
+out/jihoop kernel --target x86_64-multiboot -o out/round.bin examples/kernel/round_robin.jhl
+out/jihoop kernel -o out/preempt.bin examples/kernel/preempt.jhl
+```
+
+Run this in a shell with QEMU installed. The extra debug device maps a
+successful guest exit to host status 33 and a failure to 35.
+
+```sh
+boot_jihoop_pc() {
+    status=0
+    qemu-system-x86_64 -accel tcg -machine pc -smp 1 -m 32M \
+        -nodefaults -display none -nic none -no-reboot \
+        -debugcon stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+        -kernel "$1" || status=$?
+    test "$status" -eq 33
+}
+boot_jihoop_pc out/round.bin
+boot_jihoop_pc out/preempt.bin
+```
+
+The first prints `Jihoop 0.32` and a newline. The second prints `P` and
+a newline. Each letter of the first line comes from a different task
+than its neighbor. Each task remembers its own position. The worker in
+the second program never sleeps. The timer has to interrupt it, run an
+observer on stack 8, return to the worker and interrupt it again. The
+observer checks both ends of shared memory.
+
+## Entry contract
+
+```jhl
+import "../../lib/kernel.jhl" { KernelStep, schedule, emit, finish }
+
+def kernel(id: U64, state: U64, tick: U64, input: U64): KernelStep =
+    if id == 0 then schedule(0, 1) else
+    if state == 0 then emit(1, 65) else finish()
+```
+
+Each call returns two words, `KernelStep(next, action)`. The adapter
+stores `next` in the caller's private state. Scheduler state, task states
+and inputs start at zero. The first timer interrupt has tick 0.
+
+- **ID 0** runs the scheduler once per interrupt with the previous task
+  ID as input. Use `schedule(next, id)` to choose 1 through 8, or 0 for
+  idle. Invalid IDs stop the machine with a failure.
+- **IDs 1 through 8** run on independent stacks. A task can be preempted
+  during computation. An interrupted task resumes at its saved instruction.
+- **All IDs** may call `finish()` or `fault()` to end the run.
+
+| Task operation | Result |
+|---|---|
+| `emit(next, byte)` | Write one byte, then sleep until rescheduled |
+| `waitTick(next)` | Sleep until rescheduled |
+| `continueTask(next)` | Compute again without sleeping |
+| `pollInput(next)` | Return an input byte or 256 if none is available |
+| `readShared(next, offset)` | Return a byte of the initially zeroed 64 KiB region |
+| `writeShared(next, offset, value)` | Write a byte and return zero |
+
+Reads deliver their result in `input` on the next call. Other operations
+supply zero. Byte values use their low eight bits, offsets their low
+sixteen. On the PC the console writes to debug port 0xe9 and VGA text
+memory, and polling reads PS/2 scan bytes. Shared bytes are separate
+from the code, stacks and page tables.
+
+## Scope and limits
+
+The checker verifies the policy's legal choices and its two-decision
+waiting bound. The `decide` proofs cover Boolean readiness combinations.
+[An unfair variant](../../tests/kernel_fairness.reject) must produce a
+counterexample. Those theorems refer to decisions in the model. They
+assume a functioning clock, scheduler invocation and faithful execution.
+[The bootstrap](../../compiler/pcboot.jhl), [interrupt code](../../compiler/pctasks.jhl),
+hardware and stack bounds remain outside the proofs.
+
+This is a single-core educational kernel for a virtual machine. The PC
+board identity maps 4 MiB, fits the loaded image in 1 MiB and gives
+each task a 128 KiB stack. A PIT interrupt at about 100 Hz switches
+saved general registers and hardware interrupt frames. Generated code
+uses no floating-point or SIMD state. The scheduler runs with interrupts
+masked. Keep it short. The compiler rejects runtime or heap dependencies.
+There is no user-mode isolation, stack guard, filesystem or network stack.
+Use a VM for these examples.

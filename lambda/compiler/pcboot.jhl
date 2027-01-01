@@ -1,0 +1,89 @@
+// Single-core Multiboot v1 board for QEMU pc. All addresses below are
+// guest physical addresses. No process services, firmware calls or
+// Linux syscalls are reachable after the bootloader transfers control.
+//
+// 1 MiB: header, bootstrap, kernel entry, local tables and functions
+// 2 MiB: PML4, PDPT, page directory, IDT, scheduler state
+// 0x220000: shared bytes, followed by idle and interrupt stacks
+// 3 MiB: eight descending 128 KiB thread stacks, ending at 4 MiB.
+def pcBase(): U64 = 0x100000
+def pcControl(): U64 = 0x204000
+def pcShared(): U64 = 0x220000
+def pcIdleTop(): U64 = 0x250000
+def pcTimerTop(): U64 = 0x260000
+def pcTop(id: U64): U64 = 0x300000 + id * 0x20000
+
+def pcGate(target: U64): Bytes =
+    // Ring 0, present interrupt gate, code selector 8, IST 0.
+    cat3(le16(target), "\x08\x00\x00\x8e", cat(le16(target >> 16), le64(0)))
+
+def pcHeader(end: U64, irq: U64, fault: U64): Bytes =
+    let signature = cat3(le32(0x1badb002), le32(0x10000), le32(0 - 0x1badb002 - 0x10000)) in
+    let load = cat3(le32(pcBase()), le32(pcBase()), le32(end)) in
+    let header = cat3(signature, load, cat(le32(0x400000), le32(pcBase() + 128))) in
+    // Null, 64-bit executable and writable data segments.
+    let table = cat3(le64(0), le64(0x00af9a000000ffff), le64(0x00cf92000000ffff)) in
+    let gdtr = cat3(le16(23), le32(pcBase() + 32), le16(0)) in
+    let idtr = cat3(le16(33 * 16 - 1), le64(0x203000), mZeros(6)) in
+    let gates = cat3(pcGate(fault), pcGate(irq), mZeros(16)) in
+    cat3(header, cat(table, gdtr), cat(idtr, gates))
+
+def pcPage(addr: U64, wordValue: U64): Bytes =
+    cat3("\xc7\x05", le32(addr), le32(wordValue))
+
+def pcProtected(longMode: U64): Bytes =
+    // 32-bit flat protected mode on entry. Install our own GDT, mask
+    // interrupts and clear both the direction flag and the entire BSS.
+    let segments = cat3("\xfa\xfc\x0f\x01\x15", le32(pcBase() + 56),
+                         "\x66\xb8\x10\x00\x8e\xd8\x8e\xc0\x8e\xd0") in
+    let clear = cat3(xImm(7, 0x200000), xImm(1, 0x80000), "\x31\xc0\xf3\xab") in
+    let tables = cat(pcPage(0x200000, 0x201003), pcPage(0x201000, 0x202003)) in
+    let pages = cat(pcPage(0x202000, 0x83), pcPage(0x202008, 0x200083)) in
+    // CR4.PAE, CR3, EFER.LME, CR0.PG, far transfer to the 64-bit CS.
+    let pae = cat3("\x0f\x20\xe0\x83\xc8\x20\x0f\x22\xe0", xImm(0, 0x200000), "\x0f\x22\xd8") in
+    let efer = cat(xImm(1, 0xc0000080), "\x0f\x32\x0d\x00\x01\x00\x00\x0f\x30") in
+    let jump = cat3("\x0f\x20\xc0\x0d\x00\x00\x00\x80\x0f\x22\xc0\xea", le32(longMode), le16(8)) in
+    cat3(cat(segments, clear), cat(tables, pages), cat3(pae, efer, jump))
+
+def pcOut(port: U64, value: U64): Bytes =
+    cat3("\xb0", byte(value), cat("\xe6", byte(port)))
+
+def pcPic(): Bytes =
+    // Map the legacy PICs to 32 and 40. Unmask IRQ0 only.
+    let init = cat(pcOut(0x20, 17), pcOut(0xa0, 17)) in
+    let bases = cat(pcOut(0x21, 32), pcOut(0xa1, 40)) in
+    let cascade = cat(pcOut(0x21, 4), pcOut(0xa1, 2)) in
+    let mode = cat(pcOut(0x21, 1), pcOut(0xa1, 1)) in
+    let masks = cat(pcOut(0xa1, 255), pcOut(0x21, 254)) in
+    // Channel 0, rate generator, 1193182 / 11932 Hz.
+    let pit = cat3(pcOut(0x43, 0x34), pcOut(0x40, 11932), pcOut(0x40, 11932 >> 8)) in
+    cat3(cat(init, bases), cat(cascade, mode), cat(masks, pit))
+
+def pcIdt(): Bytes =
+    // All exceptions enter the same non-returning fault sink. The sole
+    // enabled interrupt uses the other complete 16-byte descriptor.
+    let ptr = cat3(xImm(6, pcBase() + 80), xImm(7, 0x203000), xImm(1, 32)) in
+    let read = cat(xLoad(0, 6, 0), xLoad(2, 6, 8)) in
+    let write = cat3(xSave(7, 0, 0), xSave(7, 8, 2), "\x83\xc7\x10\xff\xc9") in
+    let load = cat3("\x83\xc6\x10\x48\xa5\x48\xa5", xImm(0, pcBase() + 64), "\x0f\x01\x18") in
+    cat3(cat(ptr, read), xRepeat(xUnequal(), write), load)
+
+def pcSlot(offset: U64, value: U64): Bytes =
+    cat(xImm(0, value), xSave(7, offset, 0))
+
+// The synthetic first interrupt frame has exactly the shape consumed
+// by pcResume. R12 holds the thread ID. R14 (state), R15 (input) and
+// other saved registers start at zero in the freshly cleared memory.
+def pcFrames(n: U64, task: U64): Bytes =
+    if n == 0 then "" else
+    let sp = pcTop(n) - 160 in
+    let slot = cat(xImm(7, sp), xSave(3, 64 + n * 8, 7)) in
+    let start = cat3(pcSlot(24, n), pcSlot(120, task), pcSlot(128, 8)) in
+    let tailFrame = cat3(pcSlot(136, 0x202), pcSlot(144, pcTop(n)), pcSlot(152, 16)) in
+    cat3(cat(slot, start), tailFrame, pcFrames(n - 1, task))
+
+def pcLong(task: U64): Bytes =
+    let begin = cat3(xImm(4, pcIdleTop()), pcIdt(), xImm(3, pcControl())) in
+    let clock = cat(xImm(0, 0 - 1), xSave(3, 8, 0)) in
+    let idle = "\xfb\xf4\xeb\xfc" in
+    cat3(cat(begin, clock), pcFrames(8, task), cat(pcPic(), idle))
