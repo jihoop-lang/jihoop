@@ -1,0 +1,288 @@
+// JSON messages for the native language server. The transport bounds
+// message bytes. Independently bound container depth and total values,
+// including the root. A wide array does not grow the native call stack.
+record Json(kind: Bytes, value: Bytes, key: Bytes, items: List[Json])
+
+def jsonDepth(): U64 = 64
+def jsonKeyLevels(): U64 = 16
+def jsonLimit(): U64 = 1 << jsonKeyLevels()
+def jsonInvalid(): Json = Json("invalid", "", "", nil[Json]())
+
+def jsonFind(xs: List[Json], key: Bytes): Json =
+    if empty(xs) then jsonInvalid() else
+    let field = headOr(xs, jsonInvalid()) in
+    if same(field.key, key) then field else jsonFind(tail(xs), key)
+
+def jsonGet(obj: Json, key: Bytes): Json =
+    if same(obj.kind, "object") then jsonFind(obj.items, key) else jsonInvalid()
+
+def jsonString(obj: Json, key: Bytes): Bytes =
+    let field = jsonGet(obj, key) in
+    if same(field.kind, "string") then field.value else ""
+
+def jsonReverse(xs: List[Json], acc: List[Json]): List[Json] =
+    if empty(xs) then acc else jsonReverse(tail(xs), cons(headOr(xs, jsonInvalid()), acc))
+
+// Sort only the keys to find duplicates. Values retain source order.
+// Comparison uses decoded bytes, so "a" and "\u0061" name the same key.
+record JsonHalves(left: List[Bytes], right: List[Bytes])
+
+def jsonHalve(xs: List[Bytes], a: List[Bytes], b: List[Bytes]): JsonHalves =
+    if empty(xs) then JsonHalves(a, b) else
+    jsonHalve(tail(xs), b, cons(headOr(xs, ""), a))
+
+def jsonLess(n: U64, a: Bytes, b: Bytes, i: U64): Bool =
+    if n == 0 then i < len(b) else
+    if i == len(b) then false else
+    let x = at(a, i) in
+    let y = at(b, i) in
+    if x == y then jsonLess(n - 1, a, b, i + 1) else x < y
+
+// Merging in reverse order avoids a second copy of every list. Each
+// half is nonempty, so an empty result unambiguously signals a duplicate.
+def jsonMergeKeys(n: U64, a: List[Bytes], b: List[Bytes], desc: Bool, rev: List[Bytes]): List[Bytes] =
+    if empty(a) then revBytes(b, rev) else
+    if empty(b) then revBytes(a, rev) else
+    let x = headOr(a, "") in
+    let y = headOr(b, "") in
+    if n == 0 || same(x, y) then nil[Bytes]() else
+    if jsonLess(len(x), x, y, 0) == desc then jsonMergeKeys(n - 1, tail(a), b, desc, cons(x, rev))
+    else jsonMergeKeys(n - 1, a, tail(b), desc, cons(y, rev))
+
+def jsonSortKeys(n: U64, xs: List[Bytes], desc: Bool): List[Bytes] =
+    if empty(tail(xs)) then xs else
+    if n == 0 then nil[Bytes]() else
+    let split = jsonHalve(xs, nil[Bytes](), nil[Bytes]()) in
+    let a = jsonSortKeys(n - 1, split.left, not(desc)) in
+    if empty(a) then nil[Bytes]() else
+    let b = jsonSortKeys(n - 1, split.right, not(desc)) in
+    if empty(b) then nil[Bytes]() else jsonMergeKeys(jsonLimit(), a, b, desc, nil[Bytes]())
+
+def jsonUnique(xs: List[Bytes]): Bool =
+    empty(xs) || not(empty(jsonSortKeys(jsonKeyLevels(), xs, false)))
+
+def jsonSkip(n: U64, s: Bytes, i: U64): U64 =
+    if n == 0 then i else
+    let c = at(s, i) in
+    if c == 32 || c == 9 || c == 10 || c == 13 then jsonSkip(n - 1, s, i + 1) else i
+
+def jsonSpace(s: Bytes, i: U64): U64 = jsonSkip(len(s) - i, s, i)
+
+def jsonDigits(n: U64, s: Bytes, i: U64): U64 =
+    if n == 0 then i else
+    let c = at(s, i) in
+    if c < 48 || c > 57 then i else jsonDigits(n - 1, s, i + 1)
+
+// Preserve number spelling and precision, including exponents and -0.
+// Return the byte after the last digit, or zero for a malformed token.
+def jsonNumberEnd(s: Bytes, i: U64): U64 =
+    let start = if at(s, i) == 45 then i + 1 else i in
+    let whole = if at(s, start) == 48 then start + 1 else jsonDigits(len(s), s, start) in
+    if whole == start then 0 else
+    let point = at(s, whole) == 46 in
+    let fraction = if point then jsonDigits(len(s), s, whole + 1) else whole in
+    if point && fraction == whole + 1 then 0 else
+    let mark = at(s, fraction) in
+    if mark != 69 && mark != 101 then fraction else
+    let sign = at(s, fraction + 1) in
+    let first = if sign == 43 || sign == 45 then fraction + 2 else fraction + 1 in
+    let end = jsonDigits(len(s), s, first) in
+    if end == first then 0 else end
+
+// A zero next position signals a missing quote or invalid escape.
+record JsonPiece(text: Bytes, next: U64)
+def jsonBadPiece(): JsonPiece = JsonPiece("", 0)
+
+def jsonHexUnit(s: Bytes, i: U64): U64 =
+    let a = hexDigit(at(s, i)) in
+    let b = hexDigit(at(s, i + 1)) in
+    let c = hexDigit(at(s, i + 2)) in
+    let d = hexDigit(at(s, i + 3)) in
+    if (a | b | c | d) >= 16 then 65536 else (a << 12) | (b << 8) | (c << 4) | d
+
+def jsonTrail(x: U64): Bytes = byte(0x80 | (x & 63))
+
+def jsonScalar(x: U64): Bytes =
+    if x < 128 then byte(x) else
+    if x < 0x800 then cat(byte(0xc0 | (x >> 6)), jsonTrail(x)) else
+    let low = cat(jsonTrail(x >> 6), jsonTrail(x)) in
+    if x < 0x10000 then cat(byte(0xe0 | (x >> 12)), low)
+    else cat3(byte(0xf0 | (x >> 18)), jsonTrail(x >> 12), low)
+
+def jsonUnicode(s: Bytes, i: U64): JsonPiece =
+    let a = jsonHexUnit(s, i) in
+    if a == 65536 then jsonBadPiece() else
+    if a < 0xd800 || a >= 0xe000 then JsonPiece(jsonScalar(a), i + 4) else
+    if a >= 0xdc00 || at(s, i + 4) != 92 || at(s, i + 5) != 117 then jsonBadPiece() else
+    let b = jsonHexUnit(s, i + 6) in
+    if b < 0xdc00 || b >= 0xe000 then jsonBadPiece() else
+    let scalar = 0x10000 + ((a - 0xd800) << 10) + b - 0xdc00 in
+    JsonPiece(jsonScalar(scalar), i + 10)
+
+def jsonUnescape(s: Bytes, i: U64): JsonPiece =
+    let c = at(s, i) in
+    if c == 34 || c == 47 || c == 92 then JsonPiece(byte(c), i + 1) else
+    if c == 98 then JsonPiece("\x08", i + 1) else
+    if c == 102 then JsonPiece("\x0c", i + 1) else
+    if c == 110 then JsonPiece("\n", i + 1) else
+    if c == 114 then JsonPiece("\r", i + 1) else
+    if c == 116 then JsonPiece("\t", i + 1) else
+    if c == 117 then jsonUnicode(s, i + 1) else jsonBadPiece()
+
+// Collect runs of literal bytes. A string without escapes remains a
+// single slice of the message, even when it contains an entire source file.
+def jsonRun(s: Bytes, start: U64, i: U64, rev: List[Bytes]): List[Bytes] =
+    if start == i then rev else cons(slice(s, start, i - start), rev)
+
+def jsonScan(n: U64, s: Bytes, start: U64, i: U64, rev: List[Bytes]): JsonPiece =
+    if n == 0 || i >= len(s) then jsonBadPiece() else
+    let c = at(s, i) in
+    if c < 32 then jsonBadPiece() else
+    if c == 34 then
+        let text = if empty(rev) then slice(s, start, i - start) else finishBytes(jsonRun(s, start, i, rev)) in
+        JsonPiece(text, i + 1)
+    else if c == 92 then
+        let piece = jsonUnescape(s, i + 1) in
+        if piece.next == 0 then jsonBadPiece() else
+        jsonScan(n - 1, s, piece.next, piece.next, cons(piece.text, jsonRun(s, start, i, rev)))
+    else
+        let step = if c < 128 then 1 else cliWidth(s, i) in
+        if step == 0 then jsonBadPiece() else jsonScan(n - 1, s, start, i + step, rev)
+
+def jsonReadString(s: Bytes, i: U64): JsonPiece =
+    if at(s, i) != 34 then jsonBadPiece() else
+    jsonScan(len(s) - i, s, i + 1, i + 1, nil[Bytes]())
+
+record JsonRead(node: Json, next: U64, left: U64)
+def jsonBadRead(): JsonRead = JsonRead(jsonInvalid(), 0, 0)
+
+def jsonLeaf(kind: Bytes, value: Bytes, key: Bytes, end: U64, left: U64): JsonRead =
+    JsonRead(Json(kind, value, key, nil[Json]()), end, left)
+
+def jsonAtom(s: Bytes, i: U64, key: Bytes, left: U64): JsonRead =
+    let c = at(s, i) in
+    if c == 34 then
+        let piece = jsonReadString(s, i) in
+        if piece.next == 0 then jsonBadRead() else jsonLeaf("string", piece.text, key, piece.next, left)
+    else if c == 116 && same(slice(s, i, 4), "true") then jsonLeaf("bool", "true", key, i + 4, left)
+    else if c == 102 && same(slice(s, i, 5), "false") then jsonLeaf("bool", "false", key, i + 5, left)
+    else if c == 110 && same(slice(s, i, 4), "null") then jsonLeaf("null", "null", key, i + 4, left)
+    else
+        let end = jsonNumberEnd(s, i) in
+        if end == 0 then jsonBadRead() else jsonLeaf("number", slice(s, i, end - i), key, end, left)
+
+def jsonKey(s: Bytes, i: U64): JsonPiece =
+    let label = jsonReadString(s, i) in
+    if label.next == 0 then jsonBadPiece() else
+    let colon = jsonSpace(s, label.next) in
+    if at(s, colon) != 58 then jsonBadPiece() else JsonPiece(label.text, jsonSpace(s, colon + 1))
+
+// Only the opening delimiter can be followed immediately by its closing
+// delimiter. A comma always commits to one more key or array element.
+def jsonRead(fuel: U64, s: Bytes, i: U64, key: Bytes, depth: U64, left: U64): JsonRead =
+    if fuel == 0 || left == 0 || i >= len(s) then jsonBadRead() else
+    let c = at(s, i) in
+    if c != 123 && c != 91 then jsonAtom(s, i, key, left - 1) else
+    if depth == 0 then jsonBadRead() else
+    let start = jsonSpace(s, i + 1) in
+    let kind = if c == 123 then "object" else "array" in
+    if at(s, start) == c + 2 then jsonLeaf(kind, "", key, start + 1, left - 1) else
+    jsonItems(fuel - 1, s, start, key, kind, depth - 1, left - 1, nil[Json](), nil[Bytes]())
+
+def jsonItems(fuel: U64, s: Bytes, i: U64, key: Bytes, kind: Bytes, depth: U64, left: U64,
+              rev: List[Json], keys: List[Bytes]): JsonRead =
+    if fuel == 0 || left == 0 then jsonBadRead() else
+    let object = same(kind, "object") in
+    let label = if object then jsonKey(s, i) else JsonPiece("", i) in
+    if label.next == 0 then jsonBadRead() else
+    let item = jsonRead(fuel - 1, s, label.next, label.text, depth, left) in
+    if item.next == 0 then jsonBadRead() else
+    let names = if object then cons(label.text, keys) else keys in
+    let values = cons(item.node, rev) in
+    let sep = jsonSpace(s, item.next) in
+    let c = at(s, sep) in
+    if c == 44 then
+        jsonItems(fuel - 1, s, jsonSpace(s, sep + 1), key, kind, depth, item.left, values, names)
+    else if c != (if object then 125 else 93) || not(jsonUnique(names)) then jsonBadRead()
+    else JsonRead(Json(kind, "", key, jsonReverse(values, nil[Json]())), sep + 1, item.left)
+
+def jsonParse(s: Bytes): Json =
+    let result = jsonRead(len(s) + 1, s, jsonSpace(s, 0), "", jsonDepth(), jsonLimit()) in
+    if result.next == 0 || jsonSpace(s, result.next) != len(s) then jsonInvalid() else result.node
+
+// Encode short control escapes where available. Other control bytes
+// use lowercase hexadecimal, and valid UTF-8 is copied unchanged.
+def jsonControl(c: U64): Bytes =
+    if c == 34 then "\\\"" else
+    if c == 92 then "\\\\" else
+    if c == 8 then "\\b" else
+    if c == 9 then "\\t" else
+    if c == 10 then "\\n" else
+    if c == 12 then "\\f" else
+    if c == 13 then "\\r" else
+    let digits = "0123456789abcdef" in
+    cat3("\\u00", byte(at(digits, c >> 4)), byte(at(digits, c & 15)))
+
+// Diagnostics may include malformed source bytes. Replace each maximal
+// ill-formed prefix with one U+FFFD, keeping the next valid scalar intact.
+def jsonBrokenWidth(s: Bytes, i: U64): U64 =
+    let a = at(s, i) in
+    let b = at(s, i + 1) in
+    if a < 0xe0 || a > 0xf4 || not(cliTrail(b)) then 1 else
+    if (a == 0xe0 && b < 0xa0) || (a == 0xed && b >= 0xa0) ||
+       (a == 0xf0 && b < 0x90) || (a == 0xf4 && b >= 0x90) then 1 else
+    if a >= 0xf0 && cliTrail(at(s, i + 2)) then 3 else 2
+
+def jsonQuoted(n: U64, s: Bytes, start: U64, i: U64, rev: List[Bytes]): Bytes =
+    if n == 0 || i == len(s) then finishBytes(cons("\"", jsonRun(s, start, i, rev))) else
+    let c = at(s, i) in
+    let step = if c < 128 then 1 else cliWidth(s, i) in
+    if step != 0 && c >= 32 && c != 34 && c != 92 then jsonQuoted(n - 1, s, start, i + step, rev) else
+    let next = i + (if step == 0 then jsonBrokenWidth(s, i) else 1) in
+    let piece = if step == 0 then "\xef\xbf\xbd" else jsonControl(c) in
+    jsonQuoted(n - 1, s, next, next, cons(piece, jsonRun(s, start, i, rev)))
+
+def jsonQuote(s: Bytes): Bytes = jsonQuoted(len(s), s, 0, 0, cons("\"", nil[Bytes]()))
+
+// Callers may construct Json values directly. Validate numbers and
+// booleans before emitting unquoted text. A malformed scalar becomes null.
+def jsonSimple(node: Json): Bytes =
+    let s = node.value in
+    if same(node.kind, "string") then jsonQuote(s) else
+    if same(node.kind, "bool") && (same(s, "true") || same(s, "false")) then s else
+    if same(node.kind, "number") && len(s) != 0 && jsonNumberEnd(s, 0) == len(s) then s else "null"
+
+// The encoder uses a single reversed list of pieces for the whole tree.
+// Its depth and value budgets match the decoder. Duplicate keys are
+// checked after quoting because replacement can make two keys equal.
+record JsonWritten(parts: List[Bytes], left: U64, ok: Bool)
+def jsonBadWrite(): JsonWritten = JsonWritten(nil[Bytes](), 0, false)
+
+def jsonWrite(fuel: U64, node: Json, depth: U64, left: U64, parts: List[Bytes]): JsonWritten =
+    if fuel == 0 || left == 0 then jsonBadWrite() else
+    let object = same(node.kind, "object") in
+    if not(object || same(node.kind, "array")) then
+        JsonWritten(cons(jsonSimple(node), parts), left - 1, true)
+    else if depth == 0 then jsonBadWrite() else
+    let start = cons(if object then "{" else "[", parts) in
+    jsonWriteItems(fuel - 1, node.items, object, depth - 1, left - 1, start, false, nil[Bytes]())
+
+def jsonWriteItems(fuel: U64, xs: List[Json], object: Bool, depth: U64, left: U64,
+                   parts: List[Bytes], comma: Bool, keys: List[Bytes]): JsonWritten =
+    if fuel == 0 then jsonBadWrite() else
+    if empty(xs) then
+        if jsonUnique(keys) then JsonWritten(cons(if object then "}" else "]", parts), left, true)
+        else jsonBadWrite()
+    else if left == 0 then jsonBadWrite() else
+    let item = headOr(xs, jsonInvalid()) in
+    let next = if comma then cons(",", parts) else parts in
+    let name = if object then jsonQuote(item.key) else "" in
+    let values = if object then cons(":", cons(name, next)) else next in
+    let write = jsonWrite(fuel - 1, item, depth, left, values) in
+    if not(write.ok) then write else
+    let names = if object then cons(name, keys) else keys in
+    jsonWriteItems(fuel - 1, tail(xs), object, depth, write.left, write.parts, true, names)
+
+def jsonEncode(value: Json): Bytes =
+    let result = jsonWrite(2 * jsonLimit() + 1, value, jsonDepth(), jsonLimit(), nil[Bytes]()) in
+    if result.ok then finishBytes(result.parts) else "null"
