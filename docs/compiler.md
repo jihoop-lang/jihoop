@@ -722,6 +722,15 @@ nonempty line. Requests use the current buffer and checked names from its
 imports. If a check fails, the server still highlights complete literals,
 comments, reserved words and names resolved before the error.
 
+Editors that advertise `textDocument.semanticTokens.requests.full.delta`
+can send the latest `resultId` as `previousResultId` in a
+`textDocument/semanticTokens/full/delta` request. The response contains
+edits to the previous integer array. For example, inserting a blank line
+can change just the first token after it. Range requests leave the full
+result intact. The server keeps the latest results for up to eight open
+documents within an 8 MiB budget. An unknown or expired ID gets a fresh
+full result.
+
 ### Quick fixes
 
 Place the cursor on an underlined `scroe` and open **Quick Fix** in your

@@ -18,7 +18,7 @@ const SEM_OPERATOR = 15
 const MAX_HIGHLIGHTS = 262144
 
 struct Legend {
-    types: [16]i64, declaration: i64, readonly: i64, library: i64, enabled: bool
+    types: [16]i64, declaration: i64, readonly: i64, library: i64, enabled: bool, delta: bool
 }
 
 fn accepts_kind(list: *json.Value, name: *u8) -> bool {
@@ -48,8 +48,12 @@ fn token_capabilities(b: *Buffer, legend: *Legend, client: *json.Value) {
         "enumMember", "function", "keyword", "string", "number", "comment", "operator"]
     let types = json.field(client, "tokenTypes")
     let modifiers = json.field(client, "tokenModifiers")
+    let full = json.field(json.field(client, "requests"), "full")
+    let delta = json.enabled(full, "delta")
     let start = b.len
-    append_string(b, ",\"semanticTokensProvider\":{\"full\":true,\"range\":true,\"legend\":{\"tokenTypes\":[")
+    append_string(b, `,"semanticTokensProvider":{"full":`)
+    append_string(b, if delta { `{"delta":true}` } else { "true" })
+    append_string(b, `,"range":true,"legend":{"tokenTypes":[`)
     var i = 0
     var count = 0
     while i < names.len {
@@ -63,6 +67,7 @@ fn token_capabilities(b: *Buffer, legend: *Legend, client: *json.Value) {
     }
     if count == 0 { b.len = start; return }
     legend.enabled = true
+    legend.delta = delta
     append_string(b, "],\"tokenModifiers\":[")
     var flag = 1
     legend.declaration = token_modifier(b, modifiers, "declaration", &flag)
@@ -237,8 +242,99 @@ fn lexical_role(h: *Highlights, token: *facts.Record) -> Role {
     role
 }
 
+// Relative positions and widths fit the source limit. The legend has
+// at most fifteen types and three modifier bits.
+struct RelativeToken { line: u32, column: u32, width: u32, kind: u8, flags: u8 }
+
+// Keep only the last full result per document, independent of both the
+// source arena and the check graph. Charge at least one arena block for
+// each result, so even small files share a bounded number of mappings.
+const TOKEN_BUDGET = 0x800000
+struct TokenSnapshot { mem: *Arena, rows: []RelativeToken, id: i64, current: bool }
+
+fn token_cost(count: i64) -> i64 {
+    let bytes = count * size_of(RelativeToken)
+    if bytes < 0x100000 { 0x100000 } else { bytes }
+}
+
+fn drop_tokens(w: *Server, d: *Document) {
+    if d.tokens.mem == null { return }
+    w.token_bytes -= token_cost(d.tokens.rows.len)
+    release(d.tokens.mem)
+    d.tokens = zeroed(TokenSnapshot)
+}
+
+fn retain_tokens(w: *Server, d: *Document, data: []RelativeToken) {
+    drop_tokens(w, d)
+    let cost = token_cost(data.len)
+    let docs = open_documents(w)
+    while w.token_bytes + cost > TOKEN_BUDGET {
+        var oldest: *Document = null
+        for i in 0..docs.len {
+            let id = docs[i].tokens.id
+            if id != 0 && (oldest == null || id < oldest.tokens.id) { oldest = &docs[i] }
+        }
+        if oldest == null { fatal("invalid semantic token cache size") }
+        drop_tokens(w, oldest)
+    }
+    let mem = arena()
+    w.token_bytes += cost
+    d.tokens = TokenSnapshot { mem, rows: slice.clone(mem, data), id: w.token_id, current: true }
+}
+
+fn write_token(b: *Buffer, row: RelativeToken, comma: bool) {
+    if comma { push(b, 44) }
+    append_int(b, row.line as i64)
+    push(b, 44)
+    append_int(b, row.column as i64)
+    push(b, 44)
+    append_int(b, row.width as i64)
+    push(b, 44)
+    append_int(b, row.kind as i64)
+    push(b, 44)
+    append_int(b, row.flags as i64)
+}
+
+// Compare encoded rows. Inserting a line can change the position of the
+// next token even if every subsequent source token stays the same.
+fn token_result(b: *Buffer, id: i64, rows: []RelativeToken, previous: *TokenSnapshot) {
+    append_string(b, `{"resultId":"`)
+    append_int(b, id)
+    var start = 0
+    var end = rows.len
+    if previous != null {
+        append_string(b, `","edits":[`)
+        if previous.current { append_string(b, "]}"); return }
+        let old = previous.rows
+        var stop = old.len
+        for i, row in rows {
+            if i >= old.len || row != old[i] { break }
+            start += 1
+        }
+        if start == end && start == stop { append_string(b, "]}"); return }
+        while end > start && stop > start {
+            let left = stop - 1
+            let right = end - 1
+            if left < 0 || left >= old.len || right < 0 || right >= rows.len || old[left] != rows[right] { break }
+            stop = left
+            end = right
+        }
+        // LSP counts integers in the flat array, five per token.
+        append_string(b, `{"start":`)
+        append_int(b, start * 5)
+        append_string(b, `,"deleteCount":`)
+        append_int(b, (stop - start) * 5)
+        append_string(b, `,"data":[`)
+    } else { append_string(b, `","data":[`) }
+    if start < 0 || end < start || end > rows.len { fatal("invalid semantic token edit") }
+    for i, row in rows[start..end] { write_token(b, row, i != 0) }
+    append_string(b, "]}")
+    if previous != null { append_string(b, "]}") }
+}
+
 struct TokenWriter {
     output: *Buffer, text: *wire.Text, encoding: wire.Encoding, cursor: wire.PositionCursor
+    rows: *vec.Vec(RelativeToken)
     line: i64, column: i64, count: i64
 }
 
@@ -249,16 +345,11 @@ fn send_token(out: *TokenWriter, line: i64, start: i64, end: i64, kind: i64, fla
     if out.count >= MAX_HIGHLIGHTS || b.len > 0x800000 { return false }
     let column = wire.next_column(out.text, line, start, out.encoding, &out.cursor)
     let stop = wire.next_column(out.text, line, end, out.encoding, &out.cursor)
-    if out.count != 0 { push(b, 44) }
-    append_int(b, line - out.line)
-    push(b, 44)
-    append_int(b, if line == out.line { column - out.column } else { column })
-    push(b, 44)
-    append_int(b, stop - column)
-    push(b, 44)
-    append_int(b, kind - 1)
-    push(b, 44)
-    append_int(b, flags)
+    let offset = if line == out.line { column - out.column } else { column }
+    let row = RelativeToken { line: (line - out.line) as u32, column: offset as u32,
+        width: (stop - column) as u32, kind: (kind - 1) as u8, flags: flags as u8 }
+    if out.rows == null { write_token(b, row, out.count != 0) }
+    else { vec.push(out.rows, row) }
     out.line = line
     out.column = column
     out.count += 1
@@ -290,19 +381,10 @@ fn send_lexeme(h: *Highlights, out: *TokenWriter, token: *facts.Record) -> bool 
     true
 }
 
-fn semantic_tokens(w: *Server, b: *Buffer, d: *Document, params: *json.Value, viewport: bool) -> i64 {
-    if !w.legend.enabled { return -32601 }
-    var h = zeroed(Highlights)
-    h.legend = &w.legend
-    h.end = d.text.size
-    if viewport {
-        let range = json.field(params, "range")
-        h.start = wire.offset(&d.text, json.field(range, "start"), w.encoding)
-        h.end = wire.end_offset(&d.text, json.field(range, "end"), w.encoding)
-        if h.start < 0 || h.end < h.start { return -32602 }
-    }
-    if h.start == h.end { append_string(b, "{\"data\":[]}"); return 0 }
-    if !load_lexemes(w, d) { return -32803 }
+fn highlight(w: *Server, d: *Document, h: *Highlights, out: *TokenWriter) -> bool {
+    if h.start == h.end { return true }
+    if !load_lexemes(w, d) { return false }
+    let b = out.output
     // Include a checked name when the viewport starts inside it.
     h.first_name = word_start(d.text.data, h.start)
     h.roles = map.new(i64, Role, b.arena, hash_offset, same_offset)
@@ -317,22 +399,53 @@ fn semantic_tokens(w: *Server, b: *Buffer, d: *Document, params: *json.Value, vi
     }
     var source = h.sources
     while source != null {
-        checked_roles(&h, source.file)
-        if h.overflow { return -32803 }
+        checked_roles(h, source.file)
+        if h.overflow { return false }
         source = source.next
+    }
+    var r = facts.lexeme_reader(d.lexemes, d.lexeme_size, h.start)
+    var token = zeroed(facts.Record)
+    while facts.next(&r, &token) {
+        if token.site.start >= h.end { break }
+        if !send_lexeme(h, out, &token) { return false }
+    }
+    !r.failed
+}
+
+fn semantic_tokens(w: *Server, b: *Buffer, d: *Document, params: *json.Value, viewport: bool, delta: bool) -> i64 {
+    if !w.legend.enabled { return -32601 }
+    var h = zeroed(Highlights)
+    h.legend = &w.legend
+    h.end = d.text.size
+    var previous: *TokenSnapshot = null
+    if viewport {
+        let range = json.field(params, "range")
+        h.start = wire.offset(&d.text, json.field(range, "start"), w.encoding)
+        h.end = wire.end_offset(&d.text, json.field(range, "end"), w.encoding)
+        if h.start < 0 || h.end < h.start { return -32602 }
+    } else if delta {
+        let value = json.field(params, "previousResultId")
+        if value == null || value.kind != json.STRING { return -32602 }
+        let id = json.text(value)
+        if id != null && d.tokens.id != 0 && equal(id, int_string(b.arena, d.tokens.id)) { previous = &d.tokens }
     }
     var out = zeroed(TokenWriter)
     out.output = b
     out.text = &d.text
     out.encoding = w.encoding
-    var r = facts.lexeme_reader(d.lexemes, d.lexeme_size, h.start)
-    var token = zeroed(facts.Record)
-    append_string(b, "{\"data\":[")
-    while facts.next(&r, &token) {
-        if token.site.start >= h.end { break }
-        if !send_lexeme(&h, &out, &token) { return -32803 }
+    if !w.legend.delta || viewport {
+        append_string(b, `{"data":[`)
+        if !highlight(w, d, &h, &out) { return -32803 }
+        append_string(b, "]}")
+    } else if d.tokens.current {
+        token_result(b, d.tokens.id, d.tokens.rows, previous)
+    } else {
+        out.rows = vec.new(RelativeToken, b.arena)
+        if !highlight(w, d, &h, &out) { return -32803 }
+        let rows = vec.view(out.rows)
+        w.token_id += 1
+        token_result(b, w.token_id, rows, previous)
+        retain_tokens(w, d, rows)
     }
-    if r.failed { return -32803 }
-    append_string(b, "]}")
     0
 }

@@ -4,7 +4,7 @@ import std.json as json
 import std.string { from_c }
 import std.task { Context }
 import std.testing { exact, expect, expect_equal, expect_input, fail, includes }
-import std.text { chars, join }
+import std.text { chars, join, repeat }
 import std.vec
 
 struct Token { area: l.Span, kind: str, flags: i64 }
@@ -93,6 +93,7 @@ fn main() {
     l.counts(c, file, [0])
     let caps = provider(c)
     expect(json.enabled(caps, "full") && json.enabled(caps, "range"))
+    expect(json.field(l.result(c, 1), "resultId") == null)
     let modifiers = l.field(l.field(caps, "legend"), "tokenModifiers")
     for i, name in ["declaration", "readonly", "defaultLibrary"] {
         expect_equal(str(from_c(json.text(l.item(modifiers, i)))), name)
@@ -428,6 +429,9 @@ pub fn test_legend(ctx: *Context) {
     viewport(c, 2, file, 1, 0, 1, 7)
     l.exchange(c)
     let legend = l.field(provider(c), "legend")
+    expect(json.enabled(l.field(provider(c), "full"), "delta"))
+    expect(l.text(l.result(c, 1), "resultId") != "")
+    expect(json.field(l.result(c, 2), "resultId") == null)
     expect_equal(l.count(l.field(legend, "tokenTypes")), 2)
     expect_equal(l.count(l.field(legend, "tokenModifiers")), 1)
     let full = decode(c, 1)
@@ -438,6 +442,170 @@ pub fn test_legend(ctx: *Context) {
     let single = decode(c, 2)
     expect_equal(single.len, 1)
     token(single, l.span(1, 0, 7), "function", 0)
+}
+
+fn delta_client(ctx: *Context, encoding: str) -> *l.Client {
+    let c = l.client(ctx)
+    l.request(c, `"init"`, "initialize", join(ctx.mem, [
+                `{"capabilities":{"general":{"positionEncodings":[`, json.encode_string(ctx.mem, encoding),
+                `]},"textDocument":{"semanticTokens":{"requests":{"full":{"delta":true},"range":true}}}}}`], ""))
+    l.request(c, "", "initialized", "{}")
+    c
+}
+
+fn delta(c: *l.Client, id: i64, file: str, previous: str) {
+    let a = c.ctx.mem
+    l.request(c, format(a, f"{id}"), "textDocument/semanticTokens/full/delta", join(a, [
+                `{"textDocument":{"uri":`, json.encode_string(a, file),
+                `},"previousResultId":`, json.encode_string(a, previous), "}"], ""))
+}
+
+// Apply the edit to the previous integer stream and compare every entry
+// with a fresh request spanning the whole document.
+fn check_delta(c: *l.Client, prior: i64, change: i64, full: i64) {
+    let a = c.ctx.mem
+    let result = l.result(c, change)
+    expect(json.field(result, "data") == null)
+    expect(l.text(result, "resultId") != l.text(l.result(c, prior), "resultId"))
+    let edits = l.field(result, "edits")
+    expect_equal(l.count(edits), 1)
+    let edit = l.item(edits, 0)
+    let start = l.integer(edit, "start")
+    let deleted = l.integer(edit, "deleteCount")
+    let old = json.collect(a, json.children(l.field(l.result(c, prior), "data")))
+    let added = json.collect(a, json.children(l.field(edit, "data")))
+    let fresh = json.collect(a, json.children(l.field(l.result(c, full), "data")))
+    let end = start + deleted
+    if start < 0 || start > old.len || end < start || end > old.len { fail("invalid token edit") }
+    let data = vec.new(*json.Value, a)
+    vec.append(data, old[..start])
+    vec.append(data, added)
+    vec.append(data, old[end..])
+    let patched = vec.view(data)
+    if patched.len != fresh.len { fail("token edit produced the wrong length") }
+    for i, n in fresh { expect(l.same(n, patched[i])) }
+}
+
+// Keep a small edit between many unchanged lines, including a shifted token after a Unicode string.
+pub fn test_delta(ctx: *Context) {
+    let file = l.uri(ctx, "색.jhp")
+    let lines = repeat(ctx.mem, "// 🍎\r\n", 512)
+    let source = join(ctx.mem, [lines, "println(\"가\", 42)\r\n", lines], "")
+    for mode in ["utf-8", "utf-16", "utf-32"] {
+        let c = delta_client(ctx, mode)
+        l.open(c, file, source)
+        l.tokens(c, 1, file)
+        l.exchange(c)
+        let id = l.text(l.result(c, 1), "resultId")
+        delta(c, 2, file, id)
+        let start = width(mode, `println("`)
+        l.change(c, file, 2, [l.edit(c, l.span(512, start, start + width(mode, "가")), "🌱꽃")])
+        viewport(c, 3, file, 0, 0, 1025, 0)
+        delta(c, 4, file, id)
+        delta(c, 5, file, id)
+        l.exchange(c)
+        l.counts(c, file, [0, 0])
+        expect_equal(l.count(l.field(l.result(c, 2), "edits")), 0)
+        expect(json.field(l.result(c, 3), "resultId") == null)
+        check_delta(c, 1, 4, 3)
+        expect(json.encode(ctx.mem, l.result(c, 4)).len * 100 < json.encode(ctx.mem, l.result(c, 3)).len)
+        expect(l.same(l.field(l.result(c, 5), "data"), l.field(l.result(c, 3), "data")))
+    }
+}
+
+// Recolor a generic body when only its importer changes, then remove the inferred roles on close.
+pub fn test_delta_imports(ctx: *Context) {
+    let c = delta_client(ctx, "utf-16")
+    let lib = l.uri(ctx, "lib.jhp")
+    let app = l.uri(ctx, "app.jhp")
+    l.open(c, lib, "pub fn demo(x) = x.len")
+    l.tokens(c, 1, lib)
+    l.exchange(c)
+    l.open(c, app, "import \"lib.jhp\" as l\nprintln(l.demo([1, 2]))")
+    delta(c, 2, lib, l.text(l.result(c, 1), "resultId"))
+    l.tokens(c, 3, lib)
+    l.exchange(c)
+    check_delta(c, 1, 2, 3)
+    token(decode(c, 3), l.span(0, 19, 22), "property", 6)
+    l.close(c, app)
+    delta(c, 4, lib, l.text(l.result(c, 3), "resultId"))
+    l.exchange(c)
+    check_delta(c, 3, 4, 1)
+}
+
+// Changing a value can leave every token intact. A stale edit must not drop that baseline.
+pub fn test_delta_unchanged(ctx: *Context) {
+    let c = delta_client(ctx, "utf-16")
+    let file = l.uri(ctx, "value.jhp")
+    l.open(c, file, "let score = 1\nprintln(score)")
+    l.tokens(c, 1, file)
+    l.exchange(c)
+    l.replace(c, file, 2, "let score = 2\nprintln(score)")
+    delta(c, 2, file, l.text(l.result(c, 1), "resultId"))
+    l.exchange(c)
+    expect_equal(l.count(l.field(l.result(c, 2), "edits")), 0)
+    let id = l.text(l.result(c, 2), "resultId")
+    l.replace(c, file, 1, "")
+    delta(c, 3, file, id)
+    l.replace(c, file, 3, "let score = 2\n/* unfinished")
+    delta(c, 4, file, id)
+    viewport(c, 5, file, 0, 0, 1, 13)
+    l.exchange(c)
+    l.counts(c, file, [0, 0, 1])
+    expect_equal(l.count(l.field(l.result(c, 3), "edits")), 0)
+    check_delta(c, 1, 4, 5)
+}
+
+// Reject malformed IDs, return full data for foreign IDs and forget a closed document's history.
+pub fn test_delta_ids(ctx: *Context) {
+    let c = delta_client(ctx, "utf-16")
+    let a = l.uri(ctx, "a.jhp")
+    let b = l.uri(ctx, "b.jhp")
+    l.open(c, a, "println(42)")
+    l.open(c, b, "")
+    l.tokens(c, 1, a)
+    l.exchange(c)
+    let id = l.text(l.result(c, 1), "resultId")
+    delta(c, 2, b, id)
+    delta(c, 3, a, join(ctx.mem, [id, "\0"], ""))
+    for i, extra in ["", `,"previousResultId":42`, `,"previousResultId":null`] {
+        l.request(c, format(ctx.mem, f"{i + 4}"), "textDocument/semanticTokens/full/delta",
+            join(ctx.mem, [`{"textDocument":{"uri":`, json.encode_string(ctx.mem, a), "}", extra, "}"], ""))
+    }
+    l.close(c, a)
+    l.open(c, a, "println(42)")
+    delta(c, 7, a, id)
+    l.exchange(c)
+    expect_equal(decode(c, 2).len, 0)
+    let empty = l.text(l.result(c, 2), "resultId")
+    expect(empty != id)
+    for n in [3, 7] { expect(l.same(l.field(l.result(c, n), "data"), l.field(l.result(c, 1), "data"))) }
+    expect(l.text(l.result(c, 7), "resultId") != id)
+    for n in [4, 5, 6] { expect_equal(l.error(c, n), -32602) }
+    l.replace(c, b, 2, "println(42)")
+    delta(c, 8, b, empty)
+    l.exchange(c)
+    check_delta(c, 2, 8, 1)
+    l.replace(c, b, 3, "")
+    delta(c, 9, b, l.text(l.result(c, 8), "resultId"))
+    l.exchange(c)
+    check_delta(c, 1, 9, 2)
+}
+
+// Evict older results without closing the documents or losing the most recent baseline.
+pub fn test_delta_eviction(ctx: *Context) {
+    let c = delta_client(ctx, "utf-16")
+    for i in 1..10 {
+        let file = l.uri(ctx, format(ctx.mem, f"doc{i}.jhp"))
+        l.open(c, file, format(ctx.mem, f"println({i})"))
+        l.tokens(c, i, file)
+    }
+    l.exchange(c)
+    delta(c, 10, l.uri(ctx, "doc1.jhp"), l.text(l.result(c, 1), "resultId"))
+    delta(c, 11, l.uri(ctx, "doc9.jhp"), l.text(l.result(c, 9), "resultId"))
+    l.exchange(c)
+    expect(l.same(l.field(l.result(c, 10), "data"), l.field(l.result(c, 1), "data")))
+    expect_equal(l.count(l.field(l.result(c, 11), "edits")), 0)
 }
 
 // Keep one token for a shorthand field, and distinguish user functions and lambda parameters.

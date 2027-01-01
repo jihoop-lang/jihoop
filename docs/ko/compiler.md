@@ -711,6 +711,14 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 변경 사항과 가져온 모듈의 이름도 반영합니다. 검사에 실패해도 완성된 리터럴과
 주석, 예약어, 오류가 나기 전에 확인한 이름은 강조할 수 있습니다.
 
+편집기가 초기화할 때 `textDocument.semanticTokens.requests.full.delta`를
+지원한다고 알리면, `textDocument/semanticTokens/full/delta` 요청의
+`previousResultId`에 최근 `resultId`를 넣어 이전 정수 배열에서 바뀐 부분만
+받을 수 있습니다. 예를 들어 빈 줄을 넣으면 바로 다음 토큰 하나만 달라질 수
+있습니다. 범위 요청은 이전 전체 결과에 영향을 주지 않습니다. 서버는 8 MiB
+한도 안에서 열린 문서 최대 8개의 최신 결과를 보관합니다. 알 수 없거나 만료된
+ID를 보내면 전체 결과를 다시 받습니다.
+
 ### 빠른 수정
 
 밑줄이 그어진 `scroe`에 커서를 놓고 편집기에서 **빠른 수정**을 열어 `score`로
