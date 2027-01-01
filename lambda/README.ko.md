@@ -92,6 +92,35 @@ out/jihoop-lambda -o out/inverse -- lambda/lib/paths.jhl lambda/examples/inverse
 printf 'XY' | out/inverse
 ```
 
+### 작은 타입에 대한 유니밸런스
+
+[동치 라이브러리](lib/equivalence.jhl)는 섬유의 수축 가능성으로 동치를
+정의합니다. 함수 `f : A -> B`와 임의의 `y : B`에 대해 섬유
+`Sigma(x: A, Path(B, f(x), y))`의 중심과 그 중심에서 섬유의 모든 점으로
+가는 경로를 줍니다.
+
+[유니밸런스 정리](lib/univalence.jhl)는 작은 타입 사이의 경로를 전송
+함수와 그 동치 증명으로 보내는 사상 자체가 동치임을 보입니다. 구체적으로
+임의의 `A, B : Type`과 `e : Equivalence(A, B)`에 대해 아래 타입이
+수축 가능함을 증명합니다.
+
+```jhl
+Sigma(p: Path(Type, A, B), Path(Equivalence(A, B), pathToEquivalence(A, B, p), e))
+```
+
+이 타입은 `Type(1)`에 속합니다. 증명은 커널에 있는 Glue와 `ua`의 계산
+규칙을 사용합니다. [핀 예제](examples/univalence.jhl)는 중심과 수축 경로를
+증명에 사용합니다. 실행할 때는 실제로 계산되는 함수와 그 역함수를 씁니다.
+입력 `1`은 `low 1`로 출력됩니다.
+
+```sh
+out/jihoop-lambda -o out/pin -- lambda/lib/paths.jhl lambda/lib/equivalence.jhl \
+    lambda/lib/univalence.jhl lambda/examples/univalence.jhl
+printf 1 | out/pin
+```
+
+### 실행 중의 고차 경로
+
 [원 예제](examples/circle.jhl)는 점 `circleBase()`와 그 점에서 출발해 다시
 돌아오는 경로 `circleLoop()`를 가진 고차 귀납 타입을 사용합니다. `circleRec`과
 `circleInd`는 점에서의 값과 그에 맞는 경로를 함께 검사합니다. 예제에서는
@@ -106,6 +135,26 @@ printf 'XY' | out/inverse
 값을 옮기는 등 실행 방법이 결정되지 않은 고차 연산은 빌드가 거부됩니다.
 불투명한 `theorem`을 실행 가능한 우주 경로로 쓸 수 없습니다.
 실행할 경로는 `def`로 정의하세요.
+
+## 분기 조건의 증명
+
+```jhl
+def checkedAt(b: Bytes, i: U64, h: Path(Bool, i < len(b), true)): U64 =
+    at(b, i)
+
+def lookup(b: Bytes, i: U64): U64 =
+    if i < len(b) as h then checkedAt(b, i, h) else 256
+```
+
+`if test as h then yes else no`에서 참인 분기에는
+`h : Path(Bool, test, true)`를, 거짓인 분기에는
+`h : Path(Bool, test, false)`를 줍니다. 각 분기에서 얻은 증명을 사용해
+함수의 전제 조건을 만족시킬 수 있습니다. 분기 밖으로 나오는 추론된 타입에는
+지역 증명의 이름이 남을 수 없습니다. 생성되는 기계어에는 일반 분기만 필요합니다.
+
+결과 타입까지 조건에 의존할 때는 `if test motive P then yes else no`를
+사용합니다. 각 분기의 타입은 `P(true)`와 `P(false)`이고 전체 식의 타입은
+`P(test)`입니다. 둘을 함께 쓸 때는 `as h motive P` 순서로 씁니다.
 
 ## 귀납 자료형
 
@@ -237,6 +286,44 @@ out/jihoop-lambda -o out/sensor -- lambda/lib/width.jhl \
 printf '\365\340' | out/sensor
 ```
 
+## 자연수에서 증명한 덧셈과 뺄셈
+
+[비트 연산](lib/bits.jhl)은 길이가 유한한 두 비트열을 자릿수별로 처리합니다.
+[증명](lib/bits_laws.jhl)에서는 비트열의 값을 귀납적으로 정의한 자연수로
+해석합니다. 비트 폭 n, 입력값 x와 y, 들어오는 비트 c, 나가는 플래그 f에
+대해 다음 등식이 성립합니다.
+
+- 덧셈에서 `합 + f × 2ⁿ = c + x + y`
+- 뺄셈에서 `x + f × 2ⁿ = c + 차 + y`
+
+두 귀납 증명은 폭이 0인 경우도 포함합니다. 아래 입력의 합은 `1000`에
+올림 1이고 차는 `1110`에 빌림 1입니다. 이 증명은 비트 단위로 계산하는
+알고리즘에 관한 것입니다. 레지스터 명령어의 증명은 아래에서 다룹니다.
+
+```sh
+out/jihoop-lambda -o out/ripple -- lambda/lib/bits.jhl lambda/lib/bits_laws.jhl \
+    lambda/examples/ripple.jhl
+printf '1011 1101\n' | out/ripple
+```
+
+## 길이로 구분하는 메모리
+
+[메모리 라이브러리](lib/bounded.jhl)에서 `Image(n)`은 바이트열과 길이
+증명을 묶습니다. `Address(n)`에는 인덱스가 n보다 작다는 증명이 필요합니다.
+`Word(8)`을 쓴 결과도 `Image(n)`이므로 이미 검증한 주소를 계속 쓸 수
+있습니다. [메모리 법칙](lib/bounded_laws.jhl)은 쓴 주소를 읽으면 새 값이
+나오고 다른 주소를 읽으면 원래 값이 나옴을 증명합니다. 이 두 정리를 조합해
+두 바이트를 맞바꾸는 함수의 동작도 증명합니다.
+
+[포트 예제](examples/ports.jhl)는 8바이트 이상인 입력을 받아 UDP 헤더의 두
+포트 번호를 맞바꿉니다. 아래 명령의 출력은 `00 35 1f 90 00 09 00 00 58`입니다.
+
+```sh
+out/jihoop-lambda -o out/ports -- lambda/lib/width.jhl lambda/lib/bounded.jhl \
+    lambda/lib/bounded_laws.jhl lambda/examples/ports.jhl
+printf '\037\220\000\065\000\011\000\000X' | out/ports | od -An -tx1
+```
+
 ## 입력에 즉시 반응하거나 다른 프로그램에 연결하기
 
 두 모드 모두 `build`와 같은 `--target` 옵션을 지원합니다.
@@ -256,7 +343,7 @@ out/jihoop-lambda object -o out/pages.o -- lambda/examples/object.jhl
 [오브젝트 예제](examples/object.jhl)는 덧셈 오버플로 없이 필요한 페이지 수를
 계산합니다. 대상에 맞춰 System V AMD64 또는 AAPCS64 호출 규약으로 연결하면
 `uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes)`를 호출할 수
-있습니다. 입력은 U64 최대 6개, 결과는 U64 하나입니다. 첫 인수가
+있습니다. 입력은 U64 최대 6개, 결과는 워드 한 개 또는 두 개입니다. 첫 인수가
 `Bytes`이면 포인터와 길이가 레지스터 두 개를 사용하므로 뒤에 U64를
 최대 4개 더 받을 수 있습니다. [UDP 예제](examples/object_bytes.jhl)는
 `uint64_t jihoop_main(const unsigned char *data, uint64_t length, uint64_t offset)`을
@@ -274,6 +361,32 @@ out/jihoop-lambda object -o out/pages.o -- lambda/examples/object.jhl
 ```sh
 out/jihoop-lambda object -o out/bias.o -- lambda/lib/width.jhl lambda/examples/object_width.jhl
 ```
+
+### 상태와 결과를 함께 반환하기
+
+필드 두 개가 각각 `U64` 또는 `Bool`인 레코드는 선언 순서대로 64비트
+정수 두 개를 돌려줍니다. x86-64에서는 RAX와 RDX, AArch64에서는 X0과 X1을
+씁니다. 불리언도 워드 한 개를 차지하며 값은 0 또는 1입니다.
+[링 버퍼 예제](examples/object_pair.jhl)는 다음 위치와 바이트를 반환합니다.
+위치가 올바르지 않으면 그대로 두고 바이트 자리에 256을 반환합니다.
+
+```sh
+out/jihoop-lambda object -o out/ring.o -- lambda/lib/width.jhl \
+    lambda/lib/bounded.jhl lambda/examples/object_pair.jhl
+```
+
+```c
+#include <stdint.h>
+struct sample { uint64_t next, value; };
+extern struct sample jihoop_main(const unsigned char *, uint64_t, uint64_t);
+```
+
+반환 위치에서 두 필드를 만들 수 있고 그 앞에 `let`이나 `if`를 사용할 수
+있습니다. `mulWide`처럼 인식된 산술 연산의 결과를 꼬리 호출로 바로
+전달할 수도 있습니다. 일반적인 쌍을 변수에 보관했다가 나중에 분해하는
+형태는 이 모드에서 지원하지 않습니다. 시스템 C 컴파일러가 있으면
+`out/jihoop test --offline lambda_abi`로 [호출 규약 검사](../tests/cases/lambda_abi.jhp)를
+추가로 실행할 수 있습니다.
 
 ## 명령어 인코딩 검증
 

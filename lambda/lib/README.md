@@ -21,6 +21,18 @@ from the end preserves the exact sum because every product is
 nonnegative. The empty input gives zero. A partial record exits 1 and
 overflow beyond 128 bits exits 2. Neither case writes a partial sum.
 
+## Proof libraries
+
+| Sources | Property |
+| --- | --- |
+| [bits](bits.jhl) and [bits_laws](bits_laws.jhl) | Carry and borrow equations by induction over arbitrary bit columns, interpreted as natural numbers |
+| [width](width.md) and [width_laws](width_laws.jhl) | Word widths, masking invariants, conversions and checked constructors |
+| [bounded](bounded.jhl) and [bounded_laws](bounded_laws.jhl) | A length-indexed image and address type, updates, and the values preserved by an exchange |
+| [paths](paths.jhl) and [path_laws](path_laws.jhl) | Inverting transport, recovering both actions, and the round trip for paths |
+| [equivalence](equivalence.jhl) and [univalence](univalence.jhl) | Univalence for small types via contractible fibers |
+
+The [guide](../README.md) explains which files each example uses.
+
 ## Arithmetic
 
 Let M = 2⁶⁴ and let a flag denote 0 or 1. All results below describe

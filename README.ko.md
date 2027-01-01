@@ -29,12 +29,42 @@ cmp out/jihoop-lambda out/next
 [테스트](tests/lambda.jhp)에서는 잘못된 증명, 재귀의 종료 여부, 클로저,
 메모리 공유, 컴파일러를 수정한 뒤의 셀프호스팅을 검사합니다.
 
+## 프로그램과 증명
+
+```jhl
+def change(b: Bytes, i: U64): Bytes =
+    store(b, i, 88)
+
+theorem preservesLength(b: Bytes, i: U64):
+    Path(U64, len(change(b, i)), len(b)) = refl
+
+def main(b: Bytes): Bytes = cat(change(b, 0), b)
+```
+
+`abc`를 입력하면 `Xbcabc`가 나옵니다. 새 값을 만든 뒤에도 원본 메모리를
+사용할 수 있습니다. 원본 버퍼를 다른 곳에서 관찰할 수 없다고 컴파일러가
+판단하면 기계어 쓰기로 최적화합니다. 정리에서는 모든 바이트열과 인덱스에
+대해 쓰기가 메모리 길이를 보존함을 확인합니다.
+
+| 예제 | 보여 주는 내용 |
+| --- | --- |
+| [포트 교환](lambda/examples/ports.jhl) | 길이에 의존하는 메모리, 검증된 주소, [쓰기 후 읽기 법칙](lambda/lib/bounded_laws.jhl) |
+| [워드 연산](lambda/lib/bits_laws.jhl) | 모든 유한 비트 폭에서 성립하는 올림과 빌림의 등식 |
+| [유니밸런스](lambda/lib/univalence.jhl) | 섬유의 수축 가능성으로 증명한 작은 타입의 유니밸런스 |
+| [스택 컴파일러](lambda/examples/verified_stack.jhl) | 임의의 수식, 뒤에 이어질 프로그램과 초기 스택에 대한 정확성 |
+| [링 버퍼 읽기](lambda/examples/object_pair.jhl) | 운영체제 없이 다음 위치와 바이트를 레지스터 두 개에 반환하는 함수 |
+
+[안내서](lambda/README.ko.md)에서 문법, 신뢰해야 하는 부분과 실험적인 커널의
+한계를 확인할 수 있습니다. 새 컴파일러는 Linux x86-64, AArch64 실행 파일과
+독립적으로 연결할 수 있는 ELF 오브젝트를 생성합니다.
+
+## 부트스트랩 참고 자료
+
 이 문서의 나머지는 1세대를 만드는 데 쓰이는 기존 0.31 도구 설명입니다.
 Lambda 프로그램은 `.jhl` 파일로 작성하고 `out/jihoop-lambda`로 빌드하세요.
 
----
-
-## 부트스트랩에 쓰는 Jihoop 0.31.0
+<details>
+<summary>부트스트랩에 쓰는 Jihoop 0.31.0</summary>
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
@@ -180,3 +210,5 @@ AArch64에서 828바이트입니다. 다섯 호스트 타깃에서 인사 예제
 [검사 시간 벤치마크](docs/ko/benchmarks.md#개발-버전의-검사-시간)에서는
 두 버전의 컴파일러로 Jihoop과 Jem의 같은 소스를 검사합니다. 측정 명령에
 `--source FILE`을 지정하면 내 프로젝트에서도 비교할 수 있습니다.
+
+</details>

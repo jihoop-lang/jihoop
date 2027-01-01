@@ -28,12 +28,42 @@ Choose fresh output paths for each run. Diagnostics go to stderr. See
 [the native tests](tests/lambda.jhp) for negative proofs, termination,
 closures, byte ownership and a modified compiler that rebuilds itself.
 
+## A program and a proof
+
+```jhl
+def change(b: Bytes, i: U64): Bytes =
+    store(b, i, 88)
+
+theorem preservesLength(b: Bytes, i: U64):
+    Path(U64, len(change(b, i)), len(b)) = refl
+
+def main(b: Bytes): Bytes = cat(change(b, 0), b)
+```
+
+Input `abc` produces `Xbcabc`. The original memory image remains
+available after the update. The compiler can use a machine store when
+it proves the old buffer private. The theorem checks the length rule
+for every byte string and index.
+
+| Try | What it demonstrates |
+| --- | --- |
+| [Port exchange](lambda/examples/ports.jhl) | Length-indexed memory, checked addresses and [read-after-write laws](lambda/lib/bounded_laws.jhl) |
+| [Word arithmetic](lambda/lib/bits_laws.jhl) | Exact carry and borrow equations for every finite width |
+| [Univalence](lambda/lib/univalence.jhl) | A proof for small types using contractible fibers |
+| [Stack compiler](lambda/examples/verified_stack.jhl) | Correct translation for any expression, continuation and stack |
+| [Ring reader](lambda/examples/object_pair.jhl) | A freestanding function returning the next cursor and a byte in two registers |
+
+See [the guide](lambda/README.md) for the language, the trust boundary
+and the limits of this experimental kernel. The new compiler targets
+Linux x86-64 and AArch64 and emits freestanding ELF objects.
+
+## Bootstrap reference
+
 The rest of this page documents the 0.31 toolchain retained to build the
 first generation. Use `.jhl` and `out/jihoop-lambda` for Lambda.
 
----
-
-## Jihoop 0.31.0 bootstrap reference
+<details>
+<summary>Jihoop 0.31.0 bootstrap reference</summary>
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -609,3 +639,5 @@ The syntax and ABI may change.
 Read the [language guide](docs/language.md), [compiler notes](docs/compiler.md)
 or [documentation index](docs/README.md). The code is distributed under
 [Apache-2.0](LICENSE).
+
+</details>

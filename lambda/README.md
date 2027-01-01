@@ -90,6 +90,35 @@ out/jihoop-lambda -o out/inverse -- lambda/lib/paths.jhl lambda/examples/inverse
 printf 'XY' | out/inverse
 ```
 
+### Univalence for small types
+
+The [equivalence library](lib/equivalence.jhl) uses the usual
+contractible-fibers definition. An equivalence contains a function
+`f : A -> B`. For each `y : B` it gives a center of the fiber
+`Sigma(x: A, Path(B, f(x), y))` and a path from that center to
+every point of the fiber.
+
+The [univalence theorem](lib/univalence.jhl) proves that sending a
+path of small types to transport is itself an equivalence. For any
+`A, B : Type` and `e : Equivalence(A, B)` it contracts the type
+
+```jhl
+Sigma(p: Path(Type, A, B), Path(Equivalence(A, B), pathToEquivalence(A, B, p), e))
+```
+
+This type lives in `Type(1)`. The proof uses the existing cubical
+rules for Glue and `ua`. The [pin example](examples/univalence.jhl)
+uses both projections of the contraction in proofs. At runtime it uses
+the computational map and its chosen inverse. Input `1` prints `low 1`.
+
+```sh
+out/jihoop-lambda -o out/pin -- lambda/lib/paths.jhl lambda/lib/equivalence.jhl \
+    lambda/lib/univalence.jhl lambda/examples/univalence.jhl
+printf 1 | out/pin
+```
+
+### Higher paths at runtime
+
 The [circle](examples/circle.jhl) is a higher inductive type with
 point `circleBase()` and path `circleLoop()`. Both `circleRec` and
 `circleInd` check a point and a compatible loop. The example defines a
@@ -107,6 +136,27 @@ Ordinary path witnesses are erased after checking. The extractor
 rejects unresolved higher eliminations, such as transporting through a
 circle loop chosen at runtime, and cannot use an opaque theorem as an
 executable universe path. Use a checked `def` for an action.
+
+## Branch evidence
+
+```jhl
+def checkedAt(b: Bytes, i: U64, h: Path(Bool, i < len(b), true)): U64 =
+    at(b, i)
+
+def lookup(b: Bytes, i: U64): U64 =
+    if i < len(b) as h then checkedAt(b, i, h) else 256
+```
+
+In `if test as h then yes else no`, the type of `h` is
+`Path(Bool, test, true)` in the first branch and
+`Path(Bool, test, false)` in the second. Each branch sees the evidence
+for its own outcome. A witness cannot escape the scope of its branch
+in an inferred type. The code generator emits an ordinary conditional.
+
+Use `if test motive P then yes else no` when the result type depends
+on the outcome. The branches have types `P(true)` and `P(false)`,
+and the whole expression has type `P(test)`. Both annotations can
+appear together in the order `as h motive P`.
 
 ## Inductive data
 
@@ -247,6 +297,46 @@ out/jihoop-lambda -o out/sensor -- lambda/lib/width.jhl \
 printf '\365\340' | out/sensor
 ```
 
+## Exact addition and subtraction
+
+The [bit operations](lib/bits.jhl) work on any finite number of bit
+columns. The [proofs](lib/bits_laws.jhl) interpret words as inductive
+natural numbers. For n columns, inputs x and y, incoming bit c and
+outgoing flag f, they establish
+
+- `sum + f × 2ⁿ = c + x + y` for addition
+- `x + f × 2ⁿ = c + difference + y` for subtraction
+
+Both inductions include zero columns. The example computes `1000`
+with carry 1 and `1110` with borrow 1. These proofs concern the ripple
+algorithms. The register encoders have separate proofs below.
+
+```sh
+out/jihoop-lambda -o out/ripple -- lambda/lib/bits.jhl lambda/lib/bits_laws.jhl \
+    lambda/examples/ripple.jhl
+printf '1011 1101\n' | out/ripple
+```
+
+## Memory indexed by length
+
+In the [bounded memory library](lib/bounded.jhl), `Image(n)` stores bytes
+and a length proof. `Address(n)` requires an index below n. A write of
+a `Word(8)` returns another `Image(n)`, preserving the validity of
+all existing addresses. The [laws](lib/bounded_laws.jhl) show that
+reading the updated address gives the written value and that a distinct
+address retains its old value. Further proofs apply those two rules to
+a byte exchange.
+
+The [port example](examples/ports.jhl) exchanges the two UDP ports.
+It requires at least eight bytes and prints
+`00 35 1f 90 00 09 00 00 58` in the following test.
+
+```sh
+out/jihoop-lambda -o out/ports -- lambda/lib/width.jhl lambda/lib/bounded.jhl \
+    lambda/lib/bounded_laws.jhl lambda/examples/ports.jhl
+printf '\037\220\000\065\000\011\000\000X' | out/ports | od -An -tx1
+```
+
 ## Reactive programs and freestanding code
 
 Both modes accept the same optional `--target` flag as `build`.
@@ -266,8 +356,8 @@ out/jihoop-lambda object -o out/pages.o -- lambda/examples/object.jhl
 The [object example](examples/object.jhl) defines page rounding with
 an overflow-safe formula. The relocatable ELF object exposes
 `uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes)`. Use it from
-a System V AMD64 or AAPCS64 caller, according to the target. The entry returns a U64 and can take up to
-six U64 arguments. An optional leading `Bytes` consumes two registers,
+a System V AMD64 or AAPCS64 caller, according to the target. An entry can return one or two words and
+can take up to six U64 arguments. An optional leading `Bytes` consumes two registers,
 leaving room for four U64 arguments. The [UDP example](examples/object_bytes.jhl)
 exports `uint64_t jihoop_main(const unsigned char *data, uint64_t length, uint64_t offset)`.
 The caller must keep the range readable and unchanged for the whole call.
@@ -284,6 +374,32 @@ one machine word. No allocation is needed in the resulting object.
 ```sh
 out/jihoop-lambda object -o out/bias.o -- lambda/lib/width.jhl lambda/examples/object_width.jhl
 ```
+
+### Returning a state and a result
+
+A two-field record of `U64` or `Bool` returns two 64-bit integers in
+field order, using RAX and RDX or X0 and X1. A Boolean occupies a full
+word with value 0 or 1. The [ring reader](examples/object_pair.jhl)
+returns the next cursor and a byte. An invalid cursor is preserved and
+the byte slot contains 256.
+
+```sh
+out/jihoop-lambda object -o out/ring.o -- lambda/lib/width.jhl \
+    lambda/lib/bounded.jhl lambda/examples/object_pair.jhl
+```
+
+```c
+#include <stdint.h>
+struct sample { uint64_t next, value; };
+extern struct sample jihoop_main(const unsigned char *, uint64_t, uint64_t);
+```
+
+Build a pair in return position, including under `let` and `if`.
+A tail call can forward the result of a recognized arithmetic operation
+such as `mulWide`. Keeping a general pair in a variable for later
+projection is outside the freestanding subset. Run
+`out/jihoop test --offline lambda_abi` with a system C compiler for the
+optional [independent ABI checks](../tests/cases/lambda_abi.jhp).
 
 ## Checking selected instructions
 
