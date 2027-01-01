@@ -95,6 +95,40 @@ printf 1011 | out/jhl run --package math out/math-all/libmath lambda/examples/pa
 "$jh" run --offline scripts/lambda-libmath.jhp -- out/math-all/libmath --check-all-native
 ```
 
+### 옮긴 모듈로 다수결 프로그램 실행하기
+
+[다수결 예제](examples/vote.jhl)는 같은 길이의 비트열 세 개를 받아 각
+자리에서 두 개 이상 일치하는 값을 고릅니다. 다음 명령은 `1010`을 출력합니다.
+
+```sh
+out/jhl run --package math out/math-all/libmath lambda/examples/vote.jhl -- 1011 1110 0010
+```
+
+비트를 F₂의 원소로 보면 다수결의 결과는 `ab + ac + bc`입니다. 예제에서는
+이를 `ab + (a + b)c`로 계산합니다. `firstTwo`, `outsideTwo`, `lastTwo`는
+같은 비트 두 개가 어느 자리에 오더라도 그 비트가 선택됨을 증명합니다.
+세 증명에서 [환 전술](ring.ko.md)이 `a² = a`와 `x + x = 0`을 사용합니다.
+두 입력이 같은 자리에서 모두 틀리면 원래 비트를 복원할 수 없습니다.
+
+## 라이브러리를 쓰는 증명까지 옮기기
+
+`--with-tests`를 붙이면 `libmath/tests/` 바로 아래에 있는 순수 증명 파일
+321개도 포함합니다. 예를 들어 [환 전술](ring.ko.md)을 쓰는 `ring_tactic.jhl`은
+서로 다른 항 64개의 합과 곱에서 순서를 바꿔도 값이 같음을 증명합니다.
+
+```sh
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port-all out/math-tests --with-tests
+out/jhl check out/math-tests/libmath/tests/ring_tactic.jhl
+out/jhl check out/math-tests/libmath/tests/intremainders.jhl
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --check-all --with-tests
+"$jh" run --offline scripts/lambda-libmath.jhp -- out/math-tests/libmath --check-all-native --with-tests
+```
+
+두 검사 명령은 각각 라이브러리와 증명 파일 1,967개를 읽습니다. 변환 명령은
+여기에 실행 예제 5개를 더해 1,972개를 씁니다. `fn main`이 있는 실행
+프로그램 19개와 빌드·테스트 도구는 제외합니다. 의도적으로 잘못 작성한
+`*_bad.jhp` 13개는 `--reject`로 따로 검사합니다.
+
 ## 생성된 코드 읽기
 
 | 순수 Jihoop | Lambda | 의미 |

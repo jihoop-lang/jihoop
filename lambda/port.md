@@ -94,6 +94,41 @@ sources or package mappings.
 "$jh" run --offline scripts/lambda-libmath.jhp -- out/math-all/libmath --check-all-native
 ```
 
+### Use the converted modules to recover bits by majority vote
+
+The [vote program](examples/vote.jhl) takes three binary words of equal
+length. It chooses the bit shared by at least two copies at each position.
+This example prints `1010`.
+
+```sh
+out/jhl run --package math out/math-all/libmath lambda/examples/vote.jhl -- 1011 1110 0010
+```
+
+Over F₂, the majority bit is `ab + ac + bc`. The implementation computes
+`ab + (a + b)c`. The `firstTwo`, `outsideTwo` and `lastTwo` proofs use the
+[ring tactic](ring.md) with `a² = a` and `x + x = 0` to verify all three
+positions for one incorrect copy. If two copies are wrong at the same
+position, this method cannot recover that bit.
+
+## Convert the proofs that use the library
+
+Append `--with-tests` to include the 321 proof files directly under
+`libmath/tests/`. For example, `ring_tactic.jhl` uses the [ring tactic](ring.md)
+to exchange two blocks in a sum and a product of 64 distinct terms.
+
+```sh
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port-all out/math-tests --with-tests
+out/jhl check out/math-tests/libmath/tests/ring_tactic.jhl
+out/jhl check out/math-tests/libmath/tests/intremainders.jhl
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --check-all --with-tests
+"$jh" run --offline scripts/lambda-libmath.jhp -- out/math-tests/libmath --check-all-native --with-tests
+```
+
+Each bulk check reads 1,967 library and proof files. The port writes 1,972
+files including the five runnable examples. It excludes 19 runtime programs
+with a `fn main` entry point and the build and test harnesses. Use `--reject`
+to check the expected diagnostics of the 13 invalid `*_bad.jhp` files separately.
+
 ## Reading generated code
 
 | Pure source | Lambda output | Reason |

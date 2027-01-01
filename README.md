@@ -56,6 +56,18 @@ out/jhl run out/switches/libmath/examples/switches.jhl
 printf 1011 | out/jhl run --package math out/switches/libmath lambda/examples/parity.jhl
 ```
 
+[Convert all 1,646 pure modules](lambda/port.md#convert-all-of-libmath)
+from libmath v0.2.2. Add `--with-tests` to include 321 proof files that
+use the library. The [majority vote example](lambda/examples/vote.jhl)
+uses the converted F₂ operations and the [ring tactic](lambda/ring.md).
+It takes the bit shared by at least two inputs in each position and prints `1010`.
+
+```sh
+jh=./bootstrap/jihoop-"$(uname -m)"-linux
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port-all out/math --with-tests
+out/jhl run --package math out/math/libmath lambda/examples/vote.jhl -- 1011 1110 0010
+```
+
 ## A program and a proof
 
 ```jhl

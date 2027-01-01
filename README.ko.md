@@ -57,6 +57,18 @@ out/jhl run out/switches/libmath/examples/switches.jhl
 printf 1011 | out/jhl run --package math out/switches/libmath lambda/examples/parity.jhl
 ```
 
+[libmath v0.2.2 전체 변환](lambda/port.ko.md#libmath-전체-옮기기)으로
+순수 라이브러리 모듈 1,646개를 옮길 수 있습니다. `--with-tests`를 붙이면
+라이브러리를 쓰는 증명 파일 321개도 옮깁니다. 아래 [다수결 예제](lambda/examples/vote.jhl)는
+변환된 F₂와 [환 전술](lambda/ring.ko.md)을 사용합니다. 각 자리에서 둘 이상
+일치하는 비트를 고르므로 결과는 `1010`입니다.
+
+```sh
+jh=./bootstrap/jihoop-"$(uname -m)"-linux
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port-all out/math --with-tests
+out/jhl run --package math out/math/libmath lambda/examples/vote.jhl -- 1011 1110 0010
+```
+
 ## 프로그램과 증명
 
 ```jhl

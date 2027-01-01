@@ -60,6 +60,11 @@ The [slot example](indexed.md) uses a Boolean index to distinguish empty
 slots from initialized ones. For larger projects, [`jhl port`](port.md)
 converts pure Jihoop modules into a standalone tree of `.jhl` sources.
 
+The [ring tactic](ring.md) builds proofs of commutative ring identities
+for the kernel to check. Try `out/jhl run lambda/examples/ring.jhl` or
+[convert libmath and its 321 proof files](port.md#convert-the-proofs-that-use-the-library)
+for larger examples.
+
 ## Functions and proofs
 
 ```jhl

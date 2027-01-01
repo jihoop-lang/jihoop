@@ -59,6 +59,11 @@ out/jhl run lambda/examples/slots.jhl
 구분합니다. 더 큰 프로젝트에서는 [`jhl port`](port.ko.md)로 순수 Jihoop
 모듈을 독립적으로 쓸 수 있는 `.jhl` 소스로 바꿀 수 있습니다.
 
+[환 전술](ring.ko.md)은 가환환의 등식에 대한 증명을 만들어 커널에서
+검사합니다. `out/jhl run lambda/examples/ring.jhl`로 작은 예제를 실행하거나
+[libmath 전체와 증명 파일 321개](port.ko.md#라이브러리를-쓰는-증명까지-옮기기)를
+옮겨 더 큰 예제를 살펴보세요.
+
 ## 함수와 증명
 
 ```jhl

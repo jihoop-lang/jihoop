@@ -166,9 +166,12 @@ def cAliasEndsIn(fuel: U64, env: Env, t: Term, tag: Bytes): Bool =
     let body = cAliasBody(512, g.gBody) in
     is(body, tag) || cAliasEndsIn(fuel - 1, env, body, tag)
 
+// A match can select a named method applied to one argument. With an
+// additional application, reduce the outer method first. It may return
+// that very match without ever inspecting its scrutinee.
 def cAppliedAlias(env: Env, t: Term, other: Term): Bool =
     is(other, "app") && (cAliasEndsIn(8, env, t, "app") ||
-                         (cEliminating(t) && cAliasEndsIn(8, env, t, "case")))
+        (is(child(other, 0), "call") && cEliminating(t) && cAliasEndsIn(8, env, t, "case")))
 
 def cOperationHead(fuel: U64, t: Term): Term =
     if fuel == 0 then none() else
@@ -499,7 +502,11 @@ def cSameOperation(fuel: U64, env: Env, x: Term, y: Term): Bool =
 // attempts too, including the entire probe budget if it runs out.
 def cOperationProbe(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if fuel == 0 || work < 2 then CDecision(false, work) else
-    if is(a, "point") && is(b, "point") && sameTerm(child(a, 1), child(b, 1)) then
+    // Applied methods can agree before the common dimension is supplied.
+    // Two explicit lines may agree only at that dimension. Reduce their
+    // points directly instead of repeatedly comparing the entire lines.
+    if is(a, "point") && is(b, "point") && is(child(a, 0), "app") && is(child(b, 0), "app") &&
+       sameTerm(child(a, 1), child(b, 1)) then
         let budget = work / 2 in
         let check = cCompare(fuel - 1, budget, env, child(a, 0), child(b, 0)) in
         CDecision(check.cEqual && check.cRemaining > 0, work - 1 - budget + check.cRemaining)
@@ -535,16 +542,17 @@ def cSharedField(fuel: U64, work: U64, env: Env, a: Term, b: Term, key: Bytes, p
         if not(eq.cEqual) then eq else
         cSharedField(fuel - 1, eq.cRemaining, env, a, b, key, tail(ps), tail(xs), tail(ys), cons(first(xs), prefix))
     else if sameTerm(first(xs), first(ys)) then cConvKids(fuel - 1, work, env, xs, ys) else
-    // The entire argument can already agree when one side gets an
-    // operation from a table and the other names it directly. Try this
-    // before selecting fields that force the result of the operation.
+    // The entire argument can already agree when one side projects an
+    // operation or names a transparent alias. Try this before selecting
+    // fields that force the result of the operation.
     let x = first(xs) in
     let y = first(ys) in
     let applied = (is(x, "app") && cProjection(child(x, 0)) && is(y, "call")) ||
                   (is(y, "app") && cProjection(child(y, 0)) && is(x, "call")) in
+    let named = is(x, "call") && is(y, "call") && (cNamedOperation(env, x, y) || cNamedOperation(env, y, x)) in
     let part = (work - 1) / 4 in
     let budget = if part < cAllowance() then part else cAllowance() in
-    let trial = if applied then cBudgetedArguments(fuel - 1, work, budget, env, a, b)
+    let trial = if applied || named then cBudgetedArguments(fuel - 1, work, budget, env, a, b)
                 else CDecision(false, work) in
     if trial.cEqual || trial.cRemaining == 0 then trial else
     let v = replaceKids(b, reverseTermsOnto(prefix, ys)) in
@@ -623,15 +631,21 @@ def cConversion(fuel: U64, env: Env, a: Term, b: Term): CDecision =
     if work == 0 || sameTerm(a, b) then cCompare(fuel, work, env, a, b) else
     let left = cExposeLets(env.locals, work, a) in
     let right = cExposeLets(env.locals, left.cWork, b) in
-    cCompare(fuel, cAfterOpening(right.cWork), env, left.cResult, right.cResult)
+    vCompare(fuel, cAfterOpening(right.cWork), env, left.cResult, right.cResult)
+
+// Only a scalar leaves the comparison scope. Both native backends can
+// release the normal forms before checking another type or path endpoint.
+// Preserve exhaustion separately from ordinary disagreement.
+def cVerdict(fuel: U64, env: Env, a: Term, b: Term): U64 =
+    let decision = cConversion(fuel, env, a, b) in
+    if decision.cRemaining == 0 then 2 else if decision.cEqual then 1 else 0
 
 def conv(fuel: U64, env: Env, a: Term, b: Term): Bool =
     if empty(a.kids) && empty(b.kids) && not(is(a, "call") || is(b, "call") || is(a, "var") || is(b, "var"))
     then has(a) && sameTerm(a, b) else
-    let result = cConversion(fuel, env, a, b) in
-    result.cEqual && result.cRemaining > 0
+    cVerdict(fuel, env, a, b) == 1
 
 def cDisagreement(fuel: U64, env: Env, a: Term, b: Term, message: Bytes): Bytes =
-    let result = cConversion(fuel, env, a, b) in
-    if result.cRemaining == 0 then "conversion work limit exceeded" else
-    if result.cEqual then "" else message
+    let verdict = cVerdict(fuel, env, a, b) in
+    if verdict == 2 then "conversion work limit exceeded" else
+    if verdict == 1 then "" else message
