@@ -4,8 +4,9 @@
 
 Jihoop checks the source-to-function result for **16 concrete source
 programs on x86-64 and AArch64**. Their proofs quantify over every pair
-of `U64` inputs. A separate induction theorem composes these functions
-into arbitrary binary expressions in a stack model.
+of `U64` inputs. A structural induction proof also covers the compiler's
+lowering pass for arbitrary expression trees within its depth limit.
+A separate stack model composes the 16 compiled functions.
 
 From the repository root, build the checker and submit the real compiler
 sources together with the word library and proofs.
@@ -15,8 +16,8 @@ sources together with the word library and proofs.
 out/jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
 ```
 
-Either host can check both instruction sets. The proof boundary is one
-collected native function body under the calling convention described
+Either host can check both instruction sets. The machine-code proofs
+end at one collected function body under the calling convention described
 below. A full compiler correctness theorem remains open.
 
 ## From source text to a result
@@ -49,6 +50,47 @@ The recognizers assume the corresponding semantics of each complete
 instruction sequence, including the x86-64 division guard and the
 AArch64 remainder selection. The models start with valid arguments in
 the expected stack slots.
+
+## Lowering a whole expression into one function
+
+[`checkedLowering`](scalar_depth.jhl) covers every binary tree of the
+16 operations above, variables `x` and `y` and arbitrary `U64` constants.
+Its premise is `fitsLowering(e, 8192) == true`. The number 8192 is the
+depth budget that [`lowerProgram`](../compiler/lower.jhl) gives a function
+body. This counts recursive calls, including visits to operand lists.
+It places no fixed limit of 8192 on the total number of nodes.
+
+The proof starts with a `Term` constructed by `expressionTerm(e)` as the
+body of a two-argument `main`. For every environment and every input pair
+it proves that the generated function returns `expressionValue(e, x, y)`
+in the model of the intermediate representation (IR).
+
+- [`expressionLowering`](scalar_tree.jhl) uses induction on the tree to
+  check the real `lower`, `lowerArgs` and `lowerNode`. Each step preserves
+  the entire non-failed compilation plan and produces the specified IR.
+- [`expressionFunctions`](scalar_program.jhl) checks `lowerProgram` and
+  `nativeOrder`. The result contains exactly one function with two
+  parameters, two slots and the ordered body from `expressionIR`.
+- [`loweredProgramCorrect`](scalar_ir.jhl) applies an independent IR
+  interpreter. It receives only the emitted functions, inputs and depth
+  budget. It checks operand order, indices, opcodes and both literal
+  arms of each comparison, distinguishing errors from a return of zero.
+- [`proveDepth`](scalar_depth.jhl) converts a successful Boolean depth test
+  into the paths that discharge the compiler's nonzero guards.
+
+The example `nestedGate()` represents `if x + y < x * 13 then 1 else 0`.
+At depth 8 the test fails and the compiler stops. Depth 9 suffices.
+Inspect the test and the specified IR on inputs 2 and 4 with these commands.
+They print `true` and `ReturnedScalar(1)`.
+
+```sh
+cat compiler/*.jhl lib/word.jhl proof/*.jhl > out/word-proofs.jhl
+out/jihoop eval 'fitsLowering(nestedGate(), 9)' out/word-proofs.jhl
+out/jihoop eval 'evalIR(9, expressionIR(nestedGate()), 2, 4)' out/word-proofs.jhl
+```
+
+This induction starts after parsing and type checking and ends at IR.
+It leaves native emission of an entire nested expression open.
 
 ## Composing functions
 
@@ -124,6 +166,9 @@ These independent changes to the original copy should also fail.
 | `if same(op, "<") then xBelow()` | `if same(op, "<") then xAtMost()` | Non-strict comparison |
 | `xRegister(opcode, 0, 1)` | `xRegister(opcode, 1, 0)` | Reversed register operands on the x86-64 fast path |
 | `aBool(1, if sub then aLo() else aHs())` | `aBool(1, if sub then aHs() else aLo())` | Inverted carry and borrow flags on AArch64 |
+| `Operands(cons(item.code, rest.parts), rest.after)` | `Operands(rest.parts, rest.after)` | Lost operand in `lowerArgs` |
+| `Fun(g.gName, n, body.plan.width, body.code)` | `Fun(g.gName, n + 1, body.plan.width, body.code)` | Wrong function arity in `lowerProgram` |
+| `if same(op, "-") then ReturnedScalar(x - y)` | `if same(op, "-") then ReturnedScalar(y - x)` | Reversed subtraction in the IR interpreter |
 | `runGate(image, arm, left, right)` | `runGate(image, arm, right, left)` | Stack order breaks the path boundary at `i0` |
 
 ## What remains outside the proofs

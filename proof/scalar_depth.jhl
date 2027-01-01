@@ -1,0 +1,97 @@
+// A Boolean test for a compiler depth budget. Each successful result
+// yields the exact path witnesses consumed by the lowering proof.
+def Passes(b: Bool): Type = Path(Bool, b, true)
+
+theorem passingLeft(a: Bool, b: Bool): Passes(a && b) -> Passes(a) by {
+    cases a
+    { intro h; refl }
+    { intro h; exact h }
+}
+
+theorem passingRight(a: Bool, b: Bool): Passes(a && b) -> Passes(b) by {
+    cases a
+    { intro h; exact h }
+    { cases b { intro h; refl } { intro h; exact h } }
+}
+
+theorem passingNegation(a: Bool): Passes(not(a)) -> Path(Bool, a, false) by {
+    cases a
+    { intro h; symm; exact h }
+    { intro h; refl }
+}
+
+def combineDepth[A: Type, B: Type](a: Bool, b: Bool, left: Passes(a) -> A, right: Passes(b) -> B):
+    Passes(a && b) -> Sigma(item: A, B) =
+    λ h => (left(passingLeft(a, b, h)), right(passingRight(a, b, h)))
+
+def roomAt(n: U64): Bool = not(n == 0)
+
+def roomPair(n: U64): Bool =
+    roomAt(n) && (roomAt(n - 1) && (roomAt(leftDepth(n)) && roomAt(rightDepth(n))))
+
+theorem provePairDepth(n: U64): Passes(roomPair(n)) -> BinaryDepth(n) =
+    combineDepth(roomAt(n), roomAt(n - 1) && (roomAt(leftDepth(n)) && roomAt(rightDepth(n))),
+        passingNegation(n == 0), combineDepth(roomAt(n - 1), roomAt(leftDepth(n)) && roomAt(rightDepth(n)),
+            passingNegation(n - 1 == 0), combineDepth(roomAt(leftDepth(n)), roomAt(rightDepth(n)),
+                passingNegation(leftDepth(n) == 0), passingNegation(rightDepth(n) == 0))))
+
+def roomGate(g: ScalarGate, n: U64): Bool =
+    match g with
+        WordGate(op) => roomPair(n),
+        CompareGate(test) => roomPair(n) && roomPair(leftDepth(n))
+    end
+
+theorem proveGateDepth(g: ScalarGate, n: U64): Passes(roomGate(g, n)) -> GateDepth(g, n) =
+    match g motive (λ k: ScalarGate => Passes(roomGate(k, n)) -> GateDepth(k, n)) with
+        WordGate(op) => provePairDepth(n),
+        CompareGate(test) =>
+            combineDepth(roomPair(n), roomPair(leftDepth(n)), provePairDepth(n), provePairDepth(leftDepth(n)))
+    end
+
+def fitsLowering(e: ScalarExpr, n: U64): Bool =
+    match e with
+        ReadX => roomAt(n),
+        ReadY => roomAt(n),
+        ConstantWord(value) => roomAt(n),
+        BinaryGate(g, l, r) =>
+            let depth = operandDepth(g, n) in
+            roomGate(g, n) && (fitsLowering(l, leftDepth(depth)) && fitsLowering(r, rightDepth(depth)))
+    end
+
+theorem proveDepth(e: ScalarExpr, n: U64): Passes(fitsLowering(e, n)) -> ExpressionDepth(e, n) =
+    match e motive (λ t: ScalarExpr => Passes(fitsLowering(t, n)) -> ExpressionDepth(t, n)) with
+        ReadX => passingNegation(n == 0),
+        ReadY => passingNegation(n == 0),
+        ConstantWord(value) => passingNegation(n == 0),
+        BinaryGate(g, l, r) =>
+            let left = leftDepth(operandDepth(g, n)) in
+            let right = rightDepth(operandDepth(g, n)) in
+            let a = fitsLowering(l, left) in
+            let b = fitsLowering(r, right) in
+            combineDepth(roomGate(g, n), a && b, proveGateDepth(g, n),
+                         combineDepth(a, b, proveDepth(l, left), proveDepth(r, right)))
+    end
+
+theorem checkedLowering(e: ScalarExpr, env: Env, x: U64, y: U64,
+                        fits: Path(Bool, fitsLowering(e, 8192), true)):
+    Path(ScalarRun, evalEntry(8192, assembledFunctions(lowerProgram(3, env, expressionPlan(expressionTerm(e)))), x, y),
+         ReturnedScalar(expressionValue(e, x, y))) =
+    loweredProgramCorrect(e, env, x, y, proveDepth(e, 8192, fits))
+
+def nestedGate(): ScalarExpr =
+    BinaryGate(CompareGate(TestLt),
+               BinaryGate(WordGate(ScalarAdd), ReadX, ReadY),
+               BinaryGate(WordGate(ScalarMul), ReadX, ConstantWord(13)))
+
+theorem oneStepShort(): Path(Bool, fitsLowering(nestedGate(), 8), false) = refl
+theorem enoughSteps(): Path(Bool, fitsLowering(nestedGate(), 9), true) = refl
+
+theorem nestedGateCorrect(env: Env, x: U64, y: U64):
+    Path(ScalarRun,
+         evalEntry(8192, assembledFunctions(lowerProgram(3, env, expressionPlan(expressionTerm(nestedGate())))), x, y),
+         ReturnedScalar(if x + y < x * 13 then 1 else 0)) =
+    checkedLowering(nestedGate(), env, x, y, refl)
+
+theorem shortBudgetStops(env: Env):
+    Path(Bool, stopped(lower(8, termContext(env), expressionTerm(nestedGate()),
+                              expressionBodyPlan(expressionTerm(nestedGate()))).plan), true) = refl

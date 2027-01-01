@@ -4,8 +4,9 @@
 
 Jihoop은 **16개의 구체적인 소스 프로그램**에 대해 x86-64와 AArch64에서
 소스부터 네이티브 함수의 결과까지 연결하는 증명을 검사합니다. 각 증명은
-가능한 모든 `U64` 입력 쌍에 대해 성립합니다. 별도의 귀납 증명에서는
-스택 모델 위에서 이 함수들을 임의의 이항 식으로 합성합니다.
+가능한 모든 `U64` 입력 쌍에 대해 성립합니다. 또한 컴파일러가 정한 깊이 안에서
+임의의 식 트리를 중간 표현으로 바꾸는 과정을 구조적 귀납법으로 증명합니다.
+별도의 스택 모델에서는 컴파일한 16개 함수를 합성합니다.
 
 저장소 루트에서 검사기를 빌드하고 실제 컴파일러 소스, 워드 라이브러리,
 증명 파일을 한꺼번에 검사합니다.
@@ -15,7 +16,7 @@ Jihoop은 **16개의 구체적인 소스 프로그램**에 대해 x86-64와 AArc
 out/jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
 ```
 
-어느 호스트에서든 두 명령어 집합을 모두 검사할 수 있습니다. 증명의
+어느 호스트에서든 두 명령어 집합을 모두 검사할 수 있습니다. 기계어 증명의
 끝점은 아래 호출 규약을 따르는 네이티브 함수 본문 한 개입니다. 컴파일러
 전체의 정확성 증명은 아직 남아 있습니다.
 
@@ -48,6 +49,47 @@ out/jihoop prove -- compiler/*.jhl lib/word.jhl proof/*.jhl
 의미를 갖는다고 가정합니다. x86-64의 0 나눗셈 방지 분기와 AArch64의
 나머지 선택도 이 가정에 포함됩니다. 시작할 때 인자는 약속한 스택 슬롯에
 올바르게 들어 있어야 합니다.
+
+## 중첩된 식 전체를 함수 하나로 변환하기
+
+[`checkedLowering`](scalar_depth.jhl)은 위의 16가지 연산, 변수 `x`와 `y`,
+임의의 `U64` 상수로 만든 모든 이항 식 트리를 다룹니다. 전제 조건은
+`fitsLowering(e, 8192) == true`입니다. 8192는 [`lowerProgram`](../compiler/lower.jhl)이
+함수 본문 하나에 허용하는 재귀 호출의 깊이입니다. 피연산자 목록을
+방문하는 호출도 포함합니다. 전체 노드 개수는 8192개를 넘어도 됩니다.
+
+증명은 인자가 두 개인 `main`의 본문으로 `expressionTerm(e)`가 만든
+`Term`을 받습니다. 임의의 환경과 두 입력값에 대해, 생성한 함수를
+중간 표현(IR) 모델에서 실행한 결과가 `expressionValue(e, x, y)`와
+같음을 증명합니다.
+
+- [`expressionLowering`](scalar_tree.jhl)은 식 트리에 대한 귀납법으로
+  실제 `lower`, `lowerArgs`, `lowerNode`를 검사합니다. 오류가 없는 컴파일
+  계획을 입력하면 각 단계가 계획 전체를 그대로 유지하고 명세에 맞는
+  중간 표현을 만듭니다.
+- [`expressionFunctions`](scalar_program.jhl)는 `lowerProgram`과
+  `nativeOrder`를 검사합니다. 결과 목록에는 매개변수 두 개와 슬롯 두 개를
+  갖고 본문이 `expressionIR`과 일치하는 함수가 정확히 하나 있습니다.
+- [`loweredProgramCorrect`](scalar_ir.jhl)는 독립적인 IR 해석기를 적용합니다.
+  해석기는 생성된 함수 목록, 입력값, 허용 깊이만 받습니다. 피연산자 순서,
+  인덱스, 연산 코드와 비교식 양쪽 분기의 상수를 확인하고, 오류와
+  정상적으로 0을 반환한 경우를 구별합니다.
+- [`proveDepth`](scalar_depth.jhl)는 깊이 검사에 성공했다는 사실로부터
+  컴파일러의 각 단계에서 남은 깊이가 0이 아님을 보이는 경로를 만듭니다.
+
+`nestedGate()`는 `if x + y < x * 13 then 1 else 0`을 나타냅니다.
+깊이가 8이면 검사에 실패하고 컴파일러가 멈춥니다. 깊이가 9이면 충분합니다.
+다음 명령으로 깊이 검사와 중간 표현의 명세를 확인하세요. 입력이 2와 4일 때
+두 명령의 출력은 차례대로 `true`와 `ReturnedScalar(1)`입니다.
+
+```sh
+cat compiler/*.jhl lib/word.jhl proof/*.jhl > out/word-proofs.jhl
+out/jihoop eval 'fitsLowering(nestedGate(), 9)' out/word-proofs.jhl
+out/jihoop eval 'evalIR(9, expressionIR(nestedGate()), 2, 4)' out/word-proofs.jhl
+```
+
+이 귀납 증명은 파싱과 타입 검사 뒤에 시작해 중간 표현에서 끝납니다.
+중첩된 식 전체에 대한 네이티브 코드 생성의 정확성은 아직 증명하지 않았습니다.
 
 ## 함수 합성
 
@@ -122,6 +164,9 @@ out/jihoop prove -- out/word-mutant.jhl
 | `if same(op, "<") then xBelow()` | `if same(op, "<") then xAtMost()` | `<`가 `<=`로 바뀜 |
 | `xRegister(opcode, 0, 1)` | `xRegister(opcode, 1, 0)` | x86-64 최적화 경로에서 레지스터 피연산자 순서가 바뀜 |
 | `aBool(1, if sub then aLo() else aHs())` | `aBool(1, if sub then aHs() else aLo())` | AArch64의 올림과 빌림 플래그가 반대가 됨 |
+| `Operands(cons(item.code, rest.parts), rest.after)` | `Operands(rest.parts, rest.after)` | `lowerArgs`에서 피연산자 하나가 누락됨 |
+| `Fun(g.gName, n, body.plan.width, body.code)` | `Fun(g.gName, n + 1, body.plan.width, body.code)` | `lowerProgram`에서 인자 개수가 달라짐 |
+| `if same(op, "-") then ReturnedScalar(x - y)` | `if same(op, "-") then ReturnedScalar(y - x)` | IR 해석기의 뺄셈 피연산자 순서가 바뀜 |
 | `runGate(image, arm, left, right)` | `runGate(image, arm, right, left)` | 스택 순서가 바뀌어 `i0`에서 경로의 끝점이 달라짐 |
 
 ## 아직 증명하지 않은 부분
