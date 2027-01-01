@@ -3,8 +3,8 @@
 // RBP+8 is the return PC. RBP+16 is the final argument. Locals start at
 // RBP-8. A nested call cannot change any of these immutable bindings.
 
-def xSlot(f: Fun, i: U64): U64 =
-    if i < f.arity then 8 * (f.arity + 1 - i) else 8 * (f.arity - i - 1)
+def xSlot(f: XFrame, i: U64): U64 =
+    if i < f.xArity then 8 * (f.xArity + 1 - i) else 8 * (f.xArity - i - 1)
 
 // Point at a read-only descriptor using RIP-relative addressing. Jump over
 // the descriptor and payload even when the latter contains arbitrary bytes.
@@ -81,50 +81,56 @@ def xRecord(n: U64, closure: Bool, target: U64): XText =
 // record itself as the hidden first argument so the body can project its
 // captures. On a tail call with no larger arity, reuse the caller's slots.
 // Evaluate all new arguments before moving any of them.
-def xInvoke(n: U64, indirect: Bool, target: U64, reuse: Bool): XText =
+def xInvoke(n: U64, indirect: Bool, target: U64, reuse: Bool, skip: U64): XText =
     if indirect && n == 0 then xError() else
     let closure = if indirect then xLoad(0, 4, (n - 1) * 8) else "" in
     if reuse then
         let move = xPop(n, 5, 16, 8, nil[Bytes]()) in
-        let jump = if indirect then "\xff\x20" else xTail(xServices() + target) in
+        let jump =
+            if indirect then "\xff\x20" else
+            if skip == 0 then xTail(xServices() + target)
+            else cat3(xTarget(xServices() + target), xLea(0, 0, skip), "\xff\xe0")
+        in
         xText(cat3(closure, cat(move, "\xc9"), jump))
     else
         let call = if indirect then "\xff\x10" else xCall(xServices() + target) in
         xText(cat3(closure, call, xStack(n * 8)))
 
-def xFinishArgs(f: Fun, c: Code, last: Bool, n: U64): XText =
+def xFinishArgs(f: XFrame, c: Code, last: Bool, n: U64): XText =
     if same(c.op, "call") || same(c.op, "apply") then
-        xInvoke(n, same(c.op, "apply"), c.imm, last && n <= f.arity)
+        xInvoke(n, same(c.op, "apply"), c.imm, last && n <= f.xArity, xLoopSkip(f, c, last))
     else xRecord(n, same(c.op, "closure"), c.imm)
 
-def xArgs(fuel: U64, f: Fun, c: Code, last: Bool, xs: List[Code],
+def xArgs(fuel: U64, f: XFrame, c: Code, last: Bool, xs: List[Code],
           chunksRev: List[Bytes], n: U64, mask: U64): XText =
     if fuel == 0 then xError() else
     if empty(xs) then xAppend(XText(finishBytes(chunksRev), mask), xFinishArgs(f, c, last, n)) else
     let e = headOr(xs, literal(0)) in
     let part =
         if same(e.op, "lit") && xFits8(e.imm) then xText(cat("\x6a", byte(e.imm)))
-        else if same(e.op, "local") && e.imm < f.slots then
+        else if same(e.op, "local") && e.imm < f.xSlots then
             xText(cat("\xff", xDisplaced(6, 5, xSlot(f, e.imm))))
+        else if empty(tail(xs)) && same(e.op, "store") && xLoopSkip(f, c, last) != 0 then
+            xAppend(xUpdate(fuel - 1, f, e, true), xText("\x50"))
         else xAppend(xEmit(fuel - 1, f, e, false), xText("\x50"))
     in
     xArgs(fuel - 1, f, c, last, tail(xs), cons(part.xCode, chunksRev), n + 1, mask | part.xNeeds)
 
 // Compile the operands of a binary operation to RAX and RCX. A simple
 // second operand loads straight into RCX without an intermediate spill.
-def xPair(fuel: U64, f: Fun, c: Code): XText =
+def xPair(fuel: U64, f: XFrame, c: Code): XText =
     if fuel == 0 then xError() else
     let lhs = xEmit(fuel - 1, f, operand(c, 0), false) in
     let rhs = operand(c, 1) in
     if same(rhs.op, "lit") then xAppend(lhs, xText(xImm(1, rhs.imm))) else
-    if same(rhs.op, "local") && rhs.imm < f.slots then
+    if same(rhs.op, "local") && rhs.imm < f.xSlots then
         xAppend(lhs, xText(xLoad(1, 5, xSlot(f, rhs.imm))))
     else
         let value = xEmit(fuel - 1, f, rhs, false) in
         let spill = cat3("\x50", value.xCode, "\x48\x89\xc1\x58") in
         xAppend(lhs, XText(spill, value.xNeeds))
 
-def xBranch(fuel: U64, f: Fun, c: Code, last: Bool): XText =
+def xBranch(fuel: U64, f: XFrame, c: Code, last: Bool): XText =
     if fuel == 0 then xError() else
     let test = operand(c, 0) in
     let cc = xCondition(test.op) in
@@ -137,18 +143,31 @@ def xBranch(fuel: U64, f: Fun, c: Code, last: Bool): XText =
     let arms = xChoose(if cc == 16 then xUnequal() else cc, yes.xCode, no.xCode) in
     XText(cat(condition.xCode, arms), condition.xNeeds | yes.xNeeds | no.xNeeds)
 
-def xEmit(fuel: U64, f: Fun, c: Code, last: Bool): XText =
+def xUpdate(fuel: U64, f: XFrame, c: Code, owned: Bool): XText =
+    if fuel == 0 then xError() else
+    let operands = xPair(fuel - 1, f, c) in
+    let third = xEmit(fuel - 1, f, operand(c, 2), false) in
+    let values = cat3("\x50\x51", third.xCode, "\x48\x89\xc2\x59\x58") in
+    let operation =
+        if same(c.op, "slice") then xService(xView()) else
+        if owned then xText(xWriteByte()) else xService(xStore())
+    in
+    xThree(operands, XText(values, third.xNeeds), operation)
+
+def xEmit(fuel: U64, f: XFrame, c: Code, last: Bool): XText =
     if fuel == 0 then xError() else
     let op = c.op in
     if same(op, "lit") then xText(xImm(0, c.imm)) else
     if same(op, "bytes") then xText(xBytes(c.data)) else
     if same(op, "local") then
-        if c.imm >= f.slots then xError() else xText(xLoad(0, 5, xSlot(f, c.imm)))
+        if c.imm >= f.xSlots then xError() else xText(xLoad(0, 5, xSlot(f, c.imm)))
     else if same(op, "let") then
-        if c.imm < f.arity || c.imm >= f.slots then xError() else
-        let value = xEmit(fuel - 1, f, operand(c, 0), false) in
+        if c.imm < f.xArity || c.imm >= f.xSlots then xError() else
+        let term = operand(c, 0) in
+        let body = operand(c, 1) in
+        let value = xEmit(fuel - 1, f, term, false) in
         let bind = xText(xSave(5, xSlot(f, c.imm), 0)) in
-        xThree(value, bind, xEmit(fuel - 1, f, operand(c, 1), last))
+        xThree(value, bind, xEmit(fuel - 1, xBinding(f, c.imm, term, body), body, last))
     else if same(op, "if") then xBranch(fuel - 1, f, c, last)
     else if same(op, "field") then
         let base = xEmit(fuel - 1, f, operand(c, 0), false) in
@@ -157,17 +176,15 @@ def xEmit(fuel: U64, f: Fun, c: Code, last: Bool): XText =
             same(op, "closure") || same(op, "apply") then
         xArgs(fuel - 1, f, c, last, c.operands, nil[Bytes](), 0, 0)
     else if same(op, "slice") || same(op, "store") then
-        let pair = xPair(fuel - 1, f, c) in
-        let third = xEmit(fuel - 1, f, operand(c, 2), false) in
-        let values = cat3("\x50\x51", third.xCode, "\x48\x89\xc2\x59\x58") in
-        let service = if same(op, "slice") then xView() else xStore() in
-        xThree(pair, XText(values, third.xNeeds), xService(service))
+        xUpdate(fuel - 1, f, c, xFresh(512, operand(c, 0), f.xOwned))
     else if empty(tail(c.operands)) then
         xAppend(xEmit(fuel - 1, f, operand(c, 0), false), xUnary(op))
     else xAppend(xPair(fuel - 1, f, c), xBinary(op))
 
-def xFunction(f: Fun): XText =
+def xFunction(f: Fun, index: U64): XText =
     if f.slots < f.arity || f.slots > 1048575 then xError() else
-    let frame = cat("\x55\x48\x89\xe5", xStack(8 * (f.arity - f.slots))) in
-    let body = xEmit(8192, f, f.body, true) in
-    XText(cat3(frame, body.xCode, "\xc9\xc3"), body.xNeeds)
+    let prefix = xLoopPrefix(f, index) in
+    let frame = cat3(prefix, "\x55\x48\x89\xe5", xStack(8 * (f.arity - f.slots))) in
+    let context = XFrame(f.arity, f.slots, index, len(prefix), nil[U64]()) in
+    let body = xEmit(8192, context, f.body, true) in
+    XText(cat3(frame, body.xCode, "\xc9\xc3"), body.xNeeds | (if len(prefix) == 0 then 0 else 1))
