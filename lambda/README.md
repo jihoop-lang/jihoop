@@ -150,7 +150,7 @@ never inspect hidden process state.
 
 ## Words with a checked width
 
-[Word(n)](lib/width.jhl) pairs a U64 with paths showing that
+[Word(n)](lib/width.md) pairs a U64 with paths showing that
 `1 <= n <= 64` and masking to n bits leaves the value unchanged.
 `exactWord` requires both proofs. `truncateWord` computes the low bits,
 and `checkedWord` returns a sum that reports a possible overflow.
