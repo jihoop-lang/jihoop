@@ -15,8 +15,9 @@ the second generation, the standalone executable can read the original
 files supplied by the caller after `--` and create a fresh output with `-o`.
 
 For a diagnostic build, run these commands from the repository root.
-The input is the concatenated compiler source in filename order,
-with a newline between files.
+The [host adapter](sources.jhp) joins the compiler files in byte order
+with one extra newline between files. The diagnostic build below also
+appends a final newline, which does not affect the result.
 
 ~~~sh
 ./bootstrap/stage1

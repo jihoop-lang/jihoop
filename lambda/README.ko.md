@@ -406,7 +406,7 @@ extern struct sample jihoop_main(const unsigned char *, uint64_t, uint64_t);
 
 ```sh
 out/jihoop-lambda -o out/proved-compiler -- lambda/compiler/*.jhl \
-    lambda/lib/word.jhl lambda/proof/*.jhl
+    lambda/lib/*.jhl lambda/proof/*.jhl
 cmp out/jihoop-lambda out/proved-compiler
 ```
 
@@ -422,9 +422,10 @@ out/jihoop test --offline lambda
 [빌드 작업](../scripts/lambda.jhp)은 기존 Jihoop 0.31로 신뢰해야 할 작은
 변환기를 만듭니다. 이 변환기는 컴파일러 작성에 필요한 문법만 받아서
 1세대 컴파일러를 만드는 데 쓰입니다. 1세대가 원래 Lambda 소스를 검사하고
-독립 실행 파일인 2세대를 생성합니다. 2세대가 같은 소스를 컴파일해 3세대를
-만듭니다. 2세대와 3세대의 모든 바이트가 같고, 정상 프로그램의 실행과 잘못된
-프로그램의 거부까지 확인해야 결과가 `out/`에 설치됩니다.
+독립 실행 파일인 2세대를 생성합니다. 2세대는 `PATH`가 빈 환경에서 원래 소스 파일들을
+각각 읽고 3세대 실행 파일을 직접 만듭니다. 2세대와 3세대의 모든 바이트가
+같고, 정상 프로그램의 실행과 잘못된 프로그램의 거부까지 확인해야 결과가
+`out/`에 설치됩니다.
 [테스트](../tests/lambda.jhp)는 컴파일러 소스를 일부 수정했을 때 새 결과가
 생기고 그 결과도 자기 자신을 재현하는지 검사합니다.
 

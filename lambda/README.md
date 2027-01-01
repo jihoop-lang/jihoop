@@ -419,7 +419,7 @@ and library together. The extra proofs leave the executable unchanged.
 
 ```sh
 out/jihoop-lambda -o out/proved-compiler -- lambda/compiler/*.jhl \
-    lambda/lib/word.jhl lambda/proof/*.jhl
+    lambda/lib/*.jhl lambda/proof/*.jhl
 cmp out/jihoop-lambda out/proved-compiler
 ```
 
@@ -436,7 +436,8 @@ The [bootstrap job](../scripts/lambda.jhp) builds the trusted stage-0
 translator using Jihoop 0.31. The translator handles just the compiler's
 source subset and produces a first-generation host program. That program
 reads the original Lambda module, checks it and emits a standalone ELF.
-This second generation repeats the operation with an empty tool path.
+The second generation reads the original files by name and creates
+the third-generation executable itself with an empty tool path.
 Only a byte-identical rebuild and positive and negative smoke tests
 allow publication into `out/`. All generated files are disposable.
 The [tests](../tests/lambda.jhp) also modify the compiler source and
