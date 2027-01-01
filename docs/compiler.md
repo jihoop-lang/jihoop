@@ -690,6 +690,11 @@ last fix changes the declaration to `var`. The server offers edits in the
 open file and includes its checked version for clients that support
 `documentChanges`. You choose whether to apply them.
 
+Try `println([1, 2)` and open **Quick Fix** on `)` to add the missing
+`]`. In `println(42 // answer`, place the cursor on `(` or just after
+`42` to insert `)` before the comment. The server checks that the
+repaired file passes before offering a delimiter fix.
+
 Try typing just `println(sum([14, 28]))`. The diagnostic suggests adding
 `import std.slice { sum }` at the top. In a script starting with
 `#!/usr/bin/env jihoop`, the import goes on the second line so you can

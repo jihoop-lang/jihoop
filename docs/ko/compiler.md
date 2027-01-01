@@ -681,6 +681,11 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 `documentChanges`를 지원하는 편집기에는 검사한 문서 버전도 보냅니다. 수정안은
 직접 선택해야 적용됩니다.
 
+`println([1, 2)`에서 `)`에 커서를 놓고 **빠른 수정**으로 빠진 `]`를
+추가해 보세요. `println(42 // answer`에서는 `(` 또는 `42` 바로 뒤에
+커서를 놓으면 주석 앞에 `)`를 추가할 수 있습니다. 서버는 수정한 파일이
+검사를 통과할 때만 괄호 수정을 제안합니다.
+
 `println(sum([14, 28]))`만 입력해 보세요. `sum`을 어디에서 가져오는지
 모르면 오류에 나온 `import std.slice { sum }`을 첫 줄에 추가하세요.
 `#!/usr/bin/env jihoop`으로 시작하는 스크립트에서는 **빠른 수정**이
