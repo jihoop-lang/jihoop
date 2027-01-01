@@ -1,0 +1,87 @@
+// Reuse the checked term and the kernel's reduction rules. No object
+// code is executed by eval or the REPL. An opaque function stays opaque.
+// Bound the work of both nested displays and their sibling arguments.
+record EvalText(text: Bytes, room: U64)
+
+def evalItems(n: U64, env: Env, xs: List[Term], room: U64, rev: List[Bytes]): EvalText =
+    if empty(xs) then EvalText(finishBytes(rev), room) else
+    if n == 0 || room == 0 then EvalText(finishBytes(cons("...", rev)), room) else
+    let item = evalTerm(n - 1, env, first(xs), room) in
+    let part = if empty(tail(xs)) then item.text else cat(item.text, ", ") in
+    evalItems(n - 1, env, tail(xs), item.room, cons(part, rev))
+
+def evalList(n: U64, env: Env, t: Term, room: U64, rev: List[Bytes]): EvalText =
+    if n == 0 || room == 0 then EvalText(finishBytes(cons("...", rev)), room) else
+    if is(t, "nil") then EvalText(finishBytes(rev), room) else
+    if not(cCalls(t, "cons")) then EvalText(finishBytes(cons(describe(t), rev)), room) else
+    let value = evalTerm(n - 1, env, child(t, 0), room) in
+    let rest = cRun(1024, value.room, env, child(t, 1)) in
+    let part = if is(rest.cResult, "nil") then value.text else cat(value.text, ", ") in
+    evalList(n - 1, env, rest.cResult, rest.cWork, cons(part, rev))
+
+def evalTerm(n: U64, env: Env, term: Term, room: U64): EvalText =
+    if n == 0 || room == 0 then EvalText("...", room) else
+    let result = cRun(2048, room, env, term) in
+    let t = result.cResult in
+    let work = result.cWork in
+    if work == 0 || cBad(t) then EvalText("", 0) else
+    if is(t, "bytes") then EvalText(portQuote(t.name), work) else
+    if cCalls(t, "cons") || is(t, "nil") then
+        let items = evalList(n - 1, env, t, work, nil[Bytes]()) in
+        EvalText(cat3("[", items.text, "]"), items.room)
+    else if is(t, "make") || is(t, "ctor") || is(t, "pair") then
+        let fields = evalItems(n - 1, env, t.kids, work, nil[Bytes]()) in
+        let name = if is(t, "pair") then "" else sourceDisplayName(t.name) in
+        let body = if empty(t.kids) then name else cat3(name, "(", cat(fields.text, ")")) in
+        EvalText(body, fields.room)
+    else EvalText(describe(t), work)
+
+def evalGlobal(xs: List[Global], name: Bytes, start: U64): Global =
+    if empty(xs) then missing() else
+    let g = headOr(xs, missing()) in
+    if g.gPos == start && same(moduleBase(g.gName), name) then g else evalGlobal(tail(xs), name, start)
+
+record Query(entry: Source, expressionText: Bytes, key: Bytes, position: U64, offset: U64, typeOnly: Bool)
+
+def evaluateChecked(q: Query, roots: List[PackageRoot], group: Loaded): Output =
+    if group.issue.status != 0 then group.issue else
+    let result = verify(parseSources(group.files, roots)) in
+    if failed(result.problem) then
+        let p = result.problem in
+        if p.where >= q.offset && p.where <= len(q.entry.contents) then
+            namedDiagnostic("<eval>", q.expressionText, p.where - q.offset, p.error)
+        else sourceDiagnostic(group.files, p.where, p.error)
+    else
+        let g = evalGlobal(result.checked, q.key, q.position) in
+        if len(g.gKind) == 0 then Output(1, "", "jihoop: cannot find the checked expression\n") else
+        if q.typeOnly then Output(0, cat(describe(g.gResult), "\n"), "") else
+        let env = Env(globalTable(result.checked), nil[Term]()) in
+        let value = evalTerm(128, env, g.gBody, cAllowance()) in
+        if value.room == 0 then Output(1, "", "jihoop: expression reduction limit exceeded\n")
+        else Output(0, cat(value.text, "\n"), "")
+
+def evalExpression(src: Source, expr: Bytes, roots: List[PackageRoot], typeOnly: Bool,
+                   finish: Output -> Process): Process =
+    let parsed = expression(2048, scan(expr, 0), 1) in
+    let rest = parsed.rest in
+    if errorAt(rest) then finish(namedDiagnostic("<eval>", expr, rest.token.pos, rest.token.name)) else
+    if not(is(rest.token, "eof")) then
+        finish(namedDiagnostic("<eval>", expr, rest.token.pos, "expected a single expression"))
+    else
+        let key = cat("jihoopAnswer", decimal(len(src.contents))) in
+        let header = cat3("\ndef ", key, "() = ") in
+        let entry = Source(src.name, cat3(src.contents, header, expr)) in
+        let q = Query(entry, expr, key, len(src.contents) + 5, len(src.contents) + len(header), typeOnly) in
+        withEntry(entry, roots, λ group: Loaded => finish(evaluateChecked(q, roots, group)))
+
+def evalLoad(name: Bytes, next: Source -> Process): Process =
+    if len(name) == 0 then next(Source("<repl>", "")) else
+    if pureFile(name) then cliInvalid("the interactive context must use .jhl syntax") else
+    askHost(1, name, "", λ r: Reply =>
+        if r.status == 0 then next(Source(name, r.body)) else cliFail(66, cat("cannot read ", name)))
+
+def cliEval(inv: Invocation, roots: List[PackageRoot]): Process =
+    let expr = headOr(inv.files, "") in
+    let context = headOr(tail(inv.files), "") in
+    if len(expr) == 0 || not(empty(tail(tail(inv.files)))) then cliInvalid("eval expects EXPRESSION [FILE.jhl]")
+    else evalLoad(hostPath(inv.host, context), λ src: Source => evalExpression(src, expr, roots, false, cliDone))
