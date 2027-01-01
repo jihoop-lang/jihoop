@@ -476,9 +476,13 @@ fn main() {
   at the ends. Equality and hashing compare bytes without normalization.
 - Import [`std.sort`](../lib/std/sort.jhp) separately to opt into the
   [verified insertion sort](structural.md) and [binary search](memory.md#binary-search-on-a-slice)
-  for `i64`. For other types use `by(xs, less)` for in-place heapsort
-  and `lower_bound(xs, key, less)` for the first insertion position.
-  Supply the same strict ordering and keep the searched input sorted.
+  for `i64`. For any element type, `by(xs, less)` sorts in place without
+  allocating. It takes linear time on ordered or strictly descending input,
+  and on `n` elements with at most `n` out-of-order pairs (inversions).
+  It reverses the first descending run and tries a bounded insertion pass.
+  Falling back to heapsort limits the worst case to O(n log n).
+  Use `lower_bound(xs, key, less)` to find the first insertion position
+  in a sorted slice. Supply the same strict ordering to both functions.
   Use `first_by(mem, xs, k, less)` for a sorted copy of just the first
   `k` elements under that ordering. It leaves `xs` untouched and allocates
   only the result. As with `by`, equivalent elements can change order.
@@ -507,8 +511,8 @@ fn main() {
   nonpositive limit.
 
 Treat collection metadata as read-only. Arena reset or release invalidates
-the collections and all borrowed storage. The generic map and heapsort
-are tested separately from the verified integer algorithms.
+the collections and all borrowed storage. The generic map and sorting
+functions are tested separately from the verified integer algorithms.
 
 ## Reading a declaration
 
