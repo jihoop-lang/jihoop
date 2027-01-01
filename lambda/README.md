@@ -1,0 +1,145 @@
+# Programming in Jihoop Lambda
+
+[한국어](README.ko.md) · [Word and memory library](lib/README.md) · [Compiler](compiler/) · [Bootstrap](seed/)
+
+A Lambda declaration describes a value. A theorem is a checked, opaque
+definition. Every declaration goes through the same kernel, including
+the compiler itself. The language has no assignment, mutable references,
+effect rows, IO actions, general fixed point or inline assembly.
+
+## Build and run
+
+From the repository root on x86-64 Linux, use the pinned compiler once.
+
+```sh
+./bootstrap/jihoop-x86_64-linux build lambda --offline -O3
+out/jihoop-lambda check < lambda/examples/closure.jhl
+out/jihoop-lambda build < lambda/examples/closure.jhl > out/answer
+chmod +x out/answer
+out/answer
+```
+
+The program prints `42`. The compiler reads a module from stdin. Combine
+source files with newlines between them. Declaration order is immaterial.
+The default action is `build`. A successful `check` is silent. A source
+error exits 1 with a location on stderr and no bytes on stdout. Build to
+a fresh file because a shell redirect truncates an existing file before
+starting the compiler.
+
+## Functions and proofs
+
+```jhl
+def plus(x: U64): U64 -> U64 = λ y: U64 => x + y
+def twice(f: U64 -> U64, n: U64): U64 = f(f(n))
+def identity(A: Type, x: A): A = x
+
+def checked(n: U64): Sigma(x: U64, Path(U64, x, n)) =
+    (n, refl)
+
+def answer(): U64 = fst(checked(twice(plus(20), identity(U64, 2))))
+theorem answerIs42(): Path(U64, answer(), 42) = refl
+```
+
+Use `\` or `λ` for a lambda, `->` or `→` for an arrow. Apply a local
+function one argument at a time. A named definition takes its full
+argument list. Use `let x = expression in body` and
+`if condition then yes else no` for local definitions and branches.
+Identifiers are ASCII. Comments begin with `//`.
+
+`Type` is `Type(0)`, whose type is `Type(1)`. A dependent function
+`Pi(x: A, B)` can mention x in B. A dependent pair `Sigma(x: A, B)`
+has projections `fst` and `snd`. `Path(A, x, y)` asks for a path from
+x to y. A reflexivity proof succeeds when the kernel can compute that
+the endpoints agree. Try changing 42 to 41.
+
+A dimension variable in `path i => body` ranges over the interval.
+Use `papp(p, i)` for path application and `i0`, `i1`, `rev`, `meet`,
+`join` for dimension expressions. The checker verifies both endpoints.
+`PathP` varies the carrier along a line. `comp` and `hcomp` check the
+base, sides and overlaps. A dimension cannot be used as a Boolean.
+The [cubical example](examples/cubical.jhl) builds a path of types from
+an equivalence with inverse laws. Transporting along it actually negates
+a Boolean in the generated executable.
+
+## Total recursion
+
+A recursive component may call itself or another member only on a
+strictly smaller first argument. A positive U64 admits subtraction by
+one, division by a literal at least two, or a nonzero masked right
+shift. A nonempty list admits its tail. The checker follows guards on
+the relevant branch. Underflow from zero and the empty-list tail would
+break the measure, so an unguarded recursive call is rejected.
+
+```jhl
+def fill(n: U64, b: Bytes): Bytes =
+    if n == 0 then b else fill(n - 1, store(b, n - 1, n + 64))
+
+def main(input: Bytes): Bytes = cat(fill(len(input), input), input)
+```
+
+For input `abc` the answer is `ABCabc`. Both versions of the input
+remain observable. The [ownership pass](compiler/x64ownership.jhl)
+can use a private buffer for the loop and a single machine store per
+iteration.
+
+## Machine values and the process boundary
+
+| Form | Meaning |
+| --- | --- |
+| `U64` | Unsigned integers modulo 2⁶⁴. Division and remainder by zero both give zero. Shifts mask their count to six bits. |
+| `Bool` | `true`, `false`, `not`, short-circuit `&&` and `\|\|` |
+| `Bytes` | Counted bytes, including zero. Literals accept `\xNN`, `\n`, `\r`, `\t`, `\\`, `\"`. |
+| `len(b)`, `at(b,i)` | Length and unsigned byte. Out-of-range reads give zero. |
+| `byte(x)`, `store(b,i,x)` | Low eight bits. An out-of-range update preserves b. |
+| `slice(b,i,n)`, `cat(a,b)`, `same(a,b)`, `joinBytes(xs)` | Clamped slice, concatenation, content equality and bulk concatenation |
+| `List[A]` | `nil[A]()`, `cons(x,xs)`, `empty(xs)`, `tail(xs)`, `headOr(xs,default)` |
+| `record R(a: A, b: B)` | Strictly positive, immutable fields with constructor `R(a,b)` and projection `r.a` |
+
+A process entry takes no arguments, stdin as Bytes, or stdin followed
+by `List[Bytes]` of command arguments excluding argv[0]. It returns a
+U64 exit status, Bytes for stdout, or a record declared as
+`record Output(status: U64, stdout: Bytes, stderr: Bytes)`. See
+[frame.jhl](examples/frame.jhl) for an input-dependent failure.
+The generated Linux adapter handles OS reads and writes. Functions
+never inspect hidden process state.
+
+## Reproduce the compiler
+
+```sh
+env -i PATH='' ./out/jihoop-lambda < out/lambda.jhl > out/next
+cmp out/jihoop-lambda out/next
+./bootstrap/stage1
+out/jihoop test --offline lambda
+```
+
+The [bootstrap job](../scripts/lambda.jhp) builds the trusted stage-0
+translator using Jihoop 0.31. The translator handles just the compiler's
+source subset and produces a first-generation host program. That program
+reads the original Lambda module, checks it and emits a standalone ELF.
+This second generation repeats the operation with an empty tool path.
+Only a byte-identical rebuild and positive and negative smoke tests
+allow publication into `out/`. All generated files are disposable.
+The [tests](../tests/lambda.jhp) also modify the compiler source and
+require the changed compiler to reproduce the change.
+
+## Trust and limits
+
+This is an experimental cubical calculus. It supports explicit universe
+levels, Pi, Sigma, positive records, lists, computational paths, a
+free De Morgan interval, composition and a computational fragment of
+Glue and univalence. The checker may leave open computations stuck or
+reject a term at an implementation limit. The extractor rejects a
+reachable cubical eliminator that cannot be reduced to executable code.
+Pure path witnesses alone have no observable machine representation.
+
+The [instruction selector](compiler/x64select.jhl) recognizes complete
+arithmetic expression trees, including flag formulas. All other trees
+take the general compilation path. A scope or kernel judgement about a
+source term does not establish machine-code correctness. The seed,
+kernel, extraction, emitter and process boundary still require trust.
+Byte-for-byte bootstrap comparison tests reproducibility.
+
+The batch runtime allocates immutable values in an arena released at
+process exit. The size of the input, recursion depth and live or discarded
+allocations can still exhaust resources. The [systems examples](lib/README.md)
+cover a 128-bit accumulator, endian conversion and ELF entry lookup.

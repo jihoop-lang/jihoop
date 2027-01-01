@@ -1,4 +1,39 @@
-# Jihoop 0.31.0
+# Jihoop Lambda
+
+[Korean](README.ko.md) · [Language and kernel](lambda/README.md) · [Words and memory](lambda/lib/README.md) · [Compiler source](lambda/compiler/) · [Bootstrap](lambda/seed/)
+
+The `Lambda` branch builds a purely functional systems language. Functions,
+types and proofs share a cubical kernel. The compiler is written in Lambda.
+It emits static Linux x86-64 executables directly. No assembler, linker,
+C compiler, LLVM, packages or network are needed for the build.
+
+```sh
+./bootstrap/jihoop-x86_64-linux build lambda --offline -O3
+out/jihoop-lambda check < lambda/examples/cubical.jhl
+out/jihoop-lambda < lambda/examples/cubical.jhl > out/cubical
+chmod +x out/cubical
+out/cubical
+```
+
+The example prints `transport(false) = true`. To reproduce the compiler
+with the new language alone, run the following commands.
+
+```sh
+env -i PATH='' ./out/jihoop-lambda < out/lambda.jhl > out/next
+cmp out/jihoop-lambda out/next
+```
+
+A successful comparison prints nothing. The compiler accepts one source
+stream and writes its binary to stdout. Diagnostics go to stderr. See
+[the native tests](tests/lambda.jhp) for negative proofs, termination,
+closures, byte ownership and a modified compiler that rebuilds itself.
+
+The rest of this page documents the 0.31 toolchain retained to build the
+first generation. Use `.jhl` and `out/jihoop-lambda` for Lambda.
+
+---
+
+## Jihoop 0.31.0 bootstrap reference
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 

@@ -1,4 +1,39 @@
-# Jihoop 0.31.0
+# Jihoop Lambda
+
+[English](README.md) · [언어와 커널](lambda/README.ko.md) · [기계어 연산과 메모리](lambda/lib/README.md) · [컴파일러 소스](lambda/compiler/) · [부트스트랩](lambda/seed/)
+
+`Lambda` 브랜치의 Jihoop은 순수함수형 시스템 프로그래밍 언어입니다.
+함수, 타입, 증명을 하나의 큐비컬 타입 이론 커널에서 검사합니다.
+컴파일러 자체를 Lambda로 작성했고 Linux x86-64용 정적 실행 파일을 직접
+생성합니다. 빌드에 C 컴파일러, 어셈블러, 링커, LLVM, 네트워크가 필요 없습니다.
+
+```sh
+./bootstrap/jihoop-x86_64-linux build lambda --offline -O3
+out/jihoop-lambda check < lambda/examples/cubical.jhl
+out/jihoop-lambda < lambda/examples/cubical.jhl > out/cubical
+chmod +x out/cubical
+out/cubical
+```
+
+예제는 `transport(false) = true`를 출력합니다. 다음 두 명령으로 새 컴파일러가
+자기 소스를 다시 빌드해 같은 실행 파일을 만드는지 확인할 수 있습니다.
+
+```sh
+env -i PATH='' ./out/jihoop-lambda < out/lambda.jhl > out/next
+cmp out/jihoop-lambda out/next
+```
+
+두 파일이 같으면 `cmp`는 아무것도 출력하지 않습니다. 소스는 표준 입력에서
+읽고 실행 파일은 표준 출력으로 보냅니다. 오류는 표준 오류로 보냅니다.
+[테스트](tests/lambda.jhp)에서는 잘못된 증명, 재귀의 종료 여부, 클로저,
+메모리 공유, 컴파일러를 수정한 뒤의 셀프호스팅을 검사합니다.
+
+이 문서의 나머지는 1세대를 만드는 데 쓰이는 기존 0.31 도구 설명입니다.
+Lambda 프로그램은 `.jhl` 파일로 작성하고 `out/jihoop-lambda`로 빌드하세요.
+
+---
+
+## 부트스트랩에 쓰는 Jihoop 0.31.0
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
