@@ -1,5 +1,5 @@
-// The compiler maps one module and argument list to a result. Only the
-// generated process adapter observes stdin, argv, stdout and stderr.
+// The compiler maps source values, arguments and a target to a result.
+// The generated process adapter handles the caller's file descriptors.
 def validInputs(ps: List[Term]): Bool =
     let n = arityOf(ps) in
     if n == 0 then true else
@@ -7,6 +7,19 @@ def validInputs(ps: List[Term]): Bool =
     if n == 1 then true else
     sameTerm(first(termAt(ps, 1).kids), one("List", atom("Bytes"))) &&
     (n == 2 || is(first(termAt(ps, 2).kids), "U64"))
+
+// This entry accepts immutable path/content pairs supplied by the
+// external process. Only the caller's arguments select input files.
+def fileInputs(env: Env, ps: List[Term]): Bool =
+    if arityOf(ps) != 3 then false else
+    let files = first(first(ps).kids) in
+    let item = first(files.kids) in
+    let g = global(env, "Source") in
+    is(files, "List") && is(item, "record") && same(item.name, "Source") &&
+    same(g.gKind, "record") && arityOf(g.gParams) == 2 &&
+    is(first(first(g.gParams).kids), "Bytes") && is(first(termAt(g.gParams, 1).kids), "Bytes") &&
+    sameTerm(first(termAt(ps, 1).kids), one("List", atom("Bytes"))) &&
+    is(first(termAt(ps, 2).kids), "U64")
 
 def wordInputs(ps: List[Term]): Bool =
     if empty(ps) then true else is(first(first(ps).kids), "U64") && wordInputs(tail(ps))
@@ -33,22 +46,24 @@ def boundary(env: Env, g: Global, action: Bytes): Bytes =
         if n <= 6 && wordInputs(g.gParams) then "Object" else
         if n > 0 && n <= 5 && is(child(first(g.gParams), 0), "Bytes") && wordInputs(tail(g.gParams))
         then "View" else ""
-    else if validInputs(g.gParams) then resultMode(env, ty) else ""
+    else if validInputs(g.gParams) then resultMode(env, ty) else
+    if fileInputs(env, g.gParams) && resultLayout(env, ty, "Output", 3) then "Files" else ""
 
 def expectedEntry(action: Bytes): Bytes =
     if same(action, "stream") then "expected step(state: U64, input: U64): Transition with fields U64, Bytes" else
     if same(action, "object") then "object entry main takes up to six U64s or a Bytes view and up to four U64s, and returns U64" else
-    "main accepts prefixes of (Bytes, List[Bytes], U64) and returns U64, Bytes or Output(U64, Bytes, Bytes)"
+    cat("main accepts prefixes of (Bytes, List[Bytes], U64) and returns U64, Bytes or Output(U64, Bytes, Bytes)",
+        " or takes (List[Source], List[Bytes], U64) and returns Output")
 
-def executable(source: Bytes, n: U64, env: Env, action: Bytes, arch: U64): Output =
+def executable(files: List[Source], n: U64, env: Env, action: Bytes, arch: U64): Output =
     let key = if same(action, "stream") then "step" else "main" in
     let start = global(env, key) in
-    if not(same(start.gKind, "def")) then diagnostic(source, 0, cat("missing entry definition ", key)) else
+    if not(same(start.gKind, "def")) then sourceDiagnostic(files, 0, cat("missing entry definition ", key)) else
     let mode = boundary(env, start, action) in
-    if len(mode) == 0 then diagnostic(source, start.gPos, expectedEntry(action)) else
+    if len(mode) == 0 then sourceDiagnostic(files, start.gPos, expectedEntry(action)) else
     let initial = Plan(0, nil[Global](), nil[Global](), nil[Block](), 0, "", 0) in
     let plan = lowerProgram(n + 1, env, markGlobal(initial, start)) in
-    if stopped(plan) then diagnostic(source, plan.blame, plan.reason) else
+    if stopped(plan) then sourceDiagnostic(files, plan.blame, plan.reason) else
     let functions = nativeOrder(plan.fresh, plan.blocks, nil[Fun]()) in
     let params = arityOf(start.gParams) in
     let object = same(mode, "Object") in
@@ -62,22 +77,23 @@ def executable(source: Bytes, n: U64, env: Env, action: Bytes, arch: U64): Outpu
             if view then xObjectView(functions, 0, params) else xElf(functions, 0, params, mode)
     in
     if len(image) > 0 then Output(0, image, "") else
-    if object || view then diagnostic(source, start.gPos, "freestanding code must not require the process runtime or heap")
-    else diagnostic(source, start.gPos, "unsupported native representation")
+    if object || view then sourceDiagnostic(files, start.gPos, "freestanding code must not require the process runtime or heap")
+    else sourceDiagnostic(files, start.gPos, "unsupported native representation")
 
-def compile(source: Bytes, action: Bytes, arch: U64): Output =
-    let file = parse(source) in
+def compile(files: List[Source], action: Bytes, arch: U64): Output =
+    let file = parse(sourceParts(files, nil[Bytes]())) in
     let result = verify(file) in
-    if failed(result.problem) then diagnostic(source, result.problem.where, result.problem.error) else
+    if failed(result.problem) then sourceDiagnostic(files, result.problem.where, result.problem.error) else
     if same(action, "check") then Output(0, "", "") else
-    executable(source, file.total, Env(result.checked, nil[Term]()), action, arch)
+    executable(files, file.total, Env(result.checked, nil[Term]()), action, arch)
 
 def usage(): Bytes =
-    "usage: jihoop-lambda [check|build|stream|object] [--target x86_64|aarch64] < source.jhl [> output]\n"
+    cat("usage: jihoop-lambda [check|build|stream|object] [--target x86_64|aarch64] [-o NEW] [-- FILE...]\n",
+        "Read stdin or the named files in order. Write stdout or a new file.\n")
 
 // The third process input is the ELF machine number chosen by the emitter.
 // It is an ordinary parameter so the same source can build for either CPU.
-def command(source: Bytes, args: List[Bytes], machine: U64): Output =
+def command(files: List[Source], args: List[Bytes], machine: U64): Output =
     let firstArg = headOr(args, "build") in
     let flag = same(firstArg, "--target") in
     let action = if flag then "build" else firstArg in
@@ -94,6 +110,7 @@ def command(source: Bytes, args: List[Bytes], machine: U64): Output =
                if same(target, "x86_64") || same(target, "x86_64-linux") then 62 else
                if same(target, "aarch64") || same(target, "aarch64-linux") then 183 else 0 in
     if arch != 62 && arch != 183 then Output(2, "", usage()) else
-    compile(source, action, arch)
+    compile(files, action, arch)
 
-def main(source: Bytes, args: List[Bytes], machine: U64): Output = command(source, args, machine)
+def main(files: List[Source], args: List[Bytes], machine: U64): Output =
+    command(files, args, machine)

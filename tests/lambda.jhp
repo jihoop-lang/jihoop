@@ -1,3 +1,4 @@
+import "../testing/cli.jhp" { absent }
 import "../testing/lambda_width.jhp" { width_probe, width_vectors }
 import "../testing/lambda_vectors.jhp" { vectors }
 import std.task { Context, Output, clear_env, feed, files, jihoop, read, run, write }
@@ -222,7 +223,13 @@ pub fn test_selfhost(ctx: *Context) {
     let changed = compile_program(ctx, third, "variant", edited)
     expect(read(ctx, changed) != read(ctx, third))
     expect(starts_with(feed(ctx, [changed, "--version"], "").stdout, "Rebuilt Lambda "))
-    expect_equal(feed(ctx, [changed], edited), Output { code: 0, stdout: read(ctx, changed), stderr: "" })
+    let copied = feed(ctx, [changed], edited)
+    expect(copied.code == 0 && copied.stdout == read(ctx, changed) && copied.stderr == "")
+    let file = format(ctx.mem, f"{ctx.tmp}/compiler.jhl")
+    let named = format(ctx.mem, f"{ctx.tmp}/named compiler")
+    expect_equal(feed(ctx, [third, "build", "-o", named, "--", file], "not the compiler"),
+                 Output { code: 0, stdout: "", stderr: "" })
+    expect(read(ctx, named) == read(ctx, second))
     rejects(ctx, third, "def main(): U64 = false", "expected U64")
     rejects(ctx, third, "def f(n: U64): U64 = f(n)", "must decrease")
     rejects(ctx, third, "theorem bad(): Path(U64, 2, 3) = refl", "refl endpoints differ")
@@ -739,4 +746,68 @@ pub fn test_stack(ctx: *Context) {
     rejects(ctx, compiler, replace(ctx.mem, source, "emit(l, emit(r, Apply(op, k)))",
                                    "emit(r, emit(l, Apply(op, k)))"), "expected Path(Stack")
     rejects(ctx, compiler, replace(ctx.mem, source, "Load(n, k),", "Load(n + 1, k),"), "refl endpoints differ")
+}
+
+// The OS adapter passes ordered snapshots. A failed check creates no
+// output, and even a successful build must preserve an existing path.
+pub fn test_files(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = bootstrap_lambda(ctx, compiler_source(ctx))
+    let lib = format(ctx.mem, f"{ctx.tmp}/a library.jhl")
+    let file = format(ctx.mem, f"{ctx.tmp}/b program.jhl")
+    let exe = format(ctx.mem, f"{ctx.tmp}/linked program")
+    let fresh = format(ctx.mem, f"{ctx.tmp}/no such file")
+    let ok = Output { code: 0, stdout: "", stderr: "" }
+    write(ctx, lib, "def inc(i: U64): U64 = i + 1 // trailing")
+    write(ctx, file, "def main(): U64 = inc(41)")
+    expect_equal(feed(ctx, [compiler, "build", "-o", exe, "--", lib, file], "ignored"), ok)
+    expect_equal(feed(ctx, [exe], ""), Output { code: 42, stdout: "", stderr: "" })
+    expect_equal(feed(ctx, [compiler, "-o", exe], "def main(): U64 = 1"),
+                 Output { code: 73, stdout: "", stderr: format(ctx.mem, f"lambda: cannot create {exe}\n") })
+    expect_equal(feed(ctx, [exe], ""), Output { code: 42, stdout: "", stderr: "" })
+    expect_equal(feed(ctx, [compiler, "check", "--", file, lib], ""), ok)
+    let empty = feed(ctx, [compiler, "check", "--"], "def main(): U64 = 1")
+    expect(empty.code == 1 && contains(empty.stderr, "lambda:1:1: error: empty module"))
+    let missing = feed(ctx, [compiler, "--", lib, fresh], "")
+    expect_equal(missing, Output { code: 66, stdout: "", stderr: format(ctx.mem, f"lambda: cannot read {fresh}\n") })
+    let duplicate = feed(ctx, [compiler, "-o", fresh, "build", "-o", exe, "--", file, lib], "")
+    expect(duplicate.code == 2 && contains(duplicate.stderr, "expected one output path after -o"))
+    absent(ctx, fresh)
+    let wrong = format(ctx.mem, f"{ctx.tmp}/bad program.jhl")
+    write(ctx, wrong, "// second\r\ndef main(): Bytes = inc(42)")
+    let bad = feed(ctx, [compiler, "-o", fresh, "--", lib, wrong], "")
+    expect(bad.code == 1 && bad.stdout == "")
+    expect(starts_with(bad.stderr, format(ctx.mem, f"{wrong}:2:21: error: expected Bytes, found U64\n")))
+    absent(ctx, fresh)
+    let obj = feed(ctx, [compiler, "object", "--target", "aarch64", "-o", fresh, "--",
+                         "lambda/examples/object_bytes.jhl"], "")
+    expect_equal(obj, ok)
+    expect_elf(Output { code: 0, stdout: read(ctx, fresh), stderr: "" }, 1, 183)
+}
+
+// A user-defined entry with the same structural layout must observe
+// binary files and empty arguments exactly once, in the given order.
+pub fn test_snapshots(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = bootstrap_lambda(ctx, compiler_source(ctx))
+    let body = `record Source(name: Bytes, contents: Bytes)
+record Output(status: U64, stdout: Bytes, stderr: Bytes)
+def main(files: List[Source], args: List[Bytes], m: U64): Output =
+    let a = headOr(files, Source("missing", "?")) in
+    let b = headOr(tail(files), Source("absent", "!")) in
+    let c = cat(headOr(args, "bad"), headOr(tail(args), "bad")) in
+    Output(0, cat(a.contents, cat(b.contents, c)), a.name)`
+    let prog = compile_program(ctx, compiler, "file consumer", body)
+    let left = format(ctx.mem, f"{ctx.tmp}/first binary")
+    let right = format(ctx.mem, f"{ctx.tmp}/second binary")
+    write(ctx, left, "A\x00B")
+    write(ctx, right, "\xffC")
+    expect_equal(feed(ctx, [prog, "", "two words", "--", left, right], "ignored"),
+                 Output { code: 0, stdout: "A\x00B\xffCtwo words", stderr: left })
+    expect_equal(feed(ctx, [prog, "", "z"], "xy"), Output { code: 0, stdout: "xy!z", stderr: "" })
+    expect_equal(feed(ctx, [prog, "", "z", "--"], "xy"), Output { code: 0, stdout: "?!z", stderr: "missing" })
+    let wrong = replace(ctx.mem, body, "name: Bytes, contents: Bytes", "name: Bytes, contents: Bytes, n: U64")
+    let altered = replace(ctx.mem, replace(ctx.mem, wrong, "\"?\")", "\"?\", 0)"), "\"!\")", "\"!\", 0)")
+    let refused = feed(ctx, [compiler], altered)
+    expect(refused.code == 1 && contains(refused.stderr, "main accepts prefixes"))
 }

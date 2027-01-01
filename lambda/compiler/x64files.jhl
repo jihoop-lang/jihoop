@@ -1,0 +1,131 @@
+// Files is a process adapter. Only argument strings supplied by the OS
+// may be passed to open. The user function receives immutable snapshots.
+// Stack slots 0, 8, 16 and 24 hold args, sources, output path and separator.
+// R12 is the current list cell, R13 its path descriptor and RBP the fd.
+
+def xFileTest(r: U64): Bytes = xRegister(0x85, r, r)
+
+def xFileRetry(number: U64): Bytes =
+    xRepeat(xEqual(), cat(xImm(0, number), "\x0f\x05\x48\x83\xf8\xfc"))
+
+// Block SIGPIPE and SIGXFSZ so writes report EPIPE and EFBIG instead of
+// killing the process. rt_sigprocmask takes a single eight-byte kernel set.
+def xFileSignals(): Bytes =
+    let mask = cat3(cat("\x68", le32(0x1001000)), xImm(7, 0), xMov(6, 4)) in
+    let args = cat3(xImm(2, 0), xImm(10, 8), xImm(0, 14)) in
+    let call = cat3("\x0f\x05", xStack(8), xFileTest(0)) in
+    cat3(mask, args, cat(call, xWhen(xNegative(), xExit(71))))
+
+def xFileFailure(verb: Bytes, status: U64): Bytes =
+    let prefix = cat(xBytes(cat("lambda: cannot ", cat(verb, " "))), xWrite(2)) in
+    let name = cat(xMov(0, 13), xWrite(2)) in
+    cat3(prefix, name, cat3(xBytes("\n"), xWrite(2), xExit(status)))
+
+// Return ZF clear iff the whole argument matches. No prefix tests or
+// unaligned reads beyond the terminating NUL of the last argument.
+def xFileIs(text: Bytes): Bytes =
+    cat3(xBytes(text), xMov(1, 13), cat(xSameInline(), xFileTest(0)))
+
+// RBX points to the link that led to R12. Splice out both nodes only
+// after checking that this is the sole -o and a path follows it.
+def xFileOption(): Bytes =
+    let error = cat3(xBytes("lambda: expected one output path after -o\n"), xWrite(2), xExit(2)) in
+    let unlink = cat3(xSave(4, 16, 13), xLoad(0, 12, 8), xSave(3, 0, 0)) in
+    let accept = cat(unlink, xJump(len(error))) in
+    let plain = cat(xFileIs("-o"), xWhen(xEqual(), accept)) in
+    let filePath = cat(xFileIs("--"), xWhen(xEqual(), plain)) in
+    let size = cat3(xLoad(13, 12, 0), xLoad(0, 13, 0), xFileTest(0)) in
+    let nonempty = cat(size, xWhen(xUnequal(), filePath)) in
+    let next = cat3(xLoad(12, 12, 8), xFileTest(12), xWhen(xUnequal(), nonempty)) in
+    let first = cat3(xLoad(0, 4, 16), xFileTest(0), xWhen(xEqual(), next)) in
+    cat(first, error)
+
+def xFileOptions(): Bytes =
+    let link = cat(xLoad(12, 3, 0), xFileTest(12)) in
+    let cut = cat3(xLoad(0, 12, 8), xSave(4, 8, 0), xSave(4, 24, 13)) in
+    let split = cat3(cut, xImm(0, 0), xSave(3, 0, 0)) in
+    let option = cat(xFileIs("-o"), xChoose(xUnequal(), xFileOption(), xLea(3, 12, 8))) in
+    let visit = cat3(xLoad(13, 12, 0), xFileIs("--"), xChoose(xUnequal(), split, option)) in
+    let loop = xRepeat(xUnequal(), cat(visit, link)) in
+    cat3(xMov(3, 4), link, xWhen(xUnequal(), loop))
+
+// In the absence of --, synthesize a single node with a null head for
+// stdin. A lone --help or --version can run without waiting for input.
+def xFileDefault(): Bytes =
+    let either = cat(xFileIs("--help"), xWhen(xEqual(), xFileIs("--version"))) in
+    let single = cat3(xLoad(13, 12, 0), xLoad(1, 12, 8), xFileTest(1)) in
+    let inspect = cat3(xLoad(12, 4, 0), xFileTest(12), xWhen(xUnequal(), cat(single, xWhen(xEqual(), either)))) in
+    let test = cat3(xImm(0, 0), inspect, xFileTest(0)) in
+    let node = cat3(xReserve(16).xCode, xSave(7, 0, 0), xSave(7, 8, 0)) in
+    let input = cat(test, xWhen(xEqual(), cat(node, xSave(4, 8, 7)))) in
+    cat3(xLoad(1, 4, 24), xFileTest(1), xWhen(xEqual(), input))
+
+// R13 refers to a borrowed argv descriptor whose payload is NUL-terminated.
+// O_WRONLY | O_CREAT | O_EXCL with mode 0700 never truncates a prior file.
+def xFileOpen(output: Bool): Bytes =
+    let name = cat(xMov(7, 13), xPayload(7)) in
+    let args = cat(xImm(6, if output then 0xc1 else 0), xImm(2, 0x1c0)) in
+    let fail = if output then xFileFailure("create", 73) else xFileFailure("read", 66) in
+    let check = cat3(xFileTest(0), xWhen(xNegative(), fail), xMov(5, 0)) in
+    cat3(name, args, cat(xFileRetry(2), check))
+
+// Linux releases the descriptor even when close reports a late error.
+// Retrying close could affect a different file.
+def xFileClose(fail: Bytes): Bytes =
+    let call = cat3(xMov(7, 5), xImm(0, 3), "\x0f\x05") in
+    cat3(call, xFileTest(0), xWhen(xNegative(), fail))
+
+// As in xReadInput, R8 is the descriptor, R9 the number of bytes read,
+// and R10 the capacity. A short read advances the cursor. Only zero ends it.
+def xFileRead(fail: Bytes): Bytes =
+    let init = cat3(xImm(10, 4096), xImm(9, 0), cat(xInputAlloc(), xMov(8, 7))) in
+    let pointer = "\x4b\x8d\x74\x08\x10" in
+    let count = cat(xMov(2, 10), xRegister(0x29, 2, 9)) in
+    let call = cat3(xMov(7, 5), xFileRetry(0), xFileTest(0)) in
+    let read = cat3(pointer, count, cat(call, xWhen(xNegative(), fail))) in
+    let more = cat3(xRegister(1, 9, 0), xRegister(0x39, 9, 10), xWhen(xEqual(), xInputGrow())) in
+    let loop = xRepeat(xUnequal(), cat3(read, more, xFileTest(0))) in
+    let finish = cat3(xSave(8, 0, 9), xMov(7, 8), xInlineOffset()) in
+    cat3(init, loop, finish)
+
+// Replace each private startup node's path by a Source before publishing
+// the list. Files are opened, consumed and closed in the specified order.
+def xFileSources(): Bytes =
+    let stdin = cat3(xBytes("<stdin>"), xMov(13, 0), xImm(5, 0)) in
+    let open = cat3(xLoad(13, 12, 0), xFileTest(13), xChoose(xEqual(), stdin, xFileOpen(false))) in
+    let fail = xFileFailure("read", 66) in
+    let blank = cat(xBytes(""), xMov(13, 0)) in
+    let close = cat3(xLoad(1, 12, 0), xFileTest(1), xChoose(xEqual(), blank, xFileClose(fail))) in
+    let source = cat3(xReserve(16).xCode, xSave(7, 0, 13), xSave(7, 8, 8)) in
+    let next = cat3(xSave(12, 0, 7), xLoad(12, 12, 8), xFileTest(12)) in
+    let visit = cat3(cat(open, xFileRead(fail)), close, cat(source, next)) in
+    cat3(xLoad(12, 4, 8), xFileTest(12), xWhen(xUnequal(), xRepeat(xUnequal(), visit)))
+
+// Advance until the complete payload is written. A zero-byte write while
+// bytes remain is an error. Do not unlink a path on error since a different
+// process could already have replaced it.
+def xFileWrite(fail: Bytes): Bytes =
+    let init = cat3(xLoad(6, 3, 8), xLoad(2, 6, 0), xPayload(6)) in
+    let check = cat3(xFileRetry(1), xFileTest(0), xWhen(14, fail)) in
+    let advance = cat(xRegister(1, 6, 0), xRegister(0x29, 2, 0)) in
+    let loop = xRepeat(xUnequal(), cat(check, advance)) in
+    cat3(init, xMov(7, 5), cat(xFileTest(2), xWhen(xUnequal(), loop)))
+
+def xFileResult(): Bytes =
+    let diagnostic = cat(xLoad(0, 3, 16), xWrite(2)) in
+    let finish = cat(diagnostic, cat3(xLoad(7, 3, 0), xImm(0, 60), "\x0f\x05")) in
+    let status = cat3(xLoad(1, 3, 0), xFileTest(1), xWhen(xUnequal(), finish)) in
+    let stdout = cat3(xBytes("<stdout>"), xMov(13, 0), xImm(5, 1)) in
+    let select = xChoose(xEqual(), stdout, cat(status, xFileOpen(true))) in
+    let filePath = cat3(xMov(3, 0), xLoad(13, 4, 16), xFileTest(13)) in
+    let fail = xFileFailure("write", 74) in
+    let close = cat3(xLoad(1, 4, 16), xFileTest(1), xWhen(xUnequal(), xFileClose(fail))) in
+    cat3(cat(filePath, select), xFileWrite(fail), cat(close, finish))
+
+def xFilesStart(entry: U64): Bytes =
+    let init = cat3(xMov(13, 4), xImm(14, 0), xImm(15, 0)) in
+    let frame = cat3(xFileSignals(), xArguments(), "\x6a\x00\x6a\x00\x6a\x00\x50") in
+    let sources = cat3(xFileOptions(), xFileDefault(), xFileSources()) in
+    let args = cat3(xLoad(0, 4, 8), xLoad(1, 4, 0), "\x50\x51\x6a\x3e") in
+    let call = cat(xCall(xServices() + entry), xStack(24)) in
+    cat3(cat(init, frame), sources, cat3(args, call, xFileResult()))
