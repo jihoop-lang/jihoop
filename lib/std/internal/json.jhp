@@ -240,8 +240,10 @@ fn number(p: *Parser, v: *Value, input: []u8) -> bool {
     true
 }
 
-fn value(p: *Parser, depth: i64) -> *Value {
-    if depth > 64 { return reject(p, "JSON nesting exceeds depth 64") }
+const MAX_DEPTH = 64
+
+// Read a scalar or the opening delimiter of a container.
+fn node(p: *Parser) -> *Value {
     if p.nodes >= 131072 { return reject(p, "JSON exceeds 131072 values") }
     p.nodes += 1
     let v = alloc_one(Value, p.mem)
@@ -252,34 +254,6 @@ fn value(p: *Parser, depth: i64) -> *Value {
     if c == '{' || c == '[' {
         p.pos += 1
         v.kind = if c == '{' { OBJECT } else { ARRAY }
-        let stop: u8 = if c == '{' { '}' } else { ']' }
-        space(p)
-        if take(p, stop) { return v }
-        var link = &v.first
-        while true {
-            var key: *u8 = null
-            if c == '{' {
-                var k = zeroed(Value)
-                if !string(p, &k, true) { return null }
-                key = k.data
-                space(p)
-                if !take(p, ':') { return reject(p, "expected ':' after object key") }
-                space(p)
-            }
-            let child = value(p, depth + 1)
-            if child == null { return null }
-            child.key = key
-            *link = child
-            link = &child.next
-            space(p)
-            if take(p, stop) { return v }
-            if !take(p, ',') {
-                if c == '{' { return reject(p, "expected ',' or '}'") }
-                return reject(p, "expected ',' or ']'")
-            }
-            space(p)
-            if peek(p) == stop { return reject(p, "trailing comma") }
-        }
     } else if c == '"' {
         v.kind = STRING
         if !string(p, v, false) { return null }
@@ -297,6 +271,71 @@ fn value(p: *Parser, depth: i64) -> *Value {
         }
     }
     v
+}
+
+// Read siblings until a child container opens or the parent closes.
+// Return the open child, the finished parent, or null on error.
+fn read_level(p: *Parser, parent: *Value, last: *Value, depth: i64) -> *Value {
+    var previous = last
+    let object = parent.kind == OBJECT
+    let stop: u8 = if object { '}' } else { ']' }
+    while true {
+        space(p)
+        if take(p, stop) { break }
+        if previous != null {
+            if !take(p, ',') {
+                if object { return reject(p, "expected ',' or '}'") }
+                return reject(p, "expected ',' or ']'")
+            }
+            space(p)
+            if peek(p) == stop { return reject(p, "trailing comma") }
+        }
+        var key: *u8 = null
+        if object {
+            var k = zeroed(Value)
+            if !string(p, &k, true) { return null }
+            key = k.data
+            space(p)
+            if !take(p, ':') { return reject(p, "expected ':' after object key") }
+            space(p)
+        }
+        // An empty container at depth 64 is valid. Report an excess
+        // level at the start of its first child, after any object key.
+        if depth == MAX_DEPTH { return reject(p, "JSON nesting exceeds depth 64") }
+        let child = node(p)
+        if child == null { return null }
+        child.key = key
+        if previous == null { parent.first = child } else { previous.next = child }
+        if child.kind == ARRAY || child.kind == OBJECT { return child }
+        previous = child
+    }
+    parent
+}
+
+// Flat documents need no parent array. On the way up, the container
+// that just closed is the previous child when resuming its parent.
+fn contents(p: *Parser, root: *Value) -> *Value {
+    if take(p, if root.kind == OBJECT { '}' } else { ']' }) { return root }
+    var current = read_level(p, root, null, 0)
+    if current == null || current == root { return current }
+    var parents = zeroed([MAX_DEPTH]*Value)
+    var parent = root
+    var depth = 0
+    while current != null && 0 <= depth <= parents.len {
+        if current == parent {
+            if depth == 0 { return root }
+            depth -= 1
+            parent = parents[depth]
+            current = read_level(p, parent, current, depth)
+        } else {
+            if depth == parents.len { return reject(p, "JSON nesting exceeds depth 64") }
+            parents[depth] = parent
+            depth += 1
+            parent = current
+            current = read_level(p, parent, null, depth)
+        }
+    }
+    null
 }
 
 // Parse one complete document, rejecting invalid UTF-8 and NUL in object keys.
@@ -323,7 +362,10 @@ pub fn parse_slice(a: *Arena, data: []u8, issue: *JsonError) -> *Value {
     p.mem = a
     p.data = data
     space(&p)
-    let root = value(&p, 0)
+    var root = node(&p)
+    if root != null && (root.kind == OBJECT || root.kind == ARRAY) {
+        root = contents(&p, root)
+    }
     if root != null {
         space(&p)
         if p.pos == data.len { return root }
@@ -440,6 +482,39 @@ pub fn quote_bytes(b: *Buffer, data: *u8, n: i64) { quote_counted(b, data, n); }
 
 pub fn quote(b: *Buffer, s: *u8) { quote_slice(b, from_c(s)); }
 
+// Emit a run of siblings until the next nested container. Resume with
+// its next sibling after closing it. Flat arrays need no parent stack.
+fn append_level(b: *Buffer, parent: *Value, start: *Value, total: *i64) -> *Value {
+    let object = parent.kind == OBJECT
+    let first = parent.first
+    var size = *total
+    if start == first {
+        if b != null { push(b, if object { '{' } else { '[' }) }
+        size += 2
+    }
+    var child = start
+    while child != null {
+        if child != first {
+            if b != null { push(b, ',') }
+            size += 1
+        }
+        if object {
+            size += quote_slice(b, from_c(child.key)) + 1
+            if b != null { push(b, ':') }
+        }
+        if child.kind == OBJECT || child.kind == ARRAY { break }
+        if child.kind == STRING { size += quote_counted(b, child.data, child.size) }
+        else {
+            if b != null { append(b, child.data, child.size) }
+            size += child.size
+        }
+        child = child.next
+    }
+    if child == null && b != null { push(b, if object { '}' } else { ']' }) }
+    *total = size
+    child
+}
+
 // Append one decoded JSON value, preserving field order, duplicate
 // names and the spelling of numbers. A null buffer just measures it.
 // A missing value writes nothing. A JSON null writes four bytes.
@@ -450,22 +525,34 @@ pub fn append_value(b: *Buffer, item: *Value) -> i64 {
         if b != null { append(b, item.data, item.size) }
         return item.size
     }
-    let object = item.kind == OBJECT
-    if b != null { push(b, if object { '{' } else { '[' }) }
-    var size = 2
-    var child = item.first
-    while child != null {
-        if child != item.first {
-            if b != null { push(b, ',') }
-            size += 1
-        }
-        if object {
-            size += quote_slice(b, from_c(child.key)) + 1
-            if b != null { push(b, ':') }
-        }
-        size += append_value(b, child)
-        child = child.next
+    if item.first == null {
+        if b != null { append(b, if item.kind == OBJECT { "{}" } else { "[]" }, 2) }
+        return 2
     }
-    if b != null { push(b, if object { '}' } else { ']' }) }
-    size
+    var size = 0
+    var nested = append_level(b, item, item.first, &size)
+    if nested == null { return size }
+    var parents = zeroed([MAX_DEPTH]*Value)
+    var depth = 0
+    var parent = item
+    while 0 <= depth <= parents.len {
+        if nested != null {
+            // Only an empty container can occupy the deepest level.
+            if depth == parents.len || (depth + 1 == parents.len && nested.first != null) { break }
+            parents[depth] = parent
+            depth += 1
+            parent = nested
+            nested = append_level(b, parent, parent.first, &size)
+        } else {
+            // Stop before any siblings of the selected subtree.
+            if depth == 0 { return size }
+            let next = parent.next
+            depth -= 1
+            parent = parents[depth]
+            if next != null { nested = append_level(b, parent, next, &size) }
+            else if b != null { push(b, if parent.kind == OBJECT { '}' } else { ']' }) }
+        }
+    }
+    fatal("JSON nesting exceeds depth 64")
+    0
 }

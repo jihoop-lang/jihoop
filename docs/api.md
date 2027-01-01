@@ -240,6 +240,9 @@ the four bytes `null`. Pass unmodified nodes from the reader.
 The reader accepts up to 131,072 values, counting each container as one
 value. The root has depth 0 and the deepest value can have depth 64.
 Object names must contain no NUL bytes. Strings must use valid UTF-8.
+The reader and encoder track nesting with a fixed array of 64 parent
+pointers. You can build the [JSON selector](../examples/script/json_get.jhp)
+with `--target wasm32 --static-safety`.
 
 For input already in a byte slice, `json.parse_slice(mem, bytes, null)`
 reads directly from that view and returns null on failure. Pass
