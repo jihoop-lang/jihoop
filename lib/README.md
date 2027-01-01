@@ -1,103 +1,121 @@
-# jihoop libraries
+# Words and memory in Jihoop
 
-Each directory directly under `lib/` is an installed library.
-`import "@std/io.jhp" as io` loads [std/io.jhp](std/io.jhp) and makes
-`io.println` available in the importing module. Use `jihoop doc modules`
-for [visibility, aliases and re-exports](../docs/modules.md).
+Check or build an example by naming its entry file. Jihoop resolves
+each relative import from the directory that contains it. For example,
+[dot.jhl](../examples/dot.jhl) uses these two imports.
 
-`import std` and `import libjihoop` each select the library's `mod.jhp`.
-The [portable root](std/mod.jhp) exposes `std.io` and its siblings.
-The [runtime root](libjihoop/mod.jhp) separates the target platform from
-startup code. A dotted import like `import std.io` loads that file and
-its own dependencies.
+~~~jhl
+import "../lib/memory.jhl" { load64LE, encode64LE }
+import "../lib/word.jhl" { Wide64, addCarry, addWithCarry, mulWide }
+~~~
 
-[`jihoop cc`](../docs/c.md) uses the bundled [C headers](libjihoop/include/)
-and a [small runtime](libjihoop/c.jhp) built on the same platform interfaces as Jihoop programs.
-Use `import "stdlib.h" as c` to call `c.strtol` directly from Jihoop.
-The [example](../examples/c_import.jhp) prints a number and its unit.
-For the available declarations, run `jihoop translate-c stdlib.h`.
+Run the commands below from the repository root with a working
+`out/jihoop`. Choose a fresh name for each output file.
 
-| Root | Contents |
+~~~sh
+out/jihoop check examples/dot.jhl
+out/jihoop prove lib/laws.jhl
+out/jihoop build -o out/dot examples/dot.jhl
+printf '\003\0\0\0\0\0\0\0\005\0\0\0\0\0\0\0' | out/dot | od -An -tx1
+~~~
+
+The last line gives `0f` followed by fifteen zero bytes. Each 16-byte
+record in [dot.jhl](../examples/dot.jhl) contains two little-endian
+unsigned 64-bit words. The state transition multiplies them and adds
+the full product to two accumulator words, passing the low carry into
+the high addition. Each recursive call consumes one record. Reading
+from the end preserves the exact sum because every product is
+nonnegative. The empty input gives zero. A partial record exits 1 and
+overflow beyond 128 bits exits 2. Neither case writes a partial sum.
+
+## Proof libraries
+
+| Sources | Property |
 | --- | --- |
-| [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [heap objects](std/heap.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
-| [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp), [Jihoox](libjihoop/platform.jihoox.jhp), [macOS](libjihoop/macos.jhp), [Windows](libjihoop/windows.jhp), [UEFI](libjihoop/uefi.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
+| [bits](bits.jhl) and [bits_laws](bits_laws.jhl) | Carry and borrow equations by induction over arbitrary bit columns, interpreted as natural numbers |
+| [product](product.jhl) | A two-word product, quotient and remainder bounds for any positive radix |
+| [width](width.md) and [width_laws](width_laws.jhl) | Word widths, masking invariants, conversions and checked constructors |
+| [bounded](bounded.jhl) and [bounded_laws](bounded_laws.jhl) | A length-indexed image and address type, updates, and the values preserved by an exchange |
+| [paths](paths.jhl) and [path_laws](path_laws.jhl) | Inverting transport, recovering both actions, and the round trip for paths |
+| [equivalence](equivalence.jhl) and [univalence](univalence.jhl) | Univalence at every universe level via contractible fibers |
 
-[Slice helpers](std/slice.jhp), [arena vectors](std/vec.jhp),
-[byte strings](std/string.jhp) and [hash maps](std/hashmap.jhp) are available
-through `import std`. Import [std.sort](std/sort.jhp) separately for generic
-heapsort and verified integer algorithms. See the [collection example](../docs/api.md#slices-and-collections).
+The [product example](../examples/product.jhl) uses unary
+natural numbers and `exactProduct`. The compiler loads the column and
+carry proofs through [bits_laws.jhl](bits_laws.jhl). The example below
+multiplies 12 by 34 and prints `0408`.
 
-Use [std.package](std/package.jhp) in [project.jhp](../docs/project.md) and
-[std.testing](std/testing.jhp) for [test cases](../docs/testing.md).
-On a native host, import [std.task](std/task.jhp), [std.build](std/build.jhp)
-or [std.ci](std/ci.jhp) directly. The [task guide](../docs/tasks.md) shows
-how to run commands with literal arguments and test their output.
+~~~sh
+out/jihoop prove lib/product.jhl
+printf '1234\n' | out/jihoop run examples/product.jhl
+out/jihoop prove lib/bounded_laws.jhl
+out/jihoop prove lib/univalence.jhl
+~~~
 
-Use `import std.verified as verified` for opt-in [checked collections](std/verified.jhp).
-The [guide](../docs/separation.md) explains ownership, the strict BST
-precondition and how to check exported resource and arithmetic witnesses.
+Use the [module guide](../modules.md) for import aliases and re-exports.
 
-For [functor laws](../docs/functors.md), import
-[`std.verified.functor`](std/verified/functor.jhp) directly. The pure
-[`Maybe` and `List` models](std/verified/functor_models.jhp) supply
-checked instances for composing maps and lifting equivalences.
+## Arithmetic
 
-[Balanced sets](std/verified/balanced.jhp) and the [four-slot map](std/verified/hashmap.jhp)
-have separate [finite model checks](../docs/pcc.md) with `out/jproof --collections`.
+[Word arithmetic](word.jhl) operates on 64-bit machine words.
+Let M = 2⁶⁴ and let a flag denote 0 or 1. All results below describe
+unsigned integers. The equations are over mathematical integers, even
+when a machine result wraps.
 
-Use `import "@std/prelude.jhp" *` for the common I/O, numeric, arena,
-byte string, Option and Result helpers. [Numbers](std/number.jhp)
-include decimal formatting for floats and full-range unsigned integers.
-Import [file](std/file.jhp), [utf8](std/utf8.jhp) and [env](std/env.jhp)
-directly or use their namespaces under `std`.
-On Linux, macOS and Windows, import [ffi](std/ffi.jhp), [directory](std/directory.jhp)
-and [atomic](std/atomic.jhp) separately. Use [process](std/process.jhp),
-[path](std/path.jhp) and [time](std/time.jhp) to [run a command](../docs/targets.md#native-processes-and-paths).
-See [native threads and terminals](../docs/targets.md#native-threads-and-terminals)
-for the lifetime rules of [thread](std/thread.jhp) and [terminal](std/terminal.jhp).
-Linux also provides [Unix sockets](libjihoop/socket.jhp) through `import libjihoop.socket`.
+| Call | Returned fields and meaning |
+| --- | --- |
+| `addWithCarry(x, y, c)` | sum + M × carry = x + y + c |
+| `subWithBorrow(x, y, b)` | difference − M × borrow = x − y − b |
+| `addCarry(x, y)`, `subBorrow(x, y)` | Same equations with input flag zero |
+| `mulWide(x, y)` | low + M × high = x × y |
+| `rotateLeft(x, n)`, `rotateRight(x, n)` | Rotate by n modulo 64 positions |
+| `byteSwap(x)` | Reverse the order of eight bytes |
+| `popcount(x)` | Number of set bits |
+| `countLeadingZeros(x)`, `countTrailingZeros(x)` | Number of zero bits before the first set bit from the specified end, 64 for zero |
 
-Use [byte string comparisons](std/bytes.jhp) for NUL-terminated strings.
-[Buffer operations](std/arena.jhp) append strings and integers or borrow a
-NUL-terminated view of the bytes. See [strings and buffers](../docs/language.md#building-strings).
-Read [file metadata](libjihoop/file.jhp) with `platform.os_file_info`.
-On Linux, Jihoox and macOS, `platform.os_set_permissions(fd, 0o640)` changes access bits on
-an open file.
-See [files and directories](../docs/targets.md#files-and-directories) for
-error handling, link resolution and directory entry lifetimes.
+The low word of a wide product is the modular product `x * y`. The high
+word uses four 32-by-32 multiplications. For B = 2³² the largest partial
+product is (B − 1)². Adding one half-word contributes at most B − 1, so
+each intermediate cross term stays below B².
 
-The [libmath package](https://jihoop-lang.github.io/libmath/docs/math/)
-provides mathematical structures and proofs as a Git dependency.
+## Memory
 
-On Linux and [Jihoox](../docs/targets.md#x86-64-jihoox) the compiler carries the startup code, termination and the raw
-system call interface. Even a standalone compiler can build a program
-with only `main`. A [custom Linux entry](../examples/native/start.jhp) can
-read the initial stack. A [custom Jihoox entry](../docs/targets.md#x86-64-jihoox)
-can take a pointer to [`Launch`](libjihoop/jihoox.jhp).
-The Linux wrappers use [x86-64](libjihoop/numbers.jhp) or
-[AArch64](libjihoop/numbers.aarch64.jhp) constants. Raw failures are
-negative Linux error numbers. The compiler links reachable definitions
-from source. No separate archive, external assembler or C runtime is
-required.
+[Memory operations](memory.jhl) take unsigned byte offsets with no
+alignment requirement.
+A range fits when the offset is at most the image length and the
+width is at most the remaining length. Checking the subtraction
+after the offset comparison avoids a wrapped end address.
 
-JX64 programs use [Jihoox service numbers](libjihoop/jihoox.jhp).
-Use [`libjihoop.kernel`](libjihoop/kernel.jihoox.jhp) to query the
-current process with `kernel.services()` or inspect a program with
-`kernel.inspect(path)`. The [JX64 reader](libjihoop/jx.jhp) also works
-on other targets when the file bytes are already in memory.
-Use `std.thread.cpu_count()` for the calling thread's available CPUs and
-`std.thread.current_cpu()` for its current CPU. `std.process` uses the
-[Jihoox spawn call](libjihoop/jihoox.jhp) to launch a child with its own
-arguments, environment, working directory and standard streams.
+| Operation | Result |
+| --- | --- |
+| `load8`, `load16LE`, `load32LE`, `load64LE` | `WordRead` with `ok` and `value`. A failed read gives false and zero. |
+| `encode16LE`, `encode32LE`, `encode64LE` | Bytes containing the low 16, 32 or 64 bits |
+| `store8`, `store16LE`, `store32LE`, `store64LE` | `MemoryWrite` with `ok` and `memory`. A failed write gives false and the original bytes. |
+| `writeBytes(memory, offset, payload)` | Replace exactly the payload length, even for overlapping input slices |
+| `loadWord(memory, offset, width, little)` | Read 1–8 bytes. The width is in bytes. An invalid width fails. |
 
-[Native startup on macOS and Windows](libjihoop/desktop.jhp) converts the
-host's arguments and environment into the same pointer vectors. Use
-`import libjihoop.platform as os` for the file, I/O and memory interfaces.
-`os.HOST_TARGET` is the target of the program. Compare it with the named
-constants in [libjihoop.target](libjihoop/target.jhp). For separate source
-implementations use siblings such as `.jihoox.jhp`, `.macos.jhp` or `.windows.jhp`.
+Use `BE` in place of `LE` for big-endian order. Byte i of a little-endian
+word contributes `byte × 256^i`. In big-endian order the exponent is
+`width − 1 − i`. A successful write preserves both length and all bytes
+outside the selected range. The caller can still use the old value.
 
-Use relative imports within a library so it also works in a dependency
-checkout. `JIHOOP_LIB` selects the directory containing both roots.
-[Package aliases](../docs/packages.md) can pin a different copy of a library
-except for the reserved `std` alias.
+The [entry example](../examples/entry.jhl) reads an ELF64 executable
+as bytes and finds its entry point and corresponding file offset.
+
+~~~sh
+out/jihoop build -o out/entry examples/entry.jhl
+out/jihoop build --target aarch64-linux -o out/hello.elf examples/closure.jhl
+out/entry < out/hello.elf
+~~~
+
+The reader accepts little-endian x86-64 and AArch64 `ET_EXEC` headers
+with ordinary 56-byte program headers. It requires the entry byte to lie in the file-backed
+part of an executable load segment. It checks only the fields needed
+for that lookup.
+
+## What the kernel checks
+
+The [laws](laws.jhl) use path equality and computation. Parameterized
+paths cover arbitrary arguments, including reading a byte after a
+write and preserving the memory length. Closed paths exercise specific
+boundary cases, such as the largest word product, unaligned loads and
+overlapping writes. These checks concern source definitions. They do
+not certify every arithmetic equation above or the emitted binary.
