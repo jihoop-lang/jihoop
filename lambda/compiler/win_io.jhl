@@ -1,0 +1,89 @@
+// Synchronous byte I/O for redirected handles. The Windows ABI preserves
+// RBP (handle), RSI (buffer) and RDI (length) across every API call.
+def wHandle(fd: U64): Bytes =
+    cat3(xImm(1, 0xfffffff6 - fd), wApi(wiGetStdHandle()), xMov(5, 0))
+
+// ReadFile and WriteFile take five arguments. Windows writes a DWORD
+// count to our scratch cell. Never trust the upper half of that cell.
+def wTransfer(api: U64): Bytes =
+    let args = cat3(xMov(1, 5), xLea(9, 4, 80), cat(xImm(0, 0), xSave(4, 32, 0))) in
+    cat3(wEnter(), args, cat(wInvoke(api), wTest()))
+
+def wLimit(n: U64): Bytes =
+    cat(xImm(0, n), cat(xRegister(0x39, 8, 0), "\x4c\x0f\x47\xc0"))
+
+// A closed input pipe is EOF, as is ERROR_HANDLE_EOF from a disk handle.
+// Other failures return -1 so the caller can distinguish them from EOF.
+def wReadChunk(): Bytes =
+    let test = cat("\x83\xf8\x6d", xWhen(xUnequal(), "\x83\xf8\x26")) in
+    let fail = cat3(wInvoke(wiGetLastError()), test, xChoose(xEqual(), xImm(0, 0), xImm(0, 0 - 1))) in
+    let read = cat(wLimit(65536), wTransfer(wiReadFile())) in
+    cat3(read, xChoose(xUnequal(), wDword(80), fail), wLeave())
+
+// Grow a private flat descriptor when a short read fills the current
+// region. The capacity is the word at [rsp]. RAX keeps the byte count.
+def wGrow(): Bytes =
+    let reserve = cat(xMov(8, 7), xRegister(1, 7, 7)) in
+    let alloc = cat3(xSave(4, 0, 7), xLea(7, 7, 16), wAlloc()) in
+    let copy = cat3(xLea(6, 6, 16), xMov(9, 7), xLea(7, 7, 16)) in
+    let finish = cat3(cat(xMov(1, 8), "\xf3\xa4"), xMov(6, 9), xMov(7, 8)) in
+    cat3(reserve, alloc, cat(copy, finish))
+
+// A console input handle reads UTF-16 words. Count bytes while growing
+// the buffer and convert once to preserve surrogate pairs across reads.
+def wReadWide(): Bytes =
+    let count = cat("\x49\xd1\xe8", wLimit(16384)) in
+    let size = cat(wDword(80), xRegister(1, 0, 0)) in
+    let read = cat(count, wTransfer(wiReadConsoleW())) in
+    cat3(read, xChoose(xUnequal(), size, xImm(0, 0 - 1)), wLeave())
+
+def wReadAdvance(wide: Bool, line: Bool): Bytes =
+    let add = cat3(xRegister(1, 7, 0), xMemory(0x3b, 7, 4, 0), xWhen(xEqual(), wGrow())) in
+    let end = if wide then "\x66\x83\x7c\x3e\x0e\x0a" else "\x80\x7c\x3e\x0f\x0a" in
+    let advance = if line then cat3(add, end, xWhen(xEqual(), xImm(0, 0))) else add in
+    if not(wide) then advance else
+    cat("\x66\x83\x7c\x3e\x10\x1a", xChoose(xEqual(), xImm(0, 0), advance))
+
+// Return a descriptor or NULL. An empty file is a successful read. Line
+// mode never fetches the next line, even from an already-buffered pipe.
+def wReadBuffer(wide: Bool, line: Bool): Bytes =
+    let init = cat3(cat("\x68", le32(4096)), xReserve(4112, true).xCode, cat(xMov(6, 7), xImm(7, 0))) in
+    let size = if line then xImm(8, if wide then 2 else 1)
+               else cat(xLoad(8, 4, 0), xRegister(0x29, 8, 7)) in
+    let args = cat(size, "\x48\x8d\x54\x3e\x10") in
+    let read = cat(args, if wide then wReadWide() else wReadChunk()) in
+    let more = cat(xWhen(15, wReadAdvance(wide, line)), xFileTest(0)) in
+    let body = cat3(read, xFileTest(0), more) in
+    let normal = cat3(xSave(6, 0, 7), "\x48\xc7\x46\x08\x10\x00\x00\x00", xMov(0, 6)) in
+    let convert = cat3(xLea(6, 6, 16), "\x48\xd1\xef", wUtf8(false)) in
+    let finish = if wide then cat(xFileTest(7), xChoose(xEqual(), xBytes(""), convert)) else normal in
+    let result = cat3(xStack(8), xFileTest(0), xChoose(xEqual(), finish, xImm(0, 0))) in
+    cat3(init, xRepeat(15, body), result)
+
+def wReadInput(line: Bool): Bytes =
+    cat(wIsConsole(), xChoose(xUnequal(), wReadBuffer(true, line), wReadBuffer(false, line)))
+
+// Keep console transfers small and avoid splitting surrogate pairs.
+def wConsoleLimit(): Bytes =
+    let high = "\x0f\xb7\x86\xfe\x7f\x00\x00\x25\x00\xfc\x00\x00\x3d\x00\xd8\x00\x00" in
+    let bounded = cat3(xMov(8, 0), high, xWhen(xEqual(), "\x49\xff\xc8")) in
+    cat3(xImm(0, 16384), xRegister(0x39, 8, 0), xWhen(xAbove(), bounded))
+
+// Write RSI at most 64 KiB per call. A failed or zero-byte transfer stops
+// the loop with RDI nonzero. Return ZF set exactly on complete success.
+def wWriteAll(wide: Bool): Bytes =
+    let args = cat3(xMov(2, 6), xMov(8, 7), if wide then wConsoleLimit() else wLimit(65536)) in
+    let api = if wide then wiWriteConsoleW() else wiWriteFile() in
+    let write = cat3(wTransfer(api), xWhen(xUnequal(), wDword(80)), wLeave()) in
+    let next = if wide then "\x48\x8d\x34\x46" else xRegister(1, 6, 0) in
+    let advance = cat(next, xRegister(0x29, 7, 0)) in
+    let body = cat3(cat(args, write), wTest(), xWhen(xUnequal(), advance)) in
+    cat3(xFileTest(7), xWhen(xUnequal(), xRepeat(xUnequal(), body)), xFileTest(7))
+
+def wOutputBytes(): Bytes = cat3(xLoad(7, 0, 0), xMov(6, 0), xPayload(6))
+
+def wWriteStandard(fd: U64): Bytes =
+    let send = cat3(wHandle(fd), wIsConsole(), xChoose(xUnequal(), wWriteConsole(), wWriteAll(false))) in
+    cat3(wOutputBytes(), xFileTest(7), xWhen(xUnequal(), send))
+
+def wWrite(fd: U64): Bytes = cat(wWriteStandard(fd), xWhen(xUnequal(), wExit(74)))

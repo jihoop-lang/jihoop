@@ -1,63 +1,75 @@
-// The user function is pure. Only this generated process adapter touches
+// The batch process adapter shared by Linux and macOS handles
 // stdin, argv, stdout or stderr. X19..X22 remain live across services.
-def aRetry(call: Bytes): Bytes =
-    // CMN X0,#4 recognizes Linux -EINTR before treating errors as fatal.
-    cat(aRepeat(aEq(), cat(call, le32(0xb100101f))), aCheck(74))
+def aRetryOn(call: Bytes, host: AHost): Bytes =
+    // CMN X0,#4 recognizes -EINTR before treating errors as fatal.
+    cat(aRepeat(aEq(), cat(call, le32(0xb100101f))), aChecked(74, host))
 
-def aInputAlloc(): Bytes = cat(aAdjust(3, 21, 16), aCall(xAllocate()))
+def aInputSpace(desktop: Bool): Bytes = cat(aAdjust(3, 21, 16), aInvokeAt(xAllocate(), desktop))
 
-def aInputGrow(): Bytes =
-    let allocate = cat(aAdd(21, 21, 21), aInputAlloc()) in
+def aGrowInput(desktop: Bool): Bytes =
+    let allocate = cat(aAdd(21, 21, 21), aInputSpace(desktop)) in
     let cursors = cat3(aAdjust(5, 19, 16), aAdjust(6, 3, 16), aMov(7, 20)) in
     cat3(allocate, cursors, cat(aMove(), aMov(19, 3)))
 
 // X19 is the descriptor, X20 is used length, X21 is capacity. Continue
 // reading after a short read. Only a zero result terminates the loop.
-def aReadInput(): Bytes =
-    let init = cat3(aImm(20, 0), aImm(21, 4096), cat(aInputAlloc(), aMov(19, 3))) in
+def aReadOn(host: AHost): Bytes =
+    let desktop = host.desktop in
+    let init = cat3(aImm(20, 0), aImm(21, 4096), cat(aInputSpace(desktop), aMov(19, 3))) in
     let args = cat3(aAdjust(1, 19, 16), aAdd(1, 1, 20), aSub(2, 21, 20)) in
-    let read = cat(args, aRetry(cat(aImm(0, 0), aSys(63)))) in
-    let fill = cat3(aAdd(20, 20, 0), aCmp(20, 21), aWhen(aEq(), aInputGrow())) in
+    let read = cat(args, aRetryOn(cat(aImm(0, 0), host.readCall), host)) in
+    let fill = cat3(aAdd(20, 20, 0), aCmp(20, 21), aWhen(aEq(), aGrowInput(desktop))) in
     let back = aJump(0 - len(read) - 4 - len(fill)) in
     let loop = cat(read, aWhen(aNe(), cat(fill, back))) in
     let finish = cat3(aMov(3, 19), aSave(3, 0, 20), aFlat()) in
     cat3(init, loop, cat(finish, aMov(0, 3)))
 
-// The original stack starts with argc. Build the list from the final
-// argument to argv[1]. The descriptor can refer to the original string.
-def aArguments(): Bytes =
+// Linux provides argc followed by the argv array. The Mach-O prologue
+// saves the argc and argv registers as two words. The string bytes remain
+// valid throughout execution in both cases.
+def aArgumentsOn(desktop: Bool): Bytes =
     let init = cat3(aLoad(19, 26, 0), aImm(22, 0), aAdjust(19, 19, 0 - 1)) in
     let offset = cat3(aImm(9, 3), aReg(0x9ac02000, 9, 19, 9), aAdd(9, 26, 9)) in
-    let item = cat3(offset, aLoad(20, 9, 8), aImm(21, 0 - 1)) in
+    let item = cat3(offset, aLoad(20, 9, if desktop then 0 else 8), aImm(21, 0 - 1)) in
     let next = cat3(aAdjust(21, 21, 1), aAdd(9, 20, 21), aLoadByte(9, 9)) in
     let scan = aRepeat(aNe(), cat(next, aTest(9))) in
-    let reserve = cat3(aImm(3, 32), aCall(xAllocate()), aAdjust(4, 3, 16)) in
+    let reserve = cat3(aImm(3, 32), aInvokeAt(xAllocate(), desktop), aAdjust(4, 3, 16)) in
     let cell = cat3(aSave(3, 0, 4), aSave(3, 8, 22), aMov(22, 3)) in
     let value = cat3(aSave(4, 0, 21), aSub(9, 20, 4), aSave(4, 8, 9)) in
     let dec = cat(aAdjust(19, 19, 0 - 1), aTest(19)) in
     let loop = aRepeat(aNe(), cat3(cat(item, scan), cat(reserve, cell), cat(value, dec))) in
-    cat3(cat(init, aTest(19)), aWhen(12, loop), aMov(0, 22))
+    let argv = if desktop then aLoad(26, 26, 8) else "" in
+    cat3(cat3(init, argv, aTest(19)), aWhen(12, loop), aMov(0, 22))
 
-def aWrite(fd: U64): Bytes =
+def aWriteOn(fd: U64, host: AHost): Bytes =
     let prepare = cat3(aLoad(2, 0, 0), aMov(1, 0), aPayload(1)) in
-    let write = aRetry(cat(aImm(0, fd), aSys(64))) in
+    let write = aRetryOn(cat(aImm(0, fd), host.writeCall), host) in
     let advance = cat3(aAdd(1, 1, 0), aSub(2, 2, 0), aTest(2)) in
-    let loop = aRepeat(aNe(), cat3(write, aWhen(aEq(), aExit(74)), advance)) in
+    let loop = aRepeat(aNe(), cat3(write, aWhen(aEq(), aTerminate(74, host)), advance)) in
     cat3(prepare, aTest(2), aWhen(aNe(), loop))
 
-def aResult(mode: Bytes): Bytes =
-    if same(mode, "U64") then aSys(93) else
-    if same(mode, "Bytes") then cat(aWrite(1), aExit(0)) else
-    let out = cat(aLoad(0, 19, 8), aWrite(1)) in
-    let err = cat(aLoad(0, 19, 16), aWrite(2)) in
-    cat3(aMov(19, 0), cat(out, err), cat(aLoad(0, 19, 0), aSys(93)))
+def aResultOn(mode: Bytes, host: AHost): Bytes =
+    if same(mode, "U64") then host.terminate else
+    if same(mode, "Bytes") then cat(aWriteOn(1, host), aTerminate(0, host)) else
+    let out = cat(aLoad(0, 19, 8), aWriteOn(1, host)) in
+    let err = cat(aLoad(0, 19, 16), aWriteOn(2, host)) in
+    cat3(aMov(19, 0), cat(out, err), cat(aLoad(0, 19, 0), host.terminate))
 
-def aStartup(entry: U64, params: U64, mode: Bytes): Bytes =
+def aStartup(entry: U64, params: U64, mode: Bytes, host: AHost): Bytes =
     let init = cat3(aMov(26, 31), aImm(27, 0), aImm(28, 0)) in
-    let input = if params == 0 then "" else cat(aReadInput(), aPush(0)) in
-    let args = if params >= 2 then cat(aArguments(), aPush(0)) else "" in
-    let arch = if params == 3 then cat(aImm(0, 183), aPush(0)) else "" in
-    cat3(cat(init, input), cat(args, arch), cat(aCall(xServices() + entry), aResult(mode)))
+    let input = if params == 0 then "" else cat(aReadOn(host), aPush(0)) in
+    let args = if params >= 2 then cat(aArgumentsOn(host.desktop), aPush(0)) else "" in
+    let arch = if params == 3 then cat(aImm(0, host.machine), aPush(0)) else "" in
+    cat3(cat(init, input), cat(args, arch), cat(aInvokeAt(xServices() + entry, host.desktop), aResultOn(mode, host)))
+
+// Single-target entry points for the Linux tool adapter.
+def aArguments(): Bytes = aArgumentsOn(false)
+def aResult(mode: Bytes): Bytes = aResultOn(mode, aLinux())
+def aInputAlloc(): Bytes = aInputSpace(false)
+def aInputGrow(): Bytes = aGrowInput(false)
+def aReadInput(): Bytes = aReadOn(aLinux())
+def aWrite(fd: U64): Bytes = aWriteOn(fd, aLinux())
+def aRetry(call: Bytes): Bytes = aRetryOn(call, aLinux())
 
 def aElfIdent(kind: U64): Bytes =
     let elf = cat("\x7fELF\x02\x01\x01\x00", le64(0)) in

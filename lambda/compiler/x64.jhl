@@ -13,19 +13,19 @@ def xBytes(data: Bytes): Bytes =
     let address = cat("\x48\x8d\x05", le32(len(skip))) in
     cat3(address, skip, cat3(le64(len(data)), le64(16), data))
 
-def xByte(): XText =
+def xByte(desktop: Bool): XText =
     let header = cat("\x48\xc7\x07\x01\x00\x00\x00", xInlineOffset()) in
-    xAppend(xReserve(24), xText(cat3(header, "\x88\x47\x10", xMov(0, 7))))
+    xAppend(xReserve(24, desktop), xText(cat3(header, "\x88\x47\x10", xMov(0, 7))))
 
 def xBool(cc: U64): Bytes = cat3("\x0f", byte(0x90 + cc), "\xc0\x0f\xb6\xc0")
 
-def xUnary(op: Bytes): XText =
+def xUnary(op: Bytes, desktop: Bool): XText =
     if same(op, "not") then xText("\x83\xf0\x01") else
     if same(op, "empty") then xText(cat("\x48\x85\xc0", xBool(xEqual()))) else
     if same(op, "tail") then xText(cat("\x48\x85\xc0", xWhen(xUnequal(), xLoad(0, 0, 8)))) else
     if same(op, "len") then xText(xLoad(0, 0, 0)) else
-    if same(op, "byte") then xByte() else
-    if same(op, "joinBytes") then xService(xGather()) else xError()
+    if same(op, "byte") then xByte(desktop) else
+    if same(op, "joinBytes") then xService(xGather(), desktop) else xError()
 
 // The quotient and remainder are both zero at a zero divisor. Otherwise
 // clear the top half of the dividend before the unsigned division.
@@ -41,7 +41,7 @@ def xCondition(op: Bytes): U64 =
     if same(op, "<=") then xAtMost() else
     if same(op, ">") then xAbove() else 16
 
-def xBinary(op: Bytes): XText =
+def xBinary(op: Bytes, desktop: Bool): XText =
     if same(op, "+") then xText(xRegister(1, 0, 1)) else
     if same(op, "-") then xText(xRegister(0x29, 0, 1)) else
     if same(op, "*") then xText("\x48\x0f\xaf\xc1") else
@@ -54,8 +54,8 @@ def xBinary(op: Bytes): XText =
     if same(op, "at") then
         let load = cat(xPayload(0), "\x0f\xb6\x04\x08") in
         xText(cat(xMemory(0x3b, 1, 0, 0), xChoose(xBelow(), load, xImm(0, 0))))
-    else if same(op, "cat") then xService(xConcat())
-    else if same(op, "same") then xService(xCompare())
+    else if same(op, "cat") then xService(xConcat(), desktop)
+    else if same(op, "same") then xService(xCompare(), desktop)
     else
         let cc = xCondition(op) in
         if cc == 16 then xError() else xText(cat(xRegister(0x39, 0, 1), xBool(cc)))
@@ -67,38 +67,40 @@ def xPop(n: U64, base: U64, d: U64, step: U64, chunksRev: List[Bytes]): Bytes =
     let pop = cat("\x8f", xDisplaced(0, base, d)) in
     xPop(n - 1, base, d + step, step, cons(pop, chunksRev))
 
-def xRecord(n: U64, closure: Bool, target: U64): XText =
+def xRecord(n: U64, closure: Bool, target: U64, desktop: Bool): XText =
     let bytes = if closure then 8 * (n + 1) else 8 * n in
-    let address = if closure then cat(xTarget(xServices() + target), xSave(7, 0, 0)) else "" in
+    let address = if closure then cat(xHostedTarget(xServices() + target, desktop), xSave(7, 0, 0)) else "" in
     let fields = xPop(n, 7, bytes - 8, 0 - 8, nil[Bytes]()) in
     if bytes == 0 then xText(xImm(0, 0))
-    else xAppend(xReserve(bytes), xText(cat3(address, fields, xMov(0, 7))))
+    else xAppend(xReserve(bytes, desktop), xText(cat3(address, fields, xMov(0, 7))))
 
 // A closure is a record whose initial field is its code pointer. Supply the
 // record itself as the hidden first argument so the body can project its
 // captures. On a tail call with no larger arity, reuse the caller's slots.
 // Evaluate all new arguments before moving any of them.
-def xInvoke(n: U64, indirect: Bool, target: U64, reuse: Bool, skip: U64, relative: Bool): XText =
+def xInvoke(n: U64, indirect: Bool, target: U64, reuse: Bool, skip: U64,
+            relative: Bool, desktop: Bool): XText =
     if indirect && (n == 0 || relative) then xError() else
     let closure = if indirect then xLoad(0, 4, (n - 1) * 8) else "" in
     if reuse then
         let move = xPop(n, 5, 16, 8, nil[Bytes]()) in
         let jump =
             if indirect then "\xff\x20" else
-            if relative then xRelativeCall(target, true) else
+            if relative then xTableCall(13, target, true) else
+            if skip == 0 && desktop then xTableCall(12, xServices() + target, true) else
             if skip == 0 then xTail(xServices() + target)
-            else cat3(xTarget(xServices() + target), xLea(0, 0, skip), "\xff\xe0")
+            else cat3(xHostedTarget(xServices() + target, desktop), xLea(0, 0, skip), "\xff\xe0")
         in
         xText(cat3(closure, cat(move, "\xc9"), jump))
     else
         let call = if indirect then "\xff\x10" else
-                   if relative then xRelativeCall(target, false) else xCall(xServices() + target) in
+                   if relative then xTableCall(13, target, false) else xHostedCall(xServices() + target, desktop) in
         xText(cat3(closure, call, xStack(n * 8)))
 
 def xFinishArgs(f: XFrame, c: Code, last: Bool, n: U64): XText =
     if same(c.op, "call") || same(c.op, "apply") then
-        xInvoke(n, same(c.op, "apply"), c.imm, last && n <= f.xArity, xLoopSkip(f, c, last), f.xRelative)
-    else xRecord(n, same(c.op, "closure"), c.imm)
+        xInvoke(n, same(c.op, "apply"), c.imm, last && n <= f.xArity, xLoopSkip(f, c, last), f.xRelative, f.xDesktop)
+    else xRecord(n, same(c.op, "closure"), c.imm, f.xDesktop)
 
 def xArgs(fuel: U64, f: XFrame, c: Code, last: Bool, xs: List[Code],
           chunksRev: List[Bytes], n: U64, mask: U64): XText =
@@ -148,8 +150,8 @@ def xUpdate(fuel: U64, f: XFrame, c: Code, owned: Bool): XText =
     let third = xEmit(fuel - 1, f, operand(c, 2), false) in
     let values = cat3("\x50\x51", third.xCode, "\x48\x89\xc2\x59\x58") in
     let operation =
-        if same(c.op, "slice") then xService(xView()) else
-        if owned then xText(xWriteByte()) else xService(xStore())
+        if same(c.op, "slice") then xService(xView(), f.xDesktop) else
+        if owned then xText(xWriteByte()) else xService(xStore(), f.xDesktop)
     in
     xThree(operands, XText(values, third.xNeeds), operation)
 
@@ -190,19 +192,21 @@ def xEmit(fuel: U64, f: XFrame, c: Code, last: Bool): XText =
             same(op, "closure") || same(op, "apply") then
         let call = xArgs(fuel - 1, f, c, last, c.operands, nil[Bytes](), 0, 0) in
         if last || f.xRelative || not(same(op, "call") && same(c.data, "scalar")) then call
-        else xScalarScope(call)
+        else xScalarScope(call, f.xDesktop)
     else if same(op, "slice") || same(op, "store") then
         xUpdate(fuel - 1, f, c, xFresh(512, operand(c, 0), f.xOwned))
     else if empty(tail(c.operands)) then
-        xAppend(xEmit(fuel - 1, f, operand(c, 0), false), xUnary(op))
-    else xAppend(xPair(fuel - 1, f, c), xBinary(op))
+        xAppend(xEmit(fuel - 1, f, operand(c, 0), false), xUnary(op, f.xDesktop))
+    else xAppend(xPair(fuel - 1, f, c), xBinary(op, f.xDesktop))
 
-def xFunction(f: Fun, index: U64, relative: Bool): XText =
+def xFunction(f: Fun, index: U64, relative: Bool): XText = xFunctionFor(f, index, relative, false)
+
+def xFunctionFor(f: Fun, index: U64, relative: Bool, desktop: Bool): XText =
     if f.slots < f.arity || f.slots > 1048575 then xError() else
-    let fast = xSelect(f, relative) in
+    let fast = xSelectFor(f, relative, desktop) in
     if len(fast.xCode) > 0 then fast else
-    let prefix = xLoopPrefix(f, index) in
-    let frame = cat3(prefix, "\x55\x48\x89\xe5", xStack(8 * (f.arity - f.slots))) in
-    let context = XFrame(f.arity, f.slots, index, len(prefix), nil[U64](), relative) in
+    let prefix = xLoopPrefix(f, index, desktop) in
+    let frame = cat3(prefix, "\x55\x48\x89\xe5", xLocals(8 * (f.slots - f.arity), desktop)) in
+    let context = XFrame(f.arity, f.slots, index, len(prefix), nil[U64](), relative, desktop) in
     let body = xEmit(8192, context, f.body, true) in
     XText(cat3(frame, body.xCode, "\xc9\xc3"), body.xNeeds | (if len(prefix) == 0 then 0 else 1))

@@ -1,35 +1,48 @@
-// The shared IR and ELF64 address list have no target instructions.
-// Every instruction in the startup code, services and user functions is
-// assembled here by pure AArch64 encoders.
-def aCollect(xs: List[Fun], acc: List[Bytes], count: U64, used: U64, relative: Bool): XProgram =
+// The AArch64 backends share lowering, service selection and startup.
+// The ELF writer links absolute addresses. Mach-O uses table offsets.
+def aCollectOn(xs: List[Fun], acc: List[Bytes], count: U64, used: U64,
+               relative: Bool, desktop: Bool): XProgram =
     if empty(xs) then XProgram(acc, count, used) else
     let f = headOr(xs, Fun("", 0, 0, literal(0))) in
-    let image = aFunction(f, count, relative) in
+    let image = aFunctionOn(f, count, relative, desktop) in
     if (image.xNeeds & xFailure()) != 0 then XProgram(acc, count, xFailure()) else
-    aCollect(tail(xs), cons(image.xCode, acc), count + 1, used | image.xNeeds, relative)
+    aCollectOn(tail(xs), cons(image.xCode, acc), count + 1, used | image.xNeeds, relative, desktop)
 
-def aWithRuntime(n: U64, mask: U64, bodies: List[Bytes]): List[Bytes] =
+def aCollect(xs: List[Fun], acc: List[Bytes], count: U64, used: U64, relative: Bool): XProgram =
+    aCollectOn(xs, acc, count, used, relative, false)
+
+def aWithRuntime(n: U64, mask: U64, bodies: List[Bytes], host: AHost): List[Bytes] =
     if n == 0 then bodies else
-    aWithRuntime(n - 1, mask, cons(aRuntime(n - 1, mask), bodies))
+    aWithRuntime(n - 1, mask, cons(aRuntime(n - 1, mask, host), bodies), host)
 
-def aElf(functions: List[Fun], entry: U64, params: U64, mode: Bytes): Bytes =
+record AImage(start: Bytes, chunks: List[Bytes], slots: U64)
+
+def aImage(functions: List[Fun], entry: U64, params: U64, mode: Bytes, host: AHost): AImage =
+    let bad = AImage("", nil[Bytes](), 0) in
     let stream = same(mode, "Transition") in
     let named = same(mode, "Files") in
     let tool = same(mode, "Tool") in
-    if params > 3 || ((stream || tool) && params != 2) || (named && params != 3) then "" else
-    if not(stream || named || tool) && (not(same(mode, "U64")) && not(same(mode, "Bytes")) && not(same(mode, "Output"))) then "" else
+    if params > 3 || ((stream || tool) && params != 2) || (named && params != 3) then bad else
+    if not(stream || named || tool || same(mode, "U64") || same(mode, "Bytes") || same(mode, "Output")) then bad else
     let uses = if params == 0 then 0 else 1 in
-    let program = aCollect(functions, nil[Bytes](), 0, uses, false) in
-    if entry >= program.xCount || (program.xUses & xFailure()) != 0 then "" else
-    let pc = xCell(xServices() + program.xCount) in
-    let start = if tool then aTool(entry) else
-                if named then aFilesStart(entry) else
-                if stream then aStreamStart(entry) else aStartup(entry, params, mode) in
-    let all = aWithRuntime(xServices(), program.xUses, revBytes(program.xReverse, nil[Bytes]())) in
+    let program = aCollectOn(functions, nil[Bytes](), 0, uses, false, host.desktop) in
+    if entry >= program.xCount || (program.xUses & xFailure()) != 0 then bad else
+    let start = if named then aFilesStart(entry, host) else
+                if stream then aStreamStart(entry, host) else
+                if tool then (if host.desktop then mTool(entry, host) else aTool(entry)) else
+                aStartup(entry, params, mode, host) in
+    let bodies = revBytes(program.xReverse, nil[Bytes]()) in
+    let all = aWithRuntime(xServices(), program.xUses, bodies, host) in
     let scoped = (program.xUses & (1 << xUnwind())) != 0 in
-    let chunks = if stream || scoped then cons(aArena(aStreamBlock()), tail(all)) else all in
-    let table = xAddresses(chunks, pc + len(start), nil[Bytes]()) in
-    let text = joinBytes(chunks) in
-    let size = pc - xBase() + len(start) + len(text) in
+    let chunks = if stream || scoped then cons(aArena(aStreamBlock(host), host), tail(all)) else all in
+    if len(start) == 0 then bad else AImage(start, chunks, xServices() + program.xCount)
+
+def aElf(functions: List[Fun], entry: U64, params: U64, mode: Bytes): Bytes =
+    let image = aImage(functions, entry, params, mode, aLinux()) in
+    if image.slots == 0 then "" else
+    let pc = xCell(image.slots) in
+    let table = xAddresses(image.chunks, pc + len(image.start), nil[Bytes]()) in
+    let text = joinBytes(image.chunks) in
+    let size = pc - xBase() + len(image.start) + len(text) in
     if size >= 0x8000000 then "" else
-    cat3(cat(aElfHeader(pc, size), table), start, text)
+    cat3(cat(aElfHeader(pc, size), table), image.start, text)

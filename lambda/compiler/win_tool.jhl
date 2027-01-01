@@ -1,0 +1,97 @@
+// The Tool entry returns Done(status, output, error) or a Request with a
+// continuation. Native I/O is confined to this loop. RBX holds the request
+// across Win32 calls. Each operation leaves body in RAX and status in RDX.
+def wReply(status: U64): Bytes = cat(xBytes(""), xImm(2, status))
+def wReplyIf(cc: U64): Bytes = xChoose(cc, wReply(0), wReply(3))
+
+def wReplyBody(line: Bool): Bytes =
+    let ok = xImm(2, 0) in
+    let eof = cat("\x48\x83\x38\x00", xChoose(xUnequal(), ok, xImm(2, 1))) in
+    cat(xFileTest(0), xChoose(xUnequal(), if line then eof else ok, wReply(3)))
+
+// Only ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND mean missing.
+// Only ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS mean a collision.
+def wLastError(): Bytes =
+    let missing = cat("\x83\xf8\x02", xWhen(xUnequal(), "\x83\xf8\x03")) in
+    let exists = cat("\x83\xf8\x50", xWhen(xUnequal(), "\x3d\xb7\x00\x00\x00")) in
+    let other = cat(exists, xChoose(xEqual(), wReply(2), wReply(3))) in
+    cat3(wApi(wiGetLastError()), missing, xChoose(xEqual(), wReply(1), other))
+
+def wRequestText(offset: U64): Bytes =
+    cat3(xLoad(0, 3, offset), wOutputBytes(), wToWide(true))
+
+def wWithName(action: Bytes): Bytes =
+    cat3(wRequestText(16), xFileTest(0), xChoose(xUnequal(), action, wReply(3)))
+
+def wRequestRead(): Bytes =
+    let check = cat3(xMov(1, 5), wApi(wiGetFileType()), "\x83\xf8\x01") in
+    let read = xChoose(xEqual(), wReadBuffer(false, false), xImm(0, 0)) in
+    let close = cat3(xMov(6, 0), wClose(), xMov(0, 6)) in
+    cat3(cat(check, read), close, xChoose(xUnequal(), wReplyBody(false), wReply(3)))
+
+// RDI has the number of unwritten bytes and survives CloseHandle.
+def wSavePayload(): Bytes =
+    let send = cat3(xLoad(0, 3, 24), wOutputBytes(), wWriteAll(false)) in
+    let close = cat(wClose(), xWhen(xEqual(), xImm(7, 1))) in
+    cat3(send, close, xFileTest(7))
+
+def wRequestWrite(): Bytes = cat(wSavePayload(), wReplyIf(xEqual()))
+
+def wRequestFile(output: Bool): Bytes =
+    let open = cat(xMov(1, 0), wCreate(output)) in
+    let use = cat(xMov(5, 0), if output then wRequestWrite() else wRequestRead()) in
+    wWithName(cat(open, xChoose(xEqual(), wLastError(), use)))
+
+def wRequestOutput(fd: U64): Bytes =
+    cat3(xLoad(0, 3, 24), wWriteStandard(fd), wReplyIf(xEqual()))
+
+def wRequestInput(line: Bool): Bytes =
+    cat3(wHandle(0), wReadInput(line), wReplyBody(line))
+
+// Read exactly len(name) raw bytes without consuming any of the next
+// message. A short read followed by EOF does not return a partial body.
+def wRequestExact(): Bytes =
+    let count = cat3(xLoad(0, 3, 16), xLoad(8, 0, 0), xBuffer(true)) in
+    let start = cat3(xMov(13, 7), xLea(6, 7, 16), xMov(7, 8)) in
+    let read = cat3(xMov(2, 6), xMov(8, 7), wReadChunk()) in
+    let step = cat(xRegister(1, 6, 0), xRegister(0x29, 7, 0)) in
+    let loop = xRepeat(15, cat3(read, xFileTest(0), xWhen(15, step))) in
+    let ok = cat(xMov(0, 13), xImm(2, 0)) in
+    let fail = cat(xFileTest(0), xChoose(xEqual(), wReply(1), wReply(3))) in
+    let result = cat(xFileTest(7), xChoose(xEqual(), ok, fail)) in
+    cat3(cat3(wHandle(0), count, start), cat(xFileTest(7), xWhen(xUnequal(), loop)), result)
+
+def wOperation(op: U64): Bytes =
+    if op == 1 then wRequestFile(false) else
+    if op == 2 then wRequestInput(false) else
+    if op == 3 then wRequestFile(true) else
+    if op == 4 then wRequestRun() else
+    if op == 5 then wRequestOutput(1) else
+    if op == 6 then wRequestInput(true) else
+    if op == 7 then wRequestPath(wiCreateDirectoryW()) else
+    if op == 8 then wRequestPath(wiMoveFileW()) else
+    if op == 9 then wRequestPath(wiRemoveDirectoryW()) else
+    if op == 10 then wRequestPath(wiDeleteFileW()) else
+    if op == 11 then wRequestDirectory() else
+    if op == 12 then wRequestExecutable() else
+    if op == 13 then wRequestOutput(2) else
+    if op == 14 then wRequestExact() else wReply(4)
+
+def wDispatch(n: U64): Bytes =
+    if n == 0 then wReply(4) else
+    let test = cat("\x48\x83\xf8", byte(n)) in
+    cat(test, xChoose(xEqual(), wOperation(n), wDispatch(n - 1)))
+
+def wResume(): Bytes =
+    let reply = cat3(xReserve(16, true).xCode, xSave(7, 0, 2), xSave(7, 8, 0)) in
+    let call = xInvoke(2, true, 0, false, 0, false, true) in
+    cat3(reply, "\xff\x73\x28\x57", call.xCode)
+
+def wToolStart(entry: U64): Bytes =
+    let args = cat3(wArguments(), "\x50", wMachine()) in
+    let driver = cat(xHostedCall(xServices() + entry, true), xStack(16)) in
+    let done = cat(xLea(0, 0, 8), wResult("Output")) in
+    let test = cat("\x48\x83\x38\x00", xWhen(xEqual(), done)) in
+    let request = cat3(xMov(3, 0), xLoad(0, 3, 8), wDispatch(14)) in
+    let loop = cat3(test, request, wResume()) in
+    cat3(cat(args, driver), loop, cat("\xe9", le32(0 - len(loop) - 5)))

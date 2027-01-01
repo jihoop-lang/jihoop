@@ -1,0 +1,118 @@
+// A Tool is a pure driver whose values request individual host operations.
+// X23 holds the current Request, X22 a descriptor, X19..X21 the input
+// buffer and X12 the empty byte string. The host returns status in X0,
+// body in X1. Both the Reply and the callback can outlive this iteration.
+def mCompare(reg: U64, small: U64): Bytes =
+    le32(0xf100001f | (small << 10) | (reg << 5))
+
+def mRetry(call: Bytes): Bytes = aRepeat(aEq(), cat(call, le32(0xb100101f)))
+
+// Translate -ENOENT, -EEXIST and other failures into the portable status.
+// This helper is only called for operations returning zero or -errno.
+def mStatus(): Bytes =
+    let exists = cat(le32(0xb100441f), aChoose(aEq(), aImm(0, 2), aImm(0, 3))) in
+    let error = cat(le32(0xb100081f), aChoose(aEq(), aImm(0, 1), exists)) in
+    cat3(aTest(0), aWhen(aNe(), error), aMov(1, 12))
+
+// A path or argument can be an arbitrary slice. Read exactly its length,
+// reject embedded NUL before touching the filesystem, add the terminator
+// in fresh storage and return a pointer to the first byte in X0.
+def mCString(): Bytes =
+    let source = cat3(aLoad(7, 0, 0), aMov(5, 0), aPayload(5)) in
+    let reserve = cat3(aAdjust(3, 7, 1), aInvokeAt(xAllocate(), true), aMov(6, 3)) in
+    let fail = cat(aImm(0, 2), mTerminate()) in
+    let next = cat3(le32(0x384014a9), aTest(9), aWhen(aEq(), fail)) in
+    let copy = aRepeat(aNe(), cat3(next, le32(0x380014c9), le32(0xf10004e7))) in
+    let loop = cat(aTest(7), aWhen(aNe(), copy)) in
+    cat3(cat(source, reserve), loop, cat(aSaveByte(6, 31), aMov(0, 3)))
+
+def mName(): Bytes = cat(aLoad(0, 23, 16), mCString())
+
+def mCloseAfter(call: Bytes): Bytes =
+    let close = cat3(aMov(11, 0), aMov(0, 22), call) in
+    cat3(close, aTest(0), aChoose(aEq(), aMov(0, 11), aImm(0, 3)))
+
+def mBufferStart(size: Bytes): Bytes =
+    let reserve = cat(aInputSpace(true), aMov(19, 3)) in
+    cat3(aImm(20, 0), size, reserve)
+
+def mBufferFinish(): Bytes =
+    cat3(aMov(3, 19), aSave(3, 0, 20), cat(aFlat(), aMov(1, 19)))
+
+// Line reads never consume a byte from the next line. Read-exactly uses
+// len(name) as a bound and reports EOF without exposing a partial message.
+def mReadBody(op: U64, host: AHost): Bytes =
+    let line = op == 6 in
+    let exact = op == 14 in
+    let size = if exact then cat(aLoad(21, 23, 16), aLoad(21, 21, 0))
+               else aImm(21, if line then 256 else 4096) in
+    let amount = if line then aImm(2, 1) else aSub(2, 21, 20) in
+    let args = cat3(aAdjust(1, 19, 16), aAdd(1, 1, 20), amount) in
+    let read = cat(args, mRetry(cat(aMov(0, 22), host.readCall))) in
+    let newline = cat3(aLoadByte(9, 1), mCompare(9, 10), aChooseReg(0, 31, 0, aEq())) in
+    let full = if exact then aChooseReg(0, 31, 0, aEq()) else aWhen(aEq(), aGrowInput(true)) in
+    let fill = cat3(aAdd(20, 20, 0), if line then newline else "", cat(aCmp(20, 21), full)) in
+    let loop = aRepeat(12, cat3(read, aTest(0), aWhen(12, cat(fill, aTest(0))))) in
+    let run = if exact then cat3(aImm(0, 0), aTest(21), aWhen(aNe(), loop)) else loop in
+    let success = if line then cat(aTest(20), aBool(0, aEq())) else
+                  if exact then cat(aCmp(20, 21), aBool(0, aNe())) else aImm(0, 0) in
+    let status = cat(aTest(0), aChoose(aMi(), aImm(0, 3), success)) in
+    cat3(mBufferStart(size), run, cat(status, mBufferFinish()))
+
+def mWriteBody(host: AHost): Bytes =
+    let payload = cat3(aLoad(1, 23, 24), aLoad(2, 1, 0), aPayload(1)) in
+    let send = mRetry(cat(aMov(0, 22), host.writeCall)) in
+    let advance = cat3(aAdd(1, 1, 0), aSub(2, 2, 0), aTest(2)) in
+    let loop = aRepeat(12, cat3(send, aTest(0), aWhen(12, advance))) in
+    let status = cat3(aTest(2), aChoose(aEq(), aImm(0, 0), aImm(0, 3)), aMov(1, 12)) in
+    cat3(payload, cat(aTest(2), aWhen(aNe(), loop)), status)
+
+// Darwin arm64 has a 16-bit st_mode at byte four. The stack reserve
+// covers struct stat and is released before reading any file bytes.
+def mRegular(): Bytes =
+    let args = cat(aStack(0 - 256), aMov(1, 31)) in
+    let call = mRetry(cat(aMov(0, 22), mPosix(mStat(), true))) in
+    let mode = cat3(le32(0x79400be9), aImm(10, 0xf000), aReg(0x8a000000, 9, 9, 10)) in
+    let test = cat3(mode, aImm(10, 0x8000), aCmp(9, 10)) in
+    cat3(cat(args, call), cat(aTest(0), aWhen(aEq(), test)), aStack(256))
+
+def mToolFile(output: Bool, host: AHost): Bytes =
+    // O_NONBLOCK avoids waiting for a writer when the input is a FIFO.
+    let input = cat3(aMov(0, 25), aImm(1, 4), mPosix(mOpen(), true)) in
+    let create = cat(aMov(1, 25), host.createOpen) in
+    let open = cat3(mName(), aMov(25, 0), mRetry(if output then create else input)) in
+    let read = cat(mRegular(), aChoose(aEq(), mReadBody(1, host), aImm(0, 3))) in
+    let operation = if output then mWriteBody(host) else read in
+    let work = cat3(aMov(22, 0), operation, mCloseAfter(host.closeCall)) in
+    cat3(open, aTest(0), aChoose(aMi(), mStatus(), work))
+
+def mOperation(op: U64, host: AHost): Bytes =
+    if op == 1 || op == 3 then mToolFile(op == 3, host) else
+    if op == 2 || op == 6 || op == 14 then cat(aImm(22, 0), mReadBody(op, host)) else
+    if op == 4 then mExecute(host) else
+    if op == 5 || op == 13 then cat(aImm(22, if op == 5 then 1 else 2), mWriteBody(host)) else
+    if op >= 7 && op <= 10 then mChangePath(op) else
+    if op == 11 then mDirectory() else
+    if op == 12 then mExecutable() else aImm(0, 4)
+
+def mDispatch(n: U64, host: AHost, rest: Bytes): Bytes =
+    if n == 0 then rest else
+    let select = aChoose(aEq(), mOperation(n, host), rest) in
+    mDispatch(n - 1, host, cat(mCompare(24, n), select))
+
+def mRespond(): Bytes =
+    let body = cat(aTest(0), aChooseReg(1, 1, 12, aEq())) in
+    let reply = cat3(aReserveOn(16, true).xCode, aSave(3, 0, 0), aSave(3, 8, 1)) in
+    let args = cat3(aLoad(0, 23, 40), aPush(0), aPush(3)) in
+    let call = cat3(aLoad(16, 0, 0), aBranchReg(16, true), aStack(32)) in
+    cat3(cat(body, reply), args, call)
+
+def mTool(entry: U64, host: AHost): Bytes =
+    let start = cat3(aMov(26, 31), aImm(27, 0), aImm(28, 0)) in
+    let args = cat3(aArgumentsOn(true), aPush(0), cat(aImm(0, host.machine), aPush(0))) in
+    let enter = cat3(cat(start, host.signals), args, cat(aInvokeAt(xServices() + entry, true), aStack(32))) in
+    let done = cat(aAdjust(0, 23, 8), aResultOn("Output", host)) in
+    let check = cat3(aMov(23, 0), aLoad(9, 23, 0), cat(aTest(9), aWhen(aEq(), done))) in
+    let request = cat3(aBytes(""), aMov(12, 0), aLoad(24, 23, 8)) in
+    let loop = cat3(cat(check, request), mDispatch(14, host, aImm(0, 4)), mRespond()) in
+    cat3(enter, loop, aJump(0 - len(loop)))
