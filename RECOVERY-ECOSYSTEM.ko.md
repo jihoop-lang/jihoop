@@ -41,9 +41,11 @@
 | [jem](https://github.com/jihoop-lang/jem/tree/8827b68e18681dbf9291247ea46c82534a25cef0) | `8827b68e18681dbf9291247ea46c82534a25cef0` | CI 명령 성공 |
 | [jway](https://github.com/jihoop-lang/jway/tree/62ee0a8cb101bc9678e1090f4ec460572caf3ae1) | `62ee0a8cb101bc9678e1090f4ec460572caf3ae1` | 83 통과; Unix 소켓 제한으로 8개 미검증 |
 | [jwc](https://github.com/jihoop-lang/jwc/tree/46d14a2e67f5a9142d2b50b740adba926966b7a5) | `46d14a2e67f5a9142d2b50b740adba926966b7a5` | 51 통과; Unix 소켓 제한으로 7개 미검증 |
-| [folio](https://github.com/jihoop-lang/folio/tree/06b2b2470bbf158bc404407bdb7259babbb81c96) | `06b2b2470bbf158bc404407bdb7259babbb81c96` | 과거 해당 커밋의 CI 성공; 이번 전체 검사는 진행 중 |
+| [folio](https://github.com/jihoop-lang/folio/tree/06b2b2470bbf158bc404407bdb7259babbb81c96) | `06b2b2470bbf158bc404407bdb7259babbb81c96` | CI 명령 성공 (197회) |
 | [jihoop-boot](https://github.com/jihoop-lang/jihoop-boot/tree/90d1ac4783b7846571222249b5f7aea375f5d2be) | `90d1ac4783b7846571222249b5f7aea375f5d2be` | 41/41 통과; 0.29 소스의 C 번역 구문 검사 포함 |
 | [jihoox](https://github.com/jihoop-lang/jihoox/tree/51ae20d9313c5349352f3994cf9a9107111fbd5e) | `51ae20d9313c5349352f3994cf9a9107111fbd5e` | 80f1d06으로 UEFI 이미지 빌드 성공; QEMU·실기 부팅 미검증 |
+
+위 표에서 11개 저장소의 전체 CI 명령이 성공했습니다 (총 1,375회 테스트 실행, 실패 0). Jway/JWC의 로컬 소켓 사례 15개와 Jihoox 부팅은 따로 검증해야 합니다.
 
 Jihoox는 정확한 v0.29.0에서 좁은 x86-64 인라인 어셈블리 명령 `movzx`를
 지원하지 않아 실패합니다. 80f1d06의 소스에서 이를 지원하므로 이 기준을
