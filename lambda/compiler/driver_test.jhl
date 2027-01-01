@@ -21,7 +21,7 @@ def testDiagnostic(s: Bytes): Bytes =
     if text == 0 then s else slice(s, 0, text)
 
 record TestResult(passed: U64, failedCount: U64, errors: List[Bytes])
-record TestMode(mode: Bytes, dir: Bytes, roots: List[PackageRoot], host: U64)
+record TestMode(mode: Bytes, dirs: List[Bytes], roots: List[PackageRoot], host: U64)
 
 def testNote(stats: TestResult, name: Bytes, issue: Bytes): TestResult =
     if len(issue) == 0 then TestResult(stats.passed + 1, stats.failedCount, stats.errors) else
@@ -69,12 +69,12 @@ def testGroup(s: Bytes): Bytes =
     let base = prefixLength(len(s), s) in
     slice(s, base, testGroupEnd(len(s) - base, s, base) - base)
 
-def testNames(xs: List[Bytes], groups: Bool, last: Bytes, rev: List[Bytes]): Bytes =
+def testNames(xs: List[Bytes], groups: Bool, seen: SourcePaths, rev: List[Bytes]): Bytes =
     if empty(xs) then finishBytes(rev) else
     let pathName = headOr(xs, "") in
     let name = if groups then testGroup(pathName) else pathName in
-    let next = if groups && same(last, name) then rev else cons(cat(name, "\n"), rev) in
-    testNames(tail(xs), groups, name, next)
+    let next = if groups && pathKnown(seen, name) then rev else cons(cat(name, "\n"), rev) in
+    testNames(tail(xs), groups, if groups then pathAdd(seen, name) else seen, next)
 
 def testSelect(xs: List[Bytes], query: Bytes, rev: List[Bytes]): List[Bytes] =
     if empty(xs) then rev else
@@ -82,12 +82,21 @@ def testSelect(xs: List[Bytes], query: Bytes, rev: List[Bytes]): List[Bytes] =
     let keep = same(testGroup(name), query) in
     testSelect(tail(xs), query, if keep then cons(name, rev) else rev)
 
+def testInDirectories(dirs: List[Bytes], query: Bytes, rev: List[Bytes],
+                      finish: List[Bytes] -> Process): Process =
+    if empty(dirs) then finish(rev) else
+    let dir = headOr(dirs, "") in
+    askHost(11, dir, "", λ d: Reply =>
+        if d.status != 0 then cliFail(66, cat("cannot read test directory ", dir)) else
+        let matches = testSelect(directorySources(dir, d.body, true), query, rev) in
+        testInDirectories(tail(dirs), query, matches, finish))
+
 def testChoose(xs: List[Bytes], config: TestMode, rev: List[Bytes]): Process =
     if empty(xs) then
         if empty(rev) then cliFail(1, "no tests found") else
         let names = revBytes(rev, nil[Bytes]()) in
         if same(config.mode, "test") then testRun(names, config, TestResult(0, 0, nil[Bytes]()))
-        else Done(0, testNames(names, same(config.mode, "test-groups"), "", nil[Bytes]()), "")
+        else Done(0, testNames(names, same(config.mode, "test-groups"), pathSet(), nil[Bytes]()), "")
     else
         let name = headOr(xs, "") in
         if cliFileName(name, true) then testChoose(tail(xs), config, cons(name, rev)) else
@@ -96,9 +105,7 @@ def testChoose(xs: List[Bytes], config: TestMode, rev: List[Bytes]): Process =
                 let files = directorySources(name, r.body, true) in
                 if empty(files) then cliFail(1, cat("no tests in ", name)) else
                 testChoose(tail(xs), config, revBytes(files, rev))
-            else askHost(11, config.dir, "", λ d: Reply =>
-                let files = directorySources(config.dir, d.body, true) in
-                let matches = testSelect(files, name, nil[Bytes]()) in
+            else testInDirectories(config.dirs, name, nil[Bytes](), λ matches: List[Bytes] =>
                 if empty(matches) then cliFail(1, cat("no test directory or group named ", name)) else
                 testChoose(tail(xs), config, revBytes(revBytes(matches, nil[Bytes]()), rev))))
 
@@ -106,6 +113,6 @@ def cliTesting(action: Bytes): Bool =
     same(action, "test") || same(action, "test-list") || same(action, "test-groups")
 
 def cliTests(inv: Invocation, p: Project, roots: List[PackageRoot]): Process =
-    let dir = if len(p.tests) == 0 then "tests" else p.tests in
-    let names = if empty(inv.files) then cons(dir, nil[Bytes]()) else inv.files in
-    testChoose(names, TestMode(inv.action, dir, roots, inv.host), nil[Bytes]())
+    let dirs = if empty(p.tests) then cons("tests", nil[Bytes]()) else revBytes(p.tests, nil[Bytes]()) in
+    let names = if empty(inv.files) then dirs else inv.files in
+    testChoose(names, TestMode(inv.action, dirs, roots, inv.host), nil[Bytes]())

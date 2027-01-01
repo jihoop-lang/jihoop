@@ -7,6 +7,8 @@ def cliHelp(): Bytes =
     let project = cat3("  jihoop init DIR                 Start a checked project\n",
                        "  jihoop path NAME                Show a local package directory\n",
                        "  jihoop build selfhost [-o NEW]  Rebuild the compiler from source\n") in
+    let lock = cat("  jihoop lock [-o NEW] [ENTRY...]  Check sources and write jihoop.lock\n",
+                   "  --locked                        Require the same sources before checking or building\n") in
     let inspect = cat3("  jihoop test [--list|--groups] [FILE|DIR|GROUP ...]\n",
                        "  jihoop check [ENTRY...]         Check types and proofs\n",
                       "  jihoop prove [ENTRY...]         Check and count theorems\n") in
@@ -20,7 +22,7 @@ def cliHelp(): Bytes =
                     "  --package NAME DIR                    Resolve @NAME/ locally\n") in
     let files = cat("With no entry, use jihoop.project or stdin. Use -- FILE... to supply all modules explicitly.\n",
                     "Without -o, compilation writes the image to stdout. Files are never replaced.\n") in
-    cat3(cat3(head, project, interactive), cat3(inspect, create, cat(emit, port)), cat3("\n", flags, cat("\n", files)))
+    cat3(cat3(head, project, interactive), cat3(inspect, create, cat(emit, port)), cat3(lock, flags, cat("\n", files)))
 
 def cliInvalid(reason: Bytes): Process =
     cliFail(2, cat(reason, "\nRun 'jihoop --help' for usage."))
@@ -45,10 +47,9 @@ def proveSources(files: List[Source], roots: List[PackageRoot]): Output =
     Output(0, cat3(cat3("proved ", decimal(n), noun), " in ", cat(decimal(moduleCount), units)), "")
 
 record Invocation(action: Bytes, host: U64, target: U64, roots: List[PackageRoot],
-                  dest: Bytes, files: List[Bytes], flat: Bool, arguments: List[Bytes])
+                  dest: Bytes, files: List[Bytes], flat: Bool, arguments: List[Bytes], locked: Bool)
 
-def cliLoaded(inv: Invocation, group: Loaded): Process =
-    if group.issue.status != 0 then cliDone(group.issue) else
+def cliCompile(inv: Invocation, group: Loaded): Process =
     let action = inv.action in
     if same(action, "port") then cliPort(inv, group) else
     if same(action, "imports") then cliDone(sourceImports(group.files, inv.roots, nil[Bytes]())) else
@@ -57,7 +58,15 @@ def cliLoaded(inv: Invocation, group: Loaded): Process =
     if same(action, "run") then cliExecute(headOr(inv.files, "jihoop"), inv.arguments, result)
     else cliWrite(inv.dest, result)
 
+def cliLoaded(inv: Invocation, group: Loaded): Process =
+    if group.issue.status != 0 then cliDone(group.issue) else
+    if same(inv.action, "lock") then cliLock(inv, group) else
+    if inv.locked then cliRequireLock(inv.roots, group, λ ok: Bool => cliCompile(inv, group))
+    else cliCompile(inv, group)
+
 def cliBegin(inv: Invocation): Process =
+    if (inv.locked || same(inv.action, "lock")) && empty(inv.files) then
+        cliInvalid("source locking requires an entry file or a project entry") else
     if same(inv.action, "port") && (empty(inv.files) || (len(inv.dest) == 0 && not(inv.flat))) then
         cliInvalid("port expects -o NEW_DIR ENTRY.jhp...") else
     if same(inv.action, "run") && (empty(inv.files) || not(empty(tail(inv.files)))) then
@@ -80,6 +89,8 @@ def cliProject(inv: Invocation, project: Project): Process =
         else cliBegin(projectInvocation(inv, project, roots)))
 
 def cliStart(inv: Invocation): Process =
+    if inv.locked && not(cliEmit(inv.action) || same(inv.action, "check") ||
+                         same(inv.action, "prove") || same(inv.action, "run")) then cliInvalid("unexpected --locked") else
     if inv.flat && (replAction(inv.action) || same(inv.action, "eval") || cliTesting(inv.action) || same(inv.action, "path")) then cliInvalid("unexpected --") else
     if inv.flat then cliBegin(inv) else
     if same(inv.action, "build") && same(headOr(inv.files, ""), "selfhost") && empty(tail(inv.files)) then
@@ -88,17 +99,17 @@ def cliStart(inv: Invocation): Process =
 
 def cliValue(s: Bytes): Bool =
     len(s) != 0 && not(same(s, "--") || same(s, "-o") || same(s, "--target") ||
-                       same(s, "--package") || same(s, "--offline"))
+                       same(s, "--package") || same(s, "--offline") || same(s, "--locked"))
 
 def cliNames(xs: List[Bytes], host: U64, rev: List[Bytes]): List[Bytes] =
     if empty(xs) then revBytes(rev, nil[Bytes]()) else
     cliNames(tail(xs), host, cons(hostPath(host, headOr(xs, "")), rev))
 
 def cliOptions(n: U64, args: List[Bytes], action: Bytes, host: U64, target: U64, dest: Bytes,
-               roots: List[PackageRoot], rev: List[Bytes]): Process =
+               roots: List[PackageRoot], locked: Bool, rev: List[Bytes]): Process =
     let arch = if target != 0 then target else if same(action, "kernel") then 62 else host in
     if empty(args) then
-        cliStart(Invocation(action, host, arch, roots, dest, revBytes(rev, nil[Bytes]()), false, nil[Bytes]()))
+        cliStart(Invocation(action, host, arch, roots, dest, revBytes(rev, nil[Bytes]()), false, nil[Bytes](), locked))
     else if n == 0 then cliInvalid("too many options") else
     let s = headOr(args, "") in
     let next = tail(args) in
@@ -106,32 +117,35 @@ def cliOptions(n: U64, args: List[Bytes], action: Bytes, host: U64, target: U64,
     let rest = tail(next) in
     if same(s, "--") then
         if same(action, "run") then
-            cliStart(Invocation(action, host, arch, roots, dest, revBytes(rev, nil[Bytes]()), false, next))
+            cliStart(Invocation(action, host, arch, roots, dest, revBytes(rev, nil[Bytes]()), false, next, locked))
         else if not(empty(rev)) || empty(next) then cliInvalid("use -- before the complete list of source files")
-        else cliStart(Invocation(action, host, arch, roots, dest, cliNames(next, host, nil[Bytes]()), true, nil[Bytes]()))
+        else cliStart(Invocation(action, host, arch, roots, dest, cliNames(next, host, nil[Bytes]()), true, nil[Bytes](), locked))
     else if same(action, "repl") && (same(s, "-q") || same(s, "--quiet")) then
-        cliOptions(n - 1, next, "repl-quiet", host, target, dest, roots, rev)
+        cliOptions(n - 1, next, "repl-quiet", host, target, dest, roots, locked, rev)
     else if same(action, "test") && (same(s, "--groups") || same(s, "--list")) then
         let mode = if same(s, "--list") then "test-list" else "test-groups" in
-        cliOptions(n - 1, next, mode, host, target, dest, roots, rev)
-    else if same(s, "--offline") then cliOptions(n - 1, next, action, host, target, dest, roots, rev)
+        cliOptions(n - 1, next, mode, host, target, dest, roots, locked, rev)
+    else if same(s, "--locked") then
+        if locked then cliInvalid("duplicate --locked") else
+        cliOptions(n - 1, next, action, host, target, dest, roots, true, rev)
+    else if same(s, "--offline") then cliOptions(n - 1, next, action, host, target, dest, roots, locked, rev)
     else if same(s, "--target") then
         let code = if same(action, "kernel") then kernelTarget(name) else targetCode(name) in
         if not(cliEmit(action)) || target != 0 then cliInvalid("unexpected --target") else
         if code == 0 then cliInvalid(cat("unknown target ", name))
-        else cliOptions(n - 1, rest, action, host, code, dest, roots, rev)
+        else cliOptions(n - 1, rest, action, host, code, dest, roots, locked, rev)
     else if same(s, "-o") then
-        if not((cliEmit(action) || same(action, "port")) && cliValue(name)) || len(dest) != 0 then cliInvalid("expected one new output path after -o")
-        else cliOptions(n - 1, rest, action, host, target, hostPath(host, name), roots, rev)
+        if not((cliEmit(action) || same(action, "port") || same(action, "lock")) && cliValue(name)) || len(dest) != 0 then cliInvalid("expected one new output path after -o")
+        else cliOptions(n - 1, rest, action, host, target, hostPath(host, name), roots, locked, rev)
     else if same(s, "--package") then
         let dir = headOr(rest, "") in
         if not(cliValue(name) && cliValue(dir)) then cliInvalid("expected --package NAME DIR") else
         if not(validPackageName(len(name), name)) then cliInvalid(cat("invalid package name ", name)) else
         if len(packageDirectory(roots, name)) != 0 then cliInvalid(cat("duplicate package name ", name)) else
         let root = PackageRoot(name, modulePath(hostPath(host, dir))) in
-        cliOptions(n - 1, tail(rest), action, host, target, dest, cons(root, roots), rev)
+        cliOptions(n - 1, tail(rest), action, host, target, dest, cons(root, roots), locked, rev)
     else if at(s, 0) == 45 || len(s) == 0 then cliInvalid(cat("unexpected option ", s))
-    else cliOptions(n - 1, next, action, host, target, dest, roots, cons(if same(action, "eval") then s else hostPath(host, s), rev))
+    else cliOptions(n - 1, next, action, host, target, dest, roots, locked, cons(if same(action, "eval") then s else hostPath(host, s), rev))
 
 def driver(args: List[Bytes], machine: U64): Process =
     let action = headOr(args, "--help") in
@@ -144,5 +158,5 @@ def driver(args: List[Bytes], machine: U64): Process =
     if same(action, "targets") && empty(options) then Done(0, targetNames(), "") else
     if same(action, "--version") && empty(options) then Done(0, versionText(), "") else
     if not(cliEmit(action) || same(action, "repl") || same(action, "eval") || same(action, "test") || same(action, "path") || same(action, "run") || same(action, "check") ||
-           same(action, "imports") || same(action, "port") || same(action, "prove")) then cliInvalid(cat("unknown command ", action))
-    else cliOptions(optionCount(options, 0), options, action, machine, 0, "", nil[PackageRoot](), nil[Bytes]())
+           same(action, "imports") || same(action, "lock") || same(action, "port") || same(action, "prove")) then cliInvalid(cat("unknown command ", action))
+    else cliOptions(optionCount(options, 0), options, action, machine, 0, "", nil[PackageRoot](), false, nil[Bytes]())
