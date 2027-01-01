@@ -93,7 +93,10 @@ a proof that it is a valid index into a particular memory image.
 [Transport](examples/transport.jhl) shows how composition computes
 on functions and dependent pairs. An argument moves backwards along
 a path of domains. The second component of a dependent pair follows
-the first component through intermediate fibers.
+the first component through intermediate fibers. A transport through
+[lists and inductive data](examples/transport_data.jhl) follows the
+parameters in each constructor field. The example moves a runtime
+Boolean under a nested packet constructor and a list.
 
 ## Total recursion
 
