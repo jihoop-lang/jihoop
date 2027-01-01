@@ -155,6 +155,21 @@ out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
 런타임이 필요한 코드는 거부합니다. 생성한 오브젝트에는 시작 코드, 시스템 콜,
 외부 라이브러리 의존성이 없습니다.
 
+## 명령어 인코딩 검증
+
+[기계 모델](proof/README.md)은 x86-64 함수 8개의 바이트를 해독합니다.
+경로 증명은 실제 백엔드가 내보낸 바이트의 모델상 동작을 임의의 레지스터
+입력에 대한 워드 연산식과 연결합니다. 오브젝트에서 `mulWide(x, y).high`처럼
+필드를 바로 읽을 때는 레지스터 두 개에 결과를 담을 수 있습니다.
+아래 명령은 컴파일러, 모델, 라이브러리를 함께 검사합니다. 증명을 추가해도
+생성되는 컴파일러의 바이트는 그대로입니다.
+
+```sh
+cat lambda/compiler/*.jhl lambda/lib/word.jhl lambda/proof/*.jhl |
+    out/jihoop-lambda > out/proved-compiler
+cmp out/jihoop-lambda out/proved-compiler
+```
+
 ## 셀프호스팅을 검증하는 방법
 
 ```sh

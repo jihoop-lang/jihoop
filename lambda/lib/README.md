@@ -40,10 +40,10 @@ when a machine result wraps.
 | `popcount(x)` | Number of set bits |
 | `countLeadingZeros(x)`, `countTrailingZeros(x)` | Number of zero bits before the first set bit from the specified end, 64 for zero |
 
-The wide product uses four 32-by-32 multiplications. For B = 2³² the
-largest partial product is (B − 1)². Adding one half-word contributes
-at most B − 1, so each intermediate cross term stays below B². The low
-and high fields keep the two halves of the result in that order.
+The low word of a wide product is the modular product `x * y`. The high
+word uses four 32-by-32 multiplications. For B = 2³² the largest partial
+product is (B − 1)². Adding one half-word contributes at most B − 1, so
+each intermediate cross term stays below B².
 
 ## Memory
 

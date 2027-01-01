@@ -161,6 +161,21 @@ and returns a U64. The compiler rejects a reachable computation that
 requires an allocator or OS runtime. The emitted object has no startup
 code, syscalls or external library dependencies.
 
+## Checking selected instructions
+
+The [machine model](proof/README.md) decodes eight x86-64 functions.
+Its paths relate the bytes emitted by the actual backend to arithmetic
+on arbitrary register values. Direct projections such as
+`mulWide(x, y).high` can therefore use the two result registers in
+freestanding code. The following command checks the compiler, model
+and library together. The extra proofs leave the executable unchanged.
+
+```sh
+cat lambda/compiler/*.jhl lambda/lib/word.jhl lambda/proof/*.jhl |
+    out/jihoop-lambda > out/proved-compiler
+cmp out/jihoop-lambda out/proved-compiler
+```
+
 ## Reproduce the compiler
 
 ```sh
