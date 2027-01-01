@@ -1,26 +1,22 @@
-// Replay a client renaming one binding and every use on a generated
-// array line. Time the entire stdio exchange with both compiler builds.
+// Replay a rename batch or scattered definition requests. Time the
+// entire stdio exchange with both compiler builds.
 import "common.jhp" *
 import "report.jhp" *
 import "../testing/lsp.jhp" as lsp
+import std.arena { arena, release }
 import std.time { monotonic_ns }
 import std.vec
 
-fn measure(ctx: *Context, opts: Options, dir: str, n: i64) -> Report {
-    let mem = ctx.mem
-    var session = *ctx
-    session.tmp = absolute(ctx, dir)
-    let filename = format(mem, f"scores-{n}.jhp")
-    let path = format(mem, f"{dir}/{filename}")
-    let file = lsp.uri(&session, filename)
-    let client = lsp.session(&session)
-    session.timeout_ms = ctx.timeout_ms
+type Scenario = Rename | Navigate
+const QUERIES = 1024
+
+fn rename(client: *lsp.Client, file: str, n: i64) -> str {
+    let mem = client.ctx.mem
     let old: str = "기본점수"
     let name: str = "점수"
     let first: str = "let scores = [/*🌱*/"
     let source = join(mem, [format(mem, f"let {old} = 42\r\n"), first,
             repeat(mem, format(mem, f"{old}, "), n), "0]\r\nprintln(scores.len)\r\n"], "")
-    write(ctx, path, source)
     lsp.open(client, file, source)
 
     // Descending positions stay valid as each replacement shortens the line.
@@ -39,35 +35,89 @@ fn measure(ctx: *Context, opts: Options, dir: str, n: i64) -> Report {
         let last = prefix + (n - 1) * (lsp.scalars(name) + 2)
         lsp.query(client, 1, "definition", file, 1, last)
     }
-    lsp.request(client, "2", "shutdown", "null")
-    lsp.request(client, "", "exit", "null")
+    source
+}
 
+fn navigate(client: *lsp.Client, file: str, n: i64) -> str {
+    if n <= 0 || n % 8 != 0 { fail("expected complete rows of eight references") }
+    let mem = client.ctx.mem
+    let line: str = "    기본점수, 추가점수, 기본점수, 추가점수, 기본점수, 추가점수, 기본점수, 추가점수,\r\n"
+    let source = join(mem, ["let 기본점수 = 42\r\nlet 추가점수 = 7\r\nlet scores = [\r\n",
+            repeat(mem, line, n / 8), "0]\r\nprintln(scores.len)\r\n"], "")
+    lsp.open(client, file, source)
+    // The odd stride visits both bindings throughout a power-of-two array.
+    // Ask at the start, inside and just past the final character.
+    for i in 0..QUERIES {
+        let index = i * 83 % n
+        lsp.query(client, i + 1, "definition", file, 3 + index / 8, 4 + index % 8 * 6 + i % 5)
+    }
+    source
+}
+
+fn exchange(client: *lsp.Client, compiler: str, file: str, task: Scenario) -> i64 {
+    // Keep the input across trials and release each batch of parsed replies.
+    var session = *client.ctx
+    let mem = arena()
+    defer release(mem)
+    session.mem = mem
+    session.compiler = compiler
+    var trial = *client
+    trial.ctx = &session
+    let start = monotonic_ns()
+    lsp.exchange(&trial)
+    let elapsed = monotonic_ns() - start
+    if task == Rename {
+        // Skipping any use leaves an unknown name. Skipping the whole
+        // batch leaves the old version and a longer declaration span.
+        lsp.counts(&trial, file, [0, 0])
+        expect_equal(lsp.integer(lsp.publication(&trial, file, 1), "version"), 2)
+        lsp.location(lsp.result(&trial, 1), file, lsp.span(0, 4, 6))
+    } else {
+        lsp.counts(&trial, file, [0])
+        expect_equal(trial.replies.len, QUERIES + 3)
+        for i, reply in trial.replies {
+            if i < 2 || i >= QUERIES + 2 { continue }
+            expect_equal(lsp.integer(reply, "id"), i - 1)
+            lsp.location(lsp.field(reply, "result"), file, lsp.span((i - 2) % 2, 4, 8))
+        }
+    }
+    elapsed
+}
+
+fn measure(ctx: *Context, opts: Options, dir: str, task: Scenario, n: i64) -> Report {
+    let mem = ctx.mem
+    var session = *ctx
+    session.tmp = absolute(ctx, dir)
+    let filename = format(mem, f"scores-{n}.jhp")
+    let path = format(mem, f"{dir}/{filename}")
+    let file = lsp.uri(&session, filename)
+    let client = lsp.session(&session)
+    session.timeout_ms = ctx.timeout_ms
+    let source = if task == Rename { rename(client, file, n) } else { navigate(client, file, n) }
+    write(ctx, path, source)
+    lsp.request(client, "0", "shutdown", "null")
+    lsp.request(client, "", "exit", "null")
     let compilers = [opts.previous, opts.compiler]
     var samples = [sample(mem, "previous"), sample(mem, "current")]
     for trial in -1..opts.repeats {
         for step in 0..2 {
             let i = if trial % 2 == 0 { step } else { 1 - step }
-            session.compiler = compilers[i]
-            let start = monotonic_ns()
-            lsp.exchange(client)
-            let elapsed = monotonic_ns() - start
-            // Skipping any use leaves an unknown name. Skipping the whole
-            // batch leaves the old version and a longer declaration span.
-            lsp.counts(client, file, [0, 0])
-            expect_equal(lsp.integer(lsp.publication(client, file, 1), "version"), 2)
-            lsp.location(lsp.result(client, 1), file, lsp.span(0, 4, 4 + lsp.scalars(name)))
-            record(samples[i], trial, elapsed)
+            record(samples[i], trial, exchange(client, compilers[i], file, task))
         }
     }
     expect_equal(read(ctx, path), source)
     let data = report(mem)
     put(data, "source_sha256", sha256(ctx, path))
     put(data, "source_bytes", source.len)
-    put(data, "edits", edits.len)
+    if task == Rename { put(data, "edits", n + 1) }
+    else {
+        put(data, "references", n)
+        put(data, "queries", QUERIES)
+    }
     milliseconds(data, samples[..])
     let previous = samples[0].median
     let current = samples[1].median
-    let count = right(mem, format(mem, edits.len), 7)
+    let count = right(mem, format(mem, if task == Rename { n + 1 } else { n }), 7)
     println(f"{count}{fixed(mem, previous, 12, 3)}{fixed(mem, current, 12, 3)}{fixed(mem, previous / current, 12, 2)}x")
     data
 }
@@ -81,11 +131,17 @@ fn compare(ctx: *Context, opts: Options, dir: str) {
     put(data, "repeats", opts.repeats)
     put(data, "previous_sha256", sha256(ctx, opts.previous))
     put(data, "current_sha256", sha256(ctx, opts.compiler))
-    println(f"{cpu}, CPU {opts.cpu}, {opts.repeats} trials, median milliseconds for lsp --stdio")
+    let trials = if opts.repeats == 1 { "trial" } else { "trials" }
+    println(f"{cpu}, CPU {opts.cpu}, {opts.repeats} {trials}, median milliseconds for lsp --stdio")
     println("  edits    previous     current    previous/current")
     for n in [0, 1, 256, 2048, 12000] {
         if opts.quick && n > 256 { break }
-        put(data, format(mem, f"rename_{n}"), measure(ctx, opts, dir, n))
+        put(data, format(mem, f"rename_{n}"), measure(ctx, opts, dir, Rename, n))
+    }
+    println(f"   uses    previous     current    previous/current ({QUERIES} definition requests)")
+    for n in [64, 4096, 16384, 65536] {
+        if opts.quick && n > 64 { break }
+        put(data, format(mem, f"navigate_{n}"), measure(ctx, opts, dir, Navigate, n))
     }
     save(ctx, opts.json, data)
 }
