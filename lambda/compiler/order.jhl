@@ -1,0 +1,184 @@
+// Dependency order is significant for conversion. Unchecked bodies must
+// never participate in delta reduction. A mutually recursive group sees
+// only the signatures of its own members during checking.
+record Edge(target: U64, site: U64, smaller: Bool)
+record Vertex(decl: Global, links: List[Edge])
+record Group(members: List[Vertex])
+record Graph(nodes: List[Vertex], issue: Bytes, issuePos: U64)
+record Scope(space: List[Global], names: List[Term], measure: Term, guarded: Bool)
+
+def termName(xs: List[Term], key: Bytes, fallback: Term): Bool =
+    if empty(xs) then false else
+    if same(headOr(xs, fallback).name, key) then true else termName(tail(xs), key, fallback)
+
+def isVariable(t: Term, key: Bytes): Bool = is(t, "var") && same(t.name, key)
+def isNumber(t: Term, n: U64): Bool = is(t, "num") && t.num == n
+def isCall(t: Term, key: Bytes): Bool = is(t, "call") && same(t.name, key)
+def isOperator(t: Term, key: Bytes): Bool = is(t, "op") && same(t.name, key)
+
+// Return 1 if the test implies a positive measure in its true branch,
+// 2 if positivity follows in its false branch, 0 when neither is known.
+def positiveBranch(fuel: U64, test: Term, measure: Term): U64 =
+    if fuel == 0 then 0 else
+    if not(has(measure)) then 0 else
+    let a = child(test, 0) in
+    let b = child(test, 1) in
+    if isCall(test, "not") then
+        let inner = positiveBranch(fuel - 1, a, measure) in
+        if inner == 0 then 0 else 3 - inner
+    else if isOperator(test, "||") then
+        if positiveBranch(fuel - 1, a, measure) == 2 || positiveBranch(fuel - 1, b, measure) == 2
+        then 2 else 0
+    else if isOperator(test, "&&") then
+        if positiveBranch(fuel - 1, a, measure) == 1 || positiveBranch(fuel - 1, b, measure) == 1
+        then 1 else 0
+    else if is(first(measure.kids), "List") then
+        if isCall(test, "empty") && isVariable(a, measure.name) then 2 else 0
+    else if not(is(first(measure.kids), "U64") && is(test, "op")) then 0
+    else if isVariable(a, measure.name) && is(b, "num") then
+        if same(test.name, ">") || (same(test.name, ">=") && b.num > 0) then 1 else
+        if same(test.name, "<=") || (same(test.name, "<") && b.num > 0) then 2 else
+        if same(test.name, "==") then (if b.num == 0 then 2 else 1) else
+        if same(test.name, "!=") then (if b.num == 0 then 1 else 2) else 0
+    else if isNumber(a, 0) && isVariable(b, measure.name) then
+        if same(test.name, "<") || same(test.name, "!=") then 1 else
+        if same(test.name, ">=") || same(test.name, "==") then 2 else 0
+    else 0
+
+def strictlySmaller(arg: Term, measure: Term): Bool =
+    if not(isVariable(child(arg, 0), measure.name)) then false else
+    if is(first(measure.kids), "List") then isCall(arg, "tail") else
+    let n = child(arg, 1) in
+    is(first(measure.kids), "U64") && is(n, "num") &&
+    ((isOperator(arg, "-") && n.num == 1) ||
+     (isOperator(arg, "/") && n.num >= 2) ||
+     (isOperator(arg, ">>") && (n.num & 63) > 0))
+
+def insertRef(t: Term, s: Scope, acc: List[Edge]): List[Edge] =
+    if not(is(t, "var") || is(t, "call")) || termName(s.names, t.name, none()) then acc else
+    let g = findGlobal(s.space, t.name, missing()) in
+    if len(g.gKind) == 0 then acc else
+    let decrease = is(t, "call") && s.guarded && strictlySmaller(first(t.kids), s.measure) in
+    cons(Edge(g.gId, t.pos, decrease), acc)
+
+def underName(s: Scope, t: Term): Scope =
+    Scope(s.space, cons(t, s.names), s.measure, s.guarded)
+
+def withGuard(s: Scope, guard: Bool): Scope =
+    Scope(s.space, s.names, s.measure, s.guarded || guard)
+
+// All subterms are visited, including annotations, branches and closures.
+// An exhausted traversal creates an impossible reference, rejected below.
+def refs(fuel: U64, t: Term, s: Scope, acc: List[Edge]): List[Edge] =
+    if fuel == 0 then cons(Edge(0xffffffffffffffff, t.pos, false), acc) else
+    if is(t, "if") && has(s.measure) && not(s.guarded) then
+        let test = child(t, 0) in
+        let branch = positiveBranch(256, test, s.measure) in
+        let conditions = refs(fuel - 1, test, s, acc) in
+        let yes = refs(fuel - 1, child(t, 1), withGuard(s, branch == 1), conditions) in
+        refs(fuel - 1, child(t, 2), withGuard(s, branch == 2), yes)
+    else if is(t, "path") then refs(fuel - 1, first(t.kids), underName(s, t), acc)
+    else if is(t, "let") || is(t, "lam") || is(t, "pi") || is(t, "sigma") then
+        let domain = refs(fuel - 1, first(t.kids), s, acc) in
+        refs(fuel - 1, child(t, 1), underName(s, t), domain)
+    else refList(fuel - 1, t.kids, s, insertRef(t, s, acc))
+
+def refList(fuel: U64, xs: List[Term], s: Scope, acc: List[Edge]): List[Edge] =
+    if fuel == 0 then cons(Edge(0xffffffffffffffff, 0, false), acc) else
+    if empty(xs) then acc else
+    refList(fuel - 1, tail(xs), s, refs(fuel - 1, first(xs), s, acc))
+
+def signatureRefs(xs: List[Term], s: Scope, result: Term, acc: List[Edge], fields: Bool): List[Edge] =
+    if empty(xs) then refs(4096, result, s, acc) else
+    let p = first(xs) in
+    let more = refs(4096, first(p.kids), s, acc) in
+    signatureRefs(tail(xs), if fields then s else underName(s, p), result, more, fields)
+
+def edges(all: List[Global], g: Global): List[Edge] =
+    let sig = signatureRefs(g.gParams, Scope(all, nil[Term](), none(), false),
+                            g.gResult, nil[Edge](), same(g.gKind, "record")) in
+    refs(4096, g.gBody, Scope(all, g.gParams, first(g.gParams), false), sig)
+
+def blankEdge(): Edge = Edge(0, 0, false)
+def blankVertex(): Vertex = Vertex(missing(), nil[Edge]())
+
+def pointsTo(links: List[Edge], id: U64, fallback: Edge): Bool =
+    if empty(links) then false else
+    if headOr(links, fallback).target == id then true else pointsTo(tail(links), id, fallback)
+
+def dependencies(xs: List[Global], all: List[Global], acc: List[Vertex]): Graph =
+    if empty(xs) then Graph(acc, "", 0) else
+    let g = headOr(xs, missing()) in
+    if len(findGlobal(tail(xs), g.gName, missing()).gKind) > 0 then
+        Graph(acc, cat("duplicate declaration ", g.gName), g.gPos)
+    else if primitive(g.gName) || specialCall(g.gName) then
+        Graph(acc, cat("reserved name ", g.gName), g.gPos)
+    else
+        let links = edges(all, g) in
+        if pointsTo(links, 0xffffffffffffffff, blankEdge()) then
+            Graph(acc, "dependency nesting limit exceeded", g.gPos)
+        else dependencies(tail(xs), all, cons(Vertex(g, links), acc))
+
+// Kosaraju's two passes, sharing the immutable graph. The second pass
+// enumerates predecessors on demand. A missing target is never inserted.
+record Visit(seen: Bytes, finished: List[Vertex], complete: Bool)
+record Components(groups: List[Group], ordered: Bool)
+
+def zeros(fuel: U64, n: U64): Bytes =
+    if fuel == 0 then "" else
+    if n == 0 then "" else
+    let half = zeros(fuel - 1, n >> 1) in
+    if (n & 1) == 0 then cat(half, half) else cat3(half, half, "\x00")
+
+def vertexById(xs: List[Vertex], id: U64, fallback: Vertex): Vertex =
+    if empty(xs) then fallback else
+    let v = headOr(xs, fallback) in
+    if v.decl.gId == id then v else vertexById(tail(xs), id, fallback)
+
+def predecessors(xs: List[Vertex], id: U64, v0: Vertex, e0: Edge, acc: List[Edge]): List[Edge] =
+    if empty(xs) then acc else
+    let v = headOr(xs, v0) in
+    let next = if pointsTo(v.links, id, e0) then cons(Edge(v.decl.gId, 0, false), acc) else acc in
+    predecessors(tail(xs), id, v0, e0, next)
+
+def visit(fuel: U64, all: List[Vertex], v: Vertex, state: Visit, inverse: Bool): Visit =
+    if fuel == 0 then Visit(state.seen, state.finished, false) else
+    let id = v.decl.gId in
+    if not(state.complete) || at(state.seen, id) != 0 then state else
+    let mark = Visit(store(state.seen, id, 1), state.finished, true) in
+    let links = if inverse then predecessors(all, id, v, blankEdge(), nil[Edge]()) else v.links in
+    let result = visitLinks(fuel - 1, all, links, mark, inverse) in
+    Visit(result.seen, cons(v, result.finished), result.complete)
+
+def visitLinks(fuel: U64, all: List[Vertex], xs: List[Edge], state: Visit, inverse: Bool): Visit =
+    if fuel == 0 then Visit(state.seen, state.finished, false) else
+    if empty(xs) || not(state.complete) then state else
+    let id = headOr(xs, blankEdge()).target in
+    let next = if at(state.seen, id) != 0 then state else
+               visit(fuel - 1, all, vertexById(all, id, blankVertex()), state, inverse) in
+    visitLinks(fuel - 1, all, tail(xs), next, inverse)
+
+def finishOrder(xs: List[Vertex], all: List[Vertex], state: Visit): Visit =
+    if empty(xs) then state else
+    let next = visit(4096, all, headOr(xs, blankVertex()), state, false) in
+    finishOrder(tail(xs), all, next)
+
+def collectGroups(xs: List[Vertex], all: List[Vertex], seen: Bytes, acc: List[Group]): Components =
+    if empty(xs) then Components(acc, true) else
+    let v = headOr(xs, blankVertex()) in
+    if at(seen, v.decl.gId) != 0 then collectGroups(tail(xs), all, seen, acc) else
+    let result = visit(4096, all, v, Visit(seen, nil[Vertex](), true), true) in
+    if not(result.complete) then Components(acc, false) else
+    collectGroups(tail(xs), all, result.seen, cons(Group(result.finished), acc))
+
+def components(nodes: List[Vertex], n: U64): Components =
+    let mask = zeros(64, n) in
+    let sorted = finishOrder(nodes, nodes, Visit(mask, nil[Vertex](), true)) in
+    if not(sorted.complete) then Components(nil[Group](), false) else
+    collectGroups(sorted.finished, nodes, mask, nil[Group]())
+
+def unsafeLink(xs: List[Edge], group: List[Vertex], absent: Vertex): Edge =
+    if empty(xs) then Edge(0, 0, true) else
+    let e = headOr(xs, blankEdge()) in
+    if not(e.smaller) && len(vertexById(group, e.target, absent).decl.gKind) != 0 then e
+    else unsafeLink(tail(xs), group, absent)

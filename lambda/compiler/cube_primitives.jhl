@@ -1,0 +1,126 @@
+// The kernel computes the same total word and byte primitives used by
+// generated programs. A missing result means that reduction is blocked.
+def cBytes(s: Bytes): Term = Term("bytes", s, 0, 0, nil[Term]())
+def cCall(name: Bytes, xs: List[Term]): Term = Term("call", name, 0, 0, xs)
+def cOp(name: Bytes, x: Term, y: Term): Term = Term("op", name, 0, 0, terms2(x, y))
+def cCalls(t: Term, name: Bytes): Bool = is(t, "call") && same(t.name, name)
+
+def cWordOp(op: Bytes, x: U64, y: U64): Term =
+    if same(op, "+") then word(x + y) else
+    if same(op, "-") then word(x - y) else
+    if same(op, "*") then word(x * y) else
+    if same(op, "/") then word(x / y) else
+    if same(op, "%") then word(x % y) else
+    if same(op, "&") then word(x & y) else
+    if same(op, "|") then word(x | y) else
+    if same(op, "^") then word(x ^ y) else
+    if same(op, "<<") then word(x << (y & 63)) else
+    if same(op, ">>") then word(x >> (y & 63)) else
+    if same(op, "==") then boolean(x == y) else
+    if same(op, "!=") then boolean(x != y) else
+    if same(op, "<") then boolean(x < y) else
+    if same(op, ">") then boolean(x > y) else
+    if same(op, "<=") then boolean(x <= y) else
+    if same(op, ">=") then boolean(x >= y) else none()
+
+def cZero(t: Term): Bool = is(t, "num") && t.num == 0
+
+def cOpStep(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then none() else
+    let op = t.name in
+    let x = whnf(fuel - 1, env, child(t, 0)) in
+    if is(x, "bool") && same(op, "&&") then
+        if x.num == 0 then x else child(t, 1)
+    else if is(x, "bool") && same(op, "||") then
+        if x.num == 0 then child(t, 1) else x
+    else
+    let y = whnf(fuel - 1, env, child(t, 1)) in
+    if (is(x, "num") && is(y, "num")) || (is(x, "bool") && is(y, "bool"))
+    then cWordOp(op, x.num, y.num) else
+    if cZero(y) && (same(op, "+") || same(op, "-") || same(op, "|") ||
+                    same(op, "^") || same(op, "<<") || same(op, ">>")) then x else
+    if cZero(x) && (same(op, "+") || same(op, "|") || same(op, "^")) then y else
+    if (cZero(x) || cZero(y)) && (same(op, "*") || same(op, "&") ||
+                                  same(op, "/") || same(op, "%")) then word(0) else
+    if sameTerm(x, y) then
+        if same(op, "==") || same(op, "<=") || same(op, ">=") then boolean(true) else
+        if same(op, "!=") || same(op, "<") || same(op, ">") then boolean(false) else
+        if same(op, "-") || same(op, "^") then word(0) else none()
+    else none()
+
+def cClosedJoin(fuel: U64, env: Env, xs: Term, rev: List[Bytes], n: U64): Term =
+    if fuel == 0 then none() else
+    let items = whnf(fuel - 1, env, xs) in
+    if is(items, "nil") then cBytes(finishBytes(rev)) else
+    if not(cCalls(items, "cons")) then none() else
+    let part = whnf(fuel - 1, env, child(items, 0)) in
+    if not(is(part, "bytes")) || len(part.name) > 16777216 - n then none() else
+    cClosedJoin(fuel - 1, env, child(items, 1), cons(part.name, rev), n + len(part.name))
+
+def cListStep(name: Bytes, xs: Term, fallback: Term): Term =
+    if is(xs, "nil") then
+        if same(name, "empty") then boolean(true) else
+        if same(name, "tail") then xs else fallback
+    else if cCalls(xs, "cons") then
+        if same(name, "empty") then boolean(false) else
+        if same(name, "tail") then child(xs, 1) else child(xs, 0)
+    else none()
+
+// Opening a byte read after an update exposes the bounds test even for
+// symbolic addresses and memory. Out-of-range writes preserve the image.
+def cReadAfterWrite(buf: Term, index: Term): Term =
+    let memory = child(buf, 0) in
+    let addr = child(buf, 1) in
+    let val = child(buf, 2) in
+    if sameTerm(addr, index) then
+        let valid = cOp("<", index, cCall("len", terms1(memory))) in
+        three("if", valid, cOp("&", val, word(255)), word(0))
+    else if is(addr, "num") && is(index, "num") then cCall("at", terms2(memory, index))
+    else none()
+
+def cBinaryBytes(name: Bytes, x: Term, y: Term): Term =
+    if same(name, "at") then
+        if is(x, "bytes") && is(y, "num") then word(at(x.name, y.num)) else
+        if cCalls(x, "store") then cReadAfterWrite(x, y) else
+        if cCalls(x, "byte") && is(y, "num") then
+            if y.num == 0 then cOp("&", child(x, 0), word(255)) else word(0)
+        else none()
+    else if same(name, "same") then
+        if is(x, "bytes") && is(y, "bytes") then boolean(same(x.name, y.name)) else
+        if sameTerm(x, y) then boolean(true) else none()
+    else if is(x, "bytes") && is(y, "bytes") && len(x.name) + len(y.name) <= 16777216
+    then cBytes(cat(x.name, y.name)) else none()
+
+def cUnaryStep(name: Bytes, x: Term): Term =
+    if same(name, "not") then
+        if is(x, "bool") then boolean(x.num == 0) else
+        if cCalls(x, "not") then child(x, 0) else none()
+    else if same(name, "byte") then
+        if is(x, "num") then cBytes(byte(x.num)) else none()
+    else if is(x, "bytes") then word(len(x.name)) else
+    if cCalls(x, "byte") then word(1) else
+    if cCalls(x, "store") then cCall("len", terms1(child(x, 0))) else none()
+
+def cCallStep(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then none() else
+    let key = t.name in
+    if same(key, "cons") then none() else
+    if same(key, "not") || same(key, "len") || same(key, "byte") then
+        cUnaryStep(key, whnf(fuel - 1, env, child(t, 0)))
+    else if same(key, "empty") || same(key, "headOr") || same(key, "tail") then
+        cListStep(key, whnf(fuel - 1, env, child(t, 0)), child(t, 1))
+    else if same(key, "joinBytes") then
+        cClosedJoin(fuel - 1, env, child(t, 0), nil[Bytes](), 0)
+    else if same(key, "same") || same(key, "at") || same(key, "cat") then
+        cBinaryBytes(key, whnf(fuel - 1, env, child(t, 0)), whnf(fuel - 1, env, child(t, 1)))
+    else if same(key, "slice") || same(key, "store") then
+        let x = whnf(fuel - 1, env, child(t, 0)) in
+        let y = whnf(fuel - 1, env, child(t, 1)) in
+        let z = whnf(fuel - 1, env, child(t, 2)) in
+        if not(is(x, "bytes") && is(y, "num") && is(z, "num")) then none() else
+        if same(key, "slice") then cBytes(slice(x.name, y.num, z.num))
+        else cBytes(store(x.name, y.num, z.num))
+    else
+        let g = global(env, key) in
+        if same(g.gKind, "def") && has(g.gBody) then substMany(g.gBody, g.gParams, t.kids)
+        else none()

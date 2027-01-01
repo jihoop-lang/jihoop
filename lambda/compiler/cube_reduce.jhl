@@ -1,0 +1,160 @@
+// Definitional conversion. Reduction is weak-head first so that a neutral
+// recursive call inside an unchosen branch is never evaluated eagerly.
+// The fuel bound can leave a redex stuck but cannot prove two different
+// neutral terms equal.
+def cLine(key: Bytes, body: Term): Term = Term("path", key, 0, 0, terms1(body))
+
+def cAtLine(p: Term, r: Term): Term = subst(child(p, 0), p.name, r)
+
+def cPoint(p: Term, r: Term, low: Term, high: Term): Term =
+    Term("point", "", 0, 0, terms4(p, r, low, high))
+
+def cEta(t: Term): Term =
+    let body = cBody(t) in
+    if (is(t, "lam") && is(body, "app")) || (is(t, "path") && is(body, "point")) then
+        let x = if is(t, "path") then cDimNormal(child(body, 1)) else child(body, 1) in
+        let f = child(body, 0) in
+        if is(x, "var") && same(x.name, t.name) && not(cMentions(4096, f, t.name))
+        then f else none()
+    else none()
+
+// Endpoint substitution can expose eta only after projecting a path.
+// Never expand arbitrary recursive bodies while looking for this rule.
+def cEtaStep(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then none() else
+    let direct = cEta(t) in
+    if has(direct) || not(is(cBody(t), "point")) then direct else
+    let body = whnf(fuel - 1, env, cBody(t)) in
+    let xs = if is(t, "path") then terms1(body) else terms2(child(t, 0), body) in
+    cEta(replaceKids(t, xs))
+
+def cPointStep(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then none() else
+    let r = cDimNormal(child(t, 1)) in
+    if is(r, "i0") then child(t, 2) else
+    if is(r, "i1") then child(t, 3) else
+    let p = whnf(fuel - 1, env, child(t, 0)) in
+    if is(p, "path") then cAtLine(p, r) else none()
+
+def cPathPStep(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then none() else
+    let p = whnf(fuel - 1, env, child(t, 0)) in
+    if not(is(p, "path")) then none() else
+    let base = whnf(fuel - 1, env, child(p, 0)) in
+    if cMentions(4096, base, p.name) then none() else
+    three("Path", base, child(t, 1), child(t, 2))
+
+// A line in the universe computes by its family, not by equality of its
+// endpoints. In particular a loop obtained from an equivalence of Bool can
+// transport true to false. For a varying target B we also cross B itself.
+def cAcrossGlue(p: Term, family: Term, x: Term): Term =
+    let axis = variable(p.name) in
+    let r = cDimNormal(child(family, 0)) in
+    let target = cLine(p.name, child(family, 2)) in
+    let e = child(family, 3) in
+    if sameTerm(r, axis) then
+        let start = subst(e, p.name, atom("i0")) in
+        two("transport", target, two("forward", start, x))
+    else if sameTerm(r, one("rev", axis)) then
+        let stop = subst(e, p.name, atom("i1")) in
+        two("backward", stop, two("transport", target, x))
+    else none()
+
+def cTransportStep(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then none() else
+    let p = whnf(fuel - 1, env, child(t, 0)) in
+    if not(is(p, "path")) then none() else
+    let family = whnf(fuel - 1, env, child(p, 0)) in
+    let x = child(t, 1) in
+    if not(cMentions(4096, family, p.name)) then x else
+    if is(family, "Glue") then cAcrossGlue(p, family, x) else none()
+
+def cGlueStep(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then none() else
+    let r = cDimNormal(child(t, 0)) in
+    if is(t, "Glue") then
+        if is(r, "i0") then child(t, 1) else if is(r, "i1") then child(t, 2) else none()
+    else if is(t, "glue") then
+        if is(r, "i0") then child(t, 4) else if is(r, "i1") then child(t, 5) else none()
+    else
+        let value = child(t, 4) in
+        if is(r, "i0") then two("forward", child(t, 3), value) else
+        if is(r, "i1") then value else
+        let u = whnf(fuel - 1, env, value) in
+        if is(u, "glue") then child(u, 5) else none()
+
+// After the family and the base, a checked box contains triples of a
+// face, its side path, and the checked endpoint at i1. On a total face this
+// endpoint is prescribed even when the side path itself is opaque.
+def cBoxStep(xs: List[Term], family: Term, base: Term, open: Bool, phase: U64): Term =
+    if empty(xs) then
+        if open || phase != 0 then none() else two("transport", family, base)
+    else if phase != 0 then cBoxStep(tail(xs), family, base, open, phase - 1) else
+    let r = cDimNormal(first(xs)) in
+    if is(r, "i1") then termAt(xs, 2) else
+    cBoxStep(tail(xs), family, base, open || not(is(r, "i0")), 2)
+
+def cStep(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then none() else
+    if is(t, "call") then cCallStep(fuel - 1, env, t) else
+    if is(t, "op") then cOpStep(fuel - 1, env, t) else
+    if is(t, "if") then
+        let cond = whnf(fuel - 1, env, child(t, 0)) in
+        if is(cond, "bool") then child(t, if cond.num == 0 then 2 else 1) else none()
+    else if is(t, "let") then subst(child(t, 1), t.name, child(t, 0)) else
+    if is(t, "app") then
+        let f = whnf(fuel - 1, env, child(t, 0)) in
+        if is(f, "lam") then subst(child(f, 1), f.name, child(t, 1)) else none()
+    else if is(t, "field") then
+        let obj = whnf(fuel - 1, env, child(t, 0)) in
+        if is(obj, "call") && same(global(env, obj.name).gKind, "record") then child(obj, t.num) else none()
+    else if is(t, "fst") || is(t, "snd") then
+        let pair = whnf(fuel - 1, env, child(t, 0)) in
+        if is(pair, "pair") then child(pair, if is(t, "fst") then 0 else 1) else none()
+    else if is(t, "pair") then
+        let left = child(t, 0) in
+        let right = child(t, 1) in
+        if is(left, "fst") && is(right, "snd") && sameTerm(child(left, 0), child(right, 0))
+        then child(left, 0) else none()
+    else if is(t, "lam") || is(t, "path") then cEtaStep(fuel - 1, env, t) else
+    if is(t, "point") then cPointStep(fuel - 1, env, t) else
+    if is(t, "PathP") then cPathPStep(fuel - 1, env, t) else
+    if is(t, "transport") then cTransportStep(fuel - 1, env, t) else
+    if is(t, "forward") || is(t, "backward") then
+        let e = whnf(fuel - 1, env, child(t, 0)) in
+        if is(e, "equiv") then two("app", child(e, if is(t, "forward") then 0 else 1), child(t, 1))
+        else none()
+    else if is(t, "Glue") || is(t, "glue") || is(t, "unglue") then cGlueStep(fuel - 1, env, t) else
+    if is(t, "box") then cBoxStep(tail(tail(t.kids)), child(t, 0), child(t, 1), false, 0)
+    else none()
+
+def whnf(fuel: U64, env: Env, t: Term): Term =
+    if fuel == 0 then t else
+    if empty(t.kids) && not(is(t, "call")) then t else
+    if cDimOp(t) then cDimNormal(t) else
+    let next = cStep(fuel - 1, env, t) in
+    if has(next) then whnf(fuel - 1, env, next) else t
+
+def cConvKids(fuel: U64, env: Env, xs: List[Term], ys: List[Term]): Bool =
+    if fuel == 0 then false else
+    if empty(xs) || empty(ys) then empty(xs) && empty(ys) else
+    conv(fuel - 1, env, first(xs), first(ys)) && cConvKids(fuel - 1, env, tail(xs), tail(ys))
+
+def cConvBinder(fuel: U64, env: Env, a: Term, b: Term): Bool =
+    if fuel == 0 then false else
+    if not(is(a, "path")) && not(conv(fuel - 1, env, child(a, 0), child(b, 0))) then false else
+    if same(a.name, b.name) then conv(fuel - 1, env, cBody(a), cBody(b)) else
+    let key = cFresh(512, terms2(a, b), "$") in
+    if len(key) == 0 then false else
+    let fresh = variable(key) in
+    conv(fuel - 1, env, subst(cBody(a), a.name, fresh), subst(cBody(b), b.name, fresh))
+
+def conv(fuel: U64, env: Env, a: Term, b: Term): Bool =
+    if fuel == 0 then false else
+    if not(has(a) && has(b)) || cBad(a) || cBad(b) then false else
+    if sameTerm(a, b) then true else
+    let x = whnf(fuel - 1, env, a) in
+    let y = whnf(fuel - 1, env, b) in
+    if not(same(x.tag, y.tag)) || cBad(x) || x.num != y.num then false else
+    if cBinder(x) then cConvBinder(fuel - 1, env, x, y) else
+    same(x.name, y.name) && cConvKids(fuel - 1, env, x.kids, y.kids)

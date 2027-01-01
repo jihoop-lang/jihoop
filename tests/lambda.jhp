@@ -106,3 +106,76 @@ pub fn test_elf(ctx: *Context) {
         expect_equal(feed(ctx, [exe], "a"), Output { code: 0, stdout: "aa", stderr: "" })
     }
 }
+
+// Exercise conversion and termination without assuming a working emitter.
+fn checker(ctx: *Context) -> str {
+    let src = format(ctx.mem, f"{ctx.tmp}/check.jhl")
+    let b = buffer(ctx.mem)
+    for file in files(ctx, "lambda/compiler") {
+        if !ends_with(file, ".jhl") || starts_with(file, "lambda/compiler/x64") ||
+           starts_with(file, "lambda/compiler/lower") || file == "lambda/compiler/main.jhl" { continue }
+        append(b, read(ctx, file))
+        append(b, "\n")
+    }
+    append(b, `def main(source: Bytes, args: List[Bytes]): Output =
+    let result = verify(parse(source)) in
+    if failed(result.problem) then diagnostic(source, result.problem.where, result.problem.error)
+    else Output(0, "", "")`)
+    write(ctx, src, str(view(b)))
+    let exe = seed_program(ctx, src)
+    expect_equal(feed(ctx, [exe], read(ctx, src)), Output { code: 0, stdout: "", stderr: "" })
+    exe
+}
+
+fn rejects(ctx: *Context, exe: str, input: str, message: str) {
+    let result = feed(ctx, [exe, "check"], input)
+    expect_equal(result.code, 1)
+    expect_equal(result.stdout, str(""))
+    if !contains(result.stderr, message) { println(result.stderr) }
+    expect(contains(result.stderr, message))
+}
+
+// A rejected boundary, a missing inverse and a dimension that leaks into
+// computation must all be diagnosed by the same checker as ordinary code.
+pub fn test_kernel(ctx: *Context) {
+    let exe = checker(ctx)
+    expect_equal(feed(ctx, [exe], read(ctx, "lambda/examples/cubical.jhl")),
+                 Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, exe, "def f(): U64 = true", "expected U64, found Bool")
+    rejects(ctx, exe, "def bad(): Type = Type", "expected Type(0), found Type(1)")
+    rejects(ctx, exe, "theorem bad(): Path(U64, 1, 2) = refl", "refl endpoints differ")
+    rejects(ctx, exe, "theorem bad(): Path(Bool, true, false) = path i => true", "boundary mismatch at i1")
+    rejects(ctx, exe, "def leak(): Path(Bool, false, true) = path i => if i then true else false", "dimension")
+    rejects(ctx, exe, `def keep(x: U64): U64 -> U64 = \y: U64 => x
+theorem bad(y: U64): Path(U64, keep(y)(0), 0) = refl`, "refl endpoints differ")
+    rejects(ctx, exe, `def inv(x: Bool): Bool = not(x)
+def loop(): Path(Type, Bool, Bool) = ua(e())
+def e(): Equiv(Bool, Bool) = equiv(inv, inv, \x: Bool => refl, \y: Bool => refl)
+theorem bad(): Path(Bool, transport(loop(), true), true) = refl`, "refl endpoints differ")
+    rejects(ctx, exe, `def partial(f: Bool -> Bool, g: Bool -> Bool, h: Pi(x: Bool, Path(Bool, g(f(x)), x))):
+    Equiv(Bool, Bool) = equiv(f, g, h, \y: Bool => refl)`, "refl endpoints differ")
+    rejects(ctx, exe, `def bad(A: Type, x: A, y: A, p: Path(A, x, y), q: Path(A, x, y)): A =
+    hcomp(A, x, i1, p, i1, q)`, "composition sides disagree")
+    rejects(ctx, exe, `def pinch(A: Type, x: A, y: A, p: Path(A, x, y)): Path(A, x, x) =
+    path i => papp(p, meet(i, rev(i)))
+theorem bad(A: Type, x: A, y: A, p: Path(A, x, y)):
+    Path(Path(A, x, x), pinch(A, x, y, p), refl(x)) = refl`, "refl endpoints differ")
+}
+
+// Strict decrease is required on every internal edge. Guarding only one
+// peer, shadowing the ordinal or passing the recursive name must all fail.
+pub fn test_total(ctx: *Context) {
+    let exe = checker(ctx)
+    let good = `def even(n: U64): Bool = if n == 0 then true else odd(n - 1)
+def odd(n: U64): Bool = if n == 0 then false else even(n - 1)
+theorem parity(): Path(Bool, even(12), true) = refl`
+    expect_equal(feed(ctx, [exe], good), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, exe, "def bad(n: U64): U64 = bad(n - 1)", "must decrease")
+    rejects(ctx, exe, "def f(n: U64): U64 = g(n) def g(m: U64): U64 = if m == 0 then 0 else f(m - 1)", "must decrease")
+    rejects(ctx, exe, "def f(n: U64): U64 = if n > 0 then let n = 2 in f(n - 1) else 0", "duplicate local")
+    rejects(ctx, exe, "def f(n: U64): U64 = if n > 0 then let g = f in g(n) else 0", "must decrease")
+    rejects(ctx, exe, "def g(xs: List[Bool]): Bool = g(tail(xs))", "must decrease")
+    rejects(ctx, exe, "record Bad(f: Bad -> U64)", "strictly positive")
+    rejects(ctx, exe, "def f(): Bool = true def f(): Bool = false", "duplicate declaration")
+    rejects(ctx, exe, "theorem bad(): Path(U64, 1, 2) = bad()", "must decrease")
+}

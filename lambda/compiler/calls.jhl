@@ -1,0 +1,92 @@
+// A global used as a value elaborates to lambdas. Calls in the core
+// remain saturated, including a reference to a nullary definition.
+def etaArguments(ps: List[Term], acc: List[Term]): List[Term] =
+    if empty(ps) then reversed(acc) else
+    etaArguments(tail(ps), cons(variable(first(ps).name), acc))
+
+def etaBind(rs: List[Term], value: Term, ty: Term): Checked =
+    if empty(rs) then ok(value, ty) else
+    let p = first(rs) in
+    let dom = first(p.kids) in
+    let lam = Term("lam", p.name, 0, p.pos, terms2(dom, value)) in
+    let pi = Term("pi", p.name, 0, p.pos, terms2(dom, ty)) in
+    etaBind(tail(rs), lam, pi)
+
+def reference(env: Env, t: Term): Checked =
+    let ty = local(env, t.name) in
+    if is(ty, "I") then bad(t, "a dimension is not an ordinary term") else
+    if has(ty) then ok(t, ty) else
+    let g = global(env, t.name) in
+    if len(g.gKind) == 0 then bad(t, cat("unbound name ", t.name)) else
+    if same(g.gKind, "record") then ok(located(g.gResult, t.pos), universe(0)) else
+    let args = etaArguments(g.gParams, nil[Term]()) in
+    let call = Term("call", t.name, 0, t.pos, args) in
+    etaBind(reversed(g.gParams), call, g.gResult)
+
+// Simultaneously instantiate a dependent telescope. Substituting each
+// argument into the next one would accidentally capture caller names.
+def instantiate(ty: Term, ps: List[Term], args: List[Term]): Term =
+    if empty(ps) || (empty(ty.kids) && not(is(ty, "var"))) then ty
+    else substMany(ty, ps, args)
+
+def arguments(fuel: U64, env: Env, t: Term, result: Term,
+              ps: List[Term], xs: List[Term], bound: List[Term], acc: List[Term]): Checked =
+    if fuel == 0 then limit(t) else
+    if empty(ps) || empty(xs) then
+        if empty(ps) && empty(xs) then ok(replaceKids(t, reversed(acc)), instantiate(result, bound, acc))
+        else wrongCount(t)
+    else
+        let p = first(ps) in
+        let expected = instantiate(first(p.kids), bound, acc) in
+        let arg = check(fuel - 1, env, first(xs), expected) in
+        if failed(arg) then arg else
+        arguments(fuel - 1, env, t, result, tail(ps), tail(xs), cons(p, bound), cons(arg.value, acc))
+
+def primArgs(key: Bytes): List[Term] =
+    let input = param("", atom("Bytes")) in
+    let n = param("", atom("U64")) in
+    if same(key, "not") then terms1(param("", atom("Bool"))) else
+    if same(key, "len") then terms1(input) else
+    if same(key, "byte") then terms1(n) else
+    if same(key, "joinBytes") then terms1(param("", one("List", atom("Bytes")))) else
+    if same(key, "cat") || same(key, "same") then terms2(input, input) else
+    if same(key, "at") then terms2(input, n) else terms3(input, n, n)
+
+def primResult(key: Bytes): Term =
+    if same(key, "not") || same(key, "same") then atom("Bool") else
+    if same(key, "len") || same(key, "at") then atom("U64") else atom("Bytes")
+
+def listPrim(fuel: U64, env: Env, t: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let push = same(t.name, "cons") in
+    let argCount = if push || same(t.name, "headOr") then 2 else 1 in
+    if arityOf(t.kids) != argCount then wrongCount(t) else
+    let listArg = child(t, if push then 1 else 0) in
+    let xs = check(fuel - 1, env, listArg, none()) in
+    if failed(xs) then xs else
+    let ty = whnf(fuel - 1, env, xs.ty) in
+    if not(is(ty, "List")) then bad(listArg, "expected a list") else
+    if argCount == 1 then ok(replaceKids(t, terms1(xs.value)), if same(t.name, "empty") then atom("Bool") else ty)
+    else
+        let a = first(ty.kids) in
+        let x = check(fuel - 1, env, child(t, if push then 0 else 1), a) in
+        if failed(x) then x else
+        if push then ok(replaceKids(t, terms2(x.value, xs.value)), ty)
+        else ok(replaceKids(t, terms2(xs.value, x.value)), a)
+
+def checkCall(fuel: U64, env: Env, t: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let key = t.name in
+    if same(key, "cons") || same(key, "tail") || same(key, "headOr") || same(key, "empty") then
+        listPrim(fuel - 1, env, t)
+    else if primitive(key) then
+        arguments(fuel - 1, env, t, primResult(key), primArgs(key), t.kids, nil[Term](), nil[Term]())
+    else if termName(env.locals, key, none()) then
+        if arityOf(t.kids) != 1 then bad(t, "apply a local function to one argument at a time")
+        else
+            let f = located(variable(key), t.pos) in
+            checkApp(fuel - 1, env, located(two("app", f, first(t.kids)), t.pos))
+    else
+        let g = global(env, key) in
+        if len(g.gKind) == 0 then bad(t, cat("unknown definition ", key)) else
+        arguments(fuel - 1, env, t, g.gResult, g.gParams, t.kids, nil[Term](), nil[Term]())

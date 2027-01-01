@@ -1,0 +1,88 @@
+// Simultaneous capture-avoiding substitution on checked terms.
+// A param in the environment pairs a variable name with its replacement.
+// Looking up a variable returns that term verbatim, never a second substitution.
+def cBinder(t: Term): Bool =
+    is(t, "pi") || is(t, "sigma") || is(t, "lam") || is(t, "let") || is(t, "path")
+
+def cBody(t: Term): Term =
+    if is(t, "path") then child(t, 0) else child(t, 1)
+
+// The internal failure tag has no introduction rule and is never convertible.
+// In particular, traversing only a prefix of a substitution cannot prove a goal.
+def cPoison(): Term = atom("$bad")
+
+def cBad(t: Term): Bool = is(t, "$bad")
+
+def cReplacement(xs: List[Term], key: Bytes): Term =
+    if empty(xs) then none() else
+    let item = headOr(xs, none()) in
+    if same(item.name, key) then child(item, 0) else cReplacement(tail(xs), key)
+
+// Conservatively include bound names. Fresh names cannot occur in source.
+// Failure to examine the whole tree is treated as a possible capture.
+def cMentions(fuel: U64, t: Term, key: Bytes): Bool =
+    if fuel == 0 then true else if len(key) == 0 then false else
+    ((is(t, "var") || is(t, "param") || cBinder(t)) && same(t.name, key)) ||
+    cAnyMention(fuel - 1, t.kids, key)
+
+def cAnyMention(fuel: U64, xs: List[Term], key: Bytes): Bool =
+    if fuel == 0 then true else
+    if empty(xs) then false else
+    cMentions(fuel - 1, headOr(xs, none()), key) || cAnyMention(fuel - 1, tail(xs), key)
+
+def cFresh(fuel: U64, xs: List[Term], candidate: Bytes): Bytes =
+    if fuel == 0 then "" else
+    if cAnyMention(4096, xs, candidate) then cFresh(fuel - 1, xs, cat("$", candidate))
+    else candidate
+
+def cFailedList(xs: List[Term]): Bool =
+    if empty(xs) then false else cBad(headOr(xs, none()))
+
+def cReplaceKids(fuel: U64, xs: List[Term], env: List[Term]): List[Term] =
+    if fuel == 0 then terms1(cPoison()) else
+    if empty(xs) then xs else
+    let first = cReplace(fuel - 1, headOr(xs, none()), env) in
+    if cBad(first) then terms1(first) else
+    let rest = cReplaceKids(fuel - 1, tail(xs), env) in
+    if cFailedList(rest) then rest else cons(first, rest)
+
+def cReplaceBinder(fuel: U64, t: Term, env: List[Term]): Term =
+    if fuel == 0 then cPoison() else
+    let line = is(t, "path") in
+    let domain = if line then none() else cReplace(fuel - 1, child(t, 0), env) in
+    let rename = len(t.name) != 0 && cAnyMention(4096, env, t.name) in
+    let key = if rename then cFresh(512, cons(t, env), "$") else t.name in
+    if (rename && len(key) == 0) || cBad(domain) then cPoison() else
+    let scoped = if rename then cons(param(t.name, variable(key)), env) else env in
+    let body = cReplace(fuel - 1, cBody(t), scoped) in
+    if cBad(body) then body else
+    Term(t.tag, key, t.num, t.pos, if line then terms1(body) else terms2(domain, body))
+
+def cReplace(fuel: U64, t: Term, env: List[Term]): Term =
+    if fuel == 0 then cPoison() else
+    if empty(env) then t else
+    if is(t, "var") then
+        let v = cReplacement(env, t.name) in
+        if has(v) then v else t
+    else if empty(t.kids) then t else
+    if cBinder(t) then cReplaceBinder(fuel - 1, t, env) else
+    let children = cReplaceKids(fuel - 1, t.kids, env) in
+    if cFailedList(children) then cPoison() else
+    Term(t.tag, t.name, t.num, t.pos, children)
+
+def subst(t: Term, key: Bytes, x: Term): Term =
+    if len(key) == 0 then t else cReplace(4096, t, terms1(param(key, x)))
+
+def cZipReplacements(xs: List[Term], args: List[Term]): List[Term] =
+    if empty(xs) then
+        if empty(args) then nil[Term]() else terms1(cPoison())
+    else if empty(args) then terms1(cPoison()) else
+    let x = headOr(xs, none()) in
+    let v = headOr(args, none()) in
+    let rest = cZipReplacements(tail(xs), tail(args)) in
+    if cFailedList(rest) || cBad(v) || not(has(v)) then terms1(cPoison()) else
+    cons(param(x.name, v), rest)
+
+def substMany(t: Term, params: List[Term], args: List[Term]): Term =
+    let env = cZipReplacements(params, args) in
+    if cFailedList(env) then cPoison() else cReplace(4096, t, env)

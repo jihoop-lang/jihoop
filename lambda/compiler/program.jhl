@@ -1,0 +1,88 @@
+// A record is an inductive, strictly positive product. Its fields can
+// contain earlier and mutually recursive records, but never a function
+// that consumes the record itself. Dependent products use Sigma.
+record Verified(checked: List[Global], problem: Checked)
+
+def rejected(c: Checked): Verified = Verified(nil[Global](), c)
+def accepted(xs: List[Global]): Verified = Verified(xs, ok(none(), none()))
+
+def recordType(g: Global): Term = Term("record", g.gName, 0, g.gPos, nil[Term]())
+
+def recordHeaders(xs: List[Vertex], acc: List[Global]): List[Global] =
+    if empty(xs) then acc else
+    let g = headOr(xs, blankVertex()).decl in
+    let header = Global("record", g.gName, g.gId, g.gPos, nil[Term](), recordType(g), none()) in
+    recordHeaders(tail(xs), cons(header, acc))
+
+def positiveField(fuel: U64, ty: Term): Bool =
+    if fuel == 0 then false else
+    if is(ty, "List") then positiveField(fuel - 1, first(ty.kids)) else
+    is(ty, "record") || is(ty, "U64") || is(ty, "Bytes") || is(ty, "Bool")
+
+def parameterTypes(xs: List[Term], acc: List[Term], env: Env, g: Global, recordFields: Bool): Checked =
+    if empty(xs) then
+        let result = if recordFields then ok(recordType(g), universe(0)) else sortOf(2048, env, g.gResult) in
+        if failed(result) then result else ok(replaceKids(atom("params"), reversed(acc)), result.value)
+    else
+        let p = first(xs) in
+        if termName(acc, p.name, none()) || (not(recordFields) && primitive(p.name)) then duplicate(p)
+        else
+            let field = sortOf(2048, env, first(p.kids)) in
+            if failed(field) then field else
+            if recordFields && not(positiveField(512, field.value)) then
+                bad(p, "record fields must be strictly positive data in Type")
+            else
+                let q = replaceKids(p, terms1(field.value)) in
+                let inner = if recordFields then env else Env(env.globals, cons(q, env.locals)) in
+                parameterTypes(tail(xs), cons(q, acc), inner, g, recordFields)
+
+def signatures(xs: List[Vertex], group: List[Vertex], env: Env, acc: List[Global], records: Bool): Verified =
+    if empty(xs) then accepted(acc) else
+    let v = headOr(xs, blankVertex()) in
+    let g = v.decl in
+    if same(g.gKind, "record") != records then
+        rejected(bad(located(none(), g.gPos), "mixed type and function cycle"))
+    else
+        let edge = unsafeLink(v.links, group, blankVertex()) in
+        if not(records) && not(edge.smaller) then
+            rejected(bad(located(none(), edge.site),
+                         "recursive call must decrease a guarded first argument (U64 or List)"))
+        else
+            let sig = parameterTypes(g.gParams, nil[Term](), env, g, records) in
+            if failed(sig) then rejected(sig) else
+            let header = Global(g.gKind, g.gName, g.gId, g.gPos, sig.value.kids, sig.ty, none()) in
+            signatures(tail(xs), group, env, cons(header, acc), records)
+
+// During a recursive check all peer bodies are hidden. A proof must
+// therefore stand without assuming its own conclusion by unfolding.
+def bodies(xs: List[Vertex], visible: List[Global], acc: List[Global]): Verified =
+    if empty(xs) then accepted(acc) else
+    let raw = headOr(xs, blankVertex()).decl in
+    let g = findGlobal(visible, raw.gName, missing()) in
+    let env = Env(visible, g.gParams) in
+    let result = check(2048, env, raw.gBody, g.gResult) in
+    if failed(result) then rejected(result) else
+    let done = Global(g.gKind, g.gName, g.gId, g.gPos, g.gParams, g.gResult, result.value) in
+    bodies(tail(xs), visible, cons(done, acc))
+
+def verifyGroup(group: List[Vertex], earlier: List[Global]): Verified =
+    let firstDecl = headOr(group, blankVertex()).decl in
+    let records = same(firstDecl.gKind, "record") in
+    let visible = if records then recordHeaders(group, earlier) else earlier in
+    let sig = signatures(group, group, Env(visible, nil[Term]()), earlier, records) in
+    if failed(sig.problem) || records then sig else bodies(group, sig.checked, earlier)
+
+def verifyGroups(xs: List[Group], acc: List[Global]): Verified =
+    if empty(xs) then accepted(acc) else
+    let group = headOr(xs, Group(nil[Vertex]())) in
+    let result = verifyGroup(group.members, acc) in
+    if failed(result.problem) then result else verifyGroups(tail(xs), result.checked)
+
+def verify(file: SourceFile): Verified =
+    if errorAt(file.stop) then rejected(bad(file.stop.token, file.stop.token.name)) else
+    if file.total == 0 then rejected(bad(file.stop.token, "empty module")) else
+    let graph = dependencies(file.decls, file.decls, nil[Vertex]()) in
+    if len(graph.issue) != 0 then rejected(bad(located(none(), graph.issuePos), graph.issue)) else
+    let order = components(graph.nodes, file.total) in
+    if not(order.ordered) then rejected(bad(none(), "dependency depth exceeded"))
+    else verifyGroups(order.groups, nil[Global]())

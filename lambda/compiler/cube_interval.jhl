@@ -1,0 +1,137 @@
+// Free De Morgan dimensions. A normal form is a disjunction of minimal,
+// sorted conjunctions. i and rev(i) are distinct generators. Only *face*
+// restriction rules out the conjunction assigning both endpoints to i.
+def cDimOp(t: Term): Bool =
+    is(t, "rev") || is(t, "meet") || is(t, "join")
+
+def cScopedDim(fuel: U64, env: Env, t: Term): Bool =
+    if fuel == 0 then false else
+    if is(t, "i0") || is(t, "i1") then empty(t.kids) else
+    if is(t, "var") then is(local(env, t.name), "I") && empty(t.kids) else
+    if is(t, "rev") then arityOf(t.kids) == 1 && cScopedDim(fuel - 1, env, child(t, 0)) else
+    (is(t, "meet") || is(t, "join")) && arityOf(t.kids) == 2 &&
+    cScopedDim(fuel - 1, env, child(t, 0)) && cScopedDim(fuel - 1, env, child(t, 1))
+
+// Compare equal-length names bytewise. The result is 0, 1 or 2 for
+// equal, less or greater respectively.
+def cNameOrder(fuel: U64, a: Bytes, b: Bytes, i: U64): U64 =
+    if fuel == 0 then 0 else
+    if at(a, i) < at(b, i) then 1 else
+    if at(a, i) > at(b, i) then 2 else cNameOrder(fuel - 1, a, b, i + 1)
+
+def cLiteralOrder(a: Term, b: Term): U64 =
+    if len(a.name) < len(b.name) then 1 else
+    if len(a.name) > len(b.name) then 2 else
+    if not(same(a.name, b.name)) then cNameOrder(len(a.name), a.name, b.name, 0) else
+    if a.num < b.num then 1 else if a.num > b.num then 2 else 0
+
+def cClauseOrder(xs: List[Term], ys: List[Term]): U64 =
+    if empty(xs) then if empty(ys) then 0 else 1 else
+    if empty(ys) then 2 else
+    let ord = cLiteralOrder(first(xs), first(ys)) in
+    if ord == 0 then cClauseOrder(tail(xs), tail(ys)) else ord
+
+def cInsertLiteral(xs: List[Term], lit: Term): List[Term] =
+    if empty(xs) then terms1(lit) else
+    let ord = cLiteralOrder(lit, first(xs)) in
+    if ord == 0 then xs else
+    if ord == 1 then cons(lit, xs) else cons(first(xs), cInsertLiteral(tail(xs), lit))
+
+def cUnionLiterals(xs: List[Term], ys: List[Term]): List[Term] =
+    if empty(xs) then ys else cUnionLiterals(tail(xs), cInsertLiteral(ys, first(xs)))
+
+def cSubset(xs: List[Term], ys: List[Term]): Bool =
+    if empty(xs) then true else
+    cHasLiteral(ys, first(xs)) && cSubset(tail(xs), ys)
+
+def cHasLiteral(xs: List[Term], lit: Term): Bool =
+    if empty(xs) then false else
+    cLiteralOrder(first(xs), lit) == 0 || cHasLiteral(tail(xs), lit)
+
+def cCovered(xs: List[Term], y: Term): Bool =
+    if empty(xs) then false else
+    cSubset(first(xs).kids, y.kids) || cCovered(tail(xs), y)
+
+def cInsertClause(xs: List[Term], y: Term, pending: Bool): List[Term] =
+    if empty(xs) then if pending then terms1(y) else xs else
+    let x = first(xs) in
+    if cSubset(y.kids, x.kids) then cInsertClause(tail(xs), y, pending) else
+    if pending && cClauseOrder(y.kids, x.kids) == 1 then
+        cons(y, cons(x, cInsertClause(tail(xs), y, false)))
+    else cons(x, cInsertClause(tail(xs), y, pending))
+
+def cAddClause(xs: List[Term], y: Term): List[Term] =
+    if cCovered(xs, y) then xs else cInsertClause(xs, y, true)
+
+def cJoinForms(xs: List[Term], ys: List[Term]): List[Term] =
+    if empty(xs) then ys else cJoinForms(tail(xs), cAddClause(ys, first(xs)))
+
+def cClause(ls: List[Term]): Term = Term("$clause", "", 0, 0, ls)
+
+def cTimesClause(xs: List[Term], y: Term, acc: List[Term]): List[Term] =
+    if empty(xs) then acc else
+    let clause = cClause(cUnionLiterals(first(xs).kids, y.kids)) in
+    cTimesClause(tail(xs), y, cAddClause(acc, clause))
+
+def cMeetForms(xs: List[Term], ys: List[Term], acc: List[Term]): List[Term] =
+    if empty(xs) then acc else
+    cMeetForms(tail(xs), ys, cTimesClause(ys, first(xs), acc))
+
+def cForm(xs: List[Term]): Term = Term("$form", "", arityOf(xs), 0, xs)
+
+// Bound the distributive expansion before forming the product. Failure
+// makes the checker reject a face. It never turns a large face into false.
+def cCombineForms(a: Term, b: Term, meet: Bool): Term =
+    if not(has(a)) || not(has(b)) then none() else
+    if meet then
+        if a.num * b.num > 128 then none()
+        else cForm(cMeetForms(a.kids, b.kids, nil[Term]()))
+    else if a.num + b.num > 128 then none() else cForm(cJoinForms(a.kids, b.kids))
+
+def cFormOf(fuel: U64, t: Term, neg: Bool): Term =
+    if fuel == 0 then none() else
+    if is(t, "var") then
+        let lit = Term("$lit", t.name, if neg then 1 else 0, 0, nil[Term]()) in
+        cForm(terms1(cClause(terms1(lit))))
+    else if is(t, "i0") || is(t, "i1") then
+        if is(t, "i1") != neg then cForm(terms1(cClause(nil[Term]()))) else cForm(nil[Term]())
+    else if is(t, "rev") then cFormOf(fuel - 1, child(t, 0), not(neg)) else
+    if not(cDimOp(t)) then none() else
+    let a = cFormOf(fuel - 1, child(t, 0), neg) in
+    let b = cFormOf(fuel - 1, child(t, 1), neg) in
+    cCombineForms(a, b, is(t, "meet") != neg)
+
+def cReadClause(xs: List[Term]): Term =
+    if empty(xs) then atom("i1") else
+    let lit = first(xs) in
+    let x = variable(lit.name) in
+    let arg = if lit.num == 0 then x else one("rev", x) in
+    if empty(tail(xs)) then arg else two("meet", arg, cReadClause(tail(xs)))
+
+def cReadForm(xs: List[Term]): Term =
+    if empty(xs) then atom("i0") else
+    let arg = cReadClause(first(xs).kids) in
+    if empty(tail(xs)) then arg else two("join", arg, cReadForm(tail(xs)))
+
+def cDimNormal(t: Term): Term =
+    let form = cFormOf(512, t, false) in
+    if has(form) then cReadForm(form.kids) else t
+
+def cDimension(env: Env, t: Term): Checked =
+    if not(cScopedDim(512, env, t)) then bad(t, "expected a scoped dimension") else
+    let form = cFormOf(512, t, false) in
+    if not(has(form)) then bad(t, "dimension expansion limit") else
+    ok(located(cReadForm(form.kids), t.pos), atom("I"))
+
+// A restriction is a simultaneous substitution. Literals are sorted by
+// variable and sign, so conflicting assignments must be neighbors.
+def cContradiction(xs: List[Term]): Bool =
+    if empty(xs) then false else
+    if empty(tail(xs)) then false else
+    same(first(xs).name, first(tail(xs)).name) || cContradiction(tail(xs))
+
+def cFaceMap(xs: List[Term]): List[Term] =
+    if empty(xs) then xs else
+    let lit = first(xs) in
+    let end = if lit.num == 0 then atom("i1") else atom("i0") in
+    cons(param(lit.name, end), cFaceMap(tail(xs)))
