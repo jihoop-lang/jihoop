@@ -148,6 +148,20 @@ back edges until the set of required values stops changing. If the
 analysis reaches its budget, the compiler still requires a proof for
 every remaining check.
 
+For example, the first element of a binary heap has no parent. For every
+other valid position, the parent index is nonnegative and smaller than the
+position. A chained comparison supplies both facts needed for the access.
+
+```jihoop check
+fn parent(xs: []i64, i: i64) -> i64 {
+    if 0 < i < xs.len { return xs[(i - 1) >> 1] }
+    0
+}
+```
+
+You can also write `(i - 1) / 2`. With `0 < i <= xs.len`, even `i / 2` is
+strictly below the length. The lower bound matters for an empty slice.
+
 Successful builds leave no `bounds`, `index` or `endpoint` instructions
 in emitted Core. These also cover text and SIMD indexing, length and null
 checks when constructing views, and checks for empty closures. An export
