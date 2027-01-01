@@ -805,6 +805,17 @@ indices into a function table with zero reserved for null.
 Pointer fields have four-byte storage, pointer casts truncate to 32 bits,
 and conversion to i64 zero-extends the address.
 
+On WASI Preview 1, `std.time.unix_ns()` reads wall time. Use differences
+of `monotonic_ns()` or `millis()` to measure elapsed time. These functions
+require `clock_time_get`. Calling `sleep_ms(delay)` also requires
+`poll_oneoff`. Negative results indicate errors. The Node runner provides
+both imports. The browser playground's minimal host omits them.
+
+```sh
+out/jihoop build --target wasm32 -e 'import std.time; println(time.unix_ns())' -o out/clock.wasm
+node --no-warnings scripts/wasi.cjs out/clock.wasm
+```
+
 The layout reserves startup space, literal data and an 8 MiB stack.
 Long zero-filled ranges in static storage can be gaps between active
 data segments. Functions check the bound before allocating a frame.

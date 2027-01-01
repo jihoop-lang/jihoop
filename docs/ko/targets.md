@@ -803,6 +803,17 @@ macOS에서는 `-35`입니다. 쓰는 쪽이 모두 닫히고 남은 데이터�
 포인터 필드는 4바이트를 차지하며 포인터로 캐스팅하면 32비트에서
 잘리고 i64로 바꾸면 주소를 0으로 확장합니다.
 
+WASI Preview 1에서 `std.time.unix_ns()`로 현재 시각을 읽습니다. 경과 시간은
+`monotonic_ns()` 또는 `millis()`의 차이로 측정하세요. 이 함수들은
+`clock_time_get`을 가져오며 `sleep_ms(delay)`로 기다릴 때는
+`poll_oneoff`도 필요합니다. 음수 결과는 오류입니다. Node 실행기는 두 함수를
+모두 제공하며 브라우저 플레이그라운드의 간소화된 호스트는 제공하지 않습니다.
+
+```sh
+out/jihoop build --target wasm32 -e 'import std.time; println(time.unix_ns())' -o out/clock.wasm
+node --no-warnings scripts/wasi.cjs out/clock.wasm
+```
+
 메모리 배치에는 시작 공간, 리터럴 데이터와 8 MiB 스택이 예약됩니다. 정적 저장
 공간에서 0이 길게 이어지는 구간은 데이터 세그먼트 사이에 비워 둘 수 있습니다.
 함수는 프레임을 할당하기 전에 경계를 검사합니다. 두 최적화 수준 모두 중간값을

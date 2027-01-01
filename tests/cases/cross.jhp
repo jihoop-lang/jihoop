@@ -25,11 +25,62 @@ pub fn test_invalid(ctx: *Context) {
     for sample in [
         Invalid { expression: "syscall(1)", message: "syscall is unavailable on wasm32" },
         Invalid { expression: "wasi_fd_write(1)", message: "wrong number of arguments" },
+        Invalid { expression: "wasi_clock_time_get(1, 2)", message: "wrong number of arguments" },
+        Invalid { expression: "wasi_poll_oneoff(1, 2, 3)", message: "wrong number of arguments" },
         Invalid { expression: "comptime wasm_memory_grow(1)", message: "host calls are unavailable in comptime" },
     ] {
         replace_file(ctx, source, format(ctx.mem, f"fn main() {{ {sample.expression} }}"))
         let report = diagnostic(ctx, [ctx.compiler, "check", "--target", "wasm32", source])
         expect(contains(report, sample.message))
+    }
+}
+
+// Read both WASI clocks, wait until a monotonic deadline, and import only used services.
+pub fn test_wasm_time(ctx: *Context) {
+    let image = format(ctx.mem, f"{ctx.tmp}/time.wasm")
+    let run = arguments(ctx, runner(ctx, "wasm32", false), [image])
+    let clock = `import std.time
+fn main() -> i64 {
+    if time.unix_ns() <= 0 || time.monotonic_ns() < 0 { return 1 }
+    42
+}`
+    let timer = `import std.time
+fn main() -> i64 {
+    let before = time.millis()
+    if before < 0 || time.sleep_ms(-1) != -22 || time.sleep_ms(0) != 0 { return 1 }
+    if time.sleep_ms(3) != 0 || time.millis() - before < 3 { return 2 }
+    42
+}`
+    for opt in LEVELS {
+        let t = target(ctx, "wasm32", [opt, "--static-safety"])
+        for source in ["fn main() -> i64 = 42", clock, timer] {
+            silent(ctx, arguments(ctx, t.build, ["-e", str(source), "-o", image]))
+            let module = read(ctx, image)
+            expect(contains(module, "clock_time_get") == (source == clock || source == timer))
+            expect(contains(module, "poll_oneoff") == (source == timer))
+            execute(ctx, run, 42, "")
+        }
+    }
+}
+
+// Preserve clock failures and the original deadline across interrupted waits.
+pub fn test_wasm_time_errors(ctx: *Context) {
+    let image = format(ctx.mem, f"{ctx.tmp}/timers.wasm")
+    let node = tool(ctx, "NODE", "node")
+    let source = `import std.time
+fn main() -> i64 {
+    if time.unix_ns() != -75 { return 1 }
+    if time.millis() != -5 { return 2 }
+    if time.sleep_ms(10) != 0 { return 3 }
+    if time.sleep_ms(1) != -5 { return 4 }
+    if time.sleep_ms(1) != -5 { return 5 }
+    if time.sleep_ms(1) != -5 { return 6 }
+    42
+}`
+    for opt in LEVELS {
+        let t = target(ctx, "wasm32", [opt, "--static-safety"])
+        silent(ctx, arguments(ctx, t.build, ["-e", source, "-o", image]))
+        silent(ctx, [node, "--no-warnings", "tests/wasm_time.mjs", image])
     }
 }
 
