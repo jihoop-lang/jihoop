@@ -1,20 +1,19 @@
-# Jihoop Lambda의 인덱스가 있는 타입 족
+# Jihoop의 인덱스가 있는 타입 족
 
-[English](indexed.md) · [순수 소스](pure.ko.md) · [구조적 귀납법](induction.ko.md)
+[English](indexed.md) · [언어 안내서](language.ko.md) · [구조적 귀납법](induction.ko.md)
 
-[벡터 예제](examples/indexed.jhp)는 두 원소의 값을 각각 1씩 늘린 뒤 첫 원소를
+[벡터 예제](../examples/indexed.jhl)는 두 원소의 값을 각각 1씩 늘린 뒤 첫 원소를
 읽고, 결과가 42라는 사실을 증명합니다.
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/examples/indexed.jhp
-out/jhl run lambda/examples/indexed.jhp
+out/jihoop prove examples/indexed.jhl
+out/jihoop run examples/indexed.jhl
 ```
 
 ## 다른 함수에 타입 족 넘기기
 
-`out/jhl run lambda/examples/slots.jhl`은 `42`를 출력합니다.
-[슬롯 예제](examples/slots.jhl)의 `Slot(A, true)`는 `A` 타입의 값이 있어야
+`out/jihoop run examples/slots.jhl`은 `42`를 출력합니다.
+[슬롯 예제](../examples/slots.jhl)의 `Slot(A, true)`는 `A` 타입의 값이 있어야
 만들 수 있습니다. `read`의 결과 타입은 이 인덱스에 따라 달라집니다.
 `true`일 때는 저장한 값을, `false`일 때는 불리언을 돌려줍니다.
 `Ready(Slot, U64)`와 `Available(Slot(U64))`는 모두 `Slot(U64, true)`로
@@ -23,33 +22,34 @@ out/jhl run lambda/examples/indexed.jhp
 
 ## 매치의 결과 타입 정하기
 
-```jhp
-hit Nat { zero: Nat, suc(n: Nat): Nat }
+```jhl
+pub data Nat = zero | suc(n: Nat)
 
-hit Vec(A: Type): Nat -> Type {
-    nil: Vec(A, zero)
-    cons(k: Nat, head: A, tail: Vec(A, k)): Vec(A, suc(k))
+pub hit Vec(A: Type): Nat -> Type {
+    VNil: Vec(A, zero)
+    VCons(k: Nat, head: A, rest: Vec(A, k)): Vec(A, suc(k))
 }
 
-def size[A: Type, n: Nat](xs: Vec(A, n)) -> Nat {
-    match xs { nil => zero, cons(_, _, _) with (k) => suc(k) }
-}
-
-theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
-    match xs return { Vec(k, v) => Path(Nat, size(v), k) } {
-        nil => refl
-        cons(_, _, _) with (ih) => path i => suc(ih(i))
+pub def size[A: Type, n: Nat](xs: Vec(A, n)): Nat =
+    match xs {
+        VNil => zero,
+        VCons(_, _, _) with (k) => suc(k)
     }
-}
+
+pub theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)): Path(Nat, size(xs), n) =
+    match xs return { Vec(k, v) => Path(Nat, size(v), k) } {
+        VNil => refl,
+        VCons(_, _, _) with (ih) => path i => suc(ih(i))
+    }
 ```
 
-`A`는 모든 생성자에서 같은 값을 유지하는 매개변수입니다. `nil(Bool)`처럼
+`A`는 모든 생성자에서 같은 값을 유지하는 매개변수입니다. `VNil(Bool)`처럼
 생성자를 호출할 때 첫 인자로 넘깁니다. 길이는 인덱스입니다. 각 생성자가
 결과의 인덱스를 정하고, 재귀 필드마다 다른 인덱스를 사용할 수 있습니다.
 
 `return`에서는 길이 `k`와 그 길이의 벡터 `v`를 차례로 바인딩합니다.
-`nil`의 증명 목표는 `Path(Nat, size(nil(A)), zero)`가 됩니다.
-`cons` 분기에서 `ih`는 길이가 하나 짧은 꼬리 벡터에 대한 증명입니다.
+`VNil`의 증명 목표는 `Path(Nat, size(VNil(A)), zero)`가 됩니다.
+`VCons` 분기에서 `ih`는 길이가 하나 짧은 꼬리 벡터에 대한 증명입니다.
 이 경로의 각 지점에 `suc`를 적용하면 귀납 단계가 완성됩니다.
 
 `return`을 생략하면 검사기는 기대 타입에서 인덱스와 값을 추상화할 수 있습니다.
@@ -60,7 +60,8 @@ theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
 길이가 정해져 있어도 두 분기를 모두 검사합니다.
 
 `lengthLaw`의 본문은 `by { induction xs; simp }`로 쓸 수도 있습니다.
-이 전술은 `xs`와 그 길이 `n`을 함께 추상화합니다. 인덱스는 균일
+예제의 `mappedLength`에서는 이 두 전술로 `map`이 길이를 보존함을 증명합니다.
+`induction`은 `xs`와 그 길이 `n`을 함께 추상화합니다. 인덱스는 균일
 매개변수와 독립적인 지역 변수여야 합니다. `suc(n)`처럼 길이가 정해져
 있으면 `match`를 직접 작성하세요. 원래 길이의 다른 벡터를 임의의
 길이에서도 사용할 수 있다고 가정한 결과 타입 족은 검사기가 거부합니다.
@@ -68,8 +69,8 @@ theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
 ## 타입이 변하는 경로 채우기
 
 두 길이를 잇는 경로를 따라 벡터의 타입도 바뀝니다. `fill`을 쓰면 이
-변화에 따라 값이 움직이는 경로를 만들 수 있습니다. 다음 네이티브
-`.jhl` 예제는 임의의 타입 경로에 대해 작동합니다.
+변화에 따라 값이 움직이는 경로를 만들 수 있습니다. 다음 예제는
+임의의 타입 경로에 대해 작동합니다.
 
 ```jhl
 theorem line[A: Type, B: Type](p: Path(Type, A, B), x: A):
@@ -86,16 +87,18 @@ theorem line[A: Type, B: Type](p: Path(Type, A, B), x: A):
 
 ## 인덱스를 따라 한 바퀴 돌기
 
-Jihoop 저장소와 같은 상위 디렉터리에
-[libmath](https://github.com/jihoop-lang/libmath)를 내려받았다면 원본 파일을
-검사하고 [이중 덮개 예제](examples/libmath-sheets.jhp)를 실행해 보세요.
+[`libmath`의 `lambda` 브랜치](https://github.com/jihoop-lang/libmath/tree/lambda)를
+`../libmath`에 내려받았다면 라이브러리 파일을 검사하고
+[이중 덮개 예제](../examples/libmath-sheets.jhl)를 실행해 보세요.
+예제는 `@libmath/topology/sheets.jhl`을 가져옵니다. `--package` 옵션으로
+이 접두사에 대응하는 로컬 디렉터리를 지정합니다.
 
 ```sh
-out/jhl check ../libmath/data/vector.jhp
-out/jhl check ../libmath/foundations/identity.jhp
-out/jhl check ../libmath/topology/sheets.jhp
-out/jhl run --package libmath ../libmath lambda/examples/libmath-sheets.jhp </dev/null
-printf 'blue\n' | out/jhl run --package libmath ../libmath lambda/examples/libmath-sheets.jhp
+out/jihoop prove ../libmath/data/vector.jhl
+out/jihoop prove ../libmath/foundations/identity.jhl
+out/jihoop prove ../libmath/topology/sheets.jhl
+out/jihoop run --package libmath ../libmath examples/libmath-sheets.jhl </dev/null
+printf 'blue\n' | out/jihoop run --package libmath ../libmath examples/libmath-sheets.jhl
 ```
 
 두 실행 결과는 각각 `red blue red`와 `blue red blue`입니다. 시작 색은
@@ -119,25 +122,24 @@ printf 'blue\n' | out/jhl run --package libmath ../libmath lambda/examples/libma
 
 ## 거부되는 예제 확인하기
 
-다음 프로그램은 서로 다른 인덱스의 두 값을 비교하려 합니다.
-`wrong.jhp`에 저장하고 `out/jhl check wrong.jhp`를 실행해 보세요.
+다음 프로그램은 서로 다른 인덱스의 값을 비교하려 합니다.
+`wrong.jhl`에 저장하고 `out/jihoop check wrong.jhl`을 실행해 보세요.
 
-```jhp
+```jhl
 hit Tag: Bool -> Type { mk(i: Bool): Tag(i) }
-def wrong(b: Bool, x: Tag(b), y: Tag(b)) -> Path(Tag(b), x, y) {
-    match x return { Tag(b, z) => Path(Tag(b), z, y) } { mk(i) => refl }
-}
+def wrong(b: Bool, x: Tag(b), y: Tag(b)): Path(Tag(b), x, y) =
+    match x return { Tag(k, z) => Path(Tag(k), z, y) } { mk(i) => refl }
 ```
 
-검사기는 `y`에서 `expected Tag(b (inner)), found Tag(b (outer))`를
-보고합니다. 결과 타입 족은 모든 인덱스에서 성립해야 합니다. 안쪽의
-`b`는 임의의 인덱스를 가리키지만 `y`의 타입은 여전히 바깥의 `b`에
-의존합니다. 안쪽의 `b`를 `k`로 바꿔 쓰면 두 인덱스의 차이가 보입니다.
-하나의 인자에 대한 반사성을 증명하려면 `return` 절에서 `Path(Tag(k), z, z)`를,
-함수의 결과 타입으로 `Path(Tag(b), x, x)`를 쓰면 됩니다.
+검사기는 `y`에서 `expected Tag(k), found Tag(b)`를 보고합니다. 결과 타입
+족은 모든 인덱스 `k`에서 성립해야 하지만 `y`의 타입은 여전히 원래 인덱스
+`b`에 의존합니다. 한 인자에 대한 반사성을 증명하려면 `return` 절에
+`Path(Tag(k), z, z)`를, 함수의 결과 타입에 `Path(Tag(b), x, x)`를 쓰세요.
 
-[회귀 테스트](../tests/cases/lambda_indexed.jhp)는 함수의 입력 타입에 숨긴
-재귀 참조, 인덱스가 다른 값을 잇는 잘못된 경로, 꼭짓점에서만 일치하고
-변에서는 어긋나는 정사각형도 거부하는지 검사합니다. 매개변수를 임의의
-루프를 따라 운반한 뒤 그 안의 값이 원래와 같다는 주장을 `refl`만으로는
-증명할 수 없다는 점도 확인합니다.
+`out/jihoop test tests/regression/indexed-*`를 실행하면 통과해야 할 예제와
+거부해야 할 예제를 함께 검사합니다. [인덱스가 움직이는 정사각형](../tests/regression/indexed-moving-square.jhl),
+[함수의 입력 타입 안에 숨긴 재귀 참조](../tests/regression/indexed-negative-alias.reject),
+[서로 다른 인덱스의 값을 잇는 잘못된 경로](../tests/regression/indexed-path-endpoint.reject)가
+포함됩니다. [운반 테스트](../tests/regression/indexed-transport-projection.reject)에서는
+타입 매개변수를 임의의 루프를 따라 운반한 뒤 그 안의 값이 원래와 같다는
+주장을 `refl`만으로는 증명할 수 없다는 점을 확인합니다.

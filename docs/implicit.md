@@ -1,6 +1,6 @@
 # Implicit arguments and path carriers
 
-[한국어](implicit.ko.md) · [Language guide](README.md) · [Runnable example](examples/implicit.jhl)
+[한국어](implicit.ko.md) · [Language guide](language.md) · [Runnable example](../examples/implicit.jhl)
 
 An argument in square brackets can be inferred at a call site. The
 same rule works for a type and for a value that occurs in a later type.
@@ -26,26 +26,28 @@ the carrier `A`. In `Path(refl, refl(true))` the right endpoint supplies
 `Path(Bool, true, true)`. If both endpoints require an expected type,
 write the carrier explicitly. A varying family still uses `PathP(p, x, y)`.
 
-## Omitted parameter types in pure .jhp files
+## Asking the checker to infer a parameter type
 
-```jhp
-def flip(on) = !on
-theorem twice(on) -> flip(flip(on)) == on by decide
-println("lamp", flip(true))
+```jhl
+def flip(on: _) = not(on)
+lemma twice(on: _): Path(flip(flip(on)), on) by decide
+def main(): Bytes = if flip(true) then "lamp true\n" else "lamp false\n"
 ```
 
-Here `!` requires a Boolean. The checked signature of `flip` then fixes
-the type of `on` in `twice`. Both parameters are still passed explicitly.
-Save this as `lamp.jhp` and run `out/jhl run lamp.jhp` to print `lamp false`.
+Save this as `lamp.jhl` and run `out/jihoop run lamp.jhl` to print
+`lamp false`. The annotation `on: _` asks the checker to infer a type
+at the declaration. Callers still supply `on`. The argument of `not`
+must be a `Bool`, so the checker assigns that type to `flip`'s parameter.
+The checked signature of `flip` then fixes the type of `on` in `twice`.
 
-Omitted types can resolve to `Bool`, `U64`, `Bytes` or lists of these
-types. The checker uses operators, known function signatures, conditions,
-local definitions and type annotations. It rejects ambiguous declarations
-such as `def sameValue(x, y) = x == y`. Annotating one parameter with
-`Bool` or `U64` fixes both. In `.jhl`, write `on: _` to ask
-for this same inference. Use explicit types in records, data, opaque and
-polymorphic declarations. Recursive definitions
-also need an explicit result type and a recognizable decreasing argument.
+A first-order `def` or `lemma` can infer `Bool`, `U64`, `Bytes` or lists
+of these types from operators, known function signatures, conditions,
+local definitions and annotations. The checker rejects
+`def sameValue(x: _, y: _) = x == y` because either parameter could have
+several types. Annotating one with `Bool` or `U64` fixes both. Write
+explicit parameter types for records, data types, `theorem`, `opaque` and
+polymorphic declarations. Recursive definitions also need an explicit
+result type and a recognizable decreasing argument.
 
 ## Using an expected type
 
@@ -62,7 +64,7 @@ The result of `numbers` fixes `A` to `U64`. The first parameter of
 expected type, a bare function name keeps its whole dependent function
 type, including the parameters in brackets.
 
-Lambda first uses the types it can infer from the supplied arguments,
+Jihoop first uses the types it can infer from the supplied arguments,
 then matches the declared result against the expected type. It can match
 nested paths, lists, dependent functions and pairs, and unfold transparent
 aliases when their outer shapes differ. It rechecks every inferred argument
@@ -82,7 +84,7 @@ def large(): Type(2) = View.{2,1}(canonical)
 
 In `small`, the type of `canonical` supplies `O = Objects.{0}()` and
 the two levels `1, 0`. In `large`, the explicit levels require
-`canonical.{1}()`. Lambda uses the declared default only when the
+`canonical.{1}()`. Jihoop uses the declared default only when the
 other arguments and the expected type leave the level open.
 
 When a parameter is absent from the available types or requires solving
@@ -132,12 +134,11 @@ share the computed value across uses.
 ## Running the example
 
 ```sh
-out/jihoop-lambda check -- lambda/examples/implicit.jhl
-out/jihoop-lambda -o out/implicit -- lambda/examples/implicit.jhl
-printf 'Hello' | out/implicit
+out/jihoop prove examples/implicit.jhl
+printf 'Hello' | out/jihoop run examples/implicit.jhl
 ```
 
-The [example](examples/implicit.jhl) infers the input from the type
+The [example](../examples/implicit.jhl) infers the input from the type
 of a path. The generated program prints `Hello!` followed by a newline.
 The input remains an ordinary runtime value even though the path proof
 can be erased.

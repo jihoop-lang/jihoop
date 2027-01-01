@@ -1,6 +1,6 @@
-# Lambda에서 검사하는 환 증명
+# Jihoop에서 검사하는 환 증명
 
-[English](ring.md) · [네이티브 예제](examples/ring.jhl) · [예제 풀이 모듈](examples/ring_solver.jhl)
+[English](ring.md) · [네이티브 예제](../examples/ring.jhl) · [예제 풀이 모듈](../examples/ring_solver.jhl)
 
 `ring C` 전술은 모듈을 사용해 다항식 등식을 증명으로 바꿉니다. 모듈이
 가환환 `C`의 연산과 수식의 표현 방법, 수식을 계산하는 함수에 대한
@@ -8,21 +8,20 @@
 
 ## 작은 풀이 모듈 사용하기
 
-저장소 루트에서 [예제](examples/ring.jhl)를 실행하세요.
+저장소 루트에서 [예제](../examples/ring.jhl)를 실행하세요.
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/examples/ring.jhl
-out/jhl run lambda/examples/ring.jhl
+out/jihoop prove examples/ring.jhl
+out/jihoop run examples/ring.jhl
 ```
 
 원소가 두 개인 체에서 계산한 결과로 `1 = 1`이 출력됩니다. 같은 파일에는
 임의의 `CommRing(A)`에 대한 증명도 있습니다. 직접 확인하려면 다음 내용을
-저장소 루트의 `demo.jhl`에 저장하고 `out/jhl check demo.jhl`을 실행하세요.
+저장소 루트의 `demo.jhl`에 저장하고 `out/jihoop check demo.jhl`을 실행하세요.
 
 ```jhl
-import "lambda/examples/ring_solver.jhl" { exchange as ringSolver }
-import "lambda/lib/math/ring.jhl" { CommRing, plus, times }
+import "examples/ring_solver.jhl" { exchange as ringSolver }
+import "lib/math/ring.jhl" { CommRing, plus, times }
 
 theorem exchange[A: Type](C: CommRing(A), x: A, y: A):
     Path(A, plus(fst(C), x, y), plus(fst(C), y, x)) by {
@@ -53,20 +52,29 @@ theorem scaled[A: Type](C: CommRing(A), a: A, b: A, x: A, y: A, p: Path(A, x, y)
 `linear`는 `ring C using [(a, p), (b, q)]`로
 `a·x + b·y = a·y + b·z`를 증명합니다.
 
-[libmath](https://github.com/jihoop-lang/libmath)의 풀이 모듈은 가환환의
-다항식을 정규화합니다. Jihoop 옆에 해당 저장소가 있으면 원본 예제를
-검사하고 아직 존재하지 않는 경로에 변환본을 만들 수 있습니다.
+[libmath의 `lambda` 브랜치](https://github.com/jihoop-lang/libmath/tree/lambda)는
+가환환 다항식을 정규화하는 풀이 모듈을 제공합니다. 이 브랜치를
+`../libmath`에 내려받았다면 다음 명령으로 증명을 직접 검사할 수 있습니다.
 
 ```sh
-out/jhl check --package libmath ../libmath ../libmath/tests/ring_tactic.jhp
-out/jhl port --package libmath ../libmath -o out/ring-demo ../libmath/tests/ring_tactic.jhp
-out/jhl check out/ring-demo/libmath/tests/ring_tactic.jhl
+out/jihoop prove ../libmath/tests/ring_tactic.jhl
+```
+
+기존 프로젝트에는 `out/jihoop port`를 사용할 수 있습니다. 지원하는
+`.jhp`의 순수 함수형 부분과 그 의존성을 변환합니다. 아직 존재하지 않는
+출력 경로를 지정하세요. 변환기는 기본 연산과 충돌하는 이름을 바꾸며
+임의의 부수 효과가 있는 프로그램까지 변환하지는 못합니다. 다음 명령은
+네이티브 증명과 함께 배포되는 기존 소스에 적용한 예입니다.
+
+```sh
+out/jihoop port --package libmath ../libmath -o out/ring-demo ../libmath/tests/ring_tactic.jhp
+out/jihoop prove out/ring-demo/libmath/tests/ring_tactic.jhl
 ```
 
 ## 검사기가 확인하는 내용
 
 풀이 모듈은 매개변수가 없는 일반 모듈이어야 합니다. 모듈이 공개하는
-이름과 각 역할은 아래와 같습니다. 네이티브 파일에서는 `jhl port`가 기본
+이름과 각 역할은 아래와 같습니다. 네이티브 파일에서는 `out/jihoop port`가 기본
 연산과의 충돌을 피하기 위해 만든 `empty_`와 `join_`도 쓸 수 있습니다.
 
 | 공개 이름 | 역할 |

@@ -1,70 +1,106 @@
-# File modules in Jihoop Lambda
+# File modules in Jihoop 0.32
 
-[한국어](modules.ko.md) · [Language guide](README.md)
+[한국어](modules.ko.md) · [Getting started](../README.md) · [Language guide](language.md)
 
-A route can use a compass without depending on how it computes a turn.
-Try the [compass](examples/modules/compass.jhl), [route](examples/modules/route.jhl)
-and [program](examples/modules/main.jhl) from the repository root.
+The [compass](../examples/modules/compass.jhl) exports a direction type
+and a theorem. The [route](../examples/modules/route.jhl) re-exports
+the theorem and gives the turn function a local name. The
+[program](../examples/modules/main.jhl) uses both modules to prove its
+destination and print `south`.
+
+Run these shell commands from the repository root with the compiler in
+`out`. On Windows the executable is `out/jihoop.exe`.
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/examples/modules/main.jhl
-out/jhl run lambda/examples/modules/main.jhl
+out/jihoop check examples/modules/main.jhl
+out/jihoop prove examples/modules/main.jhl
+out/jihoop run examples/modules/main.jhl
 ```
 
-The program prints `south`. The compiler checks the destination proof in
-the client using the theorem exported by the compass.
+`check` succeeds silently. `prove` reports `proved 2 theorems in 3 files`.
+It counts both `theorem` and `lemma` and requires at least one.
 
 ## Start from a single file
 
-On x86-64 or AArch64 Linux the `jhl` build target bootstraps the Lambda
-compiler, compares two successive builds and installs `out/jhl` beside
-`out/jihoop-lambda`. You can also invoke the target from a fresh checkout
-with `./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3`.
-Keep the two executables together if you move them.
-
 ```sh
-out/jhl build -o out/direction lambda/examples/modules/main.jhl
+out/jihoop build -o out/direction examples/modules/main.jhl
 out/direction
-out/jhl run lambda/examples/modules/main.jhl -- "two words" ""
+out/jihoop run examples/modules/main.jhl -- "two words" ""
 ```
 
-The driver follows explicit imports to local regular files. A dependency
-reached by two paths with the same normalized name is checked once.
-Other files in the directory are ignored. `run` executes the checked
-program from memory, passes each argument after `--` literally, leaves
-stdin available and returns the program's exit status.
+Give Jihoop the entry file. It reads the local files named in its imports
+and follows their imports in turn. A dependency with the same normalized
+name is checked once, even if several files import it. Unreferenced files
+in the directory are ignored.
 
-`build`, `object` and `stream` accept `--target x86_64` or `--target aarch64`.
-They write to stdout unless given `-o NEW`. The destination must be new.
+`run` compiles for the current host, passes the arguments after `--` to
+the program, leaves stdin available and returns the program's exit status.
+In the example, the program gets two arguments, including an empty string.
+This program ignores them. See [targets](targets.md) for the execution
+method on each system.
+
+Use `--target TARGET` with `build`, `object`, `stream` or `tool` to generate
+code for a different platform. `out/jihoop targets` lists the choices.
+With an explicit entry, output goes to stdout unless you specify `-o NEW`.
+Choose a new filename. On Windows use `-o out/direction.exe` for the first
+example.
+
+## Project settings
+
+Jihoop reads `jihoop.project` in the working directory. A project can
+declare a default entry file, an output name, test directories and local
+package directories. For example, this project would use the compass
+program as its default entry.
+
+```text
+entry "examples/modules/main.jhl"
+output "out/direction"
+tests "tests"
+tests "tests/regression"
+package libmath "../libmath"
+```
+
+With no file argument, `check`, `prove`, `run`, `build` and `lock` use the
+project entry. Only `build` using that default entry also uses the
+project's output name. An explicit `-o` takes precedence. With no project
+entry or file argument, `check`, `prove` and `build` read `.jhl` from stdin.
+`run` needs an entry file so the program can read stdin.
+
+`out/jihoop lock` checks the selected sources and records their paths
+and SHA-256 digests in `jihoop.lock`. Use `--locked` with `check`, `prove`,
+`build` or `run` to require the same source snapshot. Keep the same entries
+in the same order. Use `out/jihoop lock -o NEW` to inspect an updated
+lock without overwriting the old one.
 
 ## Local packages
 
 Use `--package NAME DIR` to resolve `@NAME/` imports under a local directory.
-For example, with [libmath](https://github.com/jihoop-lang/libmath) checked
-out next to Jihoop, the [Lambda client](examples/libmath.jhl) can import
-`@libmath/algebra/f2.jhp` directly.
+For example, put [libmath at 830b61f](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af)
+next to the Jihoop checkout. The [`.jhl` client](../examples/libmath.jhl)
+can then import `@libmath/algebra/f2.jhp` directly.
 
 ```sh
-out/jhl check --package libmath ../libmath lambda/examples/libmath.jhl
-printf '1\n' | out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
-out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
+out/jihoop check --package libmath ../libmath examples/libmath.jhl
+printf '1\n' | out/jihoop run --package libmath ../libmath examples/libmath.jhl
+out/jihoop run --package libmath ../libmath ../libmath/examples/switches.jhp
 ```
 
-The Lambda client prints `0 1`. The original libmath example prints
-`false true false`.
+The client prints `0 1`. The original libmath example prints
+`false true false`. See [pure `.jhp` sources](pure.md) for the supported syntax.
 
 Repeat `--package` for additional names. Each name starts with an ASCII
-letter or `_` and can also contain digits and `-`. Names must be unique.
-Relative directories start at the working directory. The path after
-`@NAME/` must name a file inside the mapped root after lexical normalization.
-Subsequent relative imports use the importing file's own directory as usual.
-Errors show the file paths that were read.
+letter or `_` and can also contain digits and `-`. Quote a name containing
+`-` in the project file. Each name must be unique within the project file
+and within the command line. A command-line mapping overrides the project
+mapping. Jihoop also supplies `@std/` from the installed library when
+neither specifies `std`. Run `out/jihoop path std` to see its location.
+The compiler uses local files only. It never downloads dependencies or
+runs build scripts.
 
-The underlying compiler accepts the same options with `check`, `build`,
-`object`, `stream` and `imports`. It still needs every input file after
-`--`. Neither tool loads a package manifest, runs a build script or
-downloads dependencies.
+Relative package directories start at the working directory. The path after
+`@NAME/` must stay within the mapped directory after lexical normalization.
+Subsequent relative imports use the importing file's own directory. Errors
+show the paths that were read.
 
 ## Visibility
 
@@ -77,8 +113,8 @@ def right(d: Direction): Direction =
 pub def reverse(d: Direction): Direction = right(right(d))
 ```
 
-A `.jhl` file with an import, `pub`, `private` or `module` has its own scope. Every
-braced `.jhp` file has its own scope. Declarations in these files are
+A `.jhl` file with an `import`, `pub`, `private`, `module` or `mutual` declaration
+has its own scope. Every braced `.jhp` file has its own scope. Declarations in these files are
 private unless marked `pub`. A public `data` declaration exports its
 constructors, and a public record exposes its fields. The helper `right`
 above is visible only in the compass. A client can still compute with
@@ -110,47 +146,63 @@ This leaves `List[A]` and `nil[A]()` available for native lists.
 
 ## Source inputs
 
-To supply sources yourself, use the underlying compiler directly.
+To supply the entire set of sources yourself, put `--` before the first
+filename. The following commands pass the three modules explicitly.
 
 ```sh
-out/jihoop-lambda check -- lambda/examples/modules/*.jhl
-out/jihoop-lambda build -o out/compass-app -- lambda/examples/modules/*.jhl
+out/jihoop check -- examples/modules/*.jhl
+out/jihoop build -o out/compass-app -- examples/modules/*.jhl
 ```
 
-The native compiler receives an immutable list of named sources after
-`--`. Supply every needed file once, in any order. The compiler checks
-every supplied declaration, including private definitions and unrelated
-theorems. An executable needs a single `def main`, or `def step` for
-`stream`. Multiple candidates are an error even if private.
+This form skips project settings, automatic package mappings and import
+discovery. Use `--package` before `--` if needed. Supply each source once.
+For file modules the order is arbitrary. Jihoop checks every supplied
+declaration, including private definitions and unrelated theorems.
+In `run` the separator instead introduces program arguments.
 
-A relative import is resolved from the importing file's directory.
-Absolute paths and unmapped names beginning with `@` refer directly to the supplied
-names. For instance, `import "@math/field.jhl" as field` needs a file named
-`@math/field.jhl` in the supplied set. With `jhl` this means a local
-`@math` directory under the working directory. The compiler normalizes
-repeated slashes, `.` and `..` lexically. It does not follow symlinks or
-equate absolute names with relative ones when comparing two paths. Missing files,
-duplicate normalized paths and cycles are rejected.
+Code generation requires exactly one file-level `def` with the relevant
+name. Private definitions count. The required type depends on the command.
 
-To discover dependencies without checking bodies, `jihoop-lambda imports
--- FILE...` reuses the same import parser. It emits one record per input
-in order. Each record contains the normalized source name, its normalized
-direct imports in declaration order and one empty field. Every field
-ends with a NUL byte. Even a source with no imports ends in two NULs.
+| Command | Entry |
+| --- | --- |
+| `build`, `run`, `object` | `main` |
+| `stream` | `step` |
+| [`tool`](tool.md) | `driver` |
+| `kernel` | `kernel` |
+
+A relative import starts at the importing file's directory. Write `/` in
+import paths on all platforms. An import beginning with `/` or an unmapped
+`@NAME/` is used directly. For instance, without a package named `math`,
+`import "@math/field.jhl" as field` looks for a local `@math` directory
+under the working directory. With an explicit source list you must include
+`@math/field.jhl` yourself.
+
+The compiler normalizes repeated slashes, `.` and `..` lexically. It does
+not resolve symlinks when comparing paths or equate absolute names with
+relative ones. Missing modules, duplicate normalized module paths in an
+explicit list and import cycles are rejected.
+
+Use `out/jihoop imports examples/modules/main.jhl` to inspect just the
+direct imports without checking bodies. The command uses the compiler's
+import parser and emits one record per input in order. Each record contains
+the normalized source name, its normalized direct imports in declaration
+order and one empty field. Every field ends with a NUL byte. Even a source
+with no imports ends in two NULs.
 
 ## Existing programs
 
-Plain `.jhl` files without imports, visibility markers or module blocks retain a shared scope.
-If every file is plain, they are joined with one newline between them,
+Plain `.jhl` files without imports, visibility markers, `module` blocks or
+`mutual` groups share a scope. When every file is plain, the compiler
+joins them with a newline between each pair,
 just as when building the compiler itself. In a mixed build, each plain
 file must contain complete declarations. It can see the other plain files,
 and modules may import its own declarations by name. To keep *all* names
 in a file private, mark at least one declaration `private`. Adding `pub`
 to the first exported declaration also opts into file scope.
 If a plain file depends on another without an import, supply both with
-`jihoop-lambda ... --` or import both from the entry file.
+`out/jihoop check -- FILE1 FILE2` or import both from the entry file.
 
-## Nested namespaces in native Lambda
+## Nested namespaces
 
 A `module` block groups definitions in one source file. A member can
 use the file's imports, other members of the block and declarations in
@@ -177,14 +229,14 @@ spelling. The types retain distinct identities. Only a file-level
 `main` can be an entry point. Private members and unused proofs go
 through the usual checker.
 
-The [store](examples/namespaces/store.jhl) puts a `pub mutual` group
-inside a namespace. The [client](examples/namespaces/main.jhl) matches
+The [store](../examples/namespaces/store.jhl) puts a `pub mutual` group
+inside a namespace. The [client](../examples/namespaces/main.jhl) matches
 on qualified constructors. The two families use explicit return clauses
 and induction hypotheses for their fields and indices.
 
 ```sh
-out/jhl check lambda/examples/namespaces/main.jhl
-out/jhl run lambda/examples/namespaces/main.jhl
+out/jihoop check examples/namespaces/main.jhl
+out/jihoop run examples/namespaces/main.jhl
 ```
 
 The program prints `42`. Native `.jhl` and pure `.jhp` files both accept
@@ -196,7 +248,7 @@ declaration.
 
 A module can share a dependent list of parameters across several
 definitions and proofs. Each parameter can mention the preceding ones.
-The [choice module](examples/namespaces/choice.jhl) takes two values
+The [choice module](../examples/namespaces/choice.jhl) takes two values
 of one type. A shortened version looks like this.
 
 ```jhl
@@ -215,11 +267,11 @@ theorem defaultLabel(): Path(Bytes, Label.read(false), "normal") = Label.whenFal
 explicitly. A module with only bracketed arguments still requires the
 final parentheses, as in `module Text = Identity[Bytes]()`. Both a module
 and its members can have their own universe parameters and implicit
-arguments. In the [example](examples/choices.jhl) the member `Queue.map`
+arguments. In the [example](../examples/choices.jhl) the member `Queue.map`
 infers the result type of a formatting function.
 
 ```sh
-printf '!hello\n' | out/jhl run lambda/examples/choices.jhl
+printf '!hello\n' | out/jihoop run examples/choices.jhl
 ```
 
 The output is `!urgent !hello` followed by a newline. The executable
@@ -236,5 +288,5 @@ The checker validates every parameter, every instance and every member,
 including unused proofs. Parameterized bodies accept `def`, `theorem`
 and `opaque`, plus `lemma` in native files. Define data, nested modules
 and recursive helpers in an enclosing scope. Cycles through instances
-or members are rejected. File imports stay at the top level. `jhl port`
+or members are rejected. File imports stay at the top level. [`out/jihoop port`](port.md)
 preserves module headers and instances and checks the generated tree.

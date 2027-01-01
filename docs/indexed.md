@@ -1,20 +1,19 @@
-# Indexed families in Jihoop Lambda
+# Indexed families in Jihoop
 
-[한국어](indexed.ko.md) · [Pure sources](pure.md) · [Structural induction](induction.md)
+[한국어](indexed.ko.md) · [Language guide](language.md) · [Structural induction](induction.md)
 
-The [vector example](examples/indexed.jhp) increments both elements of a
+The [vector example](../examples/indexed.jhl) increments both elements of a
 two-element vector, reads the first and proves that the answer is 42.
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/examples/indexed.jhp
-out/jhl run lambda/examples/indexed.jhp
+out/jihoop prove examples/indexed.jhl
+out/jihoop run examples/indexed.jhl
 ```
 
 ## Passing an indexed family to another function
 
-Run `out/jhl run lambda/examples/slots.jhl` to print `42`. In the [native
-example](examples/slots.jhl), `Slot(A, true)` can only be constructed with
+Run `out/jihoop run examples/slots.jhl` to print `42`. In the [slot
+example](../examples/slots.jhl), `Slot(A, true)` can only be constructed with
 a value of type `A`. The type of `read` depends on this index. At `true`
 it returns the stored value. At `false` it returns a Boolean. Both
 `Ready(Slot, U64)` and `Available(Slot(U64))` reduce to `Slot(U64, true)`.
@@ -22,33 +21,34 @@ Replacing `filled(U64, 42)` with `idle(U64)` makes the call to `load` ill-typed.
 
 ## Choosing the result type of a match
 
-```jhp
-hit Nat { zero: Nat, suc(n: Nat): Nat }
+```jhl
+pub data Nat = zero | suc(n: Nat)
 
-hit Vec(A: Type): Nat -> Type {
-    nil: Vec(A, zero)
-    cons(k: Nat, head: A, tail: Vec(A, k)): Vec(A, suc(k))
+pub hit Vec(A: Type): Nat -> Type {
+    VNil: Vec(A, zero)
+    VCons(k: Nat, head: A, rest: Vec(A, k)): Vec(A, suc(k))
 }
 
-def size[A: Type, n: Nat](xs: Vec(A, n)) -> Nat {
-    match xs { nil => zero, cons(_, _, _) with (k) => suc(k) }
-}
-
-theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
-    match xs return { Vec(k, v) => Path(Nat, size(v), k) } {
-        nil => refl
-        cons(_, _, _) with (ih) => path i => suc(ih(i))
+pub def size[A: Type, n: Nat](xs: Vec(A, n)): Nat =
+    match xs {
+        VNil => zero,
+        VCons(_, _, _) with (k) => suc(k)
     }
-}
+
+pub theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)): Path(Nat, size(xs), n) =
+    match xs return { Vec(k, v) => Path(Nat, size(v), k) } {
+        VNil => refl,
+        VCons(_, _, _) with (ih) => path i => suc(ih(i))
+    }
 ```
 
 `A` is a uniform parameter. The constructors receive it first, as in
-`nil(Bool)`. The length is an index. A constructor chooses its result
+`VNil(Bool)`. The length is an index. A constructor chooses its result
 index, and the index may differ at each recursive field.
 
 The `return` clause binds the length `k`, then a vector `v` of that length.
-For `nil` the goal specializes to `Path(Nat, size(nil(A)), zero)`.
-In the `cons` branch, `ih` is the law for the tail, whose length is one
+For `VNil` the goal specializes to `Path(Nat, size(VNil(A)), zero)`.
+In the `VCons` branch, `ih` is the law for the tail, whose length is one
 less than the result's. Applying `suc` along that path proves the step.
 
 When you omit `return`, the checker can abstract the index and the value
@@ -60,7 +60,8 @@ For instance, `head` in the example accepts only a vector of length
 The compiler checks both branches even for a known length.
 
 The body of `lengthLaw` can also be written as `by { induction xs; simp }`.
-The tactic abstracts both `xs` and its length `n`. The index must be a
+The example uses this script for `mappedLength` to show that `map` preserves
+the index. The `induction` tactic abstracts both `xs` and its length `n`. The index must be a
 local variable independent of the uniform parameters. For a fixed length
 such as `suc(n)`, use an explicit `match`. The checker rejects a proposed
 return family that treats a second vector of the original length as a
@@ -69,8 +70,7 @@ vector of every length.
 ## Filling a path through a varying type
 
 A path between two lengths gives a line of vector types. Use `fill` to
-trace a value through the line. This native `.jhl` example works for any
-path of types.
+trace a value through the line. This example works for any path of types.
 
 ```jhl
 theorem line[A: Type, B: Type](p: Path(Type, A, B), x: A):
@@ -87,16 +87,18 @@ endpoints.
 
 ## Following an index around a loop
 
-With [libmath](https://github.com/jihoop-lang/libmath) beside the
-Jihoop checkout, check the original library files and run the
-[double cover client](examples/libmath-sheets.jhp).
+If you have the [`lambda` branch of libmath](https://github.com/jihoop-lang/libmath/tree/lambda)
+in `../libmath`, check the library files and run the
+[double cover client](../examples/libmath-sheets.jhl). The client imports
+`@libmath/topology/sheets.jhl`. The package option maps the prefix to your
+local checkout.
 
 ```sh
-out/jhl check ../libmath/data/vector.jhp
-out/jhl check ../libmath/foundations/identity.jhp
-out/jhl check ../libmath/topology/sheets.jhp
-out/jhl run --package libmath ../libmath lambda/examples/libmath-sheets.jhp </dev/null
-printf 'blue\n' | out/jhl run --package libmath ../libmath lambda/examples/libmath-sheets.jhp
+out/jihoop prove ../libmath/data/vector.jhl
+out/jihoop prove ../libmath/foundations/identity.jhl
+out/jihoop prove ../libmath/topology/sheets.jhl
+out/jihoop run --package libmath ../libmath examples/libmath-sheets.jhl </dev/null
+printf 'blue\n' | out/jihoop run --package libmath ../libmath examples/libmath-sheets.jhl
 ```
 
 The two runs print `red blue red` and `blue red blue`. The starting color
@@ -120,25 +122,25 @@ reject the build. Type checking and executable extraction are separate.
 
 ## Checking a rejected example
 
-The following program tries to compare two values in different fibers.
-Save it in `wrong.jhp` and run `out/jhl check wrong.jhp`.
+The following program tries to compare values in different fibers.
+Save it as `wrong.jhl` and run `out/jihoop check wrong.jhl`.
 
-```jhp
+```jhl
 hit Tag: Bool -> Type { mk(i: Bool): Tag(i) }
-def wrong(b: Bool, x: Tag(b), y: Tag(b)) -> Path(Tag(b), x, y) {
-    match x return { Tag(b, z) => Path(Tag(b), z, y) } { mk(i) => refl }
-}
+def wrong(b: Bool, x: Tag(b), y: Tag(b)): Path(Tag(b), x, y) =
+    match x return { Tag(k, z) => Path(Tag(k), z, y) } { mk(i) => refl }
 ```
 
-At `y` the checker reports `expected Tag(b (inner)), found Tag(b (outer))`.
-The return family must work at every index. The new `b` ranges over those
-indices, while `y` still has the original index. Renaming the new `b` to
-`k` makes the mismatch visible. To prove a law about a single argument,
-use `Path(Tag(k), z, z)` in the return clause and `Path(Tag(b), x, x)`
+At `y` the checker reports `expected Tag(k), found Tag(b)`. The return
+family must work for every index `k`, while `y` still has the original
+index `b`. To prove reflexivity for a single argument, use
+`Path(Tag(k), z, z)` in the return clause and `Path(Tag(b), x, x)`
 in the signature.
 
-The [regression tests](../tests/cases/lambda_indexed.jhp) also reject
-recursive occurrences hidden in a function domain, paths between
-incompatible fibers, and squares that agree at the corners but differ
-along an edge. They check that moving a parameter around an arbitrary
-loop cannot justify returning the original payload by `refl`.
+Run `out/jihoop test tests/regression/indexed-*` to check the accepted
+and rejected examples. They cover [a square over a moving index](../tests/regression/indexed-moving-square.jhl),
+[a recursive occurrence in a function domain](../tests/regression/indexed-negative-alias.reject)
+and [a path between incompatible fibers](../tests/regression/indexed-path-endpoint.reject).
+The [transport test](../tests/regression/indexed-transport-projection.reject)
+checks that moving a type parameter around an arbitrary loop cannot
+justify returning the original payload by `refl`.

@@ -1,6 +1,6 @@
 # 암시적 인자와 경로의 타입 추론
 
-[English](implicit.md) · [언어 안내서](README.ko.md) · [실행 예제](examples/implicit.jhl)
+[English](implicit.md) · [언어 안내서](language.ko.md) · [실행 예제](../examples/implicit.jhl)
 
 대괄호 안에 선언한 매개변수는 호출할 때 생략할 수 있습니다. 타입뿐 아니라
 뒤에 나오는 타입에 쓰이는 값도 추론할 수 있습니다.
@@ -27,28 +27,27 @@ theorem involution[A: Type, x: A, y: A](p: Path(x, y)):
 기대 타입이 필요하면 `A`를 명시하세요. 경로를 따라 타입이 변할 때는
 기존처럼 `PathP(p, x, y)`를 씁니다.
 
-## 순수 .jhp 파일에서 매개변수 타입 생략하기
+## 매개변수 타입 추론 요청하기
 
-```jhp
-def flip(on) = !on
-theorem twice(on) -> flip(flip(on)) == on by decide
-println("lamp", flip(true))
+```jhl
+def flip(on: _) = not(on)
+lemma twice(on: _): Path(flip(flip(on)), on) by decide
+def main(): Bytes = if flip(true) then "lamp true\n" else "lamp false\n"
 ```
 
-`!`는 불리언 값에 적용하므로 `flip`의 `on`은 `Bool`입니다. 검사한
-`flip`의 타입으로 `twice`의 `on`도 `Bool`임을 알 수 있습니다.
-두 선언 모두 호출할 때는 인자를 전달해야 합니다. 위 코드를
-`lamp.jhp`에 저장하고 `out/jhl run lamp.jhp`를 실행하면 `lamp false`를
-출력합니다.
+`lamp.jhl`에 저장하고 `out/jihoop run lamp.jhl`을 실행하면 `lamp false`를
+출력합니다. `on: _`는 선언을 검사할 때 타입을 추론해 달라는 뜻입니다.
+호출할 때는 여전히 인자를 넘겨야 합니다. `not`이 `Bool`을 받으므로
+`flip`의 매개변수는 `Bool`입니다. 검사한 `flip`의 타입으로 `twice`의
+`on`도 `Bool`임을 알 수 있습니다.
 
-생략한 타입은 `Bool`, `U64`, `Bytes` 또는 이 타입들의 리스트로 추론할
-수 있습니다. 연산자와 함수의 타입, 조건식, 지역 정의, 타입 표기가
-단서가 됩니다. `def sameValue(x, y) = x == y`처럼 타입을 결정할 수
-없는 선언은 거부합니다. 한쪽에 `Bool`이나 `U64`를 적으면 두 인자의
-타입을 모두 알 수 있습니다. `.jhl`에서는 `on: _`로 같은 추론을
-요청할 수 있습니다. 레코드, 자료형, `opaque` 및 다형 선언에는 매개변수
-타입을 적어야 합니다. 재귀 정의는 결과 타입을
-명시하고 어떤 인자가 줄어드는지 검사할 수 있게 작성해야 합니다.
+고차 함수와 다형성을 쓰지 않는 `def`나 `lemma`에서는 `Bool`, `U64`, `Bytes` 또는 이 타입들의
+리스트를 추론할 수 있습니다. 연산자와 함수의 타입, 조건식, 지역 정의,
+타입 표기가 단서가 됩니다. `def sameValue(x: _, y: _) = x == y`처럼
+타입을 결정할 수 없는 선언은 거부합니다. 한쪽에 `Bool`이나 `U64`를
+적으면 두 인자의 타입을 모두 알 수 있습니다. 레코드, 자료형, `theorem`,
+`opaque`, 다형 선언에는 매개변수 타입을 적어야 합니다. 재귀 정의는
+결과 타입을 명시하고 어떤 인자가 줄어드는지 검사할 수 있게 작성해야 합니다.
 
 ## 기대 타입 활용하기
 
@@ -65,7 +64,7 @@ theorem answer(): Path(apply(id, 42), 42) = refl
 기대 타입 없이 함수 이름만 쓰면 대괄호 안의 매개변수까지 포함한 전체
 의존 함수 타입이 유지됩니다.
 
-Lambda는 먼저 주어진 인자에서 알 수 있는 타입을 사용한 뒤 선언에 적힌
+Jihoop은 먼저 주어진 인자에서 알 수 있는 타입을 사용한 뒤 선언에 적힌
 결과 타입을 기대 타입과 맞춰 봅니다. 중첩된 경로, 리스트, 의존 함수와
 쌍의 구조를 비교하고 바깥 형태가 다를 때는 투명한 타입 별칭을 펼칠 수
 있습니다. 추론한 인자를 선언 순서대로 다시 검사하고 호출 전체의 타입을
@@ -134,11 +133,10 @@ theorem answer(): Path(42, 42) = let n = 40 + 2 in refl(n)
 ## 예제 실행하기
 
 ```sh
-out/jihoop-lambda check -- lambda/examples/implicit.jhl
-out/jihoop-lambda -o out/implicit -- lambda/examples/implicit.jhl
-printf 'Hello' | out/implicit
+out/jihoop prove examples/implicit.jhl
+printf 'Hello' | out/jihoop run examples/implicit.jhl
 ```
 
-[예제](examples/implicit.jhl)는 경로의 타입에서 입력값을 추론합니다.
+[예제](../examples/implicit.jhl)는 경로의 타입에서 입력값을 추론합니다.
 프로그램은 `Hello!`와 줄바꿈을 출력합니다. 경로의 증명을 지워도 입력값은
 실행 중에 그대로 사용할 수 있습니다.

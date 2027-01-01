@@ -1,79 +1,96 @@
-# Using Jihoop math modules in Lambda
+# Using pure `.jhp` modules in Jihoop 0.32
 
-[한국어](pure.ko.md) · [Project driver](modules.md) · [Native math library](lib/math/README.md)
+[한국어](pure.ko.md) · [File modules](modules.md) · [Math library](../lib/math/README.md)
 
-A named `.jhp` source can use the braced syntax for pure declarations.
-Both surface languages feed the same Lambda dependency checker, cubical
-kernel and native emitter. A project may mix `.jhl` and `.jhp` sources.
+New Jihoop programs use [`.jhl`](language.md). A named `.jhp` file selects
+the braced syntax for pure declarations. You can mix the two kinds of
+files in one project. Both use the same dependency checker, cubical
+kernel and native code generator.
+
+## Try a small script
+
+Run the examples from the repository root with
+[`out/jihoop`](../README.md) available. This first example is self-contained.
+
+```jhp
+pub hit One { star: One }
+pub theorem onePath(x: One) -> Path(One, star, x) { match x { star => refl } }
+def flip(on) = !on
+theorem twice(on) -> flip(flip(on)) == on by decide
+let before = true
+println(before, flip(before), flip(flip(before)))
+```
+
+Save this as `example.jhp` and run `out/jihoop run example.jhp`. The result
+is `true false true`. A top-level sequence of immutable bindings ending in
+a single `println` of Boolean values or byte strings elaborates to a
+`main` that returns bytes. The process adapter writes the result.
+The checker still verifies every declaration following the script.
+
+Use `out/jihoop prove example.jhp` to count the checked theorems.
+To turn this script into an editable `.jhl` program, give `port` a new
+output directory.
+
+```sh
+out/jihoop port -o out/flip example.jhp
+out/jihoop run out/flip/example.jhl
+```
 
 ## Try the original field of two elements
 
-Use a sibling checkout of [libmath at 830b61f](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af).
-Run these commands from the Jihoop repository on x86-64 or AArch64 Linux.
+Put [libmath at 830b61f](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af)
+in `../libmath`. Jihoop reads this local checkout directly.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
-out/jhl check ../libmath/algebra/f2.jhp
-out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
-printf 1 | out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
+out/jihoop prove ../libmath/algebra/f2.jhp
+out/jihoop run --package libmath ../libmath ../libmath/examples/switches.jhp
+printf 1 | out/jihoop run --package libmath ../libmath examples/libmath.jhl
 ```
 
-The check follows twelve source files through cubical foundations, sets,
-decisions, groups, rings and fields. The original script prints
-`false true false`. The [Lambda client](examples/libmath.jhl) uses
-the original field projections to compute the sum and product with one.
-Its two results for input `1` are `0 1`. With input `0` they are `1 0`.
+`prove` reports `proved 72 theorems in 12 files`. The imports cover
+cubical foundations, sets, decisions, groups, rings and fields. The
+original script prints `false true false`. The [`.jhl` client](../examples/libmath.jhl)
+uses the original field projections to compute the sum and product with
+one. Its two results for input `1` are `0 1`. With input `0` they are `1 0`.
 Both clients prove cancellation by rewriting with imported theorems.
-
-The optional [integration check](../scripts/lambda-libmath.jhp) runs
-these cases offline. The survey checks each file reachable from
-`mod.jhp` as an entry point with its own dependencies and returns
-a nonzero status if any entry fails. One dependency can affect many
-entries. Use the first diagnostic to find the blocking declaration.
-
-```sh
-out/jihoop run --offline scripts/lambda-libmath.jhp -- ../libmath
-out/jihoop run --offline scripts/lambda-libmath.jhp -- ../libmath --survey
-```
-
-If you only built `jhl`, use the bundled `./bootstrap/jihoop-"$(uname -m)"-linux`
-for these two script commands.
 
 ## Fold an imported list
 
 The [induction guide](induction.md) shows how a branch receives a result
-for each recursive field. The [fold example](examples/libmath-fold.jhp)
+for each recursive field. The [fold example](../examples/libmath-fold.jhp)
 imports the library's naturals and lists. It doubles one and two with
 partial application, adds the results, and prints `six`. The proof uses
 the original right identity theorem.
 
 ```sh
-out/jhl run --package libmath ../libmath lambda/examples/libmath-fold.jhp
+out/jihoop run --package libmath ../libmath examples/libmath-fold.jhp
 ```
 
 ## Indices and higher constructors
 
-The [vector example](examples/indexed.jhp) checks a family indexed by a
+The [vector example](../examples/indexed.jhp) checks a family indexed by a
 natural number. The induction hypothesis for its tail carries the tail's
-length. The [tree example](examples/nested.jhp) uses one motive for a
+length. The [tree example](../examples/nested.jhp) uses one motive for a
 tree and another for its list of subtrees.
 
 A higher inductive type can also have paths and squares. In the
-[panel example](examples/higher.jhp), each point has a label and two
+[panel example](../examples/higher.jhp), each point has a label and two
 loops. A square has one loop along its bottom and top and the other
 on its left and right. Try swapping the dimensions in the result of
 the `tile` branch. The four corners still agree, but the checker reports
 the first incorrect edge.
 
 ```sh
-out/jhl run lambda/examples/higher.jhp
-out/jhl check ../libmath/foundations/quotient.jhp
-out/jhl check ../libmath/topology/torus.jhp
-out/jhl run --package libmath ../libmath lambda/examples/libmath-circle.jhp
+out/jihoop prove examples/indexed.jhp
+out/jihoop prove examples/nested.jhp
+out/jihoop run examples/higher.jhp
+out/jihoop check ../libmath/foundations/quotient.jhp
+out/jihoop check ../libmath/topology/torus.jhp
+out/jihoop run --package libmath ../libmath examples/libmath-circle.jhp
 ```
 
-The [circle example](examples/libmath-circle.jhp) constructs a family
-over the original library's circle. Both endpoint types are `Bool`.
+The panel prints `same label`. The [circle example](../examples/libmath-circle.jhp)
+constructs a family over the original library's circle. Both endpoint types are `Bool`.
 Transport around the loop flips a bit. The example checks this action
 against `coverBeta` and proves that two turns restore the input. Running
 it prints `false true false`.
@@ -89,28 +106,13 @@ A neutral computation may still fail native extraction with a diagnostic.
 
 ## How braced sources work
 
-```jhp
-pub hit One { star: One }
-pub theorem onePath(x: One) -> Path(One, star, x) { match x { star => refl } }
-def flip(on) = !on
-theorem twice(on) -> flip(flip(on)) == on by decide
-let before = true
-println(before, flip(before), flip(flip(before)))
-```
-
-Save this as `example.jhp` and run `out/jhl run example.jhp`. The result
-is `true false true`. A top-level sequence of immutable bindings ending in
-a single `println` of Boolean values or byte strings elaborates to a
-`main` that returns bytes. The process adapter writes the result.
-The checker still verifies every declaration following the script.
-
 * Braced declarations use level zero for an unconstrained universe
-  parameter. Native `.jhl` declarations require a level argument in that
+  parameter. `.jhl` declarations require a level argument in that
   situation unless the binder declares a default such as `.{u = 0}`.
   An explicit `.{...}` works in both. Nested braced binders
   may shadow outer variables. Duplicate parameters are rejected.
 * A `.jhp` file has its own scope. Use `pub` for exports and explicit
-  imports for dependencies. Stdin uses ordinary Lambda syntax.
+  imports for dependencies. Source read from stdin uses `.jhl` syntax.
 * `def` may infer a nonrecursive result. See [parameter inference](implicit.md)
   for simple unannotated arguments. Local definitions can occur in types.
   A typed binding can give an anonymous function its expected domain.
@@ -127,17 +129,23 @@ The checker still verifies every declaration following the script.
   It acts as transport at `i0` and returns `x` at `i1`.
 * In `.jhp`, `Equiv(A, B)` is a dependent pair containing a map and
   independent left and right inverse witnesses. The checker derives a
-  common inverse for Glue by a checked box. Native `.jhl` equivalences
-  retain their own introduction and projection syntax.
+  common inverse for Glue by a checked box. In `.jhl`, `BiEquiv` represents that
+  pair. The built-in `Equiv` uses `equiv` with a single inverse and both
+  laws. See the [conversion table](port.md#reading-generated-code).
 
 ## Scope
 
-The 174 files reachable from `libmath/mod.jhp` at `830b61f` each pass as an
-entry point, both in the original syntax and [after conversion to
-Lambda](port.md). The [full library check](port.md#convert-all-of-libmath)
-covers all 1,646 pure library modules together, including specialized
-modules outside this graph. The pure syntax covers a subset of Jihoop. An
-unsupported declaration or failed proof stops the build with a diagnostic.
-The project driver never invokes the old language frontend on these sources.
-Imperative `fn` declarations, mutation, foreign interfaces and general IO
-belong to the separate Jihoop toolchain.
+```sh
+out/jihoop prove --package libmath ../libmath ../libmath/mod.jhp
+```
+
+At the pinned revision, the root and its imports contain 403 theorems in
+174 files. [Converting the root](port.md#convert-several-modules-together)
+preserves that result. The [full library check](port.md#convert-all-of-libmath)
+also includes specialized areas outside this graph, for a total of
+1,646 library modules.
+
+Jihoop accepts the pure subset of `.jhp`. An unsupported declaration or a
+failed proof stops the build with a diagnostic. Imperative `fn` declarations,
+mutation, foreign calls and general I/O require redesign. For programs
+that need file or process operations, see [native tools](tool.md).

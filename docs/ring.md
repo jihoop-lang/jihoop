@@ -1,6 +1,6 @@
-# Checked ring proofs in Lambda
+# Checked ring proofs in Jihoop
 
-[한국어](ring.ko.md) · [Native example](examples/ring.jhl) · [Example solver](examples/ring_solver.jhl)
+[한국어](ring.ko.md) · [Native example](../examples/ring.jhl) · [Example solver](../examples/ring_solver.jhl)
 
 The `ring C` tactic uses a module to turn a polynomial identity into a
 proof. The module supplies the operations of the commutative ring `C`,
@@ -9,22 +9,21 @@ is an ordinary application of that theorem.
 
 ## Try a small solver
 
-From the repository root, run the [example](examples/ring.jhl).
+From the repository root, run the [example](../examples/ring.jhl).
 
 ```sh
-out/jihoop build jhl --offline -O3
-out/jhl check lambda/examples/ring.jhl
-out/jhl run lambda/examples/ring.jhl
+out/jihoop prove examples/ring.jhl
+out/jihoop run examples/ring.jhl
 ```
 
 It prints `1 = 1` for a calculation in the two-element field. The file also
 proves statements for an arbitrary `CommRing(A)`. To try a new one, save
 the following as `demo.jhl` in the repository root and run
-`out/jhl check demo.jhl`.
+`out/jihoop check demo.jhl`.
 
 ```jhl
-import "lambda/examples/ring_solver.jhl" { exchange as ringSolver }
-import "lambda/lib/math/ring.jhl" { CommRing, plus, times }
+import "examples/ring_solver.jhl" { exchange as ringSolver }
+import "lib/math/ring.jhl" { CommRing, plus, times }
 
 theorem exchange[A: Type](C: CommRing(A), x: A, y: A):
     Path(A, plus(fst(C), x, y), plus(fst(C), y, x)) by {
@@ -55,21 +54,30 @@ For example, if `p` proves `x = y` and `q` proves `y = z`, the last step of
 `linear` in the example is `ring C using [(a, p), (b, q)]`. Its goal is
 `a·x + b·y = a·y + b·z`.
 
-The [libmath](https://github.com/jihoop-lang/libmath) solver normalizes
-commutative ring polynomials. With a checkout beside Jihoop, check its
-original examples or convert them to an unused output directory.
+The [`lambda` branch of libmath](https://github.com/jihoop-lang/libmath/tree/lambda)
+provides a solver that normalizes commutative ring polynomials. With that
+checkout in `../libmath`, check its native proofs directly.
 
 ```sh
-out/jhl check --package libmath ../libmath ../libmath/tests/ring_tactic.jhp
-out/jhl port --package libmath ../libmath -o out/ring-demo ../libmath/tests/ring_tactic.jhp
-out/jhl check out/ring-demo/libmath/tests/ring_tactic.jhl
+out/jihoop prove ../libmath/tests/ring_tactic.jhl
+```
+
+For a legacy project, `out/jihoop port` converts the supported pure
+subset of `.jhp` and its dependencies. Choose a destination that does
+not yet exist. The converter escapes names that collide with primitives
+and cannot translate arbitrary effectful programs. The following
+commands use the legacy source distributed alongside the native proofs.
+
+```sh
+out/jihoop port --package libmath ../libmath -o out/ring-demo ../libmath/tests/ring_tactic.jhp
+out/jihoop prove out/ring-demo/libmath/tests/ring_tactic.jhl
 ```
 
 ## What the checker verifies
 
 The solver must be an ordinary module without parameters. Its public
-members have the following roles. In native files `empty_` and `join_`
-are accepted for the two primitive names escaped by `jhl port`.
+members have the following roles. Jihoop also accepts `empty_` and
+`join_` for the two primitive names escaped by `out/jihoop port`.
 
 | Members | Purpose |
 | --- | --- |

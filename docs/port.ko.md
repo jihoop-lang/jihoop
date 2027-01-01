@@ -1,26 +1,37 @@
-# 순수 Jihoop 패키지를 Lambda로 옮기기
+# 순수 `.jhp` 패키지를 `.jhl`로 옮기기
 
-[English](port.md) · [파일 모듈](modules.ko.md) · [원본 .jhp 검사](pure.ko.md) · [컬렉션](lib/data/README.ko.md)
+[English](port.md) · [파일 모듈](modules.ko.md) · [원본 `.jhp` 검사](pure.ko.md) · [컬렉션](../lib/data/README.ko.md)
 
-`jhl port`는 진입 파일과 그 파일이 불러오는 순수 Jihoop 모듈을 모두
+`out/jihoop port`는 순수 `.jhp` 진입 파일과 그 파일이 가져오는 모듈을
 편집 가능한 `.jhl` 파일로 만듭니다. 완성된 디렉터리를 옮겨도 원본 소스
 없이 새 프로그램에서 가져와 쓸 수 있습니다.
 
-[libmath의 Lambda 버전](https://github.com/jihoop-lang/libmath/tree/lambda)에는
-이미 변환한 라이브러리와 증명 파일, 실행 예제 7개가 있습니다.
-[사용 안내서](https://github.com/jihoop-lang/libmath/blob/lambda/LAMBDA.ko.md)에서
-바로 가져와 쓰는 방법을 확인할 수 있습니다.
-
 ## 첫 예제 변환하기
 
-x86-64 또는 AArch64 Linux에서 Jihoop 저장소 최상위 디렉터리로 이동하세요.
-아래 예제는 `../libmath`에 [libmath의 830b61f 버전](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af)이
-있다고 가정합니다. 모든 명령은 오프라인으로 실행할 수 있습니다.
+[`out/jihoop`](../README.ko.md)을 준비한 뒤 저장소 최상위 디렉터리에서
+실행하세요. [패널 예제](../examples/higher.jhp)는 저장소 안의 파일만으로
+실행할 수 있습니다. `port`에 새 출력 디렉터리를 지정하세요.
 
 ```sh
-./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
-out/jhl port --package libmath ../libmath -o out/switches ../libmath/examples/switches.jhp
-out/jhl run out/switches/libmath/examples/switches.jhl
+out/jihoop port -o out/panel examples/higher.jhp
+out/jihoop prove out/panel/higher.jhl
+out/jihoop run out/panel/higher.jhl
+```
+
+변환한 프로그램은 `same label`을 출력합니다. 증명에서는 `Panel`에 있는
+정사각형의 네 변을 모두 검사합니다. 변환한 코드를 다른 버전과 비교하려면
+다음 실행 때 새 디렉터리를 지정하세요.
+
+## 외부 모듈의 체 변환하기
+
+이후 예제에서는 `../libmath`에 [libmath의 830b61f 버전](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af)이
+있다고 가정합니다. 모든 명령은 오프라인으로 실행할 수 있습니다.
+[libmath의 `.jhl` 버전](https://github.com/jihoop-lang/libmath/tree/075edcfde4bb088f6ef391716b6607e5e7513fc8)이
+이미 있다면 그 안의 모듈을 바로 가져와 쓸 수 있습니다.
+
+```sh
+out/jihoop port --package libmath ../libmath -o out/switches ../libmath/examples/switches.jhp
+out/jihoop run out/switches/libmath/examples/switches.jhl
 ```
 
 마지막 명령은 `false true false`를 출력합니다.
@@ -28,30 +39,31 @@ out/jhl run out/switches/libmath/examples/switches.jhl
 이제 두 원소 체의 연산과 증명을 `../algebra/f2.jhl`에서 가져옵니다.
 소거 법칙 증명의 마지막 단계에서는 가져온 `xorZero`를 씁니다.
 
-[홀짝 판별 예제](examples/parity.jhl)는 옮겨 온 체를 쓰는 새 Lambda
+[홀짝 판별 예제](../examples/parity.jhl)는 옮겨 온 체를 쓰는 `.jhl`
 프로그램입니다. 표준 입력에 있는 `1`의 개수가 홀수인지 짝수인지 알려 줍니다.
 
 ```sh
-printf 1011 | out/jhl run --package math out/switches/libmath lambda/examples/parity.jhl
-printf 1001 | out/jhl run --package math out/switches/libmath lambda/examples/parity.jhl
+printf 1011 | out/jihoop run --package math out/switches/libmath examples/parity.jhl
+printf 1001 | out/jihoop run --package math out/switches/libmath examples/parity.jhl
 ```
 
 두 결과는 각각 `odd`와 `even`입니다. 예제의 `sample` 정리에서 예상 결과를
-바꾼 뒤 같은 패키지 경로로 `out/jhl check`를 실행해 보세요.
+바꾼 뒤 같은 패키지 경로로 `out/jihoop check`를 실행해 보세요.
 프로그램을 빌드하기 전에 검사기가 잘못된 증명을 찾아냅니다.
 
 ## 여러 모듈을 함께 옮기기
 
 ```sh
-out/jhl port -o out/math --package libmath ../libmath \
+out/jihoop port -o out/math --package libmath ../libmath \
   ../libmath/mod.jhp ../libmath/examples/switches.jhp \
-  lambda/examples/libmath-fold.jhp lambda/examples/libmath-circle.jhp
-out/jhl check out/math/libmath/mod.jhl
-out/jhl run out/math/libmath-fold.jhl
-out/jhl run out/math/libmath-circle.jhl
+  examples/libmath-fold.jhp examples/libmath-circle.jhp
+out/jihoop prove out/math/libmath/mod.jhl
+out/jihoop run out/math/libmath-fold.jhl
+out/jihoop run out/math/libmath-circle.jhl
 ```
 
-여러 파일이 공유하는 모듈은 한 번만 만듭니다. 마지막 두 프로그램은 각각
+여러 파일이 공유하는 모듈은 한 번만 만듭니다. `prove`는 [원본 소스](pure.ko.md#지원-범위)와
+같이 파일 174개에서 정리 403개를 확인합니다. 마지막 두 프로그램은 각각
 `six`와 `false true false`를 출력합니다. `mod.jhp`는 libmath의 기초 분야를
 가져옵니다. 여기에 포함되지 않은 전문 분야는 진입 파일을 추가로 지정하세요.
 지정한 파일과 그 파일들이 가져오는 모듈을 변환합니다.
@@ -63,7 +75,7 @@ out/jhl run out/math/libmath-circle.jhl
   겹치면 가장 구체적인 경로를 따릅니다. 나머지 파일은 공통 상위 디렉터리를
   기준으로 위치를 유지합니다. 별개 프로젝트를 구분할 때 패키지 이름을
   지정하면 편리합니다. 가져오기 경로는 모두 상대 경로가 되며 `.jhl`로 끝납니다.
-* 실행 도구는 변환한 진입 파일의 경로를 입력 순서대로 한 번씩 출력합니다.
+* Jihoop은 변환한 진입 파일의 경로를 입력 순서대로 한 번씩 출력합니다.
   패키지 설정, 라이선스 등은 복사하지 않습니다. 재배포할 때는 해당 소스의
   라이선스와 고지 사항을 함께 제공하세요.
 * 컴파일러는 원본을 검사하고 이름을 해석한 선언을 코드로 출력합니다.
@@ -74,39 +86,41 @@ out/jhl run out/math/libmath-circle.jhl
 
 ## libmath 전체 옮기기
 
-위에서 사용한 libmath v0.2.2의 순수 라이브러리 모듈 1,646개를 한 번에
-옮기려면 새 출력 경로를 지정하세요. `mod.jhp`의 의존성에 포함되지 않는
-위상수학, 대수학 등 전문 분야도 함께 옮깁니다.
+위에서 사용한 libmath v0.2.2에는 `mod.jhp`의 의존성에 포함되지 않는
+위상수학, 대수학 등의 전문 분야까지 순수 라이브러리 모듈 1,646개가 있습니다.
+아래 Bash 예제는 이 버전의 디렉터리 구조에 맞게 모듈을 골라 실행 예제
+5개와 함께 옮깁니다. Jihoop 저장소 최상위 디렉터리에서 같은 Bash 세션을
+사용하세요. 전체 변환에는 수 GiB의 메모리가 필요합니다. 명령줄 길이 제한에
+걸리면 필요한 진입 파일을 작은 묶음으로 나누어 변환하세요.
 
-```sh
-jh=./bootstrap/jihoop-"$(uname -m)"-linux
-"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port-all out/math-all
-out/jhl check out/math-all/libmath/topology/deckorbit.jhl
-out/jhl check out/math-all/libmath/twist/actionlinear.jhl
-printf 1011 | out/jhl run --package math out/math-all/libmath lambda/examples/parity.jhl
+```bash
+modules=()
+for src in ../libmath/*.jhp ../libmath/*/*.jhp; do
+  case ${src#../libmath/} in
+    build.jhp|ci.jhp|project.jhp|examples/*|scripts/*|site/*|testing/*|tests/*) continue ;;
+  esac
+  modules+=("$src")
+done
+programs=(../libmath/examples/switches.jhp examples/libmath-{grove,fold,circle,sheets}.jhp)
+printf '%s library modules\n' "${#modules[@]}"
+out/jihoop port -o out/math-all --package libmath ../libmath \
+  "${modules[@]}" "${programs[@]}" > out/math-all.paths
+out/jihoop check out/math-all/libmath/topology/deckorbit.jhl
+out/jihoop check out/math-all/libmath/twist/actionlinear.jhl
+printf 1011 | out/jihoop run --package math out/math-all/libmath examples/parity.jhl
 ```
 
-`--port-all`은 라이브러리 1,646개와 실행 예제 5개를 확인합니다.
-전체 변환에는 수 GiB의 메모리가 필요합니다. 가져오는 파일만 옮기려면
-위의 `jhl port` 예제를 사용하세요. 프로젝트 설정과 빌드 파일, 도구와
-테스트, 다른 예제는 전체 라이브러리 개수에 포함하지 않습니다.
-
-전체를 다시 검사할 때는 다음 두 명령으로 각 라이브러리의 모듈을
-한꺼번에 연결합니다. 두 번째 명령은 원본 경로나 패키지 등록 없이
-동작합니다.
-
-```sh
-"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --check-all
-"$jh" run --offline scripts/lambda-libmath.jhp -- out/math-all/libmath --check-all-native
-```
+총 1,651개 소스 파일이 생성됩니다. 마지막 명령은 `odd`를 출력합니다.
+변환한 진입 파일의 경로는 `out/math-all.paths`에 기록합니다. 셸의 출력
+리디렉션은 기존 목록을 덮어쓰므로 보관할 목록이 있다면 다른 이름을 쓰세요.
 
 ### 옮긴 모듈로 다수결 프로그램 실행하기
 
-[다수결 예제](examples/vote.jhl)는 같은 길이의 비트열 세 개를 받아 각
+[다수결 예제](../examples/vote.jhl)는 같은 길이의 비트열 세 개를 받아 각
 자리에서 두 개 이상 일치하는 값을 고릅니다. 다음 명령은 `1010`을 출력합니다.
 
 ```sh
-out/jhl run --package math out/math-all/libmath lambda/examples/vote.jhl -- 1011 1110 0010
+out/jihoop run --package math out/math-all/libmath examples/vote.jhl -- 1011 1110 0010
 ```
 
 비트를 F₂의 원소로 보면 다수결의 결과는 `ab + ac + bc`입니다. 예제에서는
@@ -117,28 +131,57 @@ out/jhl run --package math out/math-all/libmath lambda/examples/vote.jhl -- 1011
 
 ## 라이브러리를 쓰는 증명까지 옮기기
 
-`--with-tests`를 붙이면 `libmath/tests/` 바로 아래에 있는 순수 증명 파일
-321개도 포함합니다. 예를 들어 [환 전술](ring.ko.md)을 쓰는 `ring_tactic.jhl`은
-서로 다른 항 64개의 합과 곱에서 순서를 바꿔도 값이 같음을 증명합니다.
+앞에서 만든 `modules`와 `programs` 배열을 그대로 사용합니다. 증명 파일까지
+한꺼번에 옮길 계획이라면 앞 예제의 변환 명령은 생략해도 됩니다.
+아래에서는 `libmath/tests/` 바로 아래에 있는 증명 파일 321개를 추가합니다.
+빌드·테스트 도구, `fn main`이 있는 실행 프로그램 19개와 의도적으로 잘못
+작성한 `*_bad.jhp` 13개는 제외합니다.
 
-```sh
-"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port-all out/math-tests --with-tests
-out/jhl check out/math-tests/libmath/tests/ring_tactic.jhl
-out/jhl check out/math-tests/libmath/tests/intremainders.jhl
-"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --check-all --with-tests
-"$jh" run --offline scripts/lambda-libmath.jhp -- out/math-tests/libmath --check-all-native --with-tests
+```bash
+proofs=()
+for src in ../libmath/tests/*.jhp; do
+  case ${src##*/} in
+    *_bad.jhp|main.jhp|optional.jhp|project.jhp) continue ;;
+  esac
+  if grep -q '^fn main(' "$src"; then continue; fi
+  proofs+=("$src")
+done
+printf '%s proof files\n' "${#proofs[@]}"
+out/jihoop port -o out/math-tests --package libmath ../libmath \
+  "${modules[@]}" "${proofs[@]}" "${programs[@]}" > out/math-tests.paths
+out/jihoop check out/math-tests/libmath/tests/ring_tactic.jhl
+out/jihoop check out/math-tests/libmath/tests/intremainders.jhl
 ```
 
-두 검사 명령은 각각 라이브러리와 증명 파일 1,967개를 읽습니다. 변환 명령은
-여기에 실행 예제 5개를 더해 1,972개를 씁니다. `fn main`이 있는 실행
-프로그램 19개와 빌드·테스트 도구는 제외합니다. 의도적으로 잘못 작성한
-`*_bad.jhp` 13개는 `--reject`로 따로 검사합니다.
+실행 예제 5개를 포함해 총 1,972개 소스 파일이 생성됩니다. `ring_tactic.jhl`은
+[환 전술](ring.ko.md)로 서로 다른 항 64개의 합과 곱에서 두 묶음의 순서를
+바꿔도 값이 같음을 증명합니다. 라이브러리와 증명 파일 1,967개를 한꺼번에
+검사하려면 `--` 뒤에 파일을 모두 지정하세요. 두 번째 명령은 원본 소스나
+패키지 경로 설정 없이 변환한 소스만 검사합니다.
+
+```bash
+out/jihoop check --package libmath ../libmath -- "${modules[@]}" "${proofs[@]}"
+converted=()
+for src in "${modules[@]}" "${proofs[@]}"; do
+  converted+=("out/math-tests/libmath/${src#../libmath/}")
+done
+out/jihoop check -- "${converted[@]/%.jhp/.jhl}"
+```
+
+의도적으로 잘못 작성한 파일은 하나씩 검사하세요. 한 증명에서 멈추면 다른
+증명은 검사할 수 없기 때문입니다. 아래 명령은 `algebra_bad.jhp`에서
+`refl endpoints differ`를 보고하고 상태 1로 종료해야 합니다. 모듈이 없거나
+검사 한도에 도달했다면 다른 문제입니다.
+
+```sh
+out/jihoop check --package libmath ../libmath ../libmath/tests/algebra_bad.jhp
+```
 
 ## 생성된 코드 읽기
 
-| 순수 Jihoop | Lambda | 의미 |
+| 중괄호 문법의 `.jhp` | 생성된 `.jhl` | 의미 |
 | --- | --- | --- |
-| `theorem` | `lemma` | 등가성 검사 중 증명을 펼칠 수 있습니다. Lambda의 `theorem`은 불투명합니다. |
+| `theorem` | `lemma` | 등가성 검사 중 증명을 펼칠 수 있습니다. `.jhl`의 `theorem`은 불투명합니다. |
 | `Type3`, `Type17` | `Type(3)`, `Type(17)` | 우주 준위를 명시합니다. |
 | `.{u}` | `.{u = 0}` | 호출 시 결정되지 않는 준위에 0을 씁니다. |
 | `def flip(on)` | `def flip(on: _)` | 매개변수 타입을 추론합니다. |
@@ -149,27 +192,6 @@ out/jhl check out/math-tests/libmath/tests/intremainders.jhl
 생성한 지역 이름에는 `jhl_` 접두사를 씁니다. 선언의 공개 범위와 가능한 한
 많은 주석을 유지합니다. 공백과 주석의 위치는 달라질 수 있습니다.
 `port`는 [지원하는 순수 문법](pure.ko.md)으로 쓴 `.jhp` 파일을 경로로
-입력받습니다. 두 문법을 섞은 프로젝트는 `jhl check`나 `jhl run`으로
+입력받습니다. 두 문법을 섞은 프로젝트는 `out/jihoop check`나 `out/jihoop run`으로
 처리하세요. 명령형 `fn` 선언, 가변 상태, 외부 함수 호출과 일반 입출력은
 직접 다시 설계해야 합니다.
-
-## 통합 검사 재현하기
-
-```sh
-jh=./bootstrap/jihoop-"$(uname -m)"-linux
-"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port out/ported
-"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --survey
-"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --reject
-"$jh" run --offline scripts/lambda-libmath.jhp -- out/ported/libmath --survey-native
-```
-
-`--port`는 루트 모듈, 스위치 예제, `topology/world.jhp`와 이 저장소의
-예제 네 개를 옮깁니다. 변환한 루트 모듈을 검사하고 생성된 프로그램과
-새로 작성한 홀짝 판별 예제를 실행합니다. 두 조사 명령은 `mod`부터 시작해
-도달할 수 있는 모든 파일을 하나씩 진입점으로 삼아 검사합니다.
-`--survey-native`는 모든 모듈이 `.jhl`인지도 확인합니다. 위 버전에서는
-양쪽 모두 174개 진입점을 검사합니다.
-
-`--reject`는 의도적으로 틀린 `tests/*_bad.jhp` 예제 13개를 하나씩
-검사합니다. 예제 파일 안에서 예상한 원인으로 거부해야 통과합니다.
-의존 파일이 없거나 검사 한도에 걸려 중단되면 실패로 처리합니다.

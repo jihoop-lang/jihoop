@@ -1,6 +1,6 @@
 # 전술로 증명하기
 
-[English](tactics.md)
+[English](tactics.md) · [언어 안내서](language.ko.md) · [귀납법](induction.ko.md) · [환 증명](ring.ko.md)
 
 전술은 현재 목표를 만족할 식을 만듭니다. 검사기는 그 식의 인자, 경로의
 양 끝점, 재귀 호출의 종료 조건까지 확인합니다. 증명이 끝나지 않으면
@@ -8,10 +8,12 @@
 
 [디지털 신호선 예제](../examples/tactics.jhl)부터 실행해 보세요. 핀의 상태를
 세 가지로 모델링하고, 신호의 극성을 어느 쪽으로 설정해도 인코딩한 값을
-다시 디코딩하면 원래 입력이 나온다는 것을 증명합니다.
+다시 디코딩하면 원래 입력이 나온다는 것을 증명합니다. 첫 번째 명령은
+증명을 검사하고 개수를 표시합니다. 두 번째 명령을 실행하면 아래와 같이
+신호의 변화가 세 줄로 출력됩니다.
 
 ```sh
-out/jihoop check examples/tactics.jhl
+out/jihoop prove examples/tactics.jhl
 out/jihoop run examples/tactics.jhl
 ```
 
@@ -36,7 +38,7 @@ theorem reverse[A: Type](x: A, y: A, p: Path(A, x, y)): Path(A, y, x) by {
 ```
 
 `assumption`을 `?`로 바꾸면 사용할 수 있는 지역 변수와 현재 목표가
-진단 메시지에 표시됩니다. 여기서는 마지막 줄에 `⊢ Path(A, x, y)`가
+진단 메시지에 표시됩니다. 여기서는 목표로 `⊢ Path(A, x, y)`가
 나옵니다. `refine`으로 채우고 남은 `?`는 모두 오류입니다.
 
 전술은 줄바꿈이나 `;`로 구분합니다. 한 단계면 `by simp`, `by aesop`,
@@ -79,7 +81,7 @@ theorem repeatValue[A: Type](): A -> Sigma(y: A, Path(A, y, y)) by {
 | `change T` | `T`가 현재 목표와 정의적으로 같은지 확인한 뒤 목표를 바꿉니다. |
 | `exact e` | `e`가 현재 목표를 만족하는지 검사합니다. |
 | `assumption` | 목표와 정의적으로 같은 타입의 지역 항을 사용합니다. |
-| `apply f(x) { ... } { ... }` | `f(x)`에 인자 두 개를 더합니다. 일반 함수 호출과 같은 방식으로 암시적 인자를 추론합니다. |
+| `apply f(x) { ... } { ... }` | `f(x)`에 인자 두 개를 더합니다. 일반 함수 호출과 같은 방식으로 [암시적 인자](implicit.ko.md)를 추론합니다. |
 | `refine e` | `e` 안의 `?`를 왼쪽부터 순서대로 채웁니다. 람다 안에서도 쓸 수 있습니다. |
 | `exists x` | `Sigma`의 첫 번째 값을 `x`로 정하고 두 번째 필드를 증명합니다. |
 | `constructor` | `Sigma`, 레코드, 생성자가 하나인 일반 데이터 타입의 필드를 순서대로 채웁니다. |
@@ -140,5 +142,8 @@ theorem compose[A: Type, B: Type, C: Type](f: A -> B, g: B -> C): A -> C by {
 `trans`로 중간점을 알려 주거나, `apply`로 인자를 정하거나, `have`로
 필요한 사실을 따로 증명해 보세요.
 
-[더 많은 증명 예제](../tests/tactics.jhl)와
-[전술 처리 코드](../compiler/tactics.jhl)도 참고하세요.
+[더 많은 증명 예제](../tests/tactics.jhl)는
+`out/jihoop prove tests/tactics.jhl`로 검사할 수 있습니다.
+`out/jihoop test tactics`를 실행하면 특정 진단과 함께 거부해야 할
+스크립트까지 검사합니다. [전술 처리 코드](../compiler/tactics.jhl)에서
+각 전술의 구현도 확인하세요.

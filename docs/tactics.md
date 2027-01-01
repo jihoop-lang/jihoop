@@ -1,6 +1,6 @@
 # Writing proofs with tactics
 
-[한국어](tactics.ko.md)
+[한국어](tactics.ko.md) · [Language guide](language.md) · [Induction](induction.md) · [Ring proofs](ring.md)
 
 A tactic builds an expression for the current goal. The checker verifies the
 expression, including every argument, path boundary and termination condition.
@@ -8,10 +8,12 @@ An unfinished proof prevents compilation.
 
 Start with the [digital line example](../examples/tactics.jhl). It models a
 pin with three possible levels and proves that decoding an encoded signal
-recovers the input for either polarity.
+recovers the input for either polarity. The first command checks and
+counts the proofs. The second runs the program and prints the three
+transitions below.
 
 ```sh
-out/jihoop check examples/tactics.jhl
+out/jihoop prove examples/tactics.jhl
 out/jihoop run examples/tactics.jhl
 ```
 
@@ -35,7 +37,7 @@ theorem reverse[A: Type](x: A, y: A, p: Path(A, x, y)): Path(A, y, x) by {
 ```
 
 Replace `assumption` with `?` to inspect the local bindings and focused goal.
-Here the last line is `⊢ Path(A, x, y)`. A question mark is always an error
+Here the goal is `⊢ Path(A, x, y)`. A question mark is always an error
 unless `refine` fills it with a supplied proof.
 
 Separate steps with a newline or `;`. For a single step, `by simp`,
@@ -77,7 +79,7 @@ The same rule lets a proof block construct executable data. In the example,
 | `change T` | Require `T` to be definitionally equal to the current goal before continuing. |
 | `exact e` | Check `e` against the goal. |
 | `assumption` | Use a local term whose type converts to the goal. |
-| `apply f(x) { ... } { ... }` | Append two arguments to `f(x)`. Ordinary implicit inference still applies. |
+| `apply f(x) { ... } { ... }` | Append two arguments to `f(x)`. Jihoop still infers [implicit arguments](implicit.md). |
 | `refine e` | Fill the `?` positions in `e` from left to right, including under binders. |
 | `exists x` | Supply the first field of a `Sigma` and prove the second. |
 | `constructor` | Supply fields of a `Sigma`, record or ordinary single-constructor data type in order. |
@@ -136,5 +138,7 @@ most 512 search steps. `aesop` follows up to ten goals on one branch and
 shares a work budget across branches. If search stops, supply a midpoint
 with `trans`, choose an argument with `apply` or isolate a fact with `have`.
 
-See [more checked examples](../tests/tactics.jhl) and the
-[tactic dispatcher](../compiler/tactics.jhl).
+Run `out/jihoop prove tests/tactics.jhl` to check
+[more examples](../tests/tactics.jhl). Run `out/jihoop test tactics`
+to include scripts that must fail with a specific diagnostic. The
+[tactic dispatcher](../compiler/tactics.jhl) links to the implementation of each step.
