@@ -1,0 +1,152 @@
+// Reference calculations for the Lambda probes. Multiplication uses
+// 64 single-bit partial products. Rotation iterates one bit at a time.
+// Memory results are assembled from individual bytes in address order.
+import std.task { Context, feed }
+import std.arena { Buffer, buffer, push }
+import std.string { view, append }
+import std.testing { expect_equal }
+
+fn byte_word(buf: *Buffer, x: u64, width: i64, reverse: bool) {
+    for i in 0..width {
+        let j = if reverse { width - 1 - i } else { i }
+        push(buf, ((x >> (8 * j)) & 255) as i64)
+    }
+}
+fn le(b: *Buffer, x: u64) { byte_word(b, x, 8, false) }
+fn flag(b: *Buffer, f: bool) { push(b, if f { 1 } else { 0 }) }
+
+fn word(b: *Buffer, wanted: *Buffer, x: u64, y: u64) {
+    le(b, x)
+    le(b, y)
+    let max = 0xffffffffffffffffu64
+    le(wanted, x + y)
+    flag(wanted, x > max - y)
+    le(wanted, x + y + 1)
+    flag(wanted, x >= max - y)
+    le(wanted, x - y)
+    flag(wanted, x < y)
+    le(wanted, x - y - 1)
+    flag(wanted, x <= y)
+    var low = 0u64
+    var high = 0u64
+    var count = 0
+    var leading = 64
+    var trailing = 64
+    for i in 0..64 {
+        if ((y >> i) & 1u64) != 0 {
+            let shifted = x << i
+            if low > max - shifted { high += 1 }
+            low += shifted
+            if i != 0 { high += x >> (64 - i) }
+        }
+        if ((x >> i) & 1u64) != 0 {
+            count += 1
+            leading = 63 - i
+            if trailing == 64 { trailing = i }
+        }
+    }
+    le(wanted, low)
+    le(wanted, high)
+    var left = x
+    var right = x
+    let shifts = (y % 64u64) as i64
+    for i in 0..shifts {
+        left = (left << 1) + (left >> 63)
+        right = (right >> 1) + ((right & 1u64) << 63)
+    }
+    le(wanted, left)
+    le(wanted, right)
+    byte_word(wanted, x, 8, true)
+    push(wanted, count)
+    push(wanted, leading)
+    push(wanted, trailing)
+}
+
+fn memory(b: *Buffer, wanted: *Buffer, index: u64, x: u64) {
+    le(b, index)
+    le(b, x)
+    let text: str = "abcdefghijklmn"
+    let widths = [1, 2, 2, 4, 4, 8, 8]
+    for k, width in widths {
+        let ok = index <= (14 - width) as u64
+        flag(wanted, ok)
+        var value = 0u64
+        if ok {
+            for i in 0..width {
+                let shift = if k % 2 == 1 { i * 8 } else { (width - i - 1) * 8 }
+                value += (index + (i as u64) + 97) << shift
+            }
+        }
+        le(wanted, value)
+    }
+    for k, width in widths {
+        let ok = index <= (14 - width) as u64
+        flag(wanted, ok)
+        for j, original in text {
+            let p = (j as u64) - index
+            if ok && p < width as u64 {
+                let shift = if k % 2 == 1 { p * 8 } else { (width as u64 - p - 1) * 8 }
+                push(wanted, ((x >> shift) & 0xffu64) as i64)
+            } else { push(wanted, original) }
+        }
+    }
+    flag(wanted, index <= 9u64)
+    for j, original in text {
+        let p = j as u64 - index
+        if index <= 9u64 && p < 5u64 { push(wanted, 101 + (p as i64)) }
+        else { push(wanted, original) }
+    }
+    append(wanted, text)
+}
+
+fn check(ctx: *Context, exe: str, data: *Buffer, expected: *Buffer, width: i64) {
+    let out = feed(ctx, [exe], str(view(data)))
+    expect_equal(out.code, 0)
+    expect_equal(out.stderr, "")
+    let xs = str(view(expected))
+    let result = out.stdout
+    expect_equal(out.stdout.len, xs.len)
+    for i, x in xs {
+        if i < result.len && result[i] != x {
+            println("vector", i / width, "offset", i % width, "got", result[i], "expected", x)
+            expect_equal(result[i], x)
+            return
+        }
+    }
+}
+
+pub fn vectors(ctx: *Context, arithmetic: str, memory_probe: str) {
+    let a = ctx.mem
+    let words = buffer(a)
+    let wish = buffer(a)
+    let bytes = buffer(a)
+    let target = buffer(a)
+    let b = 0x100000000u64
+    let v = 0x8000000000000000u64
+    let top = 0xffffffffffffffffu64
+    let edges: [22]u64 = [0,1,2,3,7,8,16,31,32,63,64,65,b-1,b,b+1,v-1,v,v+1,top-1,top,
+        0x5555555555555555,0xaaaaaaaaaaaaaaaa]
+    for x in edges {
+        for y in edges { word(words, wish, x, y) }
+        for i in 0..64 {
+            let bit = 1u64 << i
+            word(words, wish, bit, x)
+            word(words, wish, x, i as u64)
+            word(words, wish, bit - 1, x)
+        }
+        for j in 0..18 {
+            memory(bytes, target, j as u64, x)
+            memory(bytes, target, top - j as u64, x)
+        }
+    }
+    var s = 1729u64
+    for i in 0..4096 {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        let x = s
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        word(words, wish, x, s)
+        memory(bytes, target, (i % 16) as u64, s)
+    }
+    check(ctx, arithmetic, words, wish, 79)
+    check(ctx, memory_probe, bytes, target, 197)
+}
