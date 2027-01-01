@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Package one committed revision. The platform tools here supply the
+# archive formats, permissions, timestamps and cryptographic digests.
+set -euo pipefail
+unset CDPATH
+cd "$(dirname "$0")/.."
+export LC_ALL=C TZ=UTC
+umask 022
+revision=$(git rev-parse --verify 'HEAD^{commit}')
+epoch=$(git show --no-patch --format=%ct "$revision")
+version=$(git show "$revision:bootstrap/VERSION")
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+base=jihoop-$version
+result="$PWD/out/release-$version"
+mkdir -p out
+work=$(mktemp -d "$PWD/out/.package.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+dist=$work/downloads
+mkdir "$dist"
+
+# Build from the same source archive users receive. This deliberately
+# excludes uncommitted edits, the old tree and any generated files.
+src=$base-source
+git archive --format=tar --prefix="$src/" "$revision" | gzip -n -9 >"$dist/$src.tar.gz"
+tar -xzf "$dist/$src.tar.gz" -C "$work"
+test ! -e "$work/$src/legacy"
+(
+    cd "$work/$src"
+    ./bootstrap/stage1
+    test "$(out/jihoop --version)" = "jihoop $version"
+    for target in x86_64-linux aarch64-linux aarch64-macos x86_64-windows; do
+        name=$base-$target
+        tree=$work/$name
+        mkdir -p "$tree/bin" "$tree/out"
+        cp -R README.md README.ko.md LICENSE jihoop.project compiler docs examples lib proof tests "$tree/"
+        printf '%s\n' "$revision" >"$tree/REVISION"
+        cp bootstrap/VERSION "$tree/"
+        binary=jihoop
+        if [ "$target" = x86_64-windows ]; then binary=jihoop.exe; fi
+        env -i PATH='' out/jihoop build selfhost --target "$target" -o "$tree/bin/$binary"
+        chmod 755 "$tree/bin/$binary"
+        find "$tree" -exec touch -d "@$epoch" {} +
+        mkdir "$work/unpack-$target"
+        if [ "$target" = x86_64-windows ]; then
+            cp "$tree/bin/$binary" "$dist/jihoop-$target.exe"
+            (cd "$work" && find "$name" -print | sort | zip -Xq -9 "$dist/$name.zip" -@)
+            unzip -q "$dist/$name.zip" -d "$work/unpack-$target"
+            cmp "$dist/jihoop-$target.exe" "$work/unpack-$target/$name/bin/$binary"
+        else
+            gzip -n -9 -c "$tree/bin/$binary" >"$dist/jihoop-$target.gz"
+            tar -C "$work" --sort=name --mtime="@$epoch" --owner=0 --group=0 \
+                --numeric-owner -cf - "$name" | gzip -n -9 >"$dist/$name.tar.gz"
+            tar -xzf "$dist/$name.tar.gz" -C "$work/unpack-$target"
+            gzip -cd "$dist/jihoop-$target.gz" | cmp - "$work/unpack-$target/$name/bin/$binary"
+            test -x "$work/unpack-$target/$name/bin/$binary"
+        fi
+        diff -qr "$tree" "$work/unpack-$target/$name"
+    done
+    host=$work/unpack-$(uname -m)-linux/$base-$(uname -m)-linux
+    cmp out/jihoop "$host/bin/jihoop"
+    cd "$host"
+    test "$(bin/jihoop run)" = 42
+    test "$(printf 'Ada\n' | bin/jihoop run examples/hello.jhl)" = 'Hello, Ada!'
+    test "$(printf 101 | bin/jihoop run --entry replay examples/kernel/lamp.jhl)" = '##.'
+    bin/jihoop build selfhost -o out/rebuilt
+    cmp bin/jihoop out/rebuilt
+)
+(
+    cd "$dist"
+    set -- jihoop-*
+    test "$#" = 9
+    sha256sum "$@" >SHA256SUMS
+    sha256sum --check --strict SHA256SUMS
+)
+if [ -e "$result" ] || [ -L "$result" ]; then
+    diff -qr "$result" "$dist" || {
+        echo "The downloads in $result differ. Move them before rebuilding." >&2
+        exit 1
+    }
+else
+    mv -T "$dist" "$result"
+fi
+printf 'Verified %s at %s\n' "$result" "$revision"

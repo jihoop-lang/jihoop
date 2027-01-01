@@ -2,7 +2,13 @@ name: Verify and publish Jihoop
 
 on:
   push:
+    branches: [Lambda]
     tags: ['v*']
+    paths:
+      - bootstrap/package
+      - .github/workflows/release.yml
+      - docs/releases/**
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
@@ -15,42 +21,130 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
-  release:
-    needs: test
-    permissions:
-      contents: write
+  package:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      revision: ${{ steps.meta.outputs.revision }}
+      artifact: ${{ steps.meta.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Match the tag to the compiler version
+      - name: Identify the revision and require matching release notes
+        id: meta
         run: |
+          set -eu
           version=$(cat bootstrap/VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$GITHUB_REF_NAME" = "v$version"
-      - name: Reproduce both Linux seeds from the previous release
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          test -s "docs/releases/$version.md"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "artifact=verified-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Reproduce all four seed compilers
         run: ./bootstrap/verify
-      - name: Package the tagged sources and verify all five downloads
+      - name: Build from the source archive and compare every download
+        run: ./bootstrap/package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.meta.outputs.artifact }}
+          path: out/release-${{ steps.meta.outputs.version }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  unpack:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            target: aarch64-linux
+          - runner: windows-latest
+            target: x86_64-windows
+          - runner: macos-15
+            target: aarch64-macos
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.package.outputs.artifact }}
+          path: downloads
+      - name: Check the installed host without a checkout
+        shell: bash
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          REVISION: ${{ needs.package.outputs.revision }}
+          TARGET: ${{ matrix.target }}
         run: |
-          ./bootstrap/stage1
-          out/jihoop ci release --offline
-      - name: Publish the verified downloads
+          set -euo pipefail
+          cd downloads
+          if [ "$RUNNER_OS" = macOS ]; then
+            shasum -a 256 -c SHA256SUMS
+          else
+            sha256sum -c SHA256SUMS
+          fi
+          name="jihoop-$VERSION-$TARGET"
+          mkdir "installed tools"
+          if [ "$RUNNER_OS" = Windows ]; then
+            unzip -q "$name.zip" -d "installed tools"
+            exe=jihoop.exe
+          else
+            tar -xzf "$name.tar.gz" -C "installed tools"
+            exe=jihoop
+          fi
+          cd "installed tools/$name"
+          test "$(cat REVISION)" = "$REVISION"
+          compiler="$PWD/bin/$exe"
+          test "$("$compiler" --version)" = "jihoop $VERSION"
+          test "$("$compiler" run)" = 42
+          test "$(printf 'Ada\n' | "$compiler" run examples/hello.jhl)" = 'Hello, Ada!'
+          test "$(printf 101 | "$compiler" run --entry replay examples/kernel/lamp.jhl)" = '##.'
+          "$compiler" prove examples/kernel/lamp.jhl
+          "$compiler" build selfhost -o "out/$exe"
+          cmp "$compiler" "out/$exe"
+          if [ "$RUNNER_OS" = macOS ]; then codesign --verify --strict "$compiler"; fi
+          cd ..
+          "$compiler" init "new project"
+          cd "new project"
+          "$compiler" lock
+          "$compiler" test
+          test "$("$compiler" run --locked -- Ada)" = 'Hello, Ada!'
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [test, package, unpack]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.package.outputs.artifact }}
+          path: downloads
+      - name: Publish the exact files tested on all four hosts
         env:
           GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.package.outputs.revision }}
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
-          dir="out/release-${GITHUB_REF_NAME#v}"
-          (cd "$dir" && sha256sum -c SHA256SUMS)
-          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs"
-          notes="[Release notes]($docs/releases.md) · [릴리스 노트]($docs/ko/releases.md) · [Install Jihoop and jproof](https://jihoop-lang.github.io/jihoop/#install)"
-          # Annotated tags may include a short, bilingual introduction.
-          # Keep the manual links and generated changelog on every release.
-          if [[ "$(git cat-file -t "$GITHUB_REF")" = tag ]]; then
-            intro=$(git for-each-ref --format='%(contents:body)' "$GITHUB_REF")
-            if [[ -n "$intro" ]]; then notes="$intro"$'\n\n'"$notes"; fi
-          fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes "$notes" \
-            "$dir/jihoop-x86_64-linux.gz" "$dir/jihoop-aarch64-linux.gz" \
-            "$dir/jihoop-aarch64-macos.gz" "$dir/jihoop-x86_64-windows.exe" \
-            "$dir/jihoop.wasm" "$dir/SHA256SUMS"
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          (cd downloads && sha256sum --check --strict SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --target "$REVISION" \
+            --title "Jihoop $VERSION" --notes-file "docs/releases/$VERSION.md" \
+            downloads/jihoop-* downloads/SHA256SUMS
