@@ -1,0 +1,119 @@
+import "../lambda.jhp" { native_lambda, rejects }
+import std.task { Context, Output, feed }
+import std.testing { expect_equal }
+import std.text { replace }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
+
+fn accepts(ctx: *Context, compiler: str, source: str) {
+    expect_equal(feed(ctx, [compiler, "check"], source), Output { code: 0, stdout: "", stderr: "" })
+}
+
+// Apply a checked prefix once. The remaining function may come from a
+// declaration, a local, a returned function, or a dependent result type.
+pub fn test_runtime(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let program = format(ctx.mem, f"{ctx.tmp}/partial")
+    let source = `def add(x: U64, y: U64): U64 = x + y
+def plus(x: U64): U64 -> U64 = λ y => x + y
+def apply(f: U64 -> U64 -> U64, x: U64, y: U64): U64 = f(x, y)
+def curried(): U64 -> U64 -> U64 = λ x => λ y => x + y
+def identity[A: Type](x: A): A = x
+def polymorphic(): Pi(A: Type, A -> A) = λ A => λ x => x
+def over(): U64 = identity(plus(1), 41)
+theorem checked(): Path(plus(1, 41), 42) = refl
+theorem local(): Path(apply(curried(), 1, 41), 42) = refl
+theorem dependent(): Path(polymorphic(Bool, true), true) = refl
+theorem left(): Path(curried()(1, 41), add(1)(41)) = refl
+theorem anonymous(): Path((λ x: U64 => λ y: U64 => x + y)(40, 2), 42) = refl
+def main(): U64 =
+    let inc = add(1) in
+    let keep = identity[U64] in
+    apply(curried(), keep(inc(40)), plus(0, 1))`
+    expect_equal(feed(ctx, [compiler, "-o", program], source), Output { code: 0, stdout: "", stderr: "" })
+    expect_equal(feed(ctx, [program], ""), Output { code: 42, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, source, "f(x, y)", "f(x, false)"), "expected U64, found Bool")
+    rejects(ctx, compiler, replace(ctx.mem, source, "plus(0, 1)", "plus(0, 1, 2)"),
+        "application requires a function or path")
+    rejects(ctx, compiler, replace(ctx.mem, source, "add(1) in", "add() in"),
+        "wrong number of arguments to add")
+    rejects(ctx, compiler, "record Box(x: U64, y: U64) def no(): Box = Box(1)", "wrong number of arguments to Box")
+}
+
+// Use the expected Pi type and later arguments to infer both universes
+// and implicit values. An alias binder may reuse a caller's local name.
+pub fn test_inference(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def seq.{u}[A: Type(u)](n: U64, x: A): A = x
+def later.{u}[A: Type(u)](n: U64): A -> A = λ x => x
+def left.{u}[A: Type(u)](a: A, b: A): A = a
+def specialized(): Bool -> Bool = seq(0)
+def higher.{u}(A: Type(u)): Type(u) -> Type(u) = left.{u+1}[Type(u)](A)
+def Dep(A: Type): Type = Pi(x: A, Path(x, x))
+def maker[A: Type](x: A): Dep(A) = λ y => refl(y)
+def Function(A: Type): Type = A -> A
+def alias[A: Type](b: Bool): Function(A) = λ x => x
+theorem checked(x: Bool): Path(false, false) = maker(x, false)
+theorem capture(b: Bool): Path(left(b), λ q: Bool => b) = refl
+theorem higherLaw.{u}(A: Type(u)): Path(Type(u), higher(A, A), A) = refl
+theorem inferred(): Path(later(0, 42), 42) = refl
+theorem grouped(): Path(later(0)(true), true) = refl
+theorem fromAlias(): Path(alias(true, 42), 42) = refl
+theorem fromNext(): Path(seq(0)(true), true) = refl`
+    accepts(ctx, compiler, source)
+    rejects(ctx, compiler, replace(ctx.mem, source, "Path(false, false)", "Path(x, x)"),
+        "expected Path(Bool, x, x), found Path(Bool, false, false)")
+    rejects(ctx, compiler, replace(ctx.mem, source, "λ q: Bool => b", "λ q: Bool => q"),
+        "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, source, "left.{u+1}", "left.{u}"),
+        "expected Type(u), found Type(u+1)")
+    rejects(ctx, compiler, replace(ctx.mem, source, "seq(0)\n", "seq.{0}[U64](0)\n"),
+        "expected Bool -> Bool, found U64 -> U64")
+}
+
+// A path consumes a scoped interval expression, including when an
+// earlier argument produced a dependent path or a path of paths.
+pub fn test_points(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def sym[A: Type, x: A, y: A](p: Path(x, y)): Path(y, x) = path i => p(~i)
+def sameAt(A: Type): Pi(x: A, Path(x, x)) = λ x => refl
+theorem atLeft(): Path(sameAt(Bool, true, i0), true) = refl
+theorem atRight(): Path(sameAt(Bool)(true)(i1), true) = refl
+theorem reverse(A: Type, x: A, y: A, p: Path(x, y)): Path(x, y) =
+    path i => sym(p, ~i)
+theorem along(A: Type, B: Type, p: Path(Type, A, B), x: A, y: B, q: PathP(p, x, y)):
+    PathP(p, x, y) = path i => q(i)
+theorem square(A: Type, x: A, y: A, p: Path(x, y), q: Path(p, p)):
+    Path(x, y) = path i => q(i & i, i | i)`
+    accepts(ctx, compiler, source)
+    rejects(ctx, compiler, replace(ctx.mem, source, "p(~i)", "p(i)"), "path boundary mismatch at i0")
+    rejects(ctx, compiler, replace(ctx.mem, source, "q(i)", "q(~i)"),
+        "expected point(p, i, A, B), found point(p, rev(i), A, B)")
+    rejects(ctx, compiler, "def no(p: Path(true, true)): Bool = p(true)", "expected a scoped dimension")
+    rejects(ctx, compiler, "def no(p: Path(true, true)): Path(true, true) = path i => p(~j)",
+        "expected a scoped dimension")
+    rejects(ctx, compiler, "def no(f: U64 -> Bool): Path(true, true) = path i => f(i)",
+        "a dimension is not an ordinary term")
+}
+
+// Partial and extra calls must still decrease the declared measure.
+pub fn test_decrease(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    accepts(ctx, compiler, `def down(n: U64, x: U64): U64 =
+    if n > 0 then let step = down(n - 1) in step(x + 1) else x
+def keep.{u}[A: Type(u)](n: U64, x: A): A =
+    if n > 0 then let step = keep.{u}[A](n - 1) in step(x) else x
+theorem count(): Path(keep(2, down(2, 40)), 42) = refl`)
+    rejects(ctx, compiler, `def bad(n: U64, x: Bool): Bool =
+    if n > 0 then let g = bad(n) in g(x) else x`, "must decrease")
+    rejects(ctx, compiler, `def bad(n: U64): U64 -> U64 =
+    λ y => if n > 0 then bad(n, n - 1) else y`, "must decrease")
+    rejects(ctx, compiler, `def bad[n: U64](x: U64): U64 -> U64 =
+    λ y => if n > 0 then bad(n - 1, y) else y`, "must decrease")
+    rejects(ctx, compiler, `def bad(A: Type, n: U64): Bool =
+    if n > 0 then let g = bad(A) in g(n) else true`, "must decrease")
+}

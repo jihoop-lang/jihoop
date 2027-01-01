@@ -1,6 +1,6 @@
 # Programming in Jihoop Lambda
 
-[한국어](README.ko.md) · [Constructive algebra](lib/math/README.md) · [Word and memory library](lib/README.md) · [Compiler](compiler/) · [Bootstrap](seed/)
+[한국어](README.ko.md) · [Original libmath sources](pure.md) · [Constructive algebra](lib/math/README.md) · [Word and memory library](lib/README.md) · [Compiler](compiler/) · [Bootstrap](seed/)
 
 A Lambda declaration describes a value. A theorem is a checked, opaque
 definition. Every declaration goes through the same kernel, including
@@ -57,9 +57,9 @@ def answer(): U64 = fst(checked(twice(plus(20), identity(U64, 2))))
 theorem answerIs42(): Path(U64, answer(), 42) = refl
 ```
 
-Use `\` or `λ` for a lambda, `->` or `→` for an arrow. Apply a local
-function one argument at a time. A named definition takes its full
-argument list. Use `let x = expression in body` and
+Use `\` or `λ` for a lambda, `->` or `→` for an arrow. Apply
+a function with `f(x)(y)` or `f(x, y)`. A supplied prefix may yield
+a function waiting for the remaining arguments. Use `let x = expression in body` and
 `if condition then yes else no` for local definitions and branches.
 Identifiers are ASCII. Comments begin with `//`.
 
@@ -116,7 +116,7 @@ out/jihoop-lambda -o out/inverse -- lambda/lib/paths.jhl lambda/examples/inverse
 printf 'XY' | out/inverse
 ```
 
-### Univalence for small types
+### Univalence at every universe level
 
 The [equivalence library](lib/equivalence.jhl) uses the usual
 contractible-fibers definition. An equivalence contains a function
@@ -125,14 +125,14 @@ contractible-fibers definition. An equivalence contains a function
 every point of the fiber.
 
 The [univalence theorem](lib/univalence.jhl) proves that sending a
-path of small types to transport is itself an equivalence. For any
-`A, B : Type` and `e : Equivalence(A, B)` it contracts the type
+path of types to transport is itself an equivalence. For any
+`A, B : Type(u)` and `e : Equivalence(A, B)` it contracts the type
 
 ```jhl
-Sigma(p: Path(Type, A, B), Path(Equivalence(A, B), pathToEquivalence(A, B, p), e))
+Sigma(p: Path(Type(u), A, B), Path(Equivalence(A, B), pathToEquivalence(A, B, p), e))
 ```
 
-This type lives in `Type(1)`. The proof uses the existing cubical
+This type lives in `Type(u+1)`. The proof uses the existing cubical
 rules for Glue and `ua`. The [pin example](examples/univalence.jhl)
 uses both projections of the contraction in proofs. At runtime it uses
 the computational map and its chosen inverse. Input `1` prints `low 1`.

@@ -42,6 +42,31 @@ out/jhl run lambda/examples/modules/main.jhl -- "두 단어" ""
 `--target aarch64`로 대상을 선택할 수 있습니다. 기본 출력은 표준 출력입니다.
 `-o NEW`를 쓸 때는 새 파일 이름을 지정하세요.
 
+## 로컬 패키지
+
+`--package NAME DIR`은 `@NAME/`으로 시작하는 import를 로컬
+디렉터리 `DIR`에 연결합니다. 예를 들어 Jihoop 저장소와 같은 상위
+디렉터리에 [libmath](https://github.com/jihoop-lang/libmath)를 내려받았다면,
+[Lambda 예제](examples/libmath.jhl)에서 `@libmath/algebra/f2.jhp`를
+바로 가져올 수 있습니다.
+
+```sh
+out/jhl check --package libmath ../libmath lambda/examples/libmath.jhl
+out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
+```
+
+패키지가 여러 개면 `--package`를 반복해서 쓰세요. 이름은 영문자나
+`_`로 시작하고, 그 뒤에는 숫자와 `-`도 쓸 수 있습니다. 같은 이름을
+두 번 지정할 수 없습니다. 상대 경로인 디렉터리의 기준은 현재 작업
+디렉터리입니다. `@NAME/` 뒤의 경로를 정규화한 결과는 지정한 디렉터리
+안의 파일이어야 합니다. 패키지 파일에서 쓰는 상대 경로의 기준은
+평소처럼 해당 파일의 디렉터리입니다. 오류에는 실제로 읽은 경로가 표시됩니다.
+
+기반 컴파일러의 `check`, `build`, `object`, `stream`, `imports`에도 같은
+옵션을 쓸 수 있습니다. 이때는 `--` 뒤에 입력 파일을 모두 지정해야 합니다.
+두 도구 모두 패키지 설정 파일을 읽거나 빌드 스크립트를 실행하지 않으며,
+의존성을 다운로드하지도 않습니다.
+
 ## 공개 범위
 
 ```jhl
@@ -93,12 +118,13 @@ out/jihoop-lambda build -o out/compass-app -- lambda/examples/modules/*.jhl
 `stream`에서는 `def step`이 하나만 있어야 합니다. 비공개 함수도 후보에 포함됩니다.
 
 상대 경로의 기준은 import를 쓴 파일의 디렉터리입니다. 절대 경로와
-`@`로 시작하는 이름은 입력 목록에서 직접 찾습니다.
+`@`로 시작하지만 패키지 이름을 지정하지 않은 경로는 입력 목록에서 직접 찾습니다.
 `import "@math/field.jhl" as field`를 쓰려면 `@math/field.jhl`이라는
 입력을 함께 지정하세요. `jhl`은 이때 현재 작업 디렉터리 아래의
-`@math` 디렉터리에서 파일을 찾습니다. 패키지 저장소나 네트워크는 조회하지 않습니다.
+`@math` 디렉터리에서 파일을 찾습니다.
 연속된 슬래시와 `.`, `..`는 경로 문자열에서 정리하며, 두 경로가 같은지 비교할 때
-심볼릭 링크를 따라가지 않습니다. 입력 누락, 정규화한 경로의 중복,
+심볼릭 링크를 따라가지 않습니다. 절대 경로와 상대 경로는 별개로 취급합니다.
+입력 누락, 정규화한 경로의 중복,
 순환 import를 오류로 처리합니다.
 
 선언의 본문을 검사하지 않고 의존성만 읽으려면

@@ -48,12 +48,13 @@ pub fn test_parser(ctx: *Context) {
     let common = read(ctx, "lambda/compiler/common.jhl")
     let lexer = read(ctx, "lambda/compiler/lex.jhl")
     let parser = read(ctx, "lambda/compiler/parser.jhl")
+    let syntax = read(ctx, "lambda/compiler/pure_syntax.jhl")
     let diagnostic = read(ctx, "lambda/compiler/diagnostics.jhl")
     let entry = `def main(source: Bytes, args: List[Bytes]): Output =
     let p = parse(source) in
     if errorAt(p.stop) then diagnostic(source, p.stop.token.pos, p.stop.token.name)
     else Output(0, decimal(p.total), "")`
-    write(ctx, source, format(ctx.mem, f"{common}\n{lexer}\n{parser}\n{diagnostic}\n{entry}"))
+    write(ctx, source, format(ctx.mem, f"{common}\n{lexer}\n{parser}\n{syntax}\n{diagnostic}\n{entry}"))
     let exe = seed_program(ctx, source)
     let good = `def x(): U64 = (λ n: U64 => n)(0xffffffffffffffff)
 def s(): Bytes = "/* if else ! */\x00" // ignored
@@ -766,6 +767,76 @@ def main(): U64 = keep(mystery(Bool))`
     }
 }
 
+// At level zero a path-valued field is a witness. At a higher level
+// the very same declaration must retain both actions of a type path.
+pub fn test_level_layout(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let library = `def choose.{u}(A: Type(u), x: A, p: Path(A, x, x)): Path(A, x, x) = p
+def package.{u}(A: Type(u), x: A, p: Path(A, x, x)): Sigma(b: Bool, Path(A, x, x)) =
+    (true, choose(A, x, p))
+def flip(b: Bool): Bool = not(b)
+def toggle(): Equiv(Bool, Bool) = equiv(flip, flip, λ x: Bool => refl, λ y: Bool => refl)
+def action(): Path(Type, Bool, Bool) = ua(toggle())
+def main(input: Bytes): U64 =`
+    let small = "let small = package(Bool, true, refl(true)) in"
+    let large = "let large = package(Type, Bool, action()) in"
+    let body = "if fst(small) && transport(snd(large), len(input) == 0) then 42 else 53"
+    for i, args in [format(ctx.mem, f"{small} {large}"), format(ctx.mem, f"{large} {small}")] {
+        let file = compile_program(ctx, compiler, format(ctx.mem, f"both {i}"),
+                                   format(ctx.mem, f"{library}\n{args} {body}"))
+        expect_equal(feed(ctx, [file], ""), Output { code: 53, stdout: "", stderr: "" })
+        expect_equal(feed(ctx, [file], "x"), Output { code: 42, stdout: "", stderr: "" })
+    }
+    let hidden = replace(ctx.mem, library, "def choose", "theorem choose")
+    let small_only = format(ctx.mem, f"{hidden}\n{small} if fst(small) then 42 else 0")
+    let file = compile_program(ctx, compiler, "small", small_only)
+    expect_equal(feed(ctx, [file], ""), Output { code: 42, stdout: "", stderr: "" })
+    let blocked = feed(ctx, [compiler], format(ctx.mem, f"{hidden}\n{small} {large} {body}"))
+    expect(blocked.code == 1 && blocked.stdout == "" && contains(blocked.stderr, "no runtime definition for choose"))
+    let recursive = `def carry.{u}(n: U64, A: Type(u), x: A): A =
+    if n == 0 then x else carry(n - 1, A, x)
+def main(): U64 =
+    let line = carry(4, Path(Type, U64, U64), refl(U64)) in
+    if carry(3, Bool, true) then transport(line, 42) else 0`
+    let both = compile_program(ctx, compiler, "recursive", recursive)
+    expect_equal(feed(ctx, [both], ""), Output { code: 42, stdout: "", stderr: "" })
+}
+
+// A local lambda in a generic .jhp definition constructs the proof for
+// a dependent field. Erase the box only after the carrier is known small.
+pub fn test_level_fields(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let library = `pub def carry.{u}(A: Type.{u}, x: A, y: A, p: Path(A, x, y)) -> Sigma(t: A, Path(A, t, y)) {
+    let fill = fn (z: A) => path i => hcomp(A, p(i), j => {
+        i = i0 => x
+        i = i1 => y
+    });
+    (x, fill(x))
+}`
+    let source = format(ctx.mem, f"{ctx.tmp}/small.jhp")
+    let file = format(ctx.mem, f"{ctx.tmp}/small")
+    let body = "def main() -> U64 { fst(carry(U64, 42, 42, refl)) }"
+    write(ctx, source, format(ctx.mem, f"{library}\n{body}"))
+    expect_equal(feed(ctx, [compiler, "-o", file, "--", source], ""), Output { code: 0, stdout: "", stderr: "" })
+    expect_equal(feed(ctx, [file], ""), Output { code: 42, stdout: "", stderr: "" })
+    let high = `def main() -> U64 {
+    let bag = carry(Type, U64, U64, refl)
+    transport(snd(bag), 42)
+}`
+    let shifted = replace(ctx.mem, library, "Type.{u}", "Type.{u+1}")
+    let zero = replace(ctx.mem, high, "carry(Type", "carry.{0}(Type")
+    for i, code in [format(ctx.mem, f"{library}\n{high}"), format(ctx.mem, f"{shifted}\n{zero}")] {
+        let path = format(ctx.mem, f"{ctx.tmp}/higher-{i}.jhp")
+        write(ctx, path, code)
+        expect_equal(feed(ctx, [compiler, "check", "--", path], ""), Output { code: 0, stdout: "", stderr: "" })
+        let blocked = feed(ctx, [compiler, "--", path], "")
+        expect(blocked.code == 1 && blocked.stdout == "" &&
+               contains(blocked.stderr, "unresolved cubical computation: transport"))
+    }
+}
+
 fn expect_elf(image: Output, kind: i64, machine: i64) {
     expect_equal(image.code, 0)
     expect_equal(image.stderr, str(""))
@@ -1031,8 +1102,17 @@ def impossible(): Equivalence(Bool, Bool) =
     Path(TypePathFiber(A, B, e), v, fst(univalence(A, B)(e))) =
     snd(univalence(A, B)(e))(v)`
     rejects(ctx, compiler, format(ctx.mem, f"{lib}{wrong}"), "expected Path(TypePathFiber")
-    rejects(ctx, compiler, replace(ctx.mem, lib, "e: Equivalence(A, B)): Type(1) =", "e: Equivalence(A, B)): Type ="),
-            "expected Type(0), found Type(1)")
+    let higher = `theorem large(A: Type(1), B: Type(1), e: Equivalence(A, B)):
+    IsContr(TypePathFiber(A, B, e)) = univalence(A, B)(e)
+theorem poly.{u}(A: Type(u), B: Type(u), e: Equivalence(A, B)):
+    IsContr(TypePathFiber(A, B, e)) = univalence.{u}(A, B)(e)
+def mixed(): Type(1) = Fiber(Type, Bool, λ A => true, true)`
+    expect_equal(feed(ctx, [compiler, "check"], format(ctx.mem, f"{lib}{higher}")),
+                 Output { code: 0, stdout: "", stderr: "" })
+    let tooLow = "def lower(A: Type, B: Type, e: Equivalence(A, B)): Type = TypePathFiber(A, B, e)"
+    rejects(ctx, compiler, format(ctx.mem, f"{lib}{tooLow}"), "expected Type(0), found Type(1)")
+    rejects(ctx, compiler, replace(ctx.mem, lib, "e: Equivalence(A, B)): Type(u+1) =", "e: Equivalence(A, B)): Type(u) ="),
+            "expected Type(u), found Type(u+1)")
 }
 
 // The arithmetic reference uses induction over bit columns and unary
@@ -1117,6 +1197,38 @@ def main(): U64 = project(42, 100)`
     rejects(ctx, compiler, `def expand(n: U64, x: U64): U64 =
     if n == 0 then x else expand(n - 1, x + 1) + expand(n - 1, x + 2)
 theorem excessive(): Path(U64, expand(32, 0), 0) = refl`, "lambda:3:52: error: conversion work limit exceeded")
+}
+
+// Compare functions under a fresh argument and dependent pairs by
+// both projections. These shapes occur in set categories and GroupIso.
+pub fn test_neutral_eta(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let functions = `def applied(A: Type, B: Type, f: A -> B): A -> B =
+    λ x => f((λ y: A => y)(x))
+theorem neutral(A: Type, B: Type, x: A -> B, g: A -> B):
+    Path(A -> B, applied(A, B, x), x) = refl`
+    let pairs = `def Pack(A: Type): Type = Sigma(x: A, Sigma(y: A, A))
+theorem nested(A: Type, p: Pack(A), q: Pack(A)):
+    Path(Pack(A), (fst(p), (fst(snd(p)), snd(snd(p)))), p) = refl`
+    let witness = `def Witness(A: Type): Type = Sigma(g: A -> A, Pi(x: A, Path(A, g(x), x)))
+def center(A: Type): Witness(A) = (λ x => x, λ x => refl)
+theorem contract(A: Type, p: Witness(A)): Path(Witness(A), p, center(A)) =
+    path i => (λ x => papp(snd(p)(x), i), λ x => path j => papp(snd(p)(x), join(i, j)))`
+    expect_equal(feed(ctx, [compiler, "check"], format(ctx.mem, f"{functions}\n{pairs}\n{witness}")),
+                 Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, functions, "applied(A, B, x)", "applied(A, B, g)"),
+            "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, pairs, "snd(snd(p))", "snd(snd(q))"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, witness, "join(i, j)", "meet(i, j)"), "path boundary mismatch")
+    // The first endpoint has exactly the same open call as the goal.
+    // The second still needs the expansive computation and must fail closed.
+    let endpoint = `def expand(n: U64, x: U64): U64 =
+    if n == 0 then x else expand(n - 1, x + 1) + expand(n - 1, x + 2)
+theorem endpoint(p: Path(U64, expand(32, 0), 42)): Path(U64, papp(p, i0), expand(32, 0)) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], endpoint), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, endpoint, "papp(p, i0)", "papp(p, i1)"),
+            "conversion work limit exceeded")
 }
 
 // Endpoint substitution exposes eta under a closed face or an inner

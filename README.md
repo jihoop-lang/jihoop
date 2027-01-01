@@ -38,6 +38,14 @@ out/jhl check lambda/lib/math/mod.jhl
 printf 1 | out/jhl run lambda/examples/field.jhl
 ```
 
+See [using original libmath sources](lambda/pure.md) to import pure
+`.jhp` files directly. With a sibling checkout of libmath, run the
+original switches example from this directory.
+
+```sh
+out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
+```
+
 ## A program and a proof
 
 ```jhl
@@ -62,7 +70,7 @@ for every byte string and index.
 | [Universe polymorphism](lambda/examples/levels.jhl) | One identity function for values and types |
 | [Port exchange](lambda/examples/ports.jhl) | Length-indexed memory, checked addresses and [read-after-write laws](lambda/lib/bounded_laws.jhl) |
 | [Word arithmetic](lambda/lib/bits_laws.jhl) | Exact carry and borrow equations for every finite width |
-| [Univalence](lambda/lib/univalence.jhl) | A proof for small types using contractible fibers |
+| [Univalence](lambda/lib/univalence.jhl) | A proof at every universe level using contractible fibers |
 | [Stack compiler](lambda/examples/verified_stack.jhl) | Correct translation for any expression, continuation and stack |
 | [Ring reader](lambda/examples/object_pair.jhl) | A freestanding function returning the next cursor and a byte in two registers |
 

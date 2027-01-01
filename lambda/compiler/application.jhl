@@ -1,0 +1,114 @@
+// Ordinary applications and path applications are distinguished by the
+// checked head type. Each step exposes the dependent type of the next one.
+def applyArguments(fuel: U64, env: Env, site: Term, head: Checked, xs: List[Term]): Checked =
+    if fuel == 0 then limit(site) else
+    if failed(head) then head else
+    if cBad(head.value) || cBad(head.ty) then limit(site) else
+    if empty(xs) then head else
+    let f = checkedLayout(env, head, none()) in
+    let ty = whnf(fuel - 1, env, f.ty) in
+    let arg = first(xs) in
+    if cIsPath(ty) then
+        let point = cApplyPoint(env, site, f.value, ty, arg) in
+        applyArguments(fuel - 1, env, site, point, tail(xs))
+    else if not(is(ty, "pi")) then bad(site, "application requires a function or path") else
+    let x = check(fuel - 1, env, arg, child(ty, 0)) in
+    if failed(x) then x else
+    let tyNext = subst(child(ty, 1), ty.name, x.value) in
+    let value = node("app", "", 0, site.pos, terms2(f.value, x.value)) in
+    applyArguments(fuel - 1, env, site, ok(value, tyNext), tail(xs))
+
+// Keep the written call prefix, including any explicit levels and hidden
+// arguments. A later group of arguments may help infer earlier parameters.
+def namedSpine(fuel: U64, t: Term, more: List[Term]): Term =
+    if fuel == 0 then none() else
+    if is(t, "app") then namedSpine(fuel - 1, child(t, 0), cons(child(t, 1), more)) else
+    if is(t, "call") && not(primitive(t.name)) && not(empty(t.kids)) then
+        replaceKids(t, appendTerms(t.kids, more))
+    else none()
+
+def checkApp(fuel: U64, env: Env, t: Term, expected: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let call = namedSpine(fuel - 1, t, nil[Term]()) in
+    if has(call) then checkCall(fuel - 1, env, call, expected) else
+    let f = check(fuel - 1, env, child(t, 0), none()) in
+    applyArguments(fuel - 1, env, t, f, terms1(child(t, 1)))
+
+def takeTerms(n: U64, xs: List[Term]): List[Term] =
+    if n == 0 || empty(xs) then nil[Term]() else
+    cons(first(xs), takeTerms(n - 1, tail(xs)))
+
+// Move the unfilled part of a telescope into the result type before
+// inferring arguments. This lets an expected Pi type constrain the prefix.
+// Apply the checked prefix to the original eta expansion so each supplied
+// argument is evaluated once and no free variable becomes a bound name.
+def partialCall(fuel: U64, env: Env, t: Term, g: Global, expected: Term, missingCount: U64): Checked =
+    if fuel == 0 then limit(t) else
+    if empty(t.kids) then wrongCount(t) else
+    let n = arityOf(g.gParams) - missingCount in
+    let ps = takeTerms(n, g.gParams) in
+    let rest = skipTerms(n, g.gParams) in
+    let result = etaBind(reversed(rest), none(), g.gResult).ty in
+    let prefix = Global(g.gKind, g.gName, g.gId, g.gPos, ps, result, none()) in
+    let args = saturatedCall(fuel - 1, env, t, prefix, expected) in
+    if failed(args) then args else
+    let levels = levelCount(g.gParams) in
+    let params = skipTerms(levels, g.gParams) in
+    let call = node("call", g.gName, 0, t.pos, etaArguments(g.gParams, nil[Term]())) in
+    let f = etaBind(reversed(params), call, g.gResult) in
+    let value = instantiate(f.value, levelPrefix(g.gParams), takeTerms(levels, args.value.kids)) in
+    if cBad(value) then limit(t) else
+    let applied = applyFields(skipTerms(levels, args.value.kids), value) in
+    ok(located(cBounded(applied), t.pos), args.ty)
+
+// When a signature exposes a function result, its arguments can also
+// supply constraints on implicit parameters and levels. Inspect the type
+// in its declaration scope, with no definitions from the calling context.
+def extendSignature(fuel: U64, env: Env, g: Global, n: U64): Global =
+    if fuel == 0 || n == 0 then g else
+    let ty = whnf(fuel - 1, Env(env.globals, g.gParams), g.gResult) in
+    if not(is(ty, "pi")) then g else
+    let clash = len(ty.name) != 0 && termName(g.gParams, ty.name, none()) in
+    let key = if clash then cFresh(512, cons(ty, etaArguments(g.gParams, nil[Term]())), "$arg")
+              else ty.name in
+    let result = if clash then subst(child(ty, 1), ty.name, variable(key)) else child(ty, 1) in
+    if cBad(result) || (clash && len(key) == 0) then g else
+    let params = appendTerms(g.gParams, terms1(param(key, child(ty, 0)))) in
+    let next = Global(g.gKind, g.gName, g.gId, g.gPos, params, result, none()) in
+    extendSignature(fuel - 1, env, next, n - 1)
+
+// Keep the global saturated in Core. Apply any arguments beyond its
+// declared telescope with ordinary applications. A dependent result may
+// only reveal its function or path type after substituting the prefix.
+def extraArguments(fuel: U64, env: Env, t: Term, g: Global, expected: Term,
+                   n: U64, extra: U64, infer: Bool): Checked =
+    if fuel == 0 then limit(t) else
+    let sig = if infer then extendSignature(fuel - 1, env, g, extra) else g in
+    let arity = arityOf(g.gParams) in
+    let added = arityOf(sig.gParams) - arity in
+    let prefix = replaceKids(t, takeTerms(n + added, t.kids)) in
+    let goal = if added == extra then expected else none() in
+    let args = saturatedCall(fuel - 1, env, prefix, sig, goal) in
+    if failed(args) then args else
+    if added == 0 then applyArguments(fuel - 1, env, t, args, skipTerms(n, t.kids)) else
+    let call = replaceKids(args.value, takeTerms(arity, args.value.kids)) in
+    let applied = applyFields(skipTerms(arity, args.value.kids), call) in
+    let head = ok(located(applied, t.pos), args.ty) in
+    applyArguments(fuel - 1, env, t, head, skipTerms(n + added, t.kids))
+
+def globalApplication(fuel: U64, env: Env, t: Term, g: Global, expected: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let levels = levelCount(g.gParams) in
+    let given = givenLevels(t.kids) in
+    let ps = skipTerms(levels, g.gParams) in
+    let hidden = implicitCount(ps) in
+    let omitted = if t.num == 0 then hidden else 0 in
+    let arity = arityOf(ps) - omitted + given in
+    let n = arityOf(t.kids) in
+    if n == arity || shape(g) || same(g.gKind, "ctor") ||
+       (given != 0 && given != levels) || (t.num != 0 && t.num != hidden) then
+        saturatedCall(fuel - 1, env, t, g, expected)
+    else if n < arity then partialCall(fuel - 1, env, t, g, expected, arity - n)
+    else
+        let infer = omitted != 0 || (levels != 0 && given == 0) in
+        extraArguments(fuel - 1, env, t, g, expected, arity, n - arity, infer)

@@ -1,6 +1,6 @@
 # Jihoop Lambda로 프로그램 만들기
 
-[English](README.md) · [구성적 대수](lib/math/README.ko.md) · [정수와 메모리](lib/README.md) · [컴파일러](compiler/) · [부트스트랩](seed/)
+[English](README.md) · [원본 libmath](pure.ko.md) · [구성적 대수](lib/math/README.ko.md) · [정수와 메모리](lib/README.md) · [컴파일러](compiler/) · [부트스트랩](seed/)
 
 Lambda에서는 프로그램을 값과 함수로 정의합니다. 컴파일러 자신을 포함해 모든
 선언을 같은 큐비컬 커널이 검사합니다. 대입, 가변 참조, 명령문, 이펙트 표기,
@@ -60,8 +60,8 @@ theorem answerIs42(): Path(U64, answer(), 42) = refl
 적용합니다. `checked`는 결과와 그 결과가 입력과 같다는 증명을 묶고,
 `fst`로 값을 꺼냅니다. 마지막 정리에서 42를 41로 바꿔서 검사해 보세요.
 
-람다는 `λ` 또는 `\`, 화살표는 `→` 또는 `->`로 씁니다. 이름을 붙인 전역
-정의는 모든 인자를 한 번에, 지역 함수는 한 번에 하나씩 적용합니다.
+람다는 `λ` 또는 `\`, 화살표는 `→` 또는 `->`로 씁니다. 함수는 `f(x)(y)`나
+`f(x, y)`로 적용합니다. 앞쪽 인자만 넘겨 나머지 인자를 받는 함수를 만들 수 있습니다.
 지역 값은 `let x = 식 in 본문`, 분기는 `if 조건 then 식 else 식`으로
 씁니다. 이름에는 ASCII를 사용하고 한 줄 주석은 `//`로 시작합니다.
 
@@ -117,23 +117,23 @@ out/jihoop-lambda -o out/inverse -- lambda/lib/paths.jhl lambda/examples/inverse
 printf 'XY' | out/inverse
 ```
 
-### 작은 타입에 대한 유니밸런스
+### 모든 우주 수준에서의 유니밸런스
 
 [동치 라이브러리](lib/equivalence.jhl)는 섬유의 수축 가능성으로 동치를
 정의합니다. 함수 `f : A -> B`와 임의의 `y : B`에 대해 섬유
 `Sigma(x: A, Path(B, f(x), y))`의 중심과 그 중심에서 섬유의 모든 점으로
 가는 경로를 줍니다.
 
-[유니밸런스 정리](lib/univalence.jhl)는 작은 타입 사이의 경로를 전송
+[유니밸런스 정리](lib/univalence.jhl)는 타입 사이의 경로를 전송
 함수와 그 동치 증명으로 보내는 사상 자체가 동치임을 보입니다. 구체적으로
-임의의 `A, B : Type`과 `e : Equivalence(A, B)`에 대해 아래 타입이
+임의의 `A, B : Type(u)`와 `e : Equivalence(A, B)`에 대해 아래 타입이
 수축 가능함을 증명합니다.
 
 ```jhl
-Sigma(p: Path(Type, A, B), Path(Equivalence(A, B), pathToEquivalence(A, B, p), e))
+Sigma(p: Path(Type(u), A, B), Path(Equivalence(A, B), pathToEquivalence(A, B, p), e))
 ```
 
-이 타입은 `Type(1)`에 속합니다. 증명은 커널에 있는 Glue와 `ua`의 계산
+이 타입은 `Type(u+1)`에 속합니다. 증명은 커널에 있는 Glue와 `ua`의 계산
 규칙을 사용합니다. [핀 예제](examples/univalence.jhl)는 중심과 수축 경로를
 증명에 사용합니다. 실행할 때는 실제로 계산되는 함수와 그 역함수를 씁니다.
 입력 `1`은 `low 1`로 출력됩니다.

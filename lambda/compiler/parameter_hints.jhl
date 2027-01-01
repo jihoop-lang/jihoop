@@ -1,0 +1,158 @@
+// Infer omitted .jhp parameter types in a small first-order fragment.
+// A hint is either an ordinary base type, a list of hints or a parameter
+// marker. None means no information. Every proposed annotation goes through
+// parameterTypes and every original expression is checked in the kernel.
+record ParamHints(hint: Term, bindings: List[Term])
+
+def hintList(item: Term): Term =
+    if has(item) then one("List", item) else none()
+
+def simpleHint(fuel: U64, t: Term): Term =
+    if fuel == 0 then none() else
+    if is(t, "U64") || is(t, "Bool") || is(t, "Bytes") then t else
+    if is(t, "List") then hintList(simpleHint(fuel - 1, first(t.kids))) else none()
+
+def resolveHint(fuel: U64, t: Term, solved: List[Term]): Term =
+    if fuel == 0 then none() else
+    if is(t, "List") then hintList(resolveHint(fuel - 1, first(t.kids), solved)) else
+    if not(is(t, "$parameter")) then t else
+    let value = cReplacement(solved, t.name) in
+    if has(value) then resolveHint(fuel - 1, value, solved) else t
+
+def hintOccurs(fuel: U64, key: Bytes, t: Term): Bool =
+    if fuel == 0 then true else
+    if is(t, "List") then hintOccurs(fuel - 1, key, first(t.kids))
+    else is(t, "$parameter") && same(t.name, key)
+
+// Keep a link between two unresolved parameters. A later occurrence can
+// then determine both. Contradictory concrete types are left to ordinary
+// checking, which can report the actual offending expression.
+def linkHints(fuel: U64, a: Term, b: Term, solved: List[Term]): List[Term] =
+    if fuel == 0 || not(has(a) && has(b)) then solved else
+    let x = resolveHint(512, a, solved) in
+    let y = resolveHint(512, b, solved) in
+    if not(has(x) && has(y)) then solved else
+    if is(x, "List") && is(y, "List") then linkHints(fuel - 1, first(x.kids), first(y.kids), solved) else
+    if is(x, "$parameter") && not(hintOccurs(512, x.name, y)) then cons(param(x.name, y), solved) else
+    if is(y, "$parameter") && not(hintOccurs(512, y.name, x)) then cons(param(y.name, x), solved)
+    else solved
+
+def hintedArgs(fuel: U64, env: Env, ps: List[Term], xs: List[Term], solved: List[Term]): List[Term] =
+    if fuel == 0 || empty(xs) then solved else
+    let x = expressionHint(fuel - 1, env, first(xs), solved) in
+    let expected = simpleHint(128, child(first(ps), 0)) in
+    let more = linkHints(128, x.hint, expected, x.bindings) in
+    hintedArgs(fuel - 1, env, if empty(ps) then ps else tail(ps), tail(xs), more)
+
+def callHint(fuel: U64, env: Env, t: Term, solved: List[Term]): ParamHints =
+    if fuel == 0 then ParamHints(none(), solved) else
+    let key = t.name in
+    if same(key, "empty") || same(key, "tail") then
+        let list = expressionHint(fuel - 1, env, child(t, 0), solved) in
+        ParamHints(if same(key, "empty") then atom("Bool") else list.hint, list.bindings)
+    else if same(key, "cons") || same(key, "headOr") then
+        let push = same(key, "cons") in
+        let item = expressionHint(fuel - 1, env, child(t, if push then 0 else 1), solved) in
+        let list = expressionHint(fuel - 1, env, child(t, if push then 1 else 0), item.bindings) in
+        let ty = hintList(item.hint) in
+        let more = linkHints(128, list.hint, ty, list.bindings) in
+        ParamHints(if push then ty else item.hint, more)
+    else if primitive(key) then
+        ParamHints(primResult(key), hintedArgs(fuel - 1, env, primArgs(key), t.kids, solved))
+    else
+        let g = if termName(env.locals, key, none()) then missing() else global(env, key) in
+        let plain = levelCount(g.gParams) == 0 && implicitCount(g.gParams) == 0 &&
+                    arityOf(g.gParams) == arityOf(t.kids) in
+        let ps = if plain then g.gParams else nil[Term]() in
+        let result = if plain then simpleHint(128, g.gResult) else none() in
+        ParamHints(result, hintedArgs(fuel - 1, env, ps, t.kids, solved))
+
+def binaryHint(fuel: U64, env: Env, t: Term, solved: List[Term]): ParamHints =
+    if fuel == 0 then ParamHints(none(), solved) else
+    let pathType = is(t, "Path") in
+    let carrier = pathType && arityOf(t.kids) == 3 in
+    let xs = if carrier then tail(t.kids) else t.kids in
+    let a = expressionHint(fuel - 1, env, first(xs), solved) in
+    let b = expressionHint(fuel - 1, env, first(tail(xs)), a.bindings) in
+    let equality = pathType || same(t.name, "==") || same(t.name, "!=") in
+    let logic = same(t.name, "&&") || same(t.name, "||") in
+    let order = same(t.name, "<") || same(t.name, ">") || same(t.name, "<=") || same(t.name, ">=") in
+    let ty = if carrier then simpleHint(128, first(t.kids)) else
+             if equality then none() else if logic then atom("Bool") else atom("U64") in
+    let links = if equality then linkHints(128, a.hint, b.hint, b.bindings) else b.bindings in
+    let more = linkHints(128, b.hint, ty, linkHints(128, a.hint, ty, links)) in
+    let result = if pathType then none() else if equality || logic || order then atom("Bool") else atom("U64") in
+    ParamHints(result, more)
+
+def expressionHint(fuel: U64, env: Env, t: Term, solved: List[Term]): ParamHints =
+    if fuel == 0 then ParamHints(none(), solved) else
+    if is(t, "num") then ParamHints(atom("U64"), solved) else
+    if is(t, "bytes") then ParamHints(atom("Bytes"), solved) else
+    if is(t, "bool") then ParamHints(atom("Bool"), solved) else
+    if is(t, "nil") then ParamHints(hintList(simpleHint(128, first(t.kids))), solved) else
+    if is(t, "var") then
+        if termName(env.locals, t.name, none()) then ParamHints(local(env, t.name), solved) else
+        let g = global(env, t.name) in
+        ParamHints(if empty(g.gParams) then simpleHint(128, g.gResult) else none(), solved)
+    else if is(t, "call") then callHint(fuel - 1, env, t, solved)
+    else if is(t, "op") || is(t, "Path") then binaryHint(fuel - 1, env, t, solved)
+    else if is(t, "let") then
+        let v = expressionHint(fuel - 1, env, child(t, 0), solved) in
+        expressionHint(fuel - 1, bind(env, t.name, v.hint), child(t, 1), v.bindings)
+    else if is(t, "annotation") || is(t, "assertion") then
+        let asserted = is(t, "assertion") in
+        let ty = if asserted then atom("Bool") else simpleHint(128, child(t, 0)) in
+        let v = expressionHint(fuel - 1, env, child(t, if asserted then 0 else 1), solved) in
+        ParamHints(ty, linkHints(128, v.hint, ty, v.bindings))
+    else if is(t, "if") then
+        let cond = expressionHint(fuel - 1, env, child(t, 0), solved) in
+        let more = linkHints(128, cond.hint, atom("Bool"), cond.bindings) in
+        let yes = expressionHint(fuel - 1, env, child(t, 1), more) in
+        let no = expressionHint(fuel - 1, env, child(t, 2), yes.bindings) in
+        ParamHints(if has(yes.hint) then yes.hint else no.hint,
+                   linkHints(128, yes.hint, no.hint, no.bindings))
+    else ParamHints(none(), solved)
+
+def missingAnnotation(ps: List[Term]): Term =
+    if empty(ps) then none() else
+    if is(child(first(ps), 0), "inferParam") then first(ps) else missingAnnotation(tail(ps))
+
+def polymorphicParams(ps: List[Term]): Bool =
+    if empty(ps) then false else
+    let p = first(ps) in
+    is(p, "levelParam") || is(p, "implicit") || is(child(p, 0), "Type") || polymorphicParams(tail(ps))
+
+def paramMarker(p: Term): Term = node("$parameter", p.name, 0, p.pos, nil[Term]())
+
+def signatureHints(ps: List[Term], env: Env, g: Global, solved: List[Term]): List[Term] =
+    if empty(ps) then
+        let result = expressionHint(1024, env, g.gResult, solved) in
+        let body = expressionHint(1024, env, g.gBody, result.bindings) in
+        linkHints(128, body.hint, simpleHint(128, g.gResult), body.bindings)
+    else
+        let p = first(ps) in
+        let ann = child(p, 0) in
+        let field = expressionHint(1024, env, ann, solved) in
+        let value = if is(ann, "inferParam") then paramMarker(p) else simpleHint(128, ann) in
+        signatureHints(tail(ps), bind(env, p.name, value), g, field.bindings)
+
+def fillAnnotations(ps: List[Term], solved: List[Term], acc: List[Term]): Checked =
+    if empty(ps) then ok(replaceKids(atom("params"), reversed(acc)), none()) else
+    let p = first(ps) in
+    if not(is(child(p, 0), "inferParam")) then fillAnnotations(tail(ps), solved, cons(p, acc)) else
+    let ty = simpleHint(128, resolveHint(512, paramMarker(p), solved)) in
+    if not(has(ty)) then bad(p, cat3("cannot infer type of parameter ", p.name, " (add a type annotation)")) else
+    let field = replaceKids(p, terms1(located(ty, p.pos))) in
+    fillAnnotations(tail(ps), solved, cons(field, acc))
+
+def checkedParameters(g: Global, env: Env, fields: Bool): Checked =
+    let missingType = missingAnnotation(g.gParams) in
+    if not(has(missingType)) then parameterTypes(g.gParams, nil[Term](), env, g, fields) else
+    if fields || not(same(g.gKind, "def") || same(g.gKind, "lemma")) || polymorphicParams(g.gParams) then
+        bad(missingType, "opaque or polymorphic declarations need explicit parameter types")
+    else
+        let hints = signatureHints(g.gParams, env, g, nil[Term]()) in
+        let args = fillAnnotations(g.gParams, hints, nil[Term]()) in
+        if failed(args) then args else
+        let decl = Global(g.gKind, g.gName, g.gId, g.gPos, args.value.kids, g.gResult, g.gBody) in
+        parameterTypes(decl.gParams, nil[Term](), env, decl, fields)

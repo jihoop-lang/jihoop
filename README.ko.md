@@ -39,6 +39,14 @@ out/jhl check lambda/lib/math/mod.jhl
 printf 1 | out/jhl run lambda/examples/field.jhl
 ```
 
+[원본 libmath 사용법](lambda/pure.ko.md)에서는 `.jhp` 파일을 고치지 않고
+가져오는 방법을 설명합니다. 형제 디렉터리에 libmath 저장소가 있다면
+다음 명령으로 스위치 예제를 실행할 수 있습니다.
+
+```sh
+out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
+```
+
 ## 프로그램과 증명
 
 ```jhl
@@ -63,7 +71,7 @@ def main(b: Bytes): Bytes = cat(change(b, 0), b)
 | [우주 다형성](lambda/examples/levels.jhl) | 값과 타입에 같은 항등 함수 적용 |
 | [포트 교환](lambda/examples/ports.jhl) | 길이에 의존하는 메모리, 검증된 주소, [쓰기 후 읽기 법칙](lambda/lib/bounded_laws.jhl) |
 | [워드 연산](lambda/lib/bits_laws.jhl) | 모든 유한 비트 폭에서 성립하는 올림과 빌림의 등식 |
-| [유니밸런스](lambda/lib/univalence.jhl) | 섬유의 수축 가능성으로 증명한 작은 타입의 유니밸런스 |
+| [유니밸런스](lambda/lib/univalence.jhl) | 모든 우주 수준에서 섬유의 수축 가능성으로 증명한 유니밸런스 |
 | [스택 컴파일러](lambda/examples/verified_stack.jhl) | 임의의 수식, 뒤에 이어질 프로그램과 초기 스택에 대한 정확성 |
 | [링 버퍼 읽기](lambda/examples/object_pair.jhl) | 운영체제 없이 다음 위치와 바이트를 레지스터 두 개에 반환하는 함수 |
 

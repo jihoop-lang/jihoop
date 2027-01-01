@@ -14,9 +14,10 @@ import std.vec
 import libjihoop.platform { OS_REGULAR, os_close, os_exec, os_executable_file, os_file_info }
 
 fn usage(fd: i64) {
-    put(fd, "usage: jhl check ENTRY.jhl\n")
-    put(fd, "       jhl [build|object|stream] [--target x86_64|aarch64] [-o NEW] ENTRY.jhl\n")
-    put(fd, "       jhl run ENTRY.jhl [-- ARG...]\n")
+    put(fd, "usage: jhl check [--package NAME DIR]... ENTRY\n")
+    put(fd, "       jhl [build|object|stream] [--package NAME DIR]... [--target x86_64|aarch64] [-o NEW] ENTRY\n")
+    put(fd, "       jhl run [--package NAME DIR]... ENTRY [-- ARG...]\n")
+    put(fd, "Resolve @NAME/ imports under the local directory DIR.\n")
     put(fd, "Follow local imports. Without -o, build, object and stream write to stdout.\n")
 }
 
@@ -56,8 +57,8 @@ fn add_imports(ctx: *Context, seen: *map.Map(str, bool), files: *vec.Vec(str),
     if !first || count != expected { fatal("jhl: malformed import records") }
 }
 
-fn imports(ctx: *Context, tool: str, files: []str) -> str {
-    let result = output(ctx, arguments(ctx, [tool, "imports", "--"], files))
+fn imports(ctx: *Context, prefix: []str, files: []str) -> str {
+    let result = output(ctx, arguments(ctx, prefix, files))
     if result.stderr.len > 0 {
         let message = clone(u8, ctx.mem, result.stderr)
         write_all(2, message.data, message.len);
@@ -68,7 +69,11 @@ fn imports(ctx: *Context, tool: str, files: []str) -> str {
 
 // Query each frontier once. This bounds discovery to one compiler call
 // per graph level, and a diamond or a cycle never duplicates a source.
-fn closure(ctx: *Context, tool: str, entry: str) -> []str {
+pub fn closure(ctx: *Context, tool: str, roots: []str, entry: str) -> []str {
+    let prefix = vec.new(str, ctx.mem)
+    vec.append(prefix, [tool, "imports"])
+    vec.append(prefix, roots)
+    vec.push(prefix, "--")
     let files = vec.new(str, ctx.mem)
     vec.push(files, entry)
     let seen = map.new(str, bool, ctx.mem, fn name => hash(name), fn(a, b) => a == b)
@@ -77,7 +82,7 @@ fn closure(ctx: *Context, tool: str, entry: str) -> []str {
         let inputs = vec.view(files)
         if start < 0 || start > inputs.len { fatal("jhl: invalid dependency index") }
         let batch = inputs[start..]
-        let data = imports(ctx, tool, batch)
+        let data = imports(ctx, vec.view(prefix), batch)
         add_imports(ctx, seen, files, data, batch.len)
         start = inputs.len
     }
@@ -105,10 +110,14 @@ fn execute(ctx: *Context, build: []str, entry: str, args: []str) -> i64 {
     fatal("jhl: cannot run in-memory image, use jhl build -o NEW ENTRY.jhl")
 }
 
-struct Options { source: str, destination: str, target: str, tail: []str }
+struct Options { source: str, destination: str, target: str, tail: []str, roots: *vec.Vec(str) }
+
+fn option_value(value: str) -> bool {
+    value != "" && value != "--" && value != "-o" && value != "--target" && value != "--package"
+}
 
 fn option(opts: *Options, key: str, value: str) -> bool {
-    if value == "" || value == "--" || value == "-o" || value == "--target" { return false }
+    if !option_value(value) { return false }
     if key == "-o" && opts.destination == "" { opts.destination = value; return true }
     if key == "--target" && opts.target == "" { opts.target = value; return true }
     false
@@ -121,7 +130,11 @@ fn parse(opts: *Options, args: []str, emit: bool, run: bool) -> bool {
         i += 1
         if i < 0 || i > args.len { return false }
         if arg == "--" && run { opts.tail = args[i..]; break }
-        if emit && (arg == "-o" || arg == "--target") {
+        if arg == "--package" {
+            if i >= args.len || i + 1 >= args.len || !option_value(args[i]) || !option_value(args[i + 1]) { return false }
+            vec.append(opts.roots, [arg, args[i], args[i + 1]])
+            i += 2
+        } else if emit && (arg == "-o" || arg == "--target") {
             if i >= args.len || !option(opts, arg, args[i]) { return false }
             i += 1
         } else if opts.source == "" && arg.len > 0 && arg[0] != '-' { opts.source = arg }
@@ -141,16 +154,19 @@ fn main(argc: i64, argv: **u8) -> i64 {
     let emit = action == "build" || action == "stream" || action == "object"
     if !emit && action != "check" && action != "run" { return invalid() }
     var opts = zeroed(Options)
+    opts.roots = vec.new(str, ctx.mem)
     if !parse(&opts, args, emit, action == "run") { return invalid() }
     let compiler = compiler_path(ctx)
     if !regular(ctx, opts.source) {
         put(2, to_c(ctx.mem, format(ctx.mem, f"jhl: cannot read {opts.source}\n")))
         return 66
     }
-    let inputs = closure(ctx, compiler, opts.source)
+    let roots = vec.view(opts.roots)
+    let inputs = closure(ctx, compiler, roots, opts.source)
     let operation = if action == "run" { "build" } else { action }
     let words = vec.new(str, ctx.mem)
     vec.append(words, [compiler, operation])
+    vec.append(words, roots)
     if opts.target != "" { vec.append(words, ["--target", opts.target]) }
     if opts.destination != "" { vec.append(words, ["-o", opts.destination]) }
     vec.push(words, "--")

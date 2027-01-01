@@ -19,12 +19,32 @@ theorem involution[A: Type, x: A, y: A](p: Path(x, y)):
 
 Given `p: Path(A, x, y)`, the type of `p` supplies all three arguments
 of `sym`. Write the full prefix in brackets to choose them explicitly.
-The arguments in parentheses are always required for a call.
+Supply the arguments in parentheses in declaration order.
 
 `Path(x, y)` abbreviates `Path(A, x, y)` when an endpoint determines
 the carrier `A`. In `Path(refl, refl(true))` the right endpoint supplies
 `Path(Bool, true, true)`. If both endpoints require an expected type,
 write the carrier explicitly. A varying family still uses `PathP(p, x, y)`.
+
+## Omitted parameter types in pure .jhp files
+
+```jhp
+def flip(on) = !on
+theorem twice(on) -> flip(flip(on)) == on by decide
+println("lamp", flip(true))
+```
+
+Here `!` requires a Boolean. The checked signature of `flip` then fixes
+the type of `on` in `twice`. Both parameters are still passed explicitly.
+Save this as `lamp.jhp` and run `out/jhl run lamp.jhp` to print `lamp false`.
+
+Omitted types can resolve to `Bool`, `U64`, `Bytes` or lists of these
+types. The checker uses operators, known function signatures, conditions,
+local definitions and type annotations. It rejects ambiguous declarations
+such as `def sameValue(x, y) = x == y`. Annotating one parameter with
+`Bool` or `U64` fixes both. Keep explicit parameter types in `.jhl` files,
+records, data, opaque and polymorphic declarations. Recursive definitions
+also need an explicit result type and a recognizable decreasing argument.
 
 ## Using an expected type
 
@@ -55,6 +75,28 @@ endpoint still fails. Records and data declarations keep their explicit
 parameters. A recursive call must show a smaller first value argument.
 If that value is an implicit parameter, give it in brackets on the
 recursive call.
+
+## Applying a function in stages
+
+```jhl
+def add(x: U64, y: U64): U64 = x + y
+def plus(x: U64): U64 -> U64 = λ y => x + y
+def run(f: U64 -> U64 -> U64): U64 = f(40, 2)
+theorem increment(): Path(42, 42) = let inc = add(1) in refl(inc(41))
+theorem twice(): Path(plus(40, 2), run(add)) = refl
+```
+
+`add(1)` supplies the first argument and returns a function waiting for
+the second. `plus(40, 2)` calls `plus(40)` and applies its result to `2`.
+The same rule lets a local `f` accept `f(x, y)` or `f(x)(y)`. Each
+argument is checked against the type determined by the earlier arguments.
+You can also specialize a function with just an explicit prefix, as in
+`id[U64]`. Use a bare name for a function without any supplied arguments.
+
+If `p` is a path, `p(i)` means `papp(p, i)`. This works for both `Path`
+and `PathP`. Inside `path i => p(~i)`, the expression `~i` reverses the
+dimension. A dimension must be in scope and cannot serve as an ordinary
+function argument.
 
 ## Local definitions in types
 

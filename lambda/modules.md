@@ -38,6 +38,30 @@ stdin available and returns the program's exit status.
 `build`, `object` and `stream` accept `--target x86_64` or `--target aarch64`.
 They write to stdout unless given `-o NEW`. The destination must be new.
 
+## Local packages
+
+Use `--package NAME DIR` to resolve `@NAME/` imports under a local directory.
+For example, with [libmath](https://github.com/jihoop-lang/libmath) checked
+out next to Jihoop, the [Lambda client](examples/libmath.jhl) can import
+`@libmath/algebra/f2.jhp` directly.
+
+```sh
+out/jhl check --package libmath ../libmath lambda/examples/libmath.jhl
+out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
+```
+
+Repeat `--package` for additional names. Each name starts with an ASCII
+letter or `_` and can also contain digits and `-`. Names must be unique.
+Relative directories start at the working directory. The path after
+`@NAME/` must name a file inside the mapped root after lexical normalization.
+Subsequent relative imports use the importing file's own directory as usual.
+Errors show the file paths that were read.
+
+The underlying compiler accepts the same options with `check`, `build`,
+`object`, `stream` and `imports`. It still needs every input file after
+`--`. Neither tool loads a package manifest, runs a build script or
+downloads dependencies.
+
 ## Visibility
 
 ```jhl
@@ -88,12 +112,12 @@ theorems. An executable needs a single `def main`, or `def step` for
 `stream`. Multiple candidates are an error even if private.
 
 A relative import is resolved from the importing file's directory.
-Absolute paths and names beginning with `@` refer directly to the supplied
+Absolute paths and unmapped names beginning with `@` refer directly to the supplied
 names. For instance, `import "@math/field.jhl" as field` needs a file named
 `@math/field.jhl` in the supplied set. With `jhl` this means a local
-`@math` directory under the working directory. No package registry or network
-lookup takes place. The compiler normalizes repeated slashes, `.` and `..`
-lexically. It does not follow symlinks to compare two paths. Missing files,
+`@math` directory under the working directory. The compiler normalizes
+repeated slashes, `.` and `..` lexically. It does not follow symlinks or
+equate absolute names with relative ones when comparing two paths. Missing files,
 duplicate normalized paths and cycles are rejected.
 
 To discover dependencies without checking bodies, `jihoop-lambda imports

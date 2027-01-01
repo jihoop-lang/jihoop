@@ -1,0 +1,86 @@
+# Using Jihoop math modules in Lambda
+
+[한국어](pure.ko.md) · [Project driver](modules.md) · [Native math library](lib/math/README.md)
+
+A named `.jhp` source can use the braced syntax for pure declarations.
+Both surface languages feed the same Lambda dependency checker, cubical
+kernel and native emitter. A project may mix `.jhl` and `.jhp` sources.
+
+## Try the original field of two elements
+
+Use a sibling checkout of [libmath at 830b61f](https://github.com/jihoop-lang/libmath/tree/830b61fcb6c80f5858cd5980074711e5a130b9af).
+Run these commands from the Jihoop repository on x86-64 or AArch64 Linux.
+
+```sh
+./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
+out/jhl check ../libmath/algebra/f2.jhp
+out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
+printf 1 | out/jhl run --package libmath ../libmath lambda/examples/libmath.jhl
+```
+
+The check follows twelve source files through cubical foundations, sets,
+decisions, groups, rings and fields. The original script prints
+`false true false`. The [Lambda client](examples/libmath.jhl) uses
+the original field projections to compute the sum and product with one.
+Its two results for input `1` are `0 1`. With input `0` they are `1 0`.
+Both clients prove cancellation by rewriting with imported theorems.
+
+The optional [integration check](../scripts/lambda-libmath.jhp) runs
+these cases offline. The survey checks each file reachable from
+`mod.jhp` as an entry point with its own dependencies and returns
+a nonzero status if any entry fails. One dependency can affect many
+entries. Use the first diagnostic to find the blocking declaration.
+
+```sh
+out/jihoop run --offline scripts/lambda-libmath.jhp -- ../libmath
+out/jihoop run --offline scripts/lambda-libmath.jhp -- ../libmath --survey
+```
+
+If you only built `jhl`, use the bundled `./bootstrap/jihoop-"$(uname -m)"-linux`
+for these two script commands.
+
+## How braced sources work
+
+```jhp
+pub hit One { star: One }
+pub theorem onePath(x: One) -> Path(One, star, x) { match x { star => refl } }
+def flip(on) = !on
+theorem twice(on) -> flip(flip(on)) == on by decide
+let before = true
+println(before, flip(before), flip(flip(before)))
+```
+
+Save this as `example.jhp` and run `out/jhl run example.jhp`. The result
+is `true false true`. A top-level sequence of immutable bindings ending in
+a single `println` of Boolean values or byte strings elaborates to a
+`main` that returns bytes. The process adapter writes the result.
+The checker still verifies every declaration following the script.
+
+* A `.jhp` file has its own scope. Use `pub` for exports and explicit
+  imports for dependencies. Stdin uses ordinary Lambda syntax.
+* `def` may infer a nonrecursive result. See [parameter inference](implicit.md)
+  for simple unannotated arguments. Local definitions can occur in types.
+  A typed binding can give an anonymous function its expected domain.
+* In a braced theorem statement `x == y` means `Path(x, y)`. A Boolean
+  proposition asks for a path to `true`. A braced `theorem` is transparent
+  during checking. In `.jhl`, a `theorem` remains opaque. Use `opaque`
+  to seal a checked body in either syntax.
+* Both forms accept partial calls, multiple arguments to a local function
+  and `p(i)` for a path. In a dimension position `~i`, `i & j` and `i | j`
+  denote reversal, meet and join. A written composition system is checked
+  at its base and on pairwise intersections.
+* `transp(p, r, x)` requires a constant family on the entire face `r = i1`.
+  It acts as transport at `i0` and returns `x` at `i1`.
+* In `.jhp`, `Equiv(A, B)` is a dependent pair containing a map and
+  independent left and right inverse witnesses. The checker derives a
+  common inverse for Glue by a checked box. Native `.jhl` equivalences
+  retain their own introduction and projection syntax.
+
+## Scope
+
+This compatibility layer covers a pure subset of Jihoop. The complete
+`libmath/mod.jhp` graph still requires further language features. An
+unsupported declaration or failed proof stops the build with a diagnostic.
+The project driver never invokes the old language frontend on these sources.
+Imperative `fn` declarations, mutation, foreign interfaces and general IO
+belong to the separate Jihoop toolchain.

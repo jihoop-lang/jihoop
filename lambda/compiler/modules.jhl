@@ -2,7 +2,7 @@
 // under binders remain locals. Imported constants and their defining bodies
 // get the same unspellable key. The ordinary kernel, recursion checker and
 // backend then see one set of globals with no special import rules.
-record NameContext(visible: List[ModuleName], locals: List[Term], base: U64)
+record NameContext(visible: List[ModuleName], locals: List[Term], base: U64, braces: Bool)
 
 def namespace(item: ModuleName): Bool = len(item.label) != 0 && len(item.key) == 0
 
@@ -31,20 +31,43 @@ def patternName(fuel: U64, names: List[ModuleName], key: Bytes, start: U64): Mod
     let item = moduleName(names, slice(key, start, end - start), noModuleName()) in
     if end == len(key) then item else patternName(fuel - 1, item.members, key, end + 1)
 
+def moreLocals(ctx: NameContext, names: List[Term]): NameContext =
+    NameContext(ctx.visible, appendTerms(names, ctx.locals), ctx.base, ctx.braces)
+
+// Constructor fields bind in the remainder of a braced telescope,
+// including a path constructor's boundary.
+def variantChildContext(ctx: NameContext, t: Term, index: U64): NameContext =
+    if not(ctx.braces) || index == 0 then ctx else moreLocals(ctx, takeTerms(index, t.kids))
+
 def childContext(ctx: NameContext, t: Term, index: U64): NameContext =
-    if is(t, "names") || is(t, "levelArg") || is(t, "levelParam") then
-        NameContext(nil[ModuleName](), nil[Term](), ctx.base)
+    if is(t, "names") then NameContext(nil[ModuleName](), t.kids, ctx.base, ctx.braces) else
+    if is(t, "levelArg") || is(t, "levelParam") then
+        NameContext(nil[ModuleName](), nil[Term](), ctx.base, false)
+    else if is(t, "variant") then variantChildContext(ctx, t, index)
     else if is(t, "branch") && index == 1 then
-        NameContext(ctx.visible, appendTerms(first(t.kids).kids, ctx.locals), ctx.base)
+        moreLocals(moreLocals(ctx, child(t, 0).kids), child(t, 2).kids)
     else if is(t, "path") || (is(t, "split") && index >= 2) ||
             (index == 1 && (is(t, "lam") || is(t, "pi") || is(t, "sigma") || is(t, "let"))) then
-        NameContext(ctx.visible, cons(t, ctx.locals), ctx.base)
+        NameContext(ctx.visible, cons(t, ctx.locals), ctx.base, ctx.braces)
     else ctx
+
+// The kernel and termination checker recognize primitive calls by name.
+// A user binding called "tail" must never count as a decreasing list
+// operation. A trailing @ cannot occur in source or in a global key,
+// which always has a nonempty file name after its separator.
+def localKey(ctx: NameContext, name: Bytes): Bytes =
+    if ctx.braces && primitive(name) then cat(name, "@") else name
+
+// Keep original binder spellings in the source context until all their
+// children have been linked. Encode the binder and its uses together.
+def finishNode(ctx: NameContext, t: Term, kids: List[Term]): Term =
+    if ctx.braces && (cBinder(t) || is(t, "param") || is(t, "implicit") || is(t, "split") || is(t, "cases"))
+    then node(t.tag, localKey(ctx, t.name), t.num, t.pos, kids) else replaceKids(t, kids)
 
 def linkChildren(fuel: U64, ctx: NameContext, parent: Term, xs: List[Term],
                  index: U64, acc: List[Term]): Checked =
     if fuel == 0 then bad(parent, "module expression depth exceeded") else
-    if empty(xs) then ok(replaceKids(parent, reversed(acc)), none()) else
+    if empty(xs) then ok(finishNode(ctx, parent, reversed(acc)), none()) else
     let next = linkTerm(fuel - 1, childContext(ctx, parent, index), first(xs)) in
     if failed(next) then next else
     linkChildren(fuel - 1, ctx, parent, tail(xs), index + 1, cons(next.value, acc))
@@ -61,6 +84,20 @@ def linkMember(fuel: U64, ctx: NameContext, owner: ModuleName, head: Term,
         let raw = node(if called then "call" else "var", member.key, head.num, site, args) in
         linkChildren(fuel - 1, ctx, raw, args, 0, nil[Term]())
 
+// Use the built-in interpretation only when no braced declaration,
+// import or local binds the name. ua and equiv are library definitions
+// in that grammar. The parser's $not stands for the prefix operator.
+def bracedDefault(t: Term, site: U64): Term =
+    let s = t.name in
+    if is(t, "var") && (same(s, "I") || same(s, "Circle")) then located(atom(s), site) else
+    if not(is(t, "call")) then located(t, site) else
+    if same(s, "$not") then node("call", "not", 0, site, t.kids) else
+    if (same(s, "List") || same(s, "nil")) && t.num == 1 && arityOf(t.kids) == 1 then
+        node(s, "", 0, site, t.kids)
+    else if contextualCall(s) && not(same(s, "ua") || same(s, "equiv")) &&
+            t.num == 0 && not(is(first(t.kids), "levelArg")) then node(s, "", 0, site, t.kids)
+    else located(t, site)
+
 def linkTerm(fuel: U64, ctx: NameContext, t: Term): Checked =
     if fuel == 0 then bad(located(t, ctx.base + t.pos), "module expression depth exceeded") else
     let site = ctx.base + t.pos in
@@ -72,12 +109,17 @@ def linkTerm(fuel: U64, ctx: NameContext, t: Term): Checked =
         linkMember(fuel - 1, ctx, owner, head, unary || is(head, "member"), tail(t.kids))
     else if is(t, "member") then bad(located(t, site), "expected a module qualifier")
     else
-        let item = if is(t, "var") || is(t, "call") then lookupSource(ctx, t.name)
-                   else if is(t, "variant") || is(t, "branch") then patternName(fuel - 1, ctx.visible, t.name, 0)
+        let named = is(t, "var") || is(t, "call") in
+        let local = named && localSource(ctx.locals, t.name) in
+        let item = if named && not(local) then moduleName(ctx.visible, t.name, noModuleName())
+                   else if is(t, "variant") || is(t, "branch") || is(t, "returnFamily") then
+                       patternName(fuel - 1, ctx.visible, t.name, 0)
                    else noModuleName() in
         if namespace(item) then bad(located(t, site), cat("expected a member of ", t.name)) else
-        let key = if len(item.key) == 0 then t.name else item.key in
-        let raw = node(t.tag, key, t.num, site, t.kids) in
+        let raw = if local then node(t.tag, localKey(ctx, t.name), t.num, site, t.kids)
+                  else if len(item.key) != 0 then node(t.tag, item.key, t.num, site, t.kids)
+                  else if ctx.braces && named then bracedDefault(t, site)
+                  else located(t, site) in
         linkChildren(fuel - 1, ctx, raw, t.kids, 0, nil[Term]())
 
 // Each parameter can mention earlier parameters. Record fields are not
@@ -88,17 +130,18 @@ def linkParams(ps: List[Term], ctx: NameContext, fields: Bool, acc: List[Term]):
     let result = linkTerm(4096, ctx, p) in
     if failed(result) then result else
     let inner = if fields || is(p, "levelParam") then ctx
-                else NameContext(ctx.visible, cons(p, ctx.locals), ctx.base) in
-    linkParams(tail(ps), inner, fields, cons(result.value, acc))
+                else NameContext(ctx.visible, cons(p, ctx.locals), ctx.base, ctx.braces) in
+    let linked = if fields then node(p.tag, p.name, p.num, result.value.pos, result.value.kids) else result.value in
+    linkParams(tail(ps), inner, fields, cons(linked, acc))
 
 def linkDecls(xs: List[Global], unit: SourceUnit, acc: List[Global]): Verified =
     if empty(xs) then accepted(acc) else
     let g = headOr(xs, missing()) in
     let scope = unit.scope.visible in
-    let root = NameContext(scope, nil[Term](), unit.base) in
+    let root = NameContext(scope, nil[Term](), unit.base, unit.scope.braces) in
     let ps = linkParams(g.gParams, root, same(g.gKind, "record"), nil[Term]()) in
     if failed(ps) then rejected(ps) else
-    let ctx = NameContext(scope, g.gParams, unit.base) in
+    let ctx = NameContext(scope, g.gParams, unit.base, unit.scope.braces) in
     let result = linkTerm(4096, ctx, g.gResult) in
     if failed(result) then rejected(result) else
     let body = linkTerm(4096, ctx, g.gBody) in
@@ -116,8 +159,8 @@ def linkUnits(xs: List[SourceUnit], acc: List[Global]): Verified =
 def moduleFailure(issue: Checked): SourceFile =
     SourceFile(nil[Global](), lexError("", issue.where, issue.error), 0)
 
-def parseModules(files: List[Source]): SourceFile =
-    let group = readUnits(files, 0, InputSet(nil[SourceUnit](), noScope(), 0)) in
+def parseModules(files: List[Source], roots: List[PackageRoot]): SourceFile =
+    let group = readUnits(files, roots, 0, InputSet(nil[SourceUnit](), noScope(false), 0)) in
     if failed(group.legacy.issue) then moduleFailure(group.legacy.issue) else
     let modules = resolveUnits(group.units, group, Interfaces(nil[SourceUnit](), ok(none(), none()))) in
     if failed(modules.issue) then moduleFailure(modules.issue) else
@@ -128,10 +171,11 @@ def parseModules(files: List[Source]): SourceFile =
 // Retain the single-module grammar, including declarations spanning files,
 // until a top-level module keyword selects per-file parsing. No raw source
 // search: strings and comments cannot enable module syntax.
-def parseSources(files: List[Source]): SourceFile =
+def parseSources(files: List[Source], roots: List[PackageRoot]): SourceFile =
+    if pureInput(files) then parseModules(files, roots) else
     let source = sourceParts(files, nil[Bytes]()) in
     let plain = parse(source) in
     if not(errorAt(plain.stop)) then plain else
     let atError = scan(source, plain.stop.token.pos) in
     if sees(atError, "import") || sees(atError, "pub") || sees(atError, "private")
-    then parseModules(files) else plain
+    then parseModules(files, roots) else plain

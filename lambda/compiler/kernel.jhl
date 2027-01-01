@@ -41,13 +41,17 @@ def bigger(a: U64, b: U64): U64 = if a > b then a else b
 // A path in a universe acts on runtime values. Keep its maps, and
 // conservatively keep paths in abstract large carriers as well. The
 // kernel can still inspect every witness while reducing eliminators.
-def ordinaryPath(env: Env, ty: Term): Bool =
-    if not(cIsPath(ty)) then false else
+def witnessLevel(env: Env, ty: Term): Term =
+    if not(cIsPath(ty)) then none() else
     let a = whnf(1024, env, cUnder(ty, atom("i0"))) in
-    if is(a, "var") then sameTerm(local(env, a.name), universe(0)) else
-    is(a, "U64") || is(a, "Bytes") || is(a, "Bool") || is(a, "Circle") ||
-    is(a, "List") || is(a, "data") || is(a, "record") || is(a, "pi") ||
-    is(a, "sigma") || is(a, "Equiv") || cIsPath(a)
+    if is(a, "var") then local(env, a.name) else
+    if is(a, "U64") || is(a, "Bytes") || is(a, "Bool") || is(a, "Circle") ||
+       is(a, "List") || is(a, "data") || is(a, "record") || is(a, "pi") ||
+       is(a, "sigma") || is(a, "Equiv") || cIsPath(a)
+    then universe(0) else none()
+
+def ordinaryPath(env: Env, ty: Term): Bool =
+    sameTerm(witnessLevel(env, ty), universe(0))
 
 // Only a concrete family declaration with zero constructors is empty.
 // Keep a function into it callable and discard just its impossible result.
@@ -58,9 +62,9 @@ def emptyFamily(env: Env, ty: Term): Bool =
 
 def checkedLayout(env: Env, result: Checked, expected: Term): Checked =
     let ty = if is(result.ty, "call") then whnf(1024, env, result.ty) else result.ty in
-    if not(ordinaryPath(env, ty) || emptyFamily(env, ty) || emptyFamily(env, expected)) then result else
-    let t = result.value in
-    ok(Term(t.tag, t.name, t.num, t.pos, t.kids, true), result.ty)
+    if cIsPath(ty) then ok(proofAt(result.value, witnessLevel(env, ty)), result.ty) else
+    if emptyFamily(env, ty) || emptyFamily(env, expected) then ok(proofAt(result.value, universe(0)), result.ty)
+    else result
 
 def check(fuel: U64, env: Env, t: Term, expected: Term): Checked =
     if fuel == 0 then limit(t) else
@@ -105,16 +109,6 @@ def abstraction(fuel: U64, env: Env, t: Term, expected: Term): Checked =
         if failed(body) then body else
         let pi = node("pi", t.name, 0, t.pos, terms2(domain.value, body.ty)) in
         ok(replaceKids(t, terms2(domain.value, body.value)), pi)
-
-def checkApp(fuel: U64, env: Env, t: Term): Checked =
-    if fuel == 0 then limit(t) else
-    let f = check(fuel - 1, env, child(t, 0), none()) in
-    if failed(f) then f else
-    let pi = whnf(fuel - 1, env, f.ty) in
-    if not(is(pi, "pi")) then bad(t, "application requires a function") else
-    let x = check(fuel - 1, env, child(t, 1), child(pi, 0)) in
-    if failed(x) then x else
-    ok(replaceKids(t, terms2(f.value, x.value)), subst(child(pi, 1), pi.name, x.value))
 
 def checkPair(fuel: U64, env: Env, t: Term, expected: Term): Checked =
     if fuel == 0 then limit(t) else
@@ -166,11 +160,19 @@ def checkIf(fuel: U64, env: Env, t: Term, expected: Term): Checked =
     if fuel == 0 then limit(t) else
     let condition = check(fuel - 1, env, child(t, 0), atom("Bool")) in
     if failed(condition) then condition else
+    let opt = if t.num == 1 then inferredMotive(fuel - 1, env, t, condition.value, atom("Bool"), expected)
+              else ok(none(), none()) in
+    if failed(opt) then opt else
+    if has(opt.value) then
+        let family = implicitSurface(512, env, opt.value, t.pos) in
+        let args = terms4(child(t, 0), family, child(t, 1), child(t, 2)) in
+        checkSplit(fuel - 1, env, node("split", "", 0, t.pos, args), expected)
+    else
     let yes = check(fuel - 1, env, child(t, 1), expected) in
     if failed(yes) then yes else
     let no = check(fuel - 1, env, child(t, 2), yes.ty) in
     if failed(no) then no else
-    ok(replaceKids(t, terms3(condition.value, yes.value, no.value)), yes.ty)
+    ok(located(three("if", condition.value, yes.value, no.value), t.pos), yes.ty)
 
 def checkOp(fuel: U64, env: Env, t: Term): Checked =
     if fuel == 0 then limit(t) else
@@ -203,7 +205,14 @@ def derive(fuel: U64, env: Env, t: Term, expected: Term): Checked =
         proofStep(fuel - 1, env, t, expected)
     else if is(t, "match") then checkMatch(fuel - 1, env, t, expected) else
     if is(t, "call") then checkCall(fuel - 1, env, t, expected) else
-    if is(t, "let") then checkLet(fuel - 1, env, t, expected) else
+    if is(t, "line") then checkLineResult(fuel - 1, env, t) else
+    if is(t, "assertion") then checkStatement(fuel - 1, env, t) else
+    if is(t, "annotation") then
+        let annotation = sortOf(fuel - 1, env, child(t, 0)) in
+        if failed(annotation) then annotation else
+        let value = check(fuel - 1, env, child(t, 1), annotation.value) in
+        if failed(value) then value else ok(value.value, annotation.value)
+    else if is(t, "let") then checkLet(fuel - 1, env, t, expected) else
     if is(t, "if") then checkIf(fuel - 1, env, t, expected) else
     if is(t, "split") then checkSplit(fuel - 1, env, t, expected) else
     if is(t, "op") then checkOp(fuel - 1, env, t) else
@@ -212,7 +221,7 @@ def derive(fuel: U64, env: Env, t: Term, expected: Term): Checked =
     if is(t, "List") || is(t, "nil") then checkList(fuel - 1, env, t)
     else if is(t, "pi") || is(t, "sigma") then formBinder(fuel - 1, env, t)
     else if is(t, "lam") then abstraction(fuel - 1, env, t, expected)
-    else if is(t, "app") then checkApp(fuel - 1, env, t)
+    else if is(t, "app") then checkApp(fuel - 1, env, t, expected)
     else if is(t, "pair") then checkPair(fuel - 1, env, t, expected)
     else if is(t, "fst") || is(t, "snd") || is(t, "field") then projection(fuel - 1, env, t)
     else cubeCheck(fuel - 1, env, t, expected)

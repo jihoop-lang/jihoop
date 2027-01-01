@@ -1,0 +1,161 @@
+import "../lambda.jhp" { native_lambda, rejects }
+import "../../testing/cli.jhp" { absent, scratch }
+import std.task { Context, Output, output, replace_file, write }
+import std.testing { expect, expect_equal }
+import std.text { contains, replace }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
+
+fn accepts(ctx: *Context, cmd: []str) {
+    let result = output(ctx, cmd)
+    if result.code != 0 { println(result.stderr) }
+    expect_equal(result, Output { code: 0, stdout: "", stderr: "" })
+}
+
+fn fails(ctx: *Context, cmd: []str, message: str) {
+    let result = output(ctx, cmd)
+    if result.code != 1 || !contains(result.stderr, message) { println(result.stderr) }
+    expect(result.code == 1 && result.stdout == "" && contains(result.stderr, message))
+}
+
+// A tiny offline dependency exposes the same higher-order interfaces as
+// libmath/algebra/f2.jhp. No fixture may provide these laws as axioms.
+pub fn test_script(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    write(ctx, "field.jhp", `pub def xor2(x: Bool, y: Bool) -> Bool { if x { !y } else { y } }
+def Associative(A: Type, op: A -> A -> A) -> Type {
+    (x: A) -> (y: A) -> (z: A) -> Path(A, op(op(x,y),z), op(x,op(y,z)))
+}
+pub theorem xorAssoc : Associative(Bool, xor2) by { decide }
+pub theorem xorSelf(x: Bool) -> Path(Bool, xor2(x,x), false) by { decide }
+pub theorem xorZero(x: Bool) -> Path(Bool, xor2(x,false), x) by { decide }`)
+    let source = `import "field.jhp" { xor2, xorAssoc, xorSelf, xorZero }
+
+def toggle(light: Bool) = xor2(light, true)
+theorem twice(light: Bool) -> toggle(toggle(light)) == light by decide
+let start = false
+let once = toggle(start)
+println(start, once, toggle(once))
+
+theorem cancel(x: Bool, y: Bool) -> xor2(xor2(x, y), y) == x by {
+    rw xorAssoc(x, y, y)
+    rw xorSelf(y)
+    exact xorZero(x)
+}`
+    write(ctx, "switches.jhp", source)
+    accepts(ctx, [compiler, "-o", "switches", "--", "switches.jhp", "field.jhp"])
+    expect_equal(output(ctx, ["./switches"]), Output { code: 0, stdout: "false true false\n", stderr: "" })
+    let build = [compiler, "-o", "bad", "--", "field.jhp", "switches.jhp"]
+    replace_file(ctx, "switches.jhp", replace(ctx.mem, source, "rw xorSelf(y)", "rw xorSelf(x)"))
+    fails(ctx, build, "switches.jhp:11:")
+    absent(ctx, "bad")
+    replace_file(ctx, "switches.jhp", replace(ctx.mem, source, "toggle(toggle(light))", "toggle(light)"))
+    fails(ctx, build, "counterexample for light = true")
+    replace_file(ctx, "switches.jhp", "def f(n: U64) = if n == 0 { true } else { f(n-1) }")
+    fails(ctx, build, "recursive definitions need an explicit result type")
+    replace_file(ctx, "switches.jhp", "let b = true\nprintln(b)\nvar x = 0")
+    fails(ctx, build, "switches.jhp:3:")
+    absent(ctx, "bad")
+}
+
+// Check inferred local motives and scoped wildcard fields. Mutating a
+// family name or a branch must fail even if the branch is never executed.
+pub fn test_points(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let source = `pub hit One { star: One }
+pub theorem onePath(x: One) -> Path(One, star, x) { match x { star => refl } }
+pub hit Empty {}
+pub def absurd.{u}(A: Type.{u}, e: Empty) -> A { match e {} }
+pub hit Decidable(P: Type) {
+    proved(p: P): Decidable(P)
+    refuted(n: P -> Empty): Decidable(P)
+}
+pub def verdict[P: Type](d: Decidable(P)) -> Bool {
+    match d { proved(_) => true, refuted(_) => false }
+}
+pub def test(b: Bool) -> Path(Bool, !(!b), b) { if b { refl } else { refl } }
+theorem check(b: Bool, h: b) -> Path(Bool,b,true) { h }
+pub theorem advance(x: Bool) -> !(!x) == x by decide
+pub theorem roundTrip(x: Bool, h: x == true) -> x { h }
+pub def main() -> U64 {
+    let k: U64 -> U64 = fn x => x + 1
+    if verdict(proved(One, star)) { k(41) } else { 0 }
+}`
+    let file = source
+    write(ctx, "points.jhp", file)
+    accepts(ctx, [compiler, "-o", "points", "--", "points.jhp"])
+    expect_equal(output(ctx, ["./points"]), Output { code: 42, stdout: "", stderr: "" })
+    let cmd = [compiler, "check", "--", "points.jhp"]
+    replace_file(ctx, "points.jhp", replace(ctx.mem, file, "star: One", "star: U64"))
+    fails(ctx, cmd, "point constructor family")
+    replace_file(ctx, "points.jhp", replace(ctx.mem, file, "fn x => x + 1", "fn x => true"))
+    fails(ctx, cmd, "expected U64, found Bool")
+    replace_file(ctx, "points.jhp", replace(ctx.mem, file, "!(!b), b", "!b, b"))
+    fails(ctx, cmd, "refl endpoints differ")
+    replace_file(ctx, "points.jhp", "theorem nope(x: Bool) -> x { refl }")
+    fails(ctx, cmd, "refl endpoints differ")
+    replace_file(ctx, "points.jhp", "theorem bad -> false { refl }")
+    fails(ctx, cmd, "refl endpoints differ")
+}
+
+// Negative occurrences must also be rejected through another declaration,
+// a record, a mutual component and double negation.
+pub fn test_variance(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let d = "data No(P: Type) = Refute(f: P -> Bool)"
+    for body in ["data Bad = Roll(f: Bad -> Bool)",
+                 "data Bad = Roll(f: (Bad -> Bool) -> Bool)",
+                 "data Bad = Roll(f: No(Bad))",
+                 "data Wrap(Q: Type) = W(x: No(Q)) data Bad = Roll(f: Wrap(Bad))",
+                 "record Bad(v: No(Bad))",
+                 "data Bad = Roll(f: Peer -> Bool) data Peer = Make(b: Bad)"] {
+        rejects(ctx, compiler, format(ctx.mem, f"{d}\n{body}"), "strictly positive")
+    }
+    write(ctx, "good.jhl", `data Box(A: Type) = Pack(v: A)
+data Tree = Leaf | More(x: Box(Tree))
+data Test = TestWith(op: Bool -> Bool)
+def main(): U64 = match TestWith(notBool) with TestWith(f) => if f(false) then 42 else 0 end
+def notBool(x: Bool): Bool = not(x)`)
+    accepts(ctx, [compiler, "-o", "good", "--", "good.jhl"])
+    expect_equal(output(ctx, ["./good"]), Output { code: 42, stdout: "", stderr: "" })
+}
+
+// The two inverses of a bi-invertible map need not be definitionally
+// equal. Both laws are checked. The chosen backwards map is computational.
+pub fn test_biinv(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    let source = `pub def pack.{u,v}[A: Type.{u}, B: Type.{v}](f: A -> B, l: B -> A, r: B -> A,
+    left: (x: A) -> Path(A, l(f(x)), x), right: (y: B) -> Path(B, f(r(y)), y)) -> Equiv(A, B) {
+    (f, ((l, left), (r, right)))
+}
+pub def ua.{u}[A: Type.{u}, B: Type.{u}](e: Equiv(A, B)) -> Path(Type.{u}, A, B) {
+    path i => Glue(i, A, B, e)
+}
+theorem backwards.{u}[A: Type.{u}, B: Type.{u}](e: Equiv(A,B), y: B) ->
+    Path(A, transport(path i => ua(e, ~i), y), fst(snd(snd(e)))(y)) { refl }
+def e: Equiv(Bool, Bool) {
+    pack[Bool,Bool](fn x => !x, fn x => !x, fn x => if x { false } else { true },
+        by { decide }, by { decide })
+}
+def negate(x: Bool) = transport(ua(e), x)
+theorem line(x: Bool) -> PathP(ua(e), x, !x) {
+    path i => glue(i, Bool, Bool, e, x, !x)
+}
+def main() -> U64 { if negate(false) { 42 } else { 1 } }`
+    write(ctx, "equivalence.jhp", source)
+    accepts(ctx, [compiler, "-o", "negate", "--", "equivalence.jhp"])
+    expect_equal(output(ctx, ["./negate"]), Output { code: 42, stdout: "", stderr: "" })
+    let cmd = [compiler, "check", "--", "equivalence.jhp"]
+    replace_file(ctx, "equivalence.jhp", replace(ctx.mem, source, "if x { false } else { true }", "x"))
+    fails(ctx, cmd, "counterexample")
+    replace_file(ctx, "equivalence.jhp", replace(ctx.mem, source, "e, x, !x)", "e, x, x)"))
+    fails(ctx, cmd, "glue image mismatch")
+}
