@@ -643,6 +643,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 
 `println(sum([14, 28]))`만 입력해 보세요. `sum`을 어디에서 가져오는지
 모르면 오류에 나온 `import std.slice { sum }`을 첫 줄에 추가하세요.
+`#!/usr/bin/env jihoop`으로 시작하는 스크립트에서는 **빠른 수정**이
+두 번째 줄에 선언을 추가하므로 스크립트를 계속 직접 실행할 수 있습니다.
 이미 `import std.slice as numbers`를 썼다면 `numbers.sum`을 제안합니다.
 실습에서 자주 쓰는 이름은 같은 모듈에서 필요한 이름도 함께 알려 줍니다.
 편집기의 **빠른 수정**은 제안된 변경을 임시로 적용하고 열려 있는 파일의

@@ -650,7 +650,9 @@ open file and includes its checked version for clients that support
 `documentChanges`. You choose whether to apply them.
 
 Try typing just `println(sum([14, 28]))`. The diagnostic suggests adding
-`import std.slice { sum }` at the top. If you already have `import std.slice
+`import std.slice { sum }` at the top. In a script starting with
+`#!/usr/bin/env jihoop`, the import goes on the second line so you can
+still run the script directly. If you already have `import std.slice
 as numbers` it suggests `numbers.sum`. For names used in the lessons the
 compiler can group nearby uses from the same module. **Quick Fix** only
 offers these imports and qualifications after checking the proposed
