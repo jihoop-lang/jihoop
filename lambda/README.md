@@ -191,7 +191,7 @@ printf '\365\340' | out/sensor
 
 ## Reactive programs and freestanding code
 
-The stream and object modes currently target x86-64.
+Both modes accept the same optional `--target` flag as `build`.
 The [stream example](examples/stream.jhl) normalizes CR, LF and CRLF.
 It declares `record Transition(next: U64, output: Bytes)` and a pure
 `step(state: U64, input: U64): Transition`. The driver starts at state
@@ -209,7 +209,7 @@ out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
 The [object example](examples/object.jhl) defines page rounding with
 an overflow-safe formula. The relocatable ELF object exposes
 `uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes)`. Use it from
-a System V AMD64 caller. The entry returns a U64 and can take up to
+a System V AMD64 or AAPCS64 caller, according to the target. The entry returns a U64 and can take up to
 six U64 arguments. An optional leading `Bytes` consumes two registers,
 leaving room for four U64 arguments. The [UDP example](examples/object_bytes.jhl)
 exports `uint64_t jihoop_main(const unsigned char *data, uint64_t length, uint64_t offset)`.

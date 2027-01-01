@@ -183,7 +183,7 @@ printf '\365\340' | out/sensor
 
 ## 입력에 즉시 반응하거나 다른 프로그램에 연결하기
 
-스트림과 오브젝트 모드는 현재 x86-64를 대상으로 합니다.
+두 모드 모두 `build`와 같은 `--target` 옵션을 지원합니다.
 [스트림 예제](examples/stream.jhl)는 줄바꿈을 LF로 통일합니다.
 `record Transition(next: U64, output: Bytes)`를 정의하고 순수함수
 `step(state: U64, input: U64): Transition`을 작성합니다. 실행 어댑터는
@@ -199,7 +199,7 @@ out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
 ```
 
 [오브젝트 예제](examples/object.jhl)는 덧셈 오버플로 없이 필요한 페이지 수를
-계산합니다. 생성한 ELF 오브젝트를 System V AMD64 호출 규약으로 연결하면
+계산합니다. 대상에 맞춰 System V AMD64 또는 AAPCS64 호출 규약으로 연결하면
 `uint64_t jihoop_main(uint64_t bytes, uint64_t pageBytes)`를 호출할 수
 있습니다. 입력은 U64 최대 6개, 결과는 U64 하나입니다. 첫 인수가
 `Bytes`이면 포인터와 길이가 레지스터 두 개를 사용하므로 뒤에 U64를
