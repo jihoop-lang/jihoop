@@ -1,0 +1,117 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import std.text { contains, join, replace }
+import std.vec
+
+// Each expression creates a value spanning a different branch. Keep
+// program size independent of the compiler's slot numbering.
+fn choices(ctx: *Context, count: i64) -> str {
+    let rows = vec.new(str, ctx.mem)
+    for n in 0..count {
+        vec.push(rows, format(ctx.mem, f"if arg == {2 * n} || arg == {2 * n + 1} {{ x = {n % 2} }}"))
+    }
+    join(ctx.mem, vec.view(rows), "\n")
+}
+
+fn program(ctx: *Context, count: i64, tail: str) -> str {
+    let prefix = choices(ctx, count)
+    format(ctx.mem, f"fn main(arg: i64) -> i64 {{\nvar x = 0\n{prefix}\n{tail}\n}}")
+}
+
+fn accepts(ctx: *Context, source: str) {
+    let core = invoke(ctx, [ctx.compiler, "emit-core", ctx.opt, "--static-safety", "-e", source])
+    for op in ["  bounds %", "  index %", "  endpoint %"] { expect(!contains(core, str(op))) }
+    expect_command(ctx, [ctx.compiler, "run", ctx.opt, "--static-safety", "-e", source], 42, exact(""), exact(""))
+}
+
+fn rejects(ctx: *Context, source: str) {
+    expect_command(ctx, [ctx.compiler, "check", ctx.opt, "--static-safety", "-e", source],
+        1, exact(""), includes("could not prove"))
+}
+
+// A dense labels-by-slots product would exceed the old analysis budget.
+// Only a few values are needed at each of the thousands of joins.
+pub fn test_large(ctx: *Context) {
+    let source = program(ctx, 1200, "[42, 42][x]")
+    accepts(ctx, source)
+    for arch in ["aarch64", "wasm32"] {
+        jihoop(ctx, ["check", ctx.opt, "--target", str(arch), "--static-safety", "-e", source])
+    }
+    // A single invalid arm still prevents the proof, even near the end.
+    let bad = replace(ctx.mem, source, "arg == 2399 { x = 1 }", "arg == 2399 { x = 2 }")
+    expect_command(ctx, [ctx.compiler, "check", ctx.opt, "--static-safety", "-e", bad], 1, exact(""), includes("error:"))
+}
+
+// Exercise both sides of a bitset word boundary with simultaneous live values.
+pub fn test_words(ctx: *Context) {
+    let rows = vec.new(str, ctx.mem)
+    let words = vec.new(str, ctx.mem)
+    let picks = [0, 61, 62, 63, 64, 125, 126, 127, 128, 129]
+    vec.push(rows, "let low = arg & 1")
+    for n in 0..130 {
+        vec.push(rows, format(ctx.mem, f"let bit{n} = low + 0"))
+        vec.push(words, format(ctx.mem, f"bit{n}"))
+    }
+    vec.push(rows, "var x = 0")
+    for n in picks { vec.push(rows, format(ctx.mem, f"if arg == {n} {{ x = bit{n} }}")) }
+    let values = join(ctx.mem, vec.view(words), ", ")
+    vec.push(rows, format(ctx.mem, f"let all = [{values}]"))
+    let body = join(ctx.mem, vec.view(rows), "\n")
+    let source = format(ctx.mem, f"fn main(arg: i64) -> i64 {{\n{body}\n[42, 42][x] + (all[0] & 0)\n}}")
+    accepts(ctx, source)
+    for n in picks {
+        rejects(ctx, replace(ctx.mem, source, format(ctx.mem, f"bit{n} = low + 0"), format(ctx.mem, f"bit{n} = 2")))
+    }
+}
+
+// A later visit to a loop header must include values carried by nested loops.
+pub fn test_back_edges(ctx: *Context) {
+    let source = program(ctx, 72, `var iter = 0
+var result = 0
+while iter < 2 {
+    var j = 0
+    while j < 2 {
+        result = [42,42][x]
+        x = 1
+        j += 1
+    }
+    x = 0
+    iter += 1
+}
+result`)
+    accepts(ctx, source)
+    rejects(ctx, replace(ctx.mem, source, "x = 1\n        j", "x = 2\n        j"))
+    rejects(ctx, replace(ctx.mem, source, "x = 0\n    iter", "x = 2\n    iter"))
+}
+
+// A clobber invalidates a live pointed-to value but cannot alter an earlier copy.
+pub fn test_aliased(ctx: *Context) {
+    let body = program(ctx, 70, `let local = x
+let address = &x
+if arg > 0 { change(address) }
+[42, 42][local]`)
+    let source = format(ctx.mem, f"fn change(p: *i64) {{ *p = 2 }}\n{body}")
+    accepts(ctx, source)
+    rejects(ctx, replace(ctx.mem, source, "[local]", "[x]"))
+}
+
+// Keep the length observation available at a one-predecessor join. An
+// intervening mutation must invalidate it before the descriptor is reloaded.
+pub fn test_observed(ctx: *Context) {
+    let prefix = choices(ctx, 70)
+    let read = replace(ctx.mem, `struct Row { xs: []i64 }
+fn at(row: *Row, arg: i64) -> i64 {
+    var x = 0
+    // choices
+    if row.xs.len != 2 { return 0 }
+    if x < 0 { return 1 }
+    row.xs[1]
+}
+fn main(arg: i64) -> i64 {
+    let xs = [0, 42]
+    var row = Row { xs: xs[..] }
+    at(&row, arg)
+}`, "// choices", prefix)
+    accepts(ctx, read)
+    rejects(ctx, replace(ctx.mem, read, "row.xs[1]", "row.xs = row.xs[..0]; row.xs[1]"))
+}

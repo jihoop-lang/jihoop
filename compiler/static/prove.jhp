@@ -1,37 +1,44 @@
+// Reuse the register allocator's operand table. The range interpreter
+// tracks packed fields and invalidates all possible destinations of
+// dynamic inserts. An observed read can outlive its last explicit use.
+fn range_usage(g: *RangeFlow, usage: *Slot, i: *Ins, group: i64) {
+    let pos = i.position
+    let k = i.kind
+    i.position = 2 * group + 2
+    let observe = g.observe && range_observable(i)
+    if k == OP_ADDR || k == OP_EXTRACT || k == OP_INSERT {
+        if observe { uses_slot(usage + i.x / 8, i, null) }
+        var first = 0
+        let count = guard_writes(i, &first)
+        var n = 0
+        while n < count {
+            let u = usage + first + n
+            touch(u, i.position + 1, null)
+            u.writes += 1
+            if k == OP_INSERT || observe { u.grouped = true }
+            n += 1
+        }
+    } else { collect_uses(usage, i, null, false) }
+    if observe {
+        usage[i.dst].pointer_read = true
+        if i.y == 16 { usage[i.dst + 1].pointer_read = true }
+    }
+    i.position = pos
+}
+
 // A single-definition temporary consumed in the same basic block
 // cannot carry information across an edge. Include all inputs and every
 // word that may be read directly across blocks. Addresses and stores do
 // not read the numeric contents of the pointed-to aggregate. An indirect
 // load gets its own snapshot, invalidated separately on possible writes.
-fn range_layout(g: *RangeFlow, body: *Body) {
+fn range_layout(g: *RangeFlow, body: *Body) -> *Slot {
     let usage = alloc_array(Slot, g.mem, g.slots)
     var group = 0
     var i = body.first
     while i != null {
-        let pos = i.position
         let k = i.kind
         if k == OP_LABEL { group += 1 }
-        // Use the register allocator's operand table with one pair of
-        // positions per block. A first touch at an odd position was a
-        // write, and any access in a later block increases the end.
-        i.position = 2 * group + 2
-        if k == OP_ADDR || k == OP_EXTRACT || k == OP_INSERT {
-            // An observed field needs the source word across branches
-            // and its result slot for subsequent range refinements.
-            let observe = g.observe && range_observable(i)
-            if observe { uses_slot(usage + i.x / 8, i, null) }
-            var first = 0
-            let count = guard_writes(i, &first)
-            var n = 0
-            while n < count {
-                let u = usage + first + n
-                touch(u, i.position + 1, null)
-                u.writes += 1
-                if k == OP_INSERT || observe { u.grouped = true }
-                n += 1
-            }
-        } else { collect_uses(usage, i, null, false) }
-        i.position = pos
+        range_usage(g, usage, i, group)
         if k == OP_JUMP || k == OP_FALSE || k == OP_RETURN || k == OP_CALL || never_returns(i) {
             group += 1
         }
@@ -41,21 +48,26 @@ fn range_layout(g: *RangeFlow, body: *Body) {
     var n = 0
     while n < g.slots {
         let u = usage + n
-        let load = g.observe && u.definition != null && range_observable(u.definition)
-        let shared = load || u.grouped || g.exposed[n] || u.writes != 1 || (u.begin & 1) == 0 ||
+        let shared = u.pointer_read || u.grouped || g.exposed[n] || u.writes != 1 || (u.begin & 1) == 0 ||
             u.begin != u.end
         if n < body.inputs || (u.reads > 0 && shared) {
             g.keep[g.count] = n
             g.count += 1
+            // Dense bit number plus one. Untracked temporaries retain zero.
+            u.scratch = g.count
         }
         n += 1
     }
+    usage
 }
 
-fn range_restore(g: *RangeFlow, frame: *RangeCell, entry: *RangeCell) {
+include "live.jhp"
+
+fn range_restore(g: *RangeFlow, frame: *RangeCell, block: *RangeBlock) {
+    let count = if block.live == null { g.count } else { block.live.incoming }
     var j = 0
-    while j < g.count {
-        frame[g.keep[j]] = entry[j]
+    while j < count {
+        frame[g.keep[j]] = block.entry[j]
         j += 1
     }
 }
@@ -171,12 +183,13 @@ fn range_round(g: *RangeFlow, first: *Ins, frame: *RangeCell, branch: *RangeCell
     while i != null {
         let k = i.kind
         let join = g.blocks + i.position
+        if join.live != null { enter_range_block(g, frame, join.live) }
         if join.loop || join.seen {
             range_restore_reads(&g.reads, join.reads, !live && !join.loop)
             range_restore_reads(&g.narrow, join.narrow, !live && !join.loop)
             if live { merge_ranges(g, join, frame, false); }
             live = join.seen
-            if live { range_restore(g, frame, join.entry) }
+            if live { range_restore(g, frame, join) }
             if !join.loop { join.seen = false }
         }
         if k == OP_LABEL { i = i.next; continue }
@@ -214,7 +227,8 @@ fn range_narrow(g: *RangeFlow, first: *Ins, refine: bool) -> bool {
         if b.sampled {
             if refine {
                 var j = 0
-                while j < g.count {
+                let count = if b.live == null { g.count } else { b.live.incoming }
+                while j < count {
                     if range_strengthen(&b.entry[j].span, b.candidate + j, 1) { changed = true }
                     j += 1
                 }
@@ -277,7 +291,7 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
         i = i.next
     }
     flow.observe = checks && loads > 1
-    range_layout(&flow, body)
+    let usage = range_layout(&flow, body)
     flow.initial = range_inputs(&flow, body)
     let frame = alloc_array(RangeCell, a, flow.slots)
     var trace = body.first
@@ -289,9 +303,6 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
         cut = range_prefix(&flow, body, trace)
         if cut > 0 { flow.results = alloc_array(bool, a, total) }
     }
-    // Decline unusually large Cartesian products, leaving the existing
-    // symbolic checker to establish every unresolved obligation.
-    if !traced && flow.count * (labels + 3) > 2000000 { return false }
     let branch = alloc_array(RangeCell, a, flow.slots)
     // A leading zero fill of local slots runs before any read or label.
     // Include it once in the starting frame shared by all widening and
@@ -302,6 +313,11 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
         while first != null && first.kind == OP_IMM && first.x == 0 && first.dst >= body.inputs {
             flow.initial[first.dst] = zero
             first = first.next
+        }
+        if !(flow.count >= 32 && labels >= 8 && range_liveness(&flow, body, usage, first)) &&
+            flow.count * (labels + 3) > RANGE_STATE_LIMIT {
+            // Leave every unresolved obligation to the symbolic checker.
+            return false
         }
     }
     var narrowed = 0

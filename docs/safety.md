@@ -141,6 +141,13 @@ test. For a mutable field, save the slice in a local variable and
 check that snapshot before indexing it. If a proof fails, the program
 may still be safe. The diagnostic identifies the condition to establish.
 
+At a join in a large function, the compiler retains ranges for values
+that later paths can read. A temporary used by just one condition need
+not occupy space at every subsequent branch. Loop analysis follows
+back edges until the set of required values stops changing. If the
+analysis reaches its budget, the compiler still requires a proof for
+every remaining check.
+
 Successful builds leave no `bounds`, `index` or `endpoint` instructions
 in emitted Core. These also cover text and SIMD indexing, length and null
 checks when constructing views, and checks for empty closures. An export
