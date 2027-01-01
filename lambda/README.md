@@ -129,6 +129,21 @@ sequence of ASCII bits by transporting a signal through an equivalence.
 [Reverse Glue](examples/reverse_glue.jhl) uses a path supplied by the
 inverse law when repacking a value does not compute to the original.
 
+## Proving a small compiler correct
+
+The [stack compiler](examples/verified_stack.jhl) translates expressions
+into a stack program. Its induction theorem quantifies over an expression
+`e`, any remaining program `k` and any initial stack `s`.
+
+```text
+execute(emit(e, k), s) = execute(k, Push(evaluate(e), s))
+```
+
+The proof connects two induction hypotheses by filling a cubical square.
+Swapping the operands in the target operation breaks the proof. This
+theorem covers the example's expression compiler. The native compiler
+has a separate set of [instruction proofs](proof/README.md).
+
 ## Total recursion
 
 A recursive component may call itself or another member only on a
