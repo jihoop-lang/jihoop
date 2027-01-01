@@ -13,8 +13,66 @@ fn declaration(f: *File, start: i64) -> *facts.Record {
     value_or(map.get(f.declarations, start), null)
 }
 
-fn reference_at(head: *Link, at: i64) -> *Link {
-    var l = head
+// Build a small local search window only for files queried by position.
+// Every name is a lexer token. Index its start, including when the cursor
+// lies several pages into a Unicode name. Import paths can contain spaces
+// and punctuation and stay on the separate directive list.
+const NAME_PAGE_BYTES = 256
+struct NamePage { first: *NameItem, last: *NameItem }
+struct NameItem { record: *facts.Record, ref: *Link, next: *NameItem }
+
+fn name_page(f: *File, at: i64) -> *NamePage {
+    let pages = f.names
+    let i = word_start(f.text.data, at) / NAME_PAGE_BYTES
+    if i < 0 || i >= pages.len { fatal("invalid name offset") }
+    &pages[i]
+}
+
+fn add_name(f: *File, at: i64, record: *facts.Record, ref: *Link) {
+    let page = name_page(f, at)
+    let item = alloc_one(NameItem, f.graph.mem)
+    item.record = record
+    item.ref = ref
+    // Preserve the checker's order at a shorthand or specialized use.
+    if page.last == null { page.first = item } else { page.last.next = item }
+    page.last = item
+}
+
+fn nearby(f: *File, at: i64) -> *NameItem {
+    if at < 0 || at >= f.text.size || !name_byte(f.text.data[at]) { return null }
+    if f.names.len == 0 {
+        if f.first == null && f.refs == null && f.builtins == null { return null }
+        f.names = alloc_slice(NamePage, f.graph.mem, f.text.size / NAME_PAGE_BYTES + 1)
+        var e = f.first
+        while e != null {
+            add_name(f, e.record.site.start, &e.record, null)
+            e = e.next
+        }
+        var ref = f.refs
+        while ref != null {
+            add_name(f, ref.site.start, null, ref)
+            ref = ref.next
+        }
+        e = f.builtins
+        while e != null {
+            add_name(f, e.record.site.start, &e.record, null)
+            e = e.next
+        }
+    }
+    name_page(f, at).first
+}
+
+fn next_ref(first: *NameItem, at: i64) -> *NameItem {
+    var item = first
+    while item != null {
+        if item.ref != null && inside(item.ref.site, at) { return item }
+        item = item.next
+    }
+    null
+}
+
+fn directive_at(f: *File, at: i64) -> *Link {
+    var l = f.directives
     while l != null {
         if inside(l.site, at) { return l }
         l = l.next
@@ -28,8 +86,8 @@ fn follow(g: *Graph, start: facts.Span) -> facts.Span {
     while depth < 32 && valid(g, target) && target.size > 0 {
         let f = g.files[target.file]
         if declaration(f, target.start) != null { break }
-        var next = reference_at(f.refs, target.start)
-        if next == null { next = reference_at(f.directives, target.start) }
+        let item = next_ref(nearby(f, target.start), target.start)
+        let next = if item == null { directive_at(f, target.start) } else { item.ref }
         if next == null { break }
         target = next.target
         depth += 1
@@ -48,11 +106,12 @@ fn shorthand_peer(g: *Graph, decl: *facts.Record, ref: *Link) -> *facts.Record {
     null
 }
 
-fn builtin_at(f: *File, at: i64) -> *facts.Record {
-    var e = f.builtins
-    while e != null {
-        if inside(e.record.site, at) { return &e.record }
-        e = e.next
+fn record_at(first: *NameItem, at: i64, tag: i64) -> *facts.Record {
+    var item = first
+    while item != null {
+        let record = item.record
+        if record != null && record.tag == tag && inside(record.site, at) { return record }
+        item = item.next
     }
     null
 }
@@ -61,28 +120,27 @@ fn selection_at(f: *File, at: i64) -> Selection {
     var found = zeroed(Selection)
     if f == null || at < 0 { return found }
     let g = f.graph
-    var e = f.first
-    while e != null {
-        if inside(e.record.site, at) {
-            found.site = e.record.site
-            found.target = found.site
-            found.definition = &e.record
-            return found
-        }
-        e = e.next
+    let first = nearby(f, at)
+    let own = record_at(first, at, facts.DECLARATION)
+    if own != null {
+        found.site = own.site
+        found.target = found.site
+        found.definition = own
+        return found
     }
-    var ref = reference_at(f.refs, at)
-    if ref == null { ref = reference_at(f.directives, at) }
+    let item = next_ref(first, at)
+    let ref = if item == null { directive_at(f, at) } else { item.ref }
     if ref != null {
         found.site = ref.site
         found.target = follow(g, ref.target)
         if found.target.size > 0 { found.definition = declaration(g.files[found.target.file], found.target.start) }
         let decl = found.definition
-        if decl != null && (decl.kind == facts.VARIABLE || decl.kind == facts.FIELD) && has_suffix(f.path, ".jhp") {
-            var l = ref.next
-            while l != null {
-                if l.site.start == ref.site.start {
-                    let peer = shorthand_peer(g, decl, l)
+        if item != null && decl != null && (decl.kind == facts.VARIABLE || decl.kind == facts.FIELD) &&
+            has_suffix(f.path, ".jhp") {
+            var other = next_ref(item.next, at)
+            while other != null {
+                if other.ref.site.start == ref.site.start {
+                    let peer = shorthand_peer(g, decl, other.ref)
                     if peer != null {
                         if decl.kind == facts.FIELD {
                             found.field = decl
@@ -92,12 +150,12 @@ fn selection_at(f: *File, at: i64) -> Selection {
                         break
                     }
                 }
-                l = l.next
+                other = next_ref(other.next, at)
             }
         }
         return found
     }
-    found.definition = builtin_at(f, at)
+    found.definition = record_at(first, at, facts.BUILTIN)
     if found.definition != null { found.site = found.definition.site }
     found
 }
@@ -126,16 +184,17 @@ fn imported_selection(w: *Server, f: *File, at: i64) -> Selection {
         if g == f.graph || !g.complete { continue }
         let source = find_file(g, f.path)
         if source == null { continue }
-        var ref = reference_at(source.refs, at)
+        let first = nearby(source, at)
+        var item = next_ref(first, at)
         // Neither .len nor a built-in output call has a declaration.
         // Both must disagree with an ordinary name in another caller.
-        let output = builtin_at(source, at)
+        let output = record_at(first, at, facts.BUILTIN)
         var detail: *Entry = null
         if source.details != null { detail = value_or(map.get(source.details, start), null) }
         let builtin = output != null || (detail != null && detail.record.tag == facts.BUILTIN)
-        if (ref == null && !builtin) || !same_snapshot(f, source) { continue }
+        if (item == null && !builtin) || !same_snapshot(f, source) { continue }
         if builtin { seen_builtin = true }
-        if seen_builtin && (ref != null || found.target.file != 0) { return conflict }
+        if seen_builtin && (item != null || found.target.file != 0) { return conflict }
         if output != null {
             // Borrow the caller's label only for this request. Output has
             // a local site for hover and no target to follow or rename.
@@ -145,21 +204,19 @@ fn imported_selection(w: *Server, f: *File, at: i64) -> Selection {
             found.site.file = f.id
             found.definition = output
         }
-        while ref != null {
-            if inside(ref.site, at) {
-                let target = follow(g, ref.target)
-                if target.size == 0 { return conflict }
-                let other = g.files[target.file]
-                let dest = if other == source { f } else { find_file(f.graph, other.path) }
-                if !same_snapshot(other, dest) { return conflict }
-                let decl = declaration(dest, target.start)
-                if decl == null || (found.definition != null && found.definition != decl) { return conflict }
-                found.site = ref.site
-                found.site.file = f.id
-                found.target = decl.site
-                found.definition = decl
-            }
-            ref = ref.next
+        while item != null {
+            let target = follow(g, item.ref.target)
+            if target.size == 0 { return conflict }
+            let other = g.files[target.file]
+            let dest = if other == source { f } else { find_file(f.graph, other.path) }
+            if !same_snapshot(other, dest) { return conflict }
+            let decl = declaration(dest, target.start)
+            if decl == null || (found.definition != null && found.definition != decl) { return conflict }
+            found.site = item.ref.site
+            found.site.file = f.id
+            found.target = decl.site
+            found.definition = decl
+            item = next_ref(item.next, at)
         }
     }
     found
@@ -255,7 +312,8 @@ fn checked_type(f: *File, start: i64, owner: *facts.Span) -> bool {
             e = e.next
         }
     }
-    if builtin_at(f, start) != null { return true }
+    let first = nearby(f, start)
+    if record_at(first, start, facts.BUILTIN) != null { return true }
     let result = type_at(f, start)
     if result != null { *owner = *result; return true }
     let g = f.graph
@@ -264,10 +322,10 @@ fn checked_type(f: *File, start: i64, owner: *facts.Span) -> bool {
     // R.Cursor in a module template can refer to several declarations
     // in a single graph. Compare all the resolved targets at this byte.
     var found = false
-    var ref = f.refs
-    while ref != null {
-        let link = ref
-        ref = ref.next
+    var item = next_ref(first, start)
+    while item != null {
+        let link = item.ref
+        item = next_ref(item.next, start)
         if link.site.start != start { continue }
         let target = follow(g, link.target)
         if !valid(g, target) || target.size == 0 { continue }
