@@ -154,6 +154,20 @@ theorem no(): Path(Bool -> Bool, ident(), fixed()) = let x = false in refl`,
 def fixed(v: Bool): Bool -> Bool = λ x: Bool => v
 theorem no(x: Bool): Path(Bool -> Bool, ident(), fixed(x)) = let v = x in refl(fixed(v))`,
         "expected Path(Bool -> Bool, ident, fixed(x))")
+    // The aliases do not grow the judgement. Each doubling still counts
+    // both occurrences, so extending the chain below must exhaust it.
+    let shared = `def require(x: U64, p: Path(U64, x, 0)): Bool = true
+def shared(): Bool =
+    let a = 0 in let b = a in let c = b in let d = c in
+    let e = d in let f = e in let g = f in let h = g in
+    let i = h in let j = i in let k = j in let l = k in
+    let m = l in let n = m in let o = n in let z = o in
+    let p = z+z in let q = p+p in let r = q+q in let s = r+r in
+    let t = s+s in let u = t+t in let v = u+u in let w = v+v in
+    let x = w+w in let y = x+x in let result = y+y in
+    require(result, refl)`
+    accepts(ctx, compiler, shared)
+    rejects(ctx, compiler, replace(ctx.mem, shared, "let a = 0", "let a = 1"), "refl endpoints differ")
     rejects(ctx, compiler, `def require(x: U64, p: Path(U64, x, 0)): Bool = true
 def no(): Bool =
     let a = 0 in let b = a+a in let c = b+b in let d = c+c in
@@ -215,4 +229,114 @@ theorem fstLaw(x: U64): Path(U64, projected(x), x) = refl`
     rejects(ctx, compiler, replace(ctx.mem, applied, "fst((λ y", "snd((λ y"), "conversion work limit exceeded")
     rejects(ctx, compiler, replace(ctx.mem, complete, "path j => selected(x)", "path j => selected(x + 1)"),
         "composition side disagrees with the base at i0")
+}
+
+// Replaying implicit endpoints must not unfold the enclosing function
+// just because its dimension reduced during rechecking.
+pub fn test_restricted_endpoints(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def slow(n: U64, x: U64): U64 =
+    if n == 0 then x else slow(n - 1, x + 1) + slow(n - 1, x + 2)
+def costly(): U64 -> U64 = λ x => slow(32, x)
+def endpoint[x: U64, y: U64](p: Path(U64, x, y)): U64 = y
+def sample(a: U64, b: U64, p: Path(U64, a, b)): U64 =
+    endpoint(path i => costly()(p(rev(i))))
+def floor(a: U64, b: U64, p: Path(U64, a, b)): U64 =
+    endpoint(path i => costly()(p(meet(i, rev(i)))))
+def ceiling(a: U64, b: U64, p: Path(U64, a, b)): U64 =
+    endpoint(path i => costly()(p(join(rev(i), i))))
+def shrink(a: U64, b: U64, p: Path(U64, a, b)):
+    PathP(path j => Path(U64, a, p(j)), refl(a), p) =
+    path j => path i => p(meet(i, j))
+def grow(a: U64, b: U64, p: Path(U64, a, b)):
+    PathP(path j => Path(U64, p(j), b), p, refl(b)) =
+    path j => path i => p(join(j, i))
+def loop(a: U64, b: U64, p: Path(U64, a, b)): Path(U64, a, a) =
+    path i => p(meet(i, rev(i)))`
+    accepts(ctx, compiler, source)
+    rejects(ctx, compiler, replace(ctx.mem, source, "meet(i, j)", "join(i, j)"), "path boundary mismatch at i0")
+    let claim = `theorem collapsed(a: U64, b: U64, p: Path(U64, a, b)):
+    Path(Path(U64, a, a), loop(a, b, p), refl(a)) = refl`
+    rejects(ctx, compiler, format(ctx.mem, f"{source}\n{claim}"), "refl endpoints differ")
+}
+
+// A common application can hide a direct alias in its argument. Compare
+// the alias without normalizing the application or a discarded argument.
+pub fn test_projected_alias(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def slow(n: U64, x: U64): U64 =
+    if n == 0 then x else slow(n - 1, x + 1) + slow(n - 1, x + 2)
+def costly(): U64 -> U64 = λ x => slow(32, x)
+def original(a: U64): Sigma(f: U64 -> U64, Bool) = (λ x => a + x, true)
+def alias(a: U64): Sigma(f: U64 -> U64, Bool) = original(a)
+theorem projected(a: U64, b: U64): Path(U64,
+    costly()(fst(alias(a))(b)), costly()(fst(original(a))(b))) = refl
+theorem reversed(a: U64, b: U64): Path(U64,
+    costly()(fst(original(a))(b)), costly()(fst(alias(a))(b))) = refl`
+    let lazy = `def pack(): Sigma(f: U64 -> U64, U64) = (λ x => 0, 0)
+theorem lazyField(x: U64): Path(U64, fst(pack())(slow(32, x)), fst(pack())(x)) = refl
+def discard(): Sigma(f: U64 -> U64, Bool) -> U64 = λ p => 0
+theorem lazyAlias(x: U64): Path(U64, discard()(alias(slow(32, x))), discard()(original(x))) = refl`
+    accepts(ctx, compiler, format(ctx.mem, f"{source}\n{lazy}"))
+    let quick = replace(ctx.mem, source, "λ x => slow(32, x)", "λ x => x")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "def alias", "opaque alias"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "fst(original(a))", "fst(original(a + 1))"),
+        "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, source, "def alias", "opaque alias"), "conversion work limit exceeded")
+}
+
+// Check each open fiber of a dependent path without first trying to
+// convert it to a constant path over a costly endpoint.
+pub fn test_dependent_fibers(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def slow(n: U64, x: U64): U64 =
+    if n == 0 then x else slow(n - 1, x + 1) + slow(n - 1, x + 2)
+def Family(x: U64): Type = Path(U64, slow(32, x), slow(32, x))
+def move(a: U64, b: U64, p: Path(U64, a, b)):
+    PathP(path i => Family(p(i)), refl(slow(32, a)), refl(slow(32, b))) =
+    path i => refl(slow(32, p(i)))
+def eta(a: U64, b: U64, p: Path(U64, a, b), w:
+    PathP(path i => Family(p(i)), refl(slow(32, a)), refl(slow(32, b)))):
+    PathP(path i => Family(p(i)), refl(slow(32, a)), refl(slow(32, b))) =
+    path i => papp(w, i)`
+    accepts(ctx, compiler, source)
+    accepts(ctx, compiler, replace(ctx.mem, source, "papp(w, i)", "w(i)"))
+    let quick = replace(ctx.mem, source, "slow(32", "slow(0")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "papp(w, i)", "papp(w, rev(i))"), "expected point")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "path i => papp(w, i)", "refl"),
+        "refl requires a constant path family")
+}
+
+// Delay a polymorphic structure or a single-use projected application
+// under another let. Repeated arithmetic must still be evaluated once.
+pub fn test_delayed_structures(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def slow(n: U64, x: U64): U64 =
+    if n == 0 then x else slow(n - 1, x + 1) + slow(n - 1, x + 2)
+def Pair(): Type = Sigma(a: U64, U64)
+def select[A: Type](n: U64, x: A, y: A): A =
+    if slow(32, n) == 0 then x else y
+def through(x: U64): U64 =
+    let p = select[Pair()](x, (x, 1), (0, 2)) in let y = x + 1 in if true then y else fst(p)
+theorem result(x: U64): Path(U64, through(x), x + 1) = refl
+def packed(): Sigma(f: U64 -> U64, Bool) = (λ x => slow(32, x), true)
+theorem delayed(x: U64):
+    let a = fst(packed())(x) in let b = a in Path(U64, b, b) = refl
+def inc(): Sigma(f: U64 -> U64, Bool) = (λ x => x + 1, true)
+theorem shared(): Path(U64,
+    let a = 0 in let b = fst(inc())(a+a) in let c = fst(inc())(b+b) in
+    let d = fst(inc())(c+c) in let e = fst(inc())(d+d) in let f = fst(inc())(e+e) in
+    let g = fst(inc())(f+f) in let h = fst(inc())(g+g) in let j = fst(inc())(h+h) in
+    let k = fst(inc())(j+j) in let l = fst(inc())(k+k) in let m = fst(inc())(l+l) in
+    let n = fst(inc())(m+m) in let o = fst(inc())(n+n) in let q = fst(inc())(o+o) in
+    q, 16383) = refl`
+    accepts(ctx, compiler, source)
+    rejects(ctx, compiler, replace(ctx.mem, source, "if true then y", "if false then y"),
+        "conversion work limit exceeded")
+    rejects(ctx, compiler, replace(ctx.mem, source, "b, b)", "b, 0)"), "conversion work limit exceeded")
+    rejects(ctx, compiler, replace(ctx.mem, source, "16383", "16384"), "refl endpoints differ")
 }

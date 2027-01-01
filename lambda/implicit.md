@@ -42,8 +42,9 @@ Omitted types can resolve to `Bool`, `U64`, `Bytes` or lists of these
 types. The checker uses operators, known function signatures, conditions,
 local definitions and type annotations. It rejects ambiguous declarations
 such as `def sameValue(x, y) = x == y`. Annotating one parameter with
-`Bool` or `U64` fixes both. Keep explicit parameter types in `.jhl` files,
-records, data, opaque and polymorphic declarations. Recursive definitions
+`Bool` or `U64` fixes both. In `.jhl`, write `on: _` to ask
+for this same inference. Use explicit types in records, data, opaque and
+polymorphic declarations. Recursive definitions
 also need an explicit result type and a recognizable decreasing argument.
 
 ## Using an expected type

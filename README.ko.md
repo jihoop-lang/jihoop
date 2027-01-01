@@ -47,6 +47,16 @@ printf 1 | out/jhl run lambda/examples/field.jhl
 out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
 ```
 
+[`jhl port`](lambda/port.ko.md)를 쓰면 직접 편집할 수 있는 Lambda 모듈을
+새 디렉터리에 만듭니다. 변환한 예제는 상대 경로로 `.jhl` 파일만 가져옵니다.
+[홀짝 판별 프로그램](lambda/examples/parity.jhl)은 여기서 얻은 체의 연산을 씁니다.
+
+```sh
+out/jhl port --package libmath ../libmath -o out/switches ../libmath/examples/switches.jhp
+out/jhl run out/switches/libmath/examples/switches.jhl
+printf 1011 | out/jhl run --package math out/switches/libmath lambda/examples/parity.jhl
+```
+
 ## 프로그램과 증명
 
 ```jhl
@@ -66,6 +76,9 @@ def main(b: Bytes): Bytes = cat(change(b, 0), b)
 
 | 예제 | 보여 주는 내용 |
 | --- | --- |
+| [컬렉션](lambda/lib/data/README.ko.md) | 이전 값을 유지하는 수열, 큐와 테이블 및 연산 법칙의 증명 |
+| [UTF-8](lambda/lib/text/README.ko.md) | 유니코드 텍스트 읽기, 검증, 자르기와 뒤집기 |
+| [인덱스가 있는 타입 족](lambda/indexed.ko.md) | 값이 든 슬롯에서만 읽기 |
 | [파일 모듈](lambda/modules.ko.md) | 비공개 함수, 선택적 가져오기와 다시 내보내기 |
 | [암시적 인자](lambda/implicit.ko.md) | 타입과 경로의 양 끝점 추론 |
 | [우주 다형성](lambda/examples/levels.jhl) | 값과 타입에 같은 항등 함수 적용 |

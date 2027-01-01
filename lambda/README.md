@@ -43,6 +43,23 @@ out/jihoop-lambda --target aarch64 -o out/compiler-arm -- lambda/compiler/*.jhl
 out/jihoop-lambda --target x86_64 -o out/compiler-amd -- lambda/compiler/*.jhl
 ```
 
+## Using libraries
+
+Build `jhl` to resolve imports from one entry file. The [collection
+example](lib/data/README.md) counts lines in input order. The [text
+example](lib/text/README.md) validates UTF-8 and counts scalar values.
+
+```sh
+./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
+printf 'red\nblue\nred\n' | out/jhl run lambda/examples/collections.jhl
+printf '한글🙂' | out/jhl run lambda/examples/utf8.jhl
+out/jhl run lambda/examples/slots.jhl
+```
+
+The [slot example](indexed.md) uses a Boolean index to distinguish empty
+slots from initialized ones. For larger projects, [`jhl port`](port.md)
+converts pure Jihoop modules into a standalone tree of `.jhl` sources.
+
 ## Functions and proofs
 
 ```jhl

@@ -106,7 +106,8 @@ The checker still verifies every declaration following the script.
 
 * Braced declarations use level zero for an unconstrained universe
   parameter. Native `.jhl` declarations require a level argument in that
-  situation. An explicit `.{...}` works in both. Nested braced binders
+  situation unless the binder declares a default such as `.{u = 0}`.
+  An explicit `.{...}` works in both. Nested braced binders
   may shadow outer variables. Duplicate parameters are rejected.
 * A `.jhp` file has its own scope. Use `pub` for exports and explicit
   imports for dependencies. Stdin uses ordinary Lambda syntax.
@@ -115,7 +116,8 @@ The checker still verifies every declaration following the script.
   A typed binding can give an anonymous function its expected domain.
 * In a braced theorem statement `x == y` means `Path(x, y)`. A Boolean
   proposition asks for a path to `true`. A braced `theorem` is transparent
-  during checking. In `.jhl`, a `theorem` remains opaque. Use `opaque`
+  during checking. In `.jhl`, a `theorem` remains opaque and
+  `lemma` allows the same unfolding as in braced syntax. Use `opaque`
   to seal a checked body in either syntax.
 * Both forms accept partial calls, multiple arguments to a local function
   and `p(i)` for a path. In a dimension position `~i`, `i & j` and `i | j`
@@ -130,8 +132,10 @@ The checker still verifies every declaration following the script.
 
 ## Scope
 
-This compatibility layer covers a pure subset of Jihoop. The complete
-`libmath/mod.jhp` graph still requires further language features. An
+The 174 files reachable from `libmath/mod.jhp` at `830b61f` each pass as an
+entry point, both in the original syntax and [after conversion to
+Lambda](port.md). Specialized modules outside this graph have separate
+entry points. The pure syntax covers a subset of Jihoop. An
 unsupported declaration or failed proof stops the build with a diagnostic.
 The project driver never invokes the old language frontend on these sources.
 Imperative `fn` declarations, mutation, foreign interfaces and general IO

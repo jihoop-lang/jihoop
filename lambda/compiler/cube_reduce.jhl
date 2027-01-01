@@ -188,20 +188,45 @@ def cPairOrPath(fuel: U64, t: Term): Bool =
     if fuel == 0 then false else
     if is(t, "let") then cPairOrPath(fuel - 1, child(t, 1)) else is(t, "pair") || is(t, "path")
 
-def cReturnsPairOrPath(fuel: U64, env: Env, t: Term): Bool =
+// Count only up to the second occurrence. Overcounting a shadowed
+// binder or reaching the traversal limit keeps the value shared.
+def cUses(fuel: U64, xs: List[Term], key: Bytes, seen: U64): U64 =
+    if fuel == 0 then 2 else
+    if seen >= 2 || empty(xs) then seen else
+    let x = first(xs) in
+    let n = if (x.mentions & nameBit(key)) == 0 then seen else
+            if is(x, "var") && same(x.name, key) then seen + 1 else
+            cUses(fuel - 1, x.kids, key, seen) in
+    cUses(fuel - 1, tail(xs), key, n)
+
+// A sequence of let-bound operations can build a large structure before
+// its first projection. Delay functions, pairs and named result types in
+// that sequence. Keep concrete arithmetic evaluated once before copying.
+def cDelayCall(fuel: U64, env: Env, t: Term, body: Term, key: Bytes): Bool =
+    if is(body, "let") && is(t, "app") && cProjection(child(t, 0)) then
+        cUses(512, terms1(body), key, 0) < 2
+    else
     if not(is(t, "call")) || primitive(t.name) then false else
     let g = global(env, t.name) in
-    cTransparent(g) && cPairOrPath(fuel, g.gBody)
+    if not(cTransparent(g)) then false else
+    // A polymorphic operation can return a concrete word in one call
+    // and a whole structure in the next. Inspect its actual carrier.
+    let ty = if is(g.gResult, "var") then cArgumentFor(g.gParams, t.kids, g.gResult.name)
+             else g.gResult in
+    (is(body, "let") && (is(ty, "call") || is(ty, "pi") || is(ty, "sigma"))) ||
+    cPairOrPath(fuel, g.gBody)
 
 def cVisibleType(t: Term): Bool =
     is(t, "pi") || is(t, "sigma") || is(t, "List") || is(t, "data") || is(t, "Path") || is(t, "Equiv")
 
+// A constructor already exposes its head. A call or projection may also
+// discard most of the binding, e.g. a single operation of a quotient ring.
+def cLazyBody(t: Term): Bool =
+    cVisibleType(t) || is(t, "path") || is(t, "lam") || is(t, "call") || cProjection(t)
+
 def cStep(fuel: U64, work: U64, env: Env, t: Term): CReduction =
     if fuel == 0 then cBlocked(work) else
-    // If the resulting type has a visible head, none of its indices need
-    // to be forced just to tell whether it is a path, function or pair.
-    if is(t, "let") && (is(child(t, 1), "path") || cVisibleType(child(t, 1)) ||
-                        cReturnsPairOrPath(fuel - 1, env, child(t, 0))) then
+    if is(t, "let") && (cLazyBody(cBody(t)) || cDelayCall(fuel - 1, env, child(t, 0), cBody(t), t.name)) then
         cReduct(cEliminate(t, child(t, 0)), work)
     else
     if is(t, "case") then caseStep(fuel - 1, work, env, t) else

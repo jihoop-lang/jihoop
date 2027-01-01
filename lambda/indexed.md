@@ -11,6 +11,15 @@ out/jhl check lambda/examples/indexed.jhp
 out/jhl run lambda/examples/indexed.jhp
 ```
 
+## Passing an indexed family to another function
+
+Run `out/jhl run lambda/examples/slots.jhl` to print `42`. In the [native
+example](examples/slots.jhl), `Slot(A, true)` can only be constructed with
+a value of type `A`. The type of `read` depends on this index. At `true`
+it returns the stored value. At `false` it returns a Boolean. Both
+`Ready(Slot, U64)` and `Available(Slot(U64))` reduce to `Slot(U64, true)`.
+Replacing `filled(U64, 42)` with `idle(U64)` makes the call to `load` ill-typed.
+
 ## Choosing the result type of a match
 
 ```jhp

@@ -46,6 +46,16 @@ original switches example from this directory.
 out/jhl run --package libmath ../libmath ../libmath/examples/switches.jhp
 ```
 
+Use [`jhl port`](lambda/port.md) to generate editable Lambda modules in a
+new directory. The converted example imports only relative `.jhl` paths.
+The [parity program](lambda/examples/parity.jhl) uses its field operations.
+
+```sh
+out/jhl port --package libmath ../libmath -o out/switches ../libmath/examples/switches.jhp
+out/jhl run out/switches/libmath/examples/switches.jhl
+printf 1011 | out/jhl run --package math out/switches/libmath lambda/examples/parity.jhl
+```
+
 ## A program and a proof
 
 ```jhl
@@ -65,6 +75,9 @@ for every byte string and index.
 
 | Try | What it demonstrates |
 | --- | --- |
+| [Collections](lambda/lib/data/README.md) | Persistent sequences, queues and tables with checked laws |
+| [UTF-8](lambda/lib/text/README.md) | Decode, validate, slice and reverse Unicode text |
+| [Indexed families](lambda/indexed.md) | Reading only from a filled slot |
 | [File modules](lambda/modules.md) | Private helpers, selective imports and public re-exports |
 | [Dependent arguments](lambda/implicit.md) | Inferring types and both endpoints of paths |
 | [Universe polymorphism](lambda/examples/levels.jhl) | One identity function for values and types |

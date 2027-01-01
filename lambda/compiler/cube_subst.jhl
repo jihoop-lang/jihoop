@@ -1,8 +1,7 @@
 // Simultaneous capture-avoiding substitution on checked terms.
 // A param in the environment pairs a variable name with its replacement.
 // Looking up a variable returns that term verbatim, never a second substitution.
-def cBinder(t: Term): Bool =
-    is(t, "pi") || is(t, "sigma") || is(t, "lam") || is(t, "let") || is(t, "path")
+def cBinder(t: Term): Bool = bindsName(t.tag)
 
 def cBody(t: Term): Term =
     if is(t, "path") then child(t, 0) else child(t, 1)
@@ -22,19 +21,33 @@ def cReplacement(xs: List[Term], key: Bytes): Term =
 // Failure to examine the whole tree is treated as a possible capture.
 def cMentions(fuel: U64, t: Term, key: Bytes): Bool =
     if fuel == 0 then true else if len(key) == 0 then false else
-    // Only a negative result is conclusive. Colliding names still
-    // go through the exact, capture-avoiding traversal below.
-    if (t.mentions & nameBit(key)) == 0 then false else
-    ((is(t, "var") || is(t, "param") || is(t, "localDef") || cBinder(t)) && same(t.name, key)) ||
-    cAnyMention(fuel - 1, t.kids, key)
+    let exact = dollarBit(key) in
+    if exact != 0 then (t.dollars & exact) != 0 else cFindName(fuel, t, key, nameBit(key))
+
+def cFindName(fuel: U64, t: Term, key: Bytes, bit: U64): Bool =
+    if fuel == 0 then true else
+    // A hash match is only a hint. Check actual names on collisions.
+    if (t.mentions & bit) == 0 then false else
+    (same(t.name, key) && mentionsName(t.tag)) || cFindIn(fuel - 1, t.kids, key, bit)
+
+def cFindIn(fuel: U64, xs: List[Term], key: Bytes, bit: U64): Bool =
+    if fuel == 0 then true else
+    if empty(xs) then false else
+    cFindName(fuel - 1, first(xs), key, bit) || cFindIn(fuel - 1, tail(xs), key, bit)
 
 def cAnyMention(fuel: U64, xs: List[Term], key: Bytes): Bool =
     if fuel == 0 then true else
     if empty(xs) then false else
-    cMentions(fuel - 1, headOr(xs, none()), key) || cAnyMention(fuel - 1, tail(xs), key)
+    cMentions(fuel - 1, first(xs), key) || cAnyMention(fuel - 1, tail(xs), key)
+
+def cChooseName(n: U64, conflict: U64, candidate: Bytes): Bytes =
+    if n == 0 then "" else
+    if (conflict & 1) == 0 then candidate else cChooseName(n - 1, conflict >> 1, cat("$", candidate))
 
 def cFresh(fuel: U64, xs: List[Term], candidate: Bytes): Bytes =
     if fuel == 0 then "" else
+    let mask = if same(candidate, "$") then termDollars(xs, 0) else 0 - 1 in
+    if mask != 0 - 1 then cChooseName(fuel, mask, candidate) else
     if cAnyMention(4096, xs, candidate) then cFresh(fuel - 1, xs, cat("$", candidate))
     else candidate
 
@@ -74,6 +87,50 @@ def cReplace(fuel: U64, input: Term, env: List[Term]): Term =
     if fuel == 0 then cPoison() else
     if empty(env) then input else cReplaceTree(fuel, input, env, cKeys(env, 0))
 
+def cAbsorbs(op: Bytes, x: Term, y: Term): Bool =
+    is(y, op) && (sameTerm(x, child(y, 0)) || sameTerm(x, child(y, 1)))
+
+// Keep free dimensions in reduced positions after a face restriction.
+// For example, under t = i1 the expression i & (~k | t) cannot still
+// depend on k when contracting a path in that direction.
+def cRestrictAxis(t: Term, xs: List[Term]): Term =
+    let x = first(xs) in
+    if is(t, "rev") then
+        if is(x, "i0") then atom("i1") else if is(x, "i1") then atom("i0") else
+        if is(x, "rev") then first(x.kids) else replaceKids(t, xs)
+    else
+        let y = first(tail(xs)) in
+        let fixed = if is(t, "meet") then "i0" else "i1" in
+        let unit = if is(t, "meet") then "i1" else "i0" in
+        if is(x, fixed) || is(y, unit) then x else
+        if is(y, fixed) || is(x, unit) then y else
+        let dual = if is(t, "meet") then "join" else "meet" in
+        if sameTerm(x, y) || cAbsorbs(dual, x, y) then x else
+        if cAbsorbs(dual, y, x) then y else replaceKids(t, xs)
+
+// A restriction can expose an endpoint under reversal, meet or join.
+// Fold constants without distributing an open dimension. In particular,
+// i and rev(i) are independent generators, not complementary booleans.
+def cRestrictedEndpoint(fuel: U64, r: Term): Term =
+    if fuel == 0 then none() else
+    if is(r, "i0") || is(r, "i1") then r else
+    if not(cDimOp(r)) then none() else
+    let x = cRestrictedEndpoint(fuel - 1, child(r, 0)) in
+    if is(r, "rev") then
+        if not(has(x)) then none() else atom(if is(x, "i0") then "i1" else "i0")
+    else
+        let absorbing = if is(r, "meet") then "i0" else "i1" in
+        if is(x, absorbing) then x else
+        let y = cRestrictedEndpoint(fuel - 1, child(r, 1)) in
+        if is(y, absorbing) || has(x) then y else none()
+
+def cRestrictedPoint(t: Term, children: List[Term], keys: U64): Term =
+    let r = termAt(children, 1) in
+    let dim = if cDimOp(r) && (child(t, 1).mentions & keys) != 0 && (r.cost & maxTermSize()) < cAllowance()
+              then cRestrictedEndpoint(512, r) else r in
+    if is(dim, "i0") then termAt(children, 2) else
+    if is(dim, "i1") then termAt(children, 3) else replaceKids(t, children)
+
 def cReplaceTree(fuel: U64, input: Term, env: List[Term], keys: U64): Term =
     if fuel == 0 then cPoison() else
     if (input.cost & maxTermSize()) == maxTermSize() then cPoison() else
@@ -92,7 +149,8 @@ def cReplaceTree(fuel: U64, input: Term, env: List[Term], keys: U64): Term =
     // point endpoint no longer needs the other fields of its subject.
     if (is(t, "fst") || is(t, "snd")) && is(first(children), "pair") then
         child(first(children), if is(t, "fst") then 0 else 1) else
-    if is(t, "point") then cBoundaryValue(replaceKids(t, children)) else
+    if cDimOp(t) then cRestrictAxis(t, children) else
+    if is(t, "point") then cRestrictedPoint(t, children, keys) else
     if is(t, "box") then
         let box = replaceKids(t, children) in cBoxBoundary(fuel - 1, box, cBoxSides(box))
     else
@@ -108,18 +166,42 @@ def cBounded(t: Term): Term =
 def subst(t: Term, key: Bytes, x: Term): Term =
     if len(key) == 0 then t else cBounded(cReplace(4096, t, terms1(param(key, x))))
 
-// Close an open judgement over its local definitions, newest first.
-// Do this before opening binders or unfolding globals. A global lambda
-// may bind a variable whose name matches an unrelated local definition.
-// Charge each substitution, including copies of earlier let values.
+// Collect only the local values used by this judgement or a later value
+// it needs. The environment is newest first, so prepending each value
+// leaves its own dependencies ahead of it.
+def cNeededDefs(xs: List[Term], t: Term, needed: List[Term], bits: U64): List[Term] =
+    if empty(xs) then needed else
+    let p = first(xs) in
+    if not(is(p, "localDef")) || (bits & nameBit(p.name)) == 0 ||
+       not(cMentions(4096, t, p.name) || cAnyMention(4096, needed, p.name)) then
+        cNeededDefs(tail(xs), t, needed, bits)
+    else
+        let value = child(p, 1) in
+        cNeededDefs(tail(xs), t, cons(param(p.name, value), needed), bits | value.mentions)
+
+// Close each referenced definition once, then substitute all of them in
+// the judgement at once. Charge every new tree, counting repeated uses
+// by occurrence. Aliases no longer copy the whole judgement at each step.
+def cOpenDefs(xs: List[Term], work: U64, t: Term, env: List[Term], bits: U64): CReduction =
+    if work == 0 then cExhausted() else
+    if empty(xs) then
+        if empty(env) then cReuse(t, work) else cReduct(cReplaceTree(4096, t, env, bits), work)
+    else
+        let item = first(xs) in
+        let value = child(item, 0) in
+        let step = if (value.mentions & bits) == 0 then cReuse(value, work)
+                   else cReduct(cReplaceTree(4096, value, env, bits), work) in
+        if step.cWork == 0 then cExhausted() else
+        let next = cons(param(item.name, step.cResult), env) in
+        cOpenDefs(tail(xs), step.cWork, t, next, bits | nameBit(item.name))
+
+// Close the open judgement before opening binders or unfolding globals.
+// A global lambda may bind a name used by an unrelated local definition.
 def cExposeLets(xs: List[Term], work: U64, t: Term): CReduction =
     if work == 0 || cBad(t) then cExhausted() else
-    if empty(xs) || (empty(t.kids) && not(is(t, "var"))) then cReuse(t, work) else
-    let p = first(xs) in
-    if not(is(p, "localDef") && cMentions(4096, t, p.name)) then cExposeLets(tail(xs), work, t) else
-    let value = cReplace(4096, t, terms1(param(p.name, child(p, 1)))) in
-    let next = cReduct(value, work) in
-    cExposeLets(tail(xs), next.cWork, next.cResult)
+    if empty(xs) || t.mentions == 0 then cReuse(t, work) else
+    let needed = cNeededDefs(xs, t, nil[Term](), t.mentions) in
+    cOpenDefs(needed, work, t, nil[Term](), 0)
 
 def cZipReplacements(xs: List[Term], args: List[Term]): List[Term] =
     if empty(xs) then

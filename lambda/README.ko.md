@@ -42,6 +42,23 @@ out/jihoop-lambda --target aarch64 -o out/compiler-arm -- lambda/compiler/*.jhl
 out/jihoop-lambda --target x86_64 -o out/compiler-amd -- lambda/compiler/*.jhl
 ```
 
+## 라이브러리 사용하기
+
+`jhl`을 빌드하면 진입 파일 하나에서 시작해 필요한 파일을 찾아옵니다.
+[컬렉션 예제](lib/data/README.ko.md)는 입력 순서대로 줄의 출현 횟수를 세고,
+[텍스트 예제](lib/text/README.ko.md)는 UTF-8을 검증하고 스칼라 값을 셉니다.
+
+```sh
+./bootstrap/jihoop-"$(uname -m)"-linux build jhl --offline -O3
+printf 'red\nblue\nred\n' | out/jhl run lambda/examples/collections.jhl
+printf '한글🙂' | out/jhl run lambda/examples/utf8.jhl
+out/jhl run lambda/examples/slots.jhl
+```
+
+[슬롯 예제](indexed.ko.md)는 불리언 인덱스로 빈 슬롯과 값이 든 슬롯을
+구분합니다. 더 큰 프로젝트에서는 [`jhl port`](port.ko.md)로 순수 Jihoop
+모듈을 독립적으로 쓸 수 있는 `.jhl` 소스로 바꿀 수 있습니다.
+
 ## 함수와 증명
 
 ```jhl

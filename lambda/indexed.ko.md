@@ -11,6 +11,16 @@ out/jhl check lambda/examples/indexed.jhp
 out/jhl run lambda/examples/indexed.jhp
 ```
 
+## 다른 함수에 타입 족 넘기기
+
+`out/jhl run lambda/examples/slots.jhl`은 `42`를 출력합니다.
+[슬롯 예제](examples/slots.jhl)의 `Slot(A, true)`는 `A` 타입의 값이 있어야
+만들 수 있습니다. `read`의 결과 타입은 이 인덱스에 따라 달라집니다.
+`true`일 때는 저장한 값을, `false`일 때는 불리언을 돌려줍니다.
+`Ready(Slot, U64)`와 `Available(Slot(U64))`는 모두 `Slot(U64, true)`로
+계산됩니다. `filled(U64, 42)`를 `idle(U64)`로 바꾸면 `load`에 인자를
+넘길 때 타입 오류가 납니다.
+
 ## 매치의 결과 타입 정하기
 
 ```jhp

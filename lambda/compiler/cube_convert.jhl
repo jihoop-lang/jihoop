@@ -186,13 +186,46 @@ def cExposeHead(fuel: U64, work: U64, env: Env, t: Term, other: Term): CReductio
         cGlobalStep(fuel - 1, work, env, t, nil[Term]())
     else cBlocked(work)
 
-// A single differing argument of a transparent Sigma type may contribute
-// only one projection. If several differ, prefer comparing them once each
-// over duplicating them together throughout the fields and their laws.
-def cSeveralDifferences(xs: List[Term], ys: List[Term], seen: Bool): Bool =
-    if empty(xs) || empty(ys) then false else
-    if sameTerm(first(xs), first(ys)) then cSeveralDifferences(tail(xs), tail(ys), seen) else
-    seen || cSeveralDifferences(tail(xs), tail(ys), true)
+// A differing argument may contribute only one projection. If several
+// arguments differ, or one appears in both fields of the Sigma, compare
+// them once each instead of duplicating them throughout the laws.
+def cCompareIndices(ps: List[Term], xs: List[Term], ys: List[Term], body: Term, seen: Bool): Bool =
+    if empty(ps) || empty(xs) || empty(ys) then false else
+    if sameTerm(first(xs), first(ys)) then cCompareIndices(tail(ps), tail(xs), tail(ys), body, seen) else
+    let key = first(ps).name in
+    seen || (cMentions(4096, child(body, 0), key) && cMentions(4096, child(body, 1), key)) ||
+    cCompareIndices(tail(ps), tail(xs), tail(ys), body, true)
+
+// Try just one transparent alias without evaluating its arguments. This
+// check is optional, so skip it when even a worst-case substitution could
+// exceed the available work. Charge the actual instance before using it.
+def cDirectAlias(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
+    if primitive(a.name) then CDecision(false, work) else
+    let g = global(env, a.name) in
+    if not(cTransparent(g) && is(g.gBody, "call") && same(g.gBody.name, b.name)) then
+        CDecision(false, work)
+    else
+        let bound = (g.gBody.cost & maxTermSize()) * (a.cost & maxTermSize()) in
+        if bound >= cAllowance() || bound >= work then CDecision(false, work) else
+        let step = cReduct(substMany(g.gBody, g.gParams, a.kids), work) in
+        CDecision(step.cWork != 0 && cAlpha(fuel, nil[Term](), step.cResult, b), step.cWork)
+
+// An alias can be the only difference under a chain of projections and
+// applications. Peel identical contexts without opening a binder. Full
+// congruence here could evaluate arguments that the function discards.
+def cSpineAlias(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
+    if fuel == 0 || work == 0 || not(same(a.tag, b.tag)) then CDecision(false, work) else
+    if cProjection(a) then cSpineAlias(fuel - 1, work - 1, env, child(a, 0), child(b, 0)) else
+    if is(a, "app") then
+        if sameTerm(child(a, 0), child(b, 0)) then
+            cSpineAlias(fuel - 1, work - 1, env, child(a, 1), child(b, 1))
+        else if sameTerm(child(a, 1), child(b, 1)) then
+            cSpineAlias(fuel - 1, work - 1, env, child(a, 0), child(b, 0))
+        else CDecision(false, work)
+    else if not(is(a, "call")) || same(a.name, b.name) then CDecision(false, work) else
+    let left = cDirectAlias(fuel - 1, work, env, a, b) in
+    if left.cEqual || left.cRemaining == 0 then left else
+    cDirectAlias(fuel - 1, left.cRemaining, env, b, a)
 
 // Congruence can avoid duplicating a shared binding or unfolding an open
 // recursive call. For different let bodies, compare after substitution so
@@ -212,7 +245,7 @@ def cUseCongruence(env: Env, a: Term, b: Term): Bool =
     if not(is(a, "call") && is(b, "call")) then false else
     if primitive(a.name) then true else
     let g = global(env, a.name) in
-    not(cTransparent(g) && is(g.gBody, "sigma")) || cSeveralDifferences(a.kids, b.kids, false)
+    not(cTransparent(g) && is(g.gBody, "sigma")) || cCompareIndices(g.gParams, a.kids, b.kids, g.gBody, false)
 
 def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if fuel == 0 then CDecision(false, 0) else
@@ -223,9 +256,12 @@ def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if cAtBoundary(a) || cAtBoundary(b) then
         cCompare(fuel - 1, work - 1, env, cBoundaryValue(a), cBoundaryValue(b))
     else
+    let alias = if is(a, "app") || cProjection(a) then cSpineAlias(fuel - 1, work - 1, env, a, b)
+                else CDecision(false, work - 1) in
+    if alias.cEqual || alias.cRemaining == 0 then alias else
     let common = cUseCongruence(env, a, b) in
-    let args = if common then cConvKids(fuel - 1, work - 1, env, a.kids, b.kids)
-               else CDecision(false, work - 1) in
+    let args = if common then cConvKids(fuel - 1, alias.cRemaining, env, a.kids, b.kids)
+               else alias in
     if args.cEqual || args.cRemaining == 0 then args else
     let firstStep = cExposeHead(fuel - 1, args.cRemaining, env, a, b) in
     if has(firstStep.cResult) then cCompare(fuel - 1, firstStep.cWork, env, firstStep.cResult, b) else
