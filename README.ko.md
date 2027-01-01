@@ -1,6 +1,6 @@
 # Jihoop 0.33.0
 
-> 복구 릴리스 계열: [설계·호환성·검증 안내](RECOVERY.ko.md). 기존 `.jhp` 언어를 지원합니다.
+> 복구 릴리스 계열: [설계·호환성·검증 안내](RECOVERY.ko.md). 기존 `.jhp` 언어를 지원합니다. 순수 함수형 Lambda 연구는 [jihoop-lambda](https://github.com/jihoop-lang/jihoop-lambda)에서 별도로 보존합니다.
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
