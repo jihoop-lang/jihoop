@@ -67,6 +67,20 @@ out/jihoop build --target aarch64-linux -o out/answer-arm examples/closure.jhl
 오류가 있으면 파일 이름과 줄 번호, 바이트 단위 열 번호를 표준 오류로
 보내고 상태 1로 종료합니다.
 
+진입 파일 자리에 `-` 하나를 쓰면 프로젝트 안에서도 표준 입력으로
+코드를 받습니다. 상대 경로는 현재 폴더 기준으로 해석합니다. 프로젝트의
+패키지 설정은 유지하고 기본 진입 파일과 출력 경로는 건너뜁니다.
+
+```sh
+printf 'def main(): Bytes = "42\\n"\n' | out/jihoop run -
+printf 'theorem twice(): Path(U64, 21 + 21, 42) = refl\n' | out/jihoop prove -
+```
+
+`check`, `prove`, `build`, `run`, `object`, `header`, `verify`에서 이 방식을
+지원합니다. 컴파일러가 표준 입력을 끝까지 읽으므로 프로그램이 입력을
+받아야 할 때는 소스 파일 이름을 지정하세요. `run - -- Ada`처럼 인자를
+넘길 수 있습니다. 소스 잠금에는 디스크에 저장된 파일이 필요합니다.
+
 ## 라이브러리 사용하기
 
 [컬렉션 예제](../lib/data/README.ko.md)는 입력 순서대로 줄별 출현 횟수를

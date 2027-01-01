@@ -67,6 +67,20 @@ entry is given, `check` uses `jihoop.project` or reads stdin when there is
 no project entry. A source error exits 1 and reports the filename, line
 and byte column on stderr.
 
+Use a single `-` for source on stdin even inside a project. Relative
+imports start at the current directory. The project's package mappings
+still apply, while its default entry and output are ignored.
+
+```sh
+printf 'def main(): Bytes = "42\\n"\n' | out/jihoop run -
+printf 'theorem twice(): Path(U64, 21 + 21, 42) = refl\n' | out/jihoop prove -
+```
+
+This works with `check`, `prove`, `build`, `run`, `object`, `header` and
+`verify`. The compiler reads through end of input. To send input to the
+program itself, name a source file. `run - -- Ada` still passes `Ada` as
+an argument. A source lock requires files on disk.
+
 ## Using libraries
 
 The [collection example](../lib/data/README.md) counts lines in input
