@@ -140,6 +140,23 @@ U64 exit status, Bytes for stdout, or a record declared as
 The generated Linux adapter handles OS reads and writes. Functions
 never inspect hidden process state.
 
+## Words with a checked width
+
+[Word(n)](lib/width.jhl) pairs a U64 with paths showing that
+`1 <= n <= 64` and masking to n bits leaves the value unchanged.
+`exactWord` requires both proofs. `truncateWord` computes the low bits,
+and `checkedWord` returns a sum that reports a possible overflow.
+Narrowing and signed or unsigned widening check their direction.
+The [sensor example](examples/width.jhl) decodes a signed 12-bit reading.
+The input below gives `-10.1250 C`.
+
+```sh
+cat lambda/lib/width.jhl lambda/lib/width_laws.jhl lambda/examples/width.jhl |
+    out/jihoop-lambda > out/sensor
+chmod +x out/sensor
+printf '\365\340' | out/sensor
+```
+
 ## Reactive programs and freestanding code
 
 The [stream example](examples/stream.jhl) normalizes CR, LF and CRLF.

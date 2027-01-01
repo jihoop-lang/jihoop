@@ -136,6 +136,22 @@ def main(input: Bytes): Bytes = cat(fill(len(input), input), input)
 [바이너리 프레임 예제](examples/frame.jhl)에서 실패 결과를 표현하는 방법을
 볼 수 있습니다. 운영체제와의 통신은 생성한 Linux 진입 코드가 담당합니다.
 
+## 비트 폭을 검사하는 워드
+
+[Word(n)](lib/width.jhl)은 U64 값과 두 가지 증명을 묶습니다. 폭이 1~64이고
+하위 n비트만 취해도 값이 그대로라는 증명입니다. `exactWord`는 두 증명을 모두
+요구합니다. `truncateWord`는 하위 비트를 취하고, `checkedWord`는 범위를
+벗어난 경우를 구별해 반환합니다. 축소와 부호 확장, 영 확장은 변환 방향도
+검사합니다. [온도 센서 예제](examples/width.jhl)는 12비트 부호 있는 값을
+읽습니다. 다음 입력은 `-10.1250 C`로 표시됩니다.
+
+```sh
+cat lambda/lib/width.jhl lambda/lib/width_laws.jhl lambda/examples/width.jhl |
+    out/jihoop-lambda > out/sensor
+chmod +x out/sensor
+printf '\365\340' | out/sensor
+```
+
 ## 입력에 즉시 반응하거나 다른 프로그램에 연결하기
 
 [스트림 예제](examples/stream.jhl)는 줄바꿈을 LF로 통일합니다.
