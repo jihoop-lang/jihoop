@@ -1,0 +1,117 @@
+import "../../testing/lsp.jhp" as l
+import "../../compiler/lsp/changes.jhp" as changes
+import "../../compiler/lsp/protocol.jhp" as wire
+import std.arena { Buffer }
+import std.json
+import std.string { to_c, view }
+import std.task { Context }
+import std.testing { expect, expect_equal }
+import std.text { join, repeat }
+import std.vec
+
+// Rename in both directions, adjusting later columns after each earlier edit.
+pub fn test_positions(ctx: *Context) {
+    let file = l.uri(ctx, "columns.jhp")
+    let encodings: [3]str = ["utf-8", "utf-16", "utf-32"]
+    let columns = [16, 14, 13]
+    for i, encoding in encodings {
+        let c = l.start(ctx, encoding, false)
+        let at = columns[i]
+        let width = if i == 0 { 3 } else { 1 }
+        let second = at + width + 2
+        l.open(c, file, "let 값 = 42\r\n/*🌱*/println(값, 값)\r\n")
+        l.change(c, file, 2, [
+                l.edit(c, l.span(1, second, second + width), "점수"),
+                l.edit(c, l.span(1, at, at + width), "점수"),
+                l.edit(c, l.span(0, 4, 4 + width), "점수"),
+            ])
+        l.query(c, 1, "definition", file, 1, second + width)
+        l.change(c, file, 3, [
+                l.edit(c, l.span(0, 4, 4 + 2 * width), "x"),
+                l.edit(c, l.span(1, at, at + 2 * width), "x"),
+                l.edit(c, l.span(1, at + 3, at + 3 + 2 * width), "x"),
+            ])
+        l.query(c, 2, "definition", file, 1, at + 3)
+        l.run(c)
+        l.counts(c, file, [0, 0, 0])
+        l.location(l.result(c, 1), file, l.span(0, 4, 4 + 2 * width))
+        l.location(l.result(c, 2), file, l.span(0, 4, 5))
+    }
+}
+
+// A late invalid range must undo earlier edits, even a full replacement.
+pub fn test_rollback(ctx: *Context) {
+    let c = l.session(ctx)
+    let file = l.uri(ctx, "rollback.jhp")
+    l.open(c, file, "let score = 42\nprintln(score)")
+    let full: str = `{"text":"// 🎏\r\nprintln(false)"}`
+    let prefix = l.edit(c, l.span(1, 8, 13), "true")
+    l.change(c, file, 2, [full, prefix, l.edit(c, l.span(0, 4, 5), "x")])
+    l.query(c, 1, "definition", file, 1, 8)
+    l.change(c, file, 2, [full, prefix, l.edit(c, l.span(0, 3, 5), "ok")])
+    l.run(c)
+    l.counts(c, file, [0, 0])
+    l.location(l.result(c, 1), file, l.span(0, 4, 9))
+    expect_equal(l.integer(l.publication(c, file, 1), "version"), 2)
+}
+
+// Exercise the same byte budget as the server without allocating 16 MiB.
+fn apply(c: *l.Client, input: str, edits: []str, limit: i64) -> *Buffer {
+    let a = c.ctx.mem
+    var source = wire.source(a, to_c(a, input), input.len)
+    let items = json.decode(a, join(a, ["[", join(a, edits, ","), "]"], ""))
+    expect(items != null)
+    changes.apply(a, &source, items.first, wire.Utf16, limit)
+}
+
+// Form CRLF by deleting the gap between its bytes, then form one by inserting LF.
+pub fn test_line_breaks(ctx: *Context) {
+    let c = l.client(ctx)
+    let result = apply(c, "x\rA\nb", [
+            l.edit(c, l.span(1, 0, 1), ""),
+            l.edit(c, l.span(1, 0, 1), "한😀"),
+            l.edit(c, l.span(0, 1, 1), "\r"),
+            l.edit(c, l.span(1, 0, 0), "\n"),
+            l.edit(c, l.span(2, 1, 3), "a"),
+            l.edit(c, l.span(0, 0, 1), ""),
+            `{"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":1}},"text":"Y\r"}`,
+            l.edit(c, l.span(1, 99, 100), "\n"),
+        ], 16)
+    expect(result != null)
+    expect_equal(str(view(result)), "Y\ra\n")
+}
+
+// Check each intermediate size, even if the next edit shrinks the file.
+pub fn test_limits(ctx: *Context) {
+    let c = l.client(ctx)
+    let remove = l.edit(c, l.span(0, 0, 1), "")
+    let insert = l.edit(c, l.span(0, 0, 0), "😀")
+    let clear: str = `{"text":""}`
+    expect(apply(c, "x", [insert], 4) == null)
+    expect(apply(c, "x", [insert, clear], 4) == null)
+    expect(apply(c, "x", [remove, insert, remove], 4) == null)
+    expect(apply(c, "x", [remove, `{"text":"\u0000"}`], 4) == null)
+    let exact = apply(c, "x", [remove, insert], 4)
+    expect(exact != null)
+    expect_equal(str(view(exact)), "😀")
+    let empty = apply(c, "", [clear, clear], 0)
+    expect(empty != null)
+    expect_equal(empty.len, 0)
+}
+
+// A reverse sweep of a thousand lines leaves one checked, navigable document.
+pub fn test_many_lines(ctx: *Context) {
+    let file = l.uri(ctx, "many.jhp")
+    let c = l.session(ctx)
+    let n = 1024
+    let lines = repeat(ctx.mem, "/*🌱*/println(값)\r\n", n)
+    l.open(c, file, format(ctx.mem, f"let 값 = 42\r\n{lines}"))
+    let edits = vec.new(str, ctx.mem)
+    for i in 0..n { vec.push(edits, l.edit(c, l.span(n - i, 14, 15), "score")) }
+    vec.push(edits, l.edit(c, l.span(0, 4, 5), "score"))
+    l.change(c, file, 2, vec.view(edits))
+    l.query(c, 1, "definition", file, n, 14)
+    l.run(c)
+    l.counts(c, file, [0, 0])
+    l.location(l.result(c, 1), file, l.span(0, 4, 9))
+}

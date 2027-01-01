@@ -1,0 +1,182 @@
+import "../../lib/std/arena.jhp" *
+import "../../lib/std/bytes.jhp" { copy_bytes, move_within }
+import "../../lib/std/utf8.jhp" as utf8
+import "../../lib/std/internal/json.jhp" as json
+import "protocol.jhp" { Encoding, Text, PositionCursor, next_line, units, offset }
+
+// A didChange batch addresses the document produced by each preceding
+// edit. Keep the prefix [0, left) and suffix [right, len) in a scratch
+// buffer. The cursor is at the end of the prefix. An ordered rename
+// moves the gap across the file once instead of rebuilding every line.
+struct EditBuffer {
+    data: [var]u8, left: i64, right: i64
+    line: i64, column: i64, encoding: Encoding
+}
+
+// Walk a contiguous piece, clamping a position past the line to its end.
+// Reject positions inside a scalar or on a nonexistent line.
+fn advance_edit(data: *u8, end: i64, start: i64, row: i64, col: i64,
+    line: i64, ch: i64, encoding: Encoding) -> PositionCursor {
+    var i = start
+    var n = col
+    let invalid = PositionCursor { offset: -1, column: 0 }
+    if line < row || ch < 0 || (line == row && ch < col) { return invalid }
+    for _ in row..line {
+        if i == end { return invalid }
+        i = next_line(data, i, end)
+        if data[i - 1] != '\n' && data[i - 1] != '\r' { return invalid }
+        n = 0
+    }
+    while n < ch && i < end && data[i] != '\r' && data[i] != '\n' {
+        let cp = utf8.decode(data + i, end - i)
+        n += units(cp, encoding)
+        i += cp.width
+    }
+    if n > ch { return invalid }
+    PositionCursor { offset: i, column: n }
+}
+
+fn rewind_edit(g: *EditBuffer, line: i64, ch: i64) -> PositionCursor {
+    let data = g.data.data
+    var i = g.left
+    if line == g.line {
+        // JSON text is valid UTF-8. Walk back to each scalar's lead
+        // byte so reverse-order edits on one long line stay linear.
+        var column = g.column
+        while column > ch && i > 0 {
+            let end = i
+            i -= 1
+            while i > 0 && (data[i] & 0xc0) == 0x80 { i -= 1 }
+            column -= units(utf8.decode(data + i, end - i), g.encoding)
+        }
+        if column != ch { i = -1 }
+        return PositionCursor { offset: i, column }
+    }
+    var row = g.line
+    while true {
+        while i > 0 && data[i - 1] != '\n' && data[i - 1] != '\r' { i -= 1 }
+        if row == line { break }
+        if i == 0 { return PositionCursor { offset: -1, column: 0 } }
+        i -= 1
+        if data[i] == '\n' && i > 0 && data[i - 1] == '\r' { i -= 1 }
+        row -= 1
+    }
+    advance_edit(data, g.left, i, line, 0, line, ch, g.encoding)
+}
+
+fn move_edit(g: *EditBuffer, pos: *json.Value) -> bool {
+    let line = json.integer(json.field(pos, "line"))
+    let ch = json.integer(json.field(pos, "character"))
+    if line < 0 || ch < 0 { return false }
+    if line < g.line || (line == g.line && ch < g.column) {
+        let p = rewind_edit(g, line, ch)
+        let n = g.left - p.offset
+        if p.offset < 0 || !move_within(g.data, g.right - n, p.offset, n) { return false }
+        g.left = p.offset
+        g.right -= n
+        g.column = p.column
+    } else {
+        let p = advance_edit(g.data.data, g.data.len, g.right, g.line, g.column, line, ch, g.encoding)
+        let n = p.offset - g.right
+        if p.offset < 0 || !move_within(g.data, g.left, g.right, n) { return false }
+        g.left += n
+        g.right = p.offset
+        g.column = p.column
+    }
+    g.line = line
+    true
+}
+
+// Maintain a cursor on a scalar boundary outside CRLF, even when an
+// insertion or deletion brings a CR and LF from different pieces together.
+fn insert_edit(g: *EditBuffer, text: *json.Value) {
+    let data = g.data.data
+    copy_bytes(data + g.left, text.data, text.size)
+    let end = g.left + text.size
+    var i = g.left
+    while i < end {
+        if data[i] == '\n' || data[i] == '\r' {
+            if data[i] != '\n' || i == 0 || data[i - 1] != '\r' { g.line += 1 }
+            g.column = 0
+            i += 1
+        } else {
+            let cp = utf8.decode(data + i, end - i)
+            g.column += units(cp, g.encoding)
+            i += cp.width
+        }
+    }
+    g.left = end
+    if end > 0 && data[end - 1] == '\r' && g.right < g.data.len && data[g.right] == '\n' {
+        data[end] = '\n'
+        g.left += 1
+        g.right += 1
+    }
+}
+
+// The JSON byte lengths bound the final allocation even if every range
+// inserts without removing anything. Enforce the limit at every step.
+pub fn apply(a: *Arena, t: *Text, first: *json.Value, encoding: Encoding, limit: i64) -> *Buffer {
+    if first == null || t.size > limit { return null }
+    var capacity = t.size
+    var edit = first
+    while edit != null {
+        let text = json.field(edit, "text")
+        if json.text(text) == null || text.size > limit { return null }
+        capacity += text.size
+        if capacity > limit { capacity = limit }
+        edit = edit.next
+    }
+    let out = buffer(a)
+    // The common one-edit notification can use the existing line index.
+    if first.next == null {
+        let range = json.field(first, "range")
+        let text = json.field(first, "text")
+        var start = 0
+        var end = t.size
+        if range != null {
+            start = offset(t, json.field(range, "start"), encoding)
+            end = offset(t, json.field(range, "end"), encoding)
+            if start < 0 || end < start { return null }
+        }
+        let size = t.size - end + start + text.size
+        if size > limit { return null }
+        reserve(out, size)
+        append(out, t.data, start)
+        append(out, text.data, text.size)
+        append(out, t.data + end, t.size - end)
+        return out
+    }
+    var g = zeroed(EditBuffer)
+    g.data = alloc_slice(u8, a, capacity)
+    g.right = capacity - t.size
+    g.encoding = encoding
+    let data = g.data.data
+    copy_bytes(data + g.right, t.data, t.size)
+    edit = first
+    while edit != null {
+        let range = json.field(edit, "range")
+        let text = json.field(edit, "text")
+        if range == null {
+            g.left = 0
+            g.right = capacity - text.size
+            g.line = 0
+            g.column = 0
+            copy_bytes(data + g.right, text.data, text.size)
+        } else {
+            if !move_edit(&g, json.field(range, "start")) { return null }
+            let stop = json.field(range, "end")
+            let line = json.integer(json.field(stop, "line"))
+            let ch = json.integer(json.field(stop, "character"))
+            let end = advance_edit(data, capacity, g.right, g.line, g.column, line, ch, encoding)
+            if end.offset < g.left + text.size { return null }
+            g.right = end.offset
+            insert_edit(&g, text)
+        }
+        edit = edit.next
+    }
+    copy_bytes(data + g.left, data + g.right, capacity - g.right)
+    out.data = data
+    out.cap = capacity
+    out.len = g.left + capacity - g.right
+    out
+}

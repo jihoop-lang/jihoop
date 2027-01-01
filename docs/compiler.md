@@ -546,6 +546,12 @@ entry does not include the file, you see the file's own diagnostic.
 For native projects embedding a `jihoop` source dependency, the server
 uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 
+An editor can send a whole rename in one `textDocument/didChange` notification.
+Each range addresses the text left by the preceding edit. For disjoint edits,
+send the last one first to keep the original positions valid. If any range
+splits a UTF-8 sequence or UTF-16 surrogate pair, or refers to a missing line,
+the server discards the whole batch and keeps the previous document version.
+
 If an editor sends a newer version with identical text, the server republishes
 diagnostics for that version without rechecking files that import it. Saving
 the document or notifying the server of file changes still triggers a check.
