@@ -160,6 +160,9 @@ pub fn encoding_name(encoding: Encoding) -> *u8 {
 // A CRLF terminates one line in every encoding.
 pub struct Text {
     data: *u8, size: i64, lines: []i64
+    private mem: *Arena
+    private encoding: Encoding
+    private points: [var]PositionCursor
 }
 
 pub fn next_line(data: *u8, start: i64, n: i64) -> i64 {
@@ -171,6 +174,7 @@ pub fn next_line(data: *u8, start: i64, n: i64) -> i64 {
 
 pub fn source(a: *Arena, data: *u8, n: i64) -> Text {
     var t = zeroed(Text)
+    t.mem = a
     t.data = data
     t.size = n
     var count = 1
@@ -229,6 +233,63 @@ pub fn offset(t: *Text, pos: *json.Value, encoding: Encoding) -> i64 {
     next_offset(t, line, ch, encoding, &cursor)
 }
 
+// Random requests on a long line cannot share the caller's sequential
+// cursor. Keep one scalar boundary per complete block, extending only
+// as far as needed. The line starting at byte s owns floor(length / B)
+// slots from floor(s / B), so even adjacent long lines never overlap.
+const COLUMN_BLOCK = 512
+
+// An unfilled slot sorts after all visited positions.
+fn earlier_column(p: PositionCursor, key: PositionCursor) -> bool {
+    p.offset != 0 && (key.offset == 0 || p.column < key.column)
+}
+
+fn earlier_byte(p: PositionCursor, key: PositionCursor) -> bool {
+    p.offset != 0 && (key.offset == 0 || p.offset < key.offset)
+}
+
+fn column_slots(t: *Text, start: i64, end: i64, encoding: Encoding) -> [var]PositionCursor {
+    if t.mem == null { return zeroed([var]PositionCursor) }
+    if t.points.len == 0 {
+        t.points = alloc_slice(PositionCursor, t.mem, t.size / COLUMN_BLOCK)
+        t.encoding = encoding
+    }
+    // One encoding is negotiated for the lifetime of a server session.
+    // Other callers can still use the same text with a different encoding.
+    if encoding != t.encoding { return zeroed([var]PositionCursor) }
+    let points = t.points
+    let first = start / COLUMN_BLOCK
+    let limit = first + (end - start) / COLUMN_BLOCK
+    if first < 0 || first > limit || limit > points.len { return zeroed([var]PositionCursor) }
+    points[first..limit]
+}
+
+fn checkpoint(t: *Text, start: i64, end: i64, encoding: Encoding, target: i64, by_column: bool) -> PositionCursor {
+    var best = PositionCursor { offset: start, column: 0 }
+    let line = column_slots(t, start, end, encoding)
+    let limit_position = if target > end { end + 1 } else { target + 1 }
+    let key = PositionCursor { offset: limit_position, column: limit_position }
+    let earlier = if by_column { earlier_column } else { earlier_byte }
+    var lo = sort.lower_bound(line, key, earlier)
+    if lo > 0 && lo <= line.len { best = line[lo - 1] }
+    while lo >= 0 && lo < line.len {
+        if line[lo].offset != 0 { break }
+        let boundary = start + (lo + 1) * COLUMN_BLOCK
+        var next = best
+        while next.offset < boundary {
+            let cp = utf8.decode(t.data + next.offset, end - next.offset)
+            next.column += units(cp, encoding)
+            next.offset += cp.width
+        }
+        line[lo] = next
+        let value = if by_column { next.column } else { next.offset }
+        if value > target { break }
+        best = next
+        lo += 1
+    }
+    best
+}
+
 // A multi-cursor editor can ask about many positions on the same line.
 pub fn next_offset(t: *Text, line: i64, ch: i64, encoding: Encoding, cursor: *PositionCursor) -> i64 {
     if line < 0 || ch < 0 || line >= t.lines.len { return -1 }
@@ -237,6 +298,10 @@ pub fn next_offset(t: *Text, line: i64, ch: i64, encoding: Encoding, cursor: *Po
     var n = cursor.column
     let start = line_start(t, line)
     if i < start || i > end || n > ch { i = start; n = 0 }
+    if ch - n >= COLUMN_BLOCK && end - i >= COLUMN_BLOCK {
+        let p = checkpoint(t, start, end, encoding, ch, true)
+        if p.offset > i { i = p.offset; n = p.column }
+    }
     while i < end && n < ch {
         let cp = utf8.decode(t.data + i, end - i)
         n += units(cp, encoding)
@@ -265,6 +330,10 @@ pub fn next_column(t: *Text, line: i64, at: i64, encoding: Encoding, cursor: *Po
     var n = cursor.column
     let start = line_start(t, line)
     if i < start || i > at { i = start; n = 0 }
+    if at - i >= COLUMN_BLOCK && end - i >= COLUMN_BLOCK {
+        let p = checkpoint(t, start, end, encoding, at, false)
+        if p.offset > i { i = p.offset; n = p.column }
+    }
     while i < at && i < end {
         let cp = utf8.decode(t.data + i, end - i)
         if i + cp.width > at { break }
