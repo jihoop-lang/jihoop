@@ -3,8 +3,11 @@
 // are saved. G14 is the current block limit and G15 is the bump cursor.
 // No data word is ever used as a load or store address by the tracer.
 //
-// An allocation ends with an aligned span including the footer itself.
-// Its low bit records a completed scan, bit 1 a pointer-free buffer.
+// The shadow byte for the last word encodes the aligned span in bits
+// 3..7. Zero means an extended span in a private trailing word. Bits
+// 0,1,2 mean scanned, pointer-free and referenced respectively. Small
+// allocations have no inline metadata. A rewind can leave stale lengths
+// in the middle. Only the byte at each actual end is read as a length.
 // A block's trailer contains
 //   0 mapping base    8 previous limit    16 cursor     24 stack ceiling
 //  32 blocks left    40 retain block  48 dirty  56 bucket link  64 marks
@@ -51,8 +54,9 @@ def gTouch(a: Bool): Bytes =
     let pin = cat(lImm(a, 11, 1), lSave(a, 1, 40, 11)) in
     let whereAt = cat3(lAddr(a, 11, 0, 1), lMov(a, 2, 1), gSub(a, 2, 11)) in
     let index = cat3(gWords(a, 2), lCmp(a, 2, heapMarks() - 1), gWhen(a, gGreater(a), lMov(a, 2, 11))) in
-    let write = if a then cat3(aAdjust(2, 2, 64), aImm(9, 1), aSaveByte(2, 9))
-                else "\xc6\x42\x40\x01" in
+    let armWrite = cat3(aLoadByte(9, 2), aImm(17, 4), aReg(0xaa000000, 9, 9, 17)) in
+    let write = if a then cat3(aAdjust(2, 2, 64), armWrite, aSaveByte(2, 9))
+                else "\x80\x4a\x40\x04" in
     let dirty = cat(lImm(a, 11, 1), lSave(a, 1, 48, 11)) in
     let set = cat3(whereAt, index, cat3(gAdd(a, 2, 1), write, dirty)) in
     cat3(gCompare(a, 0, 1), lIf(a, pin, set), cat(lMov(a, 13, 1), lImm(a, 1, 0)))
@@ -116,48 +120,57 @@ def gRoots(a: Bool, stack: Bool): Bytes =
 
 def gClear(a: Bool): Bytes =
     let init = cat3(lImm(a, 8, 0 - 1), lImm(a, 9, 0), lImm(a, 7, 0)) in
+    let step = cat(lAddr(a, 6, 6, 8), gCompare(a, 6, 5)) in
+    let index = cat(lAddr(a, 6, 14, heapTable()), lAddr(a, 5, 14, heapTrailer())) in
+    let zero = cat(index, gRepeat(a, gLess(a), cat(lSave(a, 6, 0, 7), step))) in
     let low = cat3(lLoad(a, 1, 3, 0), gCompare(a, 1, 8), gWhen(a, gLess(a), lMov(a, 8, 1))) in
     let high = cat(gCompare(a, 3, 9), gWhen(a, gGreater(a), lMov(a, 9, 3))) in
     let flags = cat(lSave(a, 3, 40, 7), lSave(a, 3, 48, 7)) in
-    let end = cat3(lAddr(a, 5, 3, heapTable()), gCompare(a, 3, 14), lWhen(a, true, lAddr(a, 5, 3, heapTrailer()))) in
-    let range = cat3(flags, lAddr(a, 6, 3, 64), end) in
-    let reset = cat3(lSave(a, 6, 0, 7), lAddr(a, 6, 6, 8), gCompare(a, 6, 5)) in
+    let range = cat3(flags, lAddr(a, 6, 3, 64), lAddr(a, 5, 3, heapTable())) in
+    let mask = if a then aReg(0x8a000000, 9, 9, 0) else xRegister(0x21, 11, 0) in
+    let clear = cat3(lLoad(a, 11, 6, 0), mask, lSave(a, 6, 0, 11)) in
+    let reset = cat(lImm(a, 0, 0xfafafafafafafafa), gRepeat(a, gLess(a), cat(clear, step))) in
     let next = cat(lLoad(a, 3, 3, 8), lTest(a, 3)) in
-    let body = cat3(cat3(low, high, range), gRepeat(a, gLess(a), reset), cat(gInsert(a), next)) in
-    cat3(init, lMov(a, 3, 14), gRepeat(a, gDifferent(a), body))
+    let body = cat3(cat3(low, high, range), reset, cat(gInsert(a), next)) in
+    cat3(cat(init, zero), lMov(a, 3, 14), gRepeat(a, gDifferent(a), body))
 
-// Return a nonzero condition if this allocation has any interior mark.
-// G3 is the block, G7 the start and G5 the end including the footer.
+// G6 is the shadow at the end. Test through the first word inclusive.
+// Shadows from inside another object's old extent have NO mark bits
+// after gClear, even if the containing block was partially rewound.
 def gMarked(a: Bool): Bytes =
-    let first = gShadow(a, 6, 3, 5) in
     let stop = cat(lAddr(a, 0, 7, 8), gShadow(a, 1, 3, 0)) in
-    let load = if a then aLoadByte(0, 1) else "\x0f\xb6\x06" in
-    let found = cat(lTest(a, 0), lWhen(a, false, lMov(a, 6, 1))) in
+    let load = if a then cat3(aLoadByte(0, 1), aImm(17, 4), aReg(0xea000000, 0, 0, 17))
+               else "\x0f\xb6\x06\x83\xe0\x04" in
+    let found = lWhen(a, false, lMov(a, 6, 1)) in
     let step = cat3(cat(load, found), lAddr(a, 6, 6, 1), gCompare(a, 6, 1)) in
-    cat3(first, stop, cat(gRepeat(a, gGreater(a) ^ 1, step), lTest(a, 0)))
+    cat3(stop, gRepeat(a, gGreater(a) ^ 1, step), lTest(a, 0))
+
+def gFlags(a: Bool, bits: U64): Bytes =
+    if a then cat(aImm(17, bits), aReg(0xea000000, 31, 9, 17))
+    else cat("\x41\xf6\xc3", byte(bits))
+
+def gEnd(a: Bool): Bytes =
+    let index = cat3(lMov(a, 6, 3), gSub(a, 6, 5), gWords(a, 6)) in
+    let get = if a then aLoadByte(9, 1) else "\x44\x0f\xb6\x1e" in
+    cat3(cat(index, gAdd(a, 6, 3)), lAddr(a, 6, 6, 64), get)
 
 def gScanObject(a: Bool): Bytes =
     let live = cat(lImm(a, 10, 1), lSave(a, 3, 40, 10)) in
-    let flag = cat3(lLoad(a, 11, 5, 0 - 8), lAddr(a, 11, 11, 1), lSave(a, 5, 0 - 8, 11)) in
-    let scan = cat3(lMov(a, 6, 7), lAddr(a, 5, 5, 0 - 8), gRoots(a, false)) in
-    let flat = if a then cat(aImm(17, 2), aReg(0xea000000, 31, 9, 17)) else "\x41\xf6\xc3\x02" in
-    cat3(live, flag, cat(flat, lWhen(a, true, scan)))
+    let flag = if a then cat(aAdjust(17, 9, 1), aSaveByte(1, 17)) else "\x80\x0e\x01" in
+    let size = cat(gFlags(a, 248), lWhen(a, true, lAddr(a, 5, 5, 0 - 8))) in
+    let scan = cat3(size, lMov(a, 6, 7), gRoots(a, false)) in
+    cat3(cat(live, gEnd(a)), flag, cat(gFlags(a, 2), lWhen(a, true, scan)))
 
 // Reverse traversal normally follows the immutable graph in a single
 // pass. Repeat to a fixed point for forward edges and conservative hits.
 // A marked object's words are visited at most once per collection.
-def gObjects(a: Bool, clear: Bool): Bytes =
+def gObjects(a: Bool): Bytes =
     let setup = cat(lLoad(a, 5, 3, 16), lLoad(a, 11, 3, 0)) in
-    let span = cat(lLoad(a, 11, 5, 0 - 8), lMov(a, 7, 5)) in
-    let check = if a then le32(0xf240013f) else "\x41\xf6\xc3\x01" in
-    let undo = lAddr(a, 11, 11, 0 - 1) in
-    let mask = if a then cat(aImm(17, 7), aReg(0x8a200000, 9, 9, 17)) else "\x49\x83\xe3\xf8" in
-    let start = cat(mask, gSub(a, 7, 11)) in
-    let reset = if clear then cat(undo, lSave(a, 5, 0 - 8, 11)) else "" in
-    let marked = cat(reset, start) in
-    let visit = if clear then "" else cat(gMarked(a), lWhen(a, false, gScanObject(a))) in
-    let fresh = cat(start, visit) in
-    let scan = cat3(span, check, lIf(a, fresh, marked)) in
+    let mask = if a then cat(aImm(17, 248), aReg(0xea000000, 6, 9, 17)) else "\x4c\x89\xdf\x48\x83\xe7\xf8" in
+    let size = cat3(gEnd(a), mask, lWhen(a, true, lLoad(a, 7, 5, 0 - 8))) in
+    let start = cat3(lMov(a, 0, 5), gSub(a, 0, 7), lMov(a, 7, 0)) in
+    let visit = cat(gMarked(a), lWhen(a, false, gScanObject(a))) in
+    let scan = cat3(cat(size, start), gFlags(a, 1), lWhen(a, true, visit)) in
     let next = cat3(lMov(a, 5, 7), lLoad(a, 11, 3, 0), gCompare(a, 5, 11)) in
     let loop = gRepeat(a, gGreater(a), cat(scan, next)) in
     cat3(setup, gCompare(a, 5, 11), gWhen(a, gGreater(a), loop))
@@ -167,7 +180,7 @@ def gClosure(a: Bool): Bytes =
     let stack = cat3(lMov(a, 6, 4), lLoad(a, 5, 14, 24), gRoots(a, true)) in
     let start = cat(lImm(a, 10, 0), lMov(a, 3, 14)) in
     let dirty = cat(lLoad(a, 11, 3, 48), lTest(a, 11)) in
-    let visit = cat3(lImm(a, 11, 0), lSave(a, 3, 48, 11), gObjects(a, false)) in
+    let visit = cat3(lImm(a, 11, 0), lSave(a, 3, 48, 11), gObjects(a)) in
     let work = cat(dirty, lWhen(a, false, visit)) in
     let step = cat3(work, lLoad(a, 3, 3, 8), lTest(a, 3)) in
     let pass = cat3(start, gRepeat(a, gDifferent(a), step), lTest(a, 10)) in

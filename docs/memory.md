@@ -42,8 +42,11 @@ an independent flat copy in this implementation.
   allocation block fills and the growth allowance is spent, the running
   thread saves its registers and scans the active stack. It follows
   references through reachable objects and retains backing storage for
-  views. A private mark table records interior references. Reclamation
-  removes whole unused mappings and never moves live values.
+  views. A private table records interior references. Up to 248 aligned
+  bytes, an allocation's size fits in that same table. Larger allocations
+  use an extra word. [Boundary cases](../tests/fixtures/spans.jhl) exercise
+  both layouts. Reclamation frees whole dead mappings and never moves
+  live values.
 - Collection can pause execution. A word that happens to look like an
   address can keep storage alive. One live object can also hold a whole
   mapping. Large live data, deep calls and long computations can still
