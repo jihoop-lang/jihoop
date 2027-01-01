@@ -161,10 +161,15 @@ def cProjectedAlias(env: Env, t: Term, other: Term): Bool =
 
 // An application may be hidden behind a declaration and local definitions.
 // Open the alias first so both sides can expose the same function.
-def cAppliedAlias(env: Env, t: Term, other: Term): Bool =
-    if not(is(t, "call") && is(other, "app")) || primitive(t.name) then false else
+def cAppliedBody(fuel: U64, env: Env, t: Term): Bool =
+    if fuel == 0 || not(is(t, "call")) || primitive(t.name) then false else
     let g = global(env, t.name) in
-    cTransparent(g) && is(cAliasBody(512, g.gBody), "app")
+    if not(cTransparent(g)) then false else
+    let body = cAliasBody(512, g.gBody) in
+    is(body, "app") || cAppliedBody(fuel - 1, env, body)
+
+def cAppliedAlias(env: Env, t: Term, other: Term): Bool =
+    is(other, "app") && cAppliedBody(8, env, t)
 
 def cOperationHead(fuel: U64, t: Term): Term =
     if fuel == 0 then none() else
@@ -257,7 +262,8 @@ def cExposeHead(fuel: U64, work: U64, env: Env, t: Term, other: Term): CReductio
         cStep(fuel - 1, work, env, t)
     else if is(t, "app") && is(other, "app") &&
             (is(child(t, 0), "let") || cProjection(child(t, 0))) &&
-            cNestedProjection(child(other, 0)) then
+            (cNestedProjection(child(other, 0)) ||
+             (is(child(other, 0), "app") && is(cOperationHead(512, child(other, 0)), "call"))) then
         cMapStep(fuel - 1, work, env, child(t, 0), child(t, 1))
     else if is(t, "app") && is(other, "app") && cEliminating(child(t, 0)) &&
             is(cOperationHead(fuel - 1, child(other, 0)), "call") then
@@ -378,7 +384,13 @@ def cUseCongruence(env: Env, a: Term, b: Term): Bool =
     if not(is(a, "call") && is(b, "call")) then false else
     if primitive(a.name) then true else
     let g = global(env, a.name) in
-    not(cTransparent(g) && is(g.gBody, "sigma")) || cCompareIndices(g.gParams, a.kids, b.kids, g.gBody, false)
+    // A projection can discard an expensive field. Leave room for the
+    // actual reduction even if comparing all its arguments is costly.
+    if cTransparent(g) && cProjection(g.gBody) then false else
+    // A structure type may first bind the fields it needs. Compare the
+    // resulting Sigma before forcing unused parts of a single index.
+    let body = cAliasBody(512, g.gBody) in
+    not(cTransparent(g) && is(body, "sigma")) || cCompareIndices(g.gParams, a.kids, b.kids, body, false)
 
 def cNamedOperation(env: Env, a: Term, b: Term): Bool =
     if primitive(a.name) then false else
@@ -394,6 +406,15 @@ def cNeutralProjection(env: Env, t: Term): Bool =
     let x = child(cInnerProjection(512, g.gBody), 0) in
     is(x, "var") && is(cArgumentFor(g.gParams, t.kids, x.name), "var")
 
+def cOpenArgument(xs: List[Term], ys: List[Term]): Bool =
+    if empty(xs) || empty(ys) then false else
+    if (is(first(xs), "var") || is(first(ys), "var")) && not(sameTerm(first(xs), first(ys))) then true else
+    cOpenArgument(tail(xs), tail(ys))
+
+def cPlainOperation(fuel: U64, ty: Term): Bool =
+    if fuel == 0 then false else
+    if is(ty, "pi") then cPlainOperation(fuel - 1, cBody(ty)) else is(ty, "var")
+
 def cSameOperation(fuel: U64, env: Env, x: Term, y: Term): Bool =
     let f = child(x, 0) in
     let g = child(y, 0) in
@@ -404,10 +425,18 @@ def cSameOperation(fuel: U64, env: Env, x: Term, y: Term): Bool =
     else
     let a = cOperationHead(fuel, x) in
     let b = cOperationHead(fuel, y) in
+    // A partial application can expose the same operation as a named
+    // map. Compare the two functions before feeding them a shared value.
+    if is(f, "app") && is(g, "app") && sameTerm(child(x, 1), child(y, 1)) &&
+       ((is(a, "call") && is(b, "lam")) || (is(b, "call") && is(a, "lam"))) then true else
     if not(is(a, "call") && is(b, "call")) then false else
     // Matching declaration names alone says nothing about the supplied
     // arguments. Unfold first when those arguments differ.
-    if same(a.name, b.name) then sameTerm(a, b) && not(cNeutralProjection(env, a))
+    if same(a.name, b.name) then
+        if sameTerm(a, b) then not(cNeutralProjection(env, a)) else
+        let decl = global(env, a.name) in
+        not(cOpenArgument(a.kids, b.kids)) &&
+        (not(cProjection(decl.gBody)) || cPlainOperation(512, decl.gResult))
     else cNamedOperation(env, a, b) || cNamedOperation(env, b, a)
 
 // Trying congruence can avoid expanding a large operation, but it can
@@ -416,10 +445,47 @@ def cSameOperation(fuel: U64, env: Env, x: Term, y: Term): Bool =
 // Only a completed comparison can establish equality. Charge failed
 // attempts too, including the entire probe budget if it runs out.
 def cOperationProbe(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
-    if fuel == 0 || work < 2 || not(is(a, "app") && is(b, "app")) then CDecision(false, work) else
+    if fuel == 0 || work < 2 then CDecision(false, work) else
+    if is(a, "call") && cCalls(b, a.name) && cProjection(global(env, a.name).gBody) then
+        let part = (work - 1) / 4 in
+        let budget = if part < cAllowance() then part else cAllowance() in
+        cBudgetedArguments(fuel - 1, work, budget, env, a, b)
+    else if not(is(a, "app") && is(b, "app")) then CDecision(false, work) else
     if not(cSameOperation(fuel - 1, env, a, b)) then CDecision(false, work) else
     let budget = if work > cAllowance() * 2 then work - cAllowance() else work / 2 in
     cBudgetedArguments(fuel - 1, work, budget, env, a, b)
+
+// A definition may project one field into a shared let. Opening both
+// calls together can expose that let without demanding the other field.
+def cInitialField(env: Env, t: Term): Bytes =
+    if not(is(t, "call")) || primitive(t.name) then "" else
+    let g = global(env, t.name) in
+    if not(cTransparent(g) && is(g.gBody, "let")) then "" else
+    let init = child(g.gBody, 0) in
+    if cProjection(init) && is(child(init, 0), "var") then child(init, 0).name else ""
+
+// Each element of prefix was proved convertible to its counterpart in
+// this same call. Reuse it in the second application, preserving its
+// entire suffix. Both delta steps perform capture-avoiding substitution.
+// The projected argument may be used elsewhere too, so compare the
+// complete bodies, including all remaining uses of that argument.
+def cSharedField(fuel: U64, work: U64, env: Env, a: Term, b: Term, key: Bytes, ps: List[Term],
+                 xs: List[Term], ys: List[Term], prefix: List[Term]): CDecision =
+    if fuel == 0 || work == 0 then CDecision(false, 0) else
+    if empty(ps) || empty(xs) || empty(ys) then CDecision(empty(ps) && empty(xs) && empty(ys), work) else
+    if not(same(first(ps).name, key)) then
+        let eq = cCompare(fuel - 1, work, env, first(xs), first(ys)) in
+        if not(eq.cEqual) then eq else
+        cSharedField(fuel - 1, eq.cRemaining, env, a, b, key, tail(ps), tail(xs), tail(ys), cons(first(xs), prefix))
+    else if sameTerm(first(xs), first(ys)) then cConvKids(fuel - 1, work, env, xs, ys) else
+    let v = replaceKids(b, reverseTermsOnto(prefix, ys)) in
+    let room = cCharge(4096, work, v) in
+    if room == 0 || cCharge(4096, cAllowance(), v) == 0 then CDecision(false, room) else
+    let left = cStep(fuel - 1, room, env, a) in
+    if left.cWork == 0 || not(has(left.cResult)) then CDecision(false, left.cWork) else
+    let right = cStep(fuel - 1, left.cWork, env, v) in
+    if right.cWork == 0 || not(has(right.cResult)) then CDecision(false, right.cWork) else
+    cCompare(fuel - 1, right.cWork, env, left.cResult, right.cResult)
 
 def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
     if fuel == 0 then CDecision(false, 0) else
@@ -435,7 +501,11 @@ def cCompare(fuel: U64, work: U64, env: Env, a: Term, b: Term): CDecision =
                 else CDecision(false, work - 1) in
     if alias.cEqual || alias.cRemaining == 0 then alias else
     let common = cUseCongruence(env, a, b) in
-    let args = if common then cConvKids(fuel - 1, alias.cRemaining, env, a.kids, b.kids)
+    let key = if common && cCalls(b, a.name) && a.num == b.num then cInitialField(env, a) else "" in
+    let args = if len(key) != 0 then
+                   cSharedField(fuel - 1, alias.cRemaining, env, a, b, key, global(env, a.name).gParams,
+                                a.kids, b.kids, nil[Term]())
+               else if common then cConvKids(fuel - 1, alias.cRemaining, env, a.kids, b.kids)
                else cOperationProbe(fuel - 1, alias.cRemaining, env, a, b) in
     if args.cEqual || args.cRemaining == 0 then args else
     let firstStep = cExposeHead(fuel - 1, args.cRemaining, env, a, b) in

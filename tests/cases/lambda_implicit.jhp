@@ -278,13 +278,17 @@ theorem reversed(a: U64, b: U64): Path(U64,
     let lazy = `def pack(): Sigma(f: U64 -> U64, U64) = (λ x => 0, 0)
 theorem lazyField(x: U64): Path(U64, fst(pack())(slow(32, x)), fst(pack())(x)) = refl
 def discard(): Sigma(f: U64 -> U64, Bool) -> U64 = λ p => 0
-theorem lazyAlias(x: U64): Path(U64, discard()(alias(slow(32, x))), discard()(original(x))) = refl`
+theorem lazyAlias(x: U64): Path(U64, discard()(alias(slow(32, x))), discard()(original(x))) = refl
+def read(p: Sigma(a: U64, U64)): U64 = fst(p)
+theorem lazyReader(x: U64): Path(U64, read((x, slow(32, x))), read((x, 0))) = refl`
     accepts(ctx, compiler, format(ctx.mem, f"{source}\n{lazy}"))
     let quick = replace(ctx.mem, source, "λ x => slow(32, x)", "λ x => x")
     rejects(ctx, compiler, replace(ctx.mem, quick, "def alias", "opaque alias"), "refl endpoints differ")
     rejects(ctx, compiler, replace(ctx.mem, quick, "fst(original(a))", "fst(original(a + 1))"),
         "refl endpoints differ")
     rejects(ctx, compiler, replace(ctx.mem, source, "def alias", "opaque alias"), "conversion work limit exceeded")
+    let bad = replace(ctx.mem, lazy, "read((x, 0))", "read((x + 1, 0))")
+    rejects(ctx, compiler, format(ctx.mem, f"{source}\n{bad}"), "refl endpoints differ")
 }
 
 // Check each open fiber of a dependent path without first trying to
@@ -373,7 +377,13 @@ theorem calls(x: U64): Path(Sigma(u: U64, U64),
 def projected(k: U64): Sigma(f: U64 -> U64, Bool) =
     if expand(32, k) == 0 then (λ x => x, true) else (λ x => k, false)
 theorem projectedPartial(k: U64, x: U64):
-    Path(U64, fst(projected(k))(x), fst((λ u: U64 => projected(u))(k))(x)) = refl`
+    Path(U64, fst(projected(k))(x), fst((λ u: U64 => projected(u))(k))(x)) = refl
+def costly(k: U64, a: U64): U64 -> U64 =
+    if expand(32, k) == 0 then λ y => y else λ y => a
+def exposed(k: U64): Sigma(f: U64 -> U64 -> U64, Bool) = (costly(k), true)
+def op(k: U64): U64 -> U64 -> U64 = fst(exposed(k))
+theorem beta(k: U64, a: U64, x: U64):
+    Path(U64, (λ u: U64 => costly(k, u))(a, x), op(k)(a, x)) = refl`
     accepts(ctx, compiler, source)
     let quick = replace(ctx.mem, source, "expand(32", "expand(0")
     rejects(ctx, compiler, replace(ctx.mem, quick, "def alias", "opaque alias"), "refl endpoints differ")
@@ -382,5 +392,56 @@ theorem projectedPartial(k: U64, x: U64):
         "refl endpoints differ")
     rejects(ctx, compiler, replace(ctx.mem, quick, "projected(u)", "projected(u + 1)"),
         "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "op(k)(a, x)", "op(k)(a + 1, x)"), "refl endpoints differ")
     rejects(ctx, compiler, replace(ctx.mem, source, "λ x => 0", "λ x => x"), "conversion work limit exceeded")
+}
+
+// A transparent operation shares a projection even when the preceding
+// arguments are equal only after reduction. Charge each new call and
+// compare every remaining use of the original pair.
+pub fn test_projection_prefixes(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def burn(n: U64, x: U64): U64 =
+    if n == 0 then 0 else burn(n - 1, x + 1) + burn(n - 1, x + 2)
+opaque mark(k: U64, a: U64, b: U64, c: U64, d: U64): U64 = k
+def gather(seed: Bool, k: U64, p: Sigma(a: U64, Bool)): U64 =
+    let j = fst(p) in mark(k, j, j, j, j)
+theorem shared(x: U64): Path(U64,
+    gather(true, x, (0, false)),
+    gather(true, x + 0, (burn(11, x), true))) = refl
+def select(k: Bool, p: Sigma(a: U64, U64)): U64 =
+    let j = snd(p) in j + j
+theorem ignored(x: U64): Path(U64,
+    select(true, (burn(32, x), x)), select(true, (0, x))) = refl`
+    accepts(ctx, compiler, source)
+    rejects(ctx, compiler, replace(ctx.mem, source, "x + 0", "x + 1"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, source, "burn(11", "burn(32"), "conversion work limit exceeded")
+    rejects(ctx, compiler, replace(ctx.mem, source, "select(true, (0, x))", "select(true, (0, x + 1))"),
+        "refl endpoints differ")
+    rejects(ctx, compiler, `def choose(seed: Bool, k: U64, p: Sigma(a: U64, Bool)): U64 -> U64 =
+    let j = fst(p) in λ y => if snd(p) then y + j else k + j
+theorem distinct(y: U64): Path(U64 -> U64,
+    choose(true, y, (0, true)), choose(true, y + 0, (0, false))) = refl`, "refl endpoints differ")
+}
+
+// Project through two transparent constructors before copying the
+// surrounding lets. The discarded component would exhaust conversion.
+pub fn test_forwarded_projections(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def expand(n: U64, x: U64): U64 =
+    if n == 0 then x else expand(n - 1, x + 1) + expand(n - 1, x + 2)
+def Triple(): Type = Sigma(a: U64, Sigma(b: U64, U64))
+def pack(junk: U64, kept: U64): Triple() = (junk, (kept, junk))
+def select(p: Triple()): Sigma(a: U64, U64) = (fst(snd(p)), fst(p))
+def extract(k: U64): Sigma(a: U64, U64) =
+    let junk = expand(32, k) in let v = k + 1 in select(pack(junk, v))
+theorem works(k: U64): Path(U64, fst(extract(k)), k + 1) = refl`
+    accepts(ctx, compiler, source)
+    rejects(ctx, compiler, replace(ctx.mem, source, "fst(extract(k))", "snd(extract(k))"),
+        "conversion work limit exceeded")
+    let quick = replace(ctx.mem, source, "expand(32", "expand(0")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "def select", "opaque select"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "(kept, junk)", "(junk, kept)"), "refl endpoints differ")
 }

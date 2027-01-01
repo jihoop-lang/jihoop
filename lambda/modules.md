@@ -77,7 +77,7 @@ def right(d: Direction): Direction =
 pub def reverse(d: Direction): Direction = right(right(d))
 ```
 
-A `.jhl` file with an import, `pub` or `private` has its own scope. Every
+A `.jhl` file with an import, `pub`, `private` or `module` has its own scope. Every
 braced `.jhp` file has its own scope. Declarations in these files are
 private unless marked `pub`. A public `data` declaration exports its
 constructors, and a public record exposes its fields. The helper `right`
@@ -140,7 +140,7 @@ ends with a NUL byte. Even a source with no imports ends in two NULs.
 
 ## Existing programs
 
-Plain `.jhl` files without imports or visibility markers retain a shared scope.
+Plain `.jhl` files without imports, visibility markers or module blocks retain a shared scope.
 If every file is plain, they are joined with one newline between them,
 just as when building the compiler itself. In a mixed build, each plain
 file must contain complete declarations. It can see the other plain files,
@@ -190,5 +190,51 @@ out/jhl run lambda/examples/namespaces/main.jhl
 The program prints `42`. Native `.jhl` and pure `.jhp` files both accept
 plain module blocks and `mutual` groups. A block retains its source
 file's expression and binder syntax. Put file imports before the first
-declaration. Parameterized module templates and the `ring` tactic are
-outside this syntax.
+declaration.
+
+## Parameterized modules
+
+A module can share a dependent list of parameters across several
+definitions and proofs. Each parameter can mention the preceding ones.
+The [choice module](examples/namespaces/choice.jhl) takes two values
+of one type. A shortened version looks like this.
+
+```jhl
+pub module Choice[A: Type](yes: A, no: A) {
+    def pick(b: Bool): A = if b then yes else no
+    pub def read(b: Bool): A = pick(b)
+    pub theorem whenFalse(): Path(A, read(false), no) = refl
+}
+
+module Invert = Choice(false, true)
+module Label = Choice[Bytes]("urgent", "normal")
+theorem defaultLabel(): Path(Bytes, Label.read(false), "normal") = Label.whenFalse()
+```
+
+`Choice(false, true)` infers `A = Bool`. Use brackets to supply an argument
+explicitly. A module with only bracketed arguments still requires the
+final parentheses, as in `module Text = Identity[Bytes]()`. Both a module
+and its members can have their own universe parameters and implicit
+arguments. In the [example](examples/choices.jhl) the member `Queue.map`
+infers the result type of a formatting function.
+
+```sh
+printf '!hello\n' | out/jhl run lambda/examples/choices.jhl
+```
+
+The output is `!urgent !hello` followed by a newline. The executable
+uses ordinary functions. It needs no module object at run time.
+
+Only an instance such as `Label` exposes the public members. The helper
+`pick` stays private. To let another file supply the arguments, export
+the family with `pub module Choice...`. To expose a fixed instance,
+use `pub module Label = Choice(...)`. Two instances share an opaque
+member when their family and all arguments, including levels, agree.
+An opaque member still hides its body during conversion.
+
+The checker validates every parameter, every instance and every member,
+including unused proofs. Parameterized bodies accept `def`, `theorem`
+and `opaque`, plus `lemma` in native files. Define data, nested modules
+and recursive helpers in an enclosing scope. Cycles through instances
+or members are rejected. File imports stay at the top level. `jhl port`
+preserves module headers and instances and checks the generated tree.

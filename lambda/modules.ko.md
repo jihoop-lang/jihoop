@@ -82,7 +82,7 @@ def right(d: Direction): Direction =
 pub def reverse(d: Direction): Direction = right(right(d))
 ```
 
-`.jhl` 파일에서 `import`, `pub`, `private` 중 하나라도 쓰면 그 파일에 독립된
+`.jhl` 파일에서 `import`, `pub`, `private`, `module` 중 하나라도 쓰면 그 파일에 독립된
 이름 공간이 생깁니다. 중괄호 문법의 `.jhp` 파일에는 항상 독립된 이름 공간이
 있습니다. 이때 `pub`을 붙인 선언만 다른 파일에서 가져올 수 있습니다.
 공개한 `data`의 생성자와 레코드의 필드도 함께 공개됩니다.
@@ -148,7 +148,7 @@ import를 읽고 입력 순서대로 파일마다 레코드 하나를 출력합�
 
 ## 기존 프로그램
 
-import나 공개 범위 표시가 없는 기존 `.jhl` 파일들은 이름 공간을 공유합니다.
+import, 공개 범위 표시, 모듈 블록이 없는 기존 `.jhl` 파일들은 이름 공간을 공유합니다.
 입력 전체가 이런 파일이면 컴파일러를 빌드할 때와 마찬가지로 파일
 사이에 줄바꿈을 하나씩 넣고 합칩니다. 모듈과 함께 사용할 때는 각 파일의
 선언이 파일 안에서 끝나야 합니다. 기존 파일끼리는 서로의 이름을 볼 수 있고,
@@ -197,5 +197,51 @@ out/jhl run lambda/examples/namespaces/main.jhl
 프로그램은 `42`를 출력합니다. 네이티브 `.jhl` 파일과 순수 `.jhp`
 파일 모두 일반 모듈 블록과 `mutual` 블록을 지원합니다. 각 블록의
 식과 바인더는 해당 파일의 문법을 따릅니다. 파일을 가져오는
-`import`는 첫 선언 앞에 둡니다. 매개변수화된 모듈 템플릿과
-`ring` 전술은 이 문법의 지원 범위에 포함되지 않습니다.
+`import`는 첫 선언 앞에 둡니다.
+
+## 매개변수가 있는 모듈
+
+여러 정의와 증명에서 똑같은 매개변수를 쓴다면 모듈에 한 번만 선언할 수
+있습니다. 각 매개변수의 타입은 앞선 매개변수에 의존해도 됩니다.
+[선택 모듈](examples/namespaces/choice.jhl)은 같은 타입의 값 두 개를 받아
+조건에 맞는 값을 돌려줍니다. 아래는 이 모듈을 줄인 예입니다.
+
+```jhl
+pub module Choice[A: Type](yes: A, no: A) {
+    def pick(b: Bool): A = if b then yes else no
+    pub def read(b: Bool): A = pick(b)
+    pub theorem whenFalse(): Path(A, read(false), no) = refl
+}
+
+module Invert = Choice(false, true)
+module Label = Choice[Bytes]("urgent", "normal")
+theorem defaultLabel(): Path(Bytes, Label.read(false), "normal") = Label.whenFalse()
+```
+
+`Choice(false, true)`에서는 `A = Bool`로 추론합니다. 인자를 직접 주려면
+대괄호를 씁니다. 대괄호 안의 인자만 필요한 경우에도
+`module Text = Identity[Bytes]()`처럼 끝에 괄호를 붙이세요.
+모듈과 각 멤버에 서로 다른 우주 수준과 암시적 매개변수를 선언할 수 있습니다.
+[실행 예제](examples/choices.jhl)의 `Queue.map`은 출력에 쓸 함수의
+반환 타입을 추론합니다.
+
+```sh
+printf '!hello\n' | out/jhl run lambda/examples/choices.jhl
+```
+
+실행하면 `!urgent !hello`와 줄바꿈이 출력됩니다. 실행 파일에서는 일반
+함수로 동작하므로 별도의 모듈 객체가 필요하지 않습니다.
+
+`Label`처럼 인자를 준 인스턴스를 통해 공개 멤버를 사용합니다. 도우미 함수
+`pick`은 비공개로 남습니다. 다른 파일에서 인자를 선택하게 하려면
+`pub module Choice...`로 모듈을 공개하세요. 특정 인스턴스만 공개하려면
+`pub module Label = Choice(...)`처럼 선언합니다. 모듈과 인자가 우주 수준까지
+모두 같으면 두 인스턴스의 `opaque` 멤버는 같은 정의를 가리킵니다.
+타입을 비교할 때도 `opaque`의 본문은 펼치지 않습니다.
+
+검사기는 사용하지 않는 증명을 포함해 모든 매개변수, 인스턴스, 멤버를
+검사합니다. 매개변수가 있는 모듈 안에는 `def`, `theorem`, `opaque`를
+선언할 수 있고 네이티브 파일에서는 `lemma`도 쓸 수 있습니다. 자료형,
+중첩 모듈, 재귀 함수는 바깥 범위에 두세요. 인스턴스나 멤버를 거치는
+순환 참조는 거부합니다. `import`는 파일 맨 앞에 둡니다. `jhl port`는
+모듈 선언과 인스턴스를 보존하고 생성한 소스 전체를 다시 검사합니다.

@@ -1,0 +1,106 @@
+// Module applications have a fixed domain. A partial application, or
+// applying the result of a completed call, is never an instance.
+def checkModuleArguments(fuel: U64, env: Env, t: Term, g: Global): Checked =
+    if fuel == 0 then limit(t) else
+    let levels = levelCount(g.gParams) in
+    let given = givenLevels(t.kids) in
+    let ps = skipTerms(levels, g.gParams) in
+    let hidden = implicitCount(ps) in
+    let count = arityOf(t.kids) - given - t.num in
+    let required = arityOf(ps) - hidden in
+    if given != 0 && given != levels then bad(t, "wrong number of module universe arguments") else
+    if t.num != 0 && t.num != hidden then bad(t, "wrong number of implicit module arguments") else
+    if count < required then
+        bad(t, cat("missing module argument for ", sourceDisplayName(termAt(ps, hidden + count).name)))
+    else if count > required then bad(termAt(t.kids, given + t.num + required), "too many module arguments")
+    else if t.num == 0 && hidden != 0 && count == 0 then bad(t, "supply module type arguments in brackets")
+    else saturatedCall(fuel - 1, env, t, g, atom("Bool"))
+
+// Restore the module arguments at precisely the call constructed by
+// globalApplication or globalReference. Under eta expansion it lies in
+// the lambda body, under extra applications it lies in the head. Other
+// calls inside arguments already carry their own complete context.
+def restoreMember(fuel: U64, t: Term, member: Global, levels: U64, values: List[Term]): Term =
+    if fuel == 0 then cPoison() else
+    if is(t, "lam") then
+        let body = restoreMember(fuel - 1, child(t, 1), member, levels, values) in
+        if cBad(body) then body else replaceKids(t, terms2(first(t.kids), body))
+    else if is(t, "app") || is(t, "point") then
+        let f = restoreMember(fuel - 1, first(t.kids), member, levels, values) in
+        if cBad(f) then f else replaceKids(t, cons(f, tail(t.kids)))
+    else if not(isCall(t, member.gName)) || arityOf(t.kids) != arityOf(member.gParams) then cPoison()
+    else
+        let n = levelCount(member.gParams) in
+        let prefix = appendTerms(takeTerms(levels, values), takeTerms(n, t.kids)) in
+        let args = appendTerms(skipTerms(levels, values), skipTerms(n, t.kids)) in
+        replaceKids(t, appendTerms(prefix, args))
+
+// Split the level prefix and the term telescope at the same family
+// boundary. A member can have its own hidden and universe parameters.
+def memberParameters(outer: List[Term], full: List[Term]): List[Term] =
+    let levels = levelCount(outer) in
+    let all = levelCount(full) in
+    let own = takeTerms(all - levels, skipTerms(levels, full)) in
+    let args = skipTerms(all + arityOf(outer) - levels, full) in
+    appendTerms(own, args)
+
+// The instance was checked against the family header. Verify that the
+// member takes that very telescope before specializing it. A member's
+// own level parameters sit between the two parts of the shared context.
+def moduleContextMatches(outer: List[Term], full: List[Term]): Bool =
+    let levels = levelCount(outer) in
+    let all = levelCount(full) in
+    if levels > all then false else
+    let args = takeTerms(arityOf(outer) - levels, skipTerms(all, full)) in
+    equalChildren(4096, outer, appendTerms(takeTerms(levels, full), args))
+
+// Like a bare polymorphic definition, M.id can be passed where a later
+// argument determines the intended function type. Do not use the
+// module's own hidden parameters to make this decision.
+def implicitMember(env: Env, t: Term): Bool =
+    if child(t, 0).num != 0 || not(empty(tail(tail(t.kids)))) then false else
+    let source = child(t, 1) in
+    let call = if is(source, "var") then global(env, source.name).gBody else source in
+    let family = global(env, call.name) in
+    let original = global(env, first(t.kids).name) in
+    let p = first(memberParameters(family.gParams, original.gParams)) in
+    is(p, "implicit") || is(p, "levelParam")
+
+// The linker builds this node only for members of a resolved family.
+// A lexical use supplies all current module variables explicitly. An
+// external use refers to a closed, previously checked instance. In both
+// cases the resulting Core head is the original declaration, including
+// for opaque definitions. No module body is copied or unfolded here.
+def checkModuleMember(fuel: U64, env: Env, t: Term, expected: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let head = child(t, 0) in
+    let source = child(t, 1) in
+    let input = if is(source, "var") && moduleInstanceKey(source.name) then
+                    ok(global(env, source.name).gBody, atom("Bool"))
+                else check(fuel - 1, env, source, atom("Bool")) in
+    if failed(input) then input else
+    let call = input.value in
+    let family = global(env, call.name) in
+    let original = global(env, head.name) in
+    if not(is(call, "call") && moduleTemplateKey(call.name)) || len(family.gKind) == 0 ||
+       len(original.gKind) == 0 || arityOf(family.gParams) != arityOf(call.kids) ||
+       not(moduleContextMatches(family.gParams, original.gParams)) then
+        bad(t, "expected a checked module instance")
+    else
+        let levels = levelCount(family.gParams) in
+        let own = memberParameters(family.gParams, original.gParams) in
+        let params = replaceKids(atom("params"), own) in
+        let raw = two("signature", params, original.gResult) in
+        let signature = instantiate(raw, family.gParams, call.kids) in
+        if cBad(signature) then limit(t) else
+        let member = Global(original.gKind, original.gName, original.gId, original.gPos,
+                            first(signature.kids).kids, child(signature, 1), none()) in
+        let xs = tail(tail(t.kids)) in
+        let bare = head.num == 0 && empty(xs) in
+        let site = node(if bare then "var" else "call", head.name, t.num, t.pos, xs) in
+        let result = if not(bare) then globalApplication(fuel - 1, env, site, member, expected)
+                     else if is(first(own), "levelParam") then levelApplication(fuel - 1, env, site, member, expected)
+                     else globalReference(fuel - 1, env, site, member, expected, nil[Term]()) in
+        if failed(result) then result else
+        let value = restoreMember(4096, result.value, member, levels, call.kids) in
+        ok(cBounded(value), result.ty)

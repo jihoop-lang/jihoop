@@ -1,0 +1,87 @@
+// A direct structural fold can represent its induction hypotheses by
+// calls on the recursive fields. This avoids copying a whole branch
+// table into every subtree. The scrutinee must occur only at the match
+// site. Otherwise the branches could depend on the original input.
+def cIndependentParams(ps: List[Term], key: Bytes): Bool =
+    if empty(ps) then true else
+    not(cMentions(4096, child(first(ps), 0), key)) && cIndependentParams(tail(ps), key)
+
+def cRecursiveArm(xs: List[Term]): Bool =
+    if empty(xs) then false else
+    let arm = first(xs) in
+    (is(arm, "arm") && is(child(arm, 1), "induction") && not(empty(child(arm, 1).kids))) ||
+    cRecursiveArm(tail(xs))
+
+// The ordinary eliminator keeps a leading definition fixed when it
+// depends on the original scrutinee. Only independent lets can move.
+def cIndependentLets(fuel: U64, decl: Term, key: Bytes): Bool =
+    if fuel == 0 then false else
+    if not(is(decl, "let")) then true else
+    not(same(decl.name, key) || cMentions(4096, child(decl, 0), key)) &&
+    cIndependentLets(fuel - 1, cBody(decl), key)
+
+def cFoldArgs(ps: List[Term], args: List[Term], key: Bytes, field: Term): List[Term] =
+    if empty(ps) || empty(args) then terms1(cPoison()) else
+    if same(first(ps).name, key) then cons(field, tail(args)) else
+    cons(first(args), cFoldArgs(tail(ps), tail(args), key, field))
+
+// The checker records one slot per recursive field at the same uniform
+// parameters. Keep all other arguments unchanged, even if an argument
+// happens to be equal to the original scrutinee.
+def cFoldCalls(slots: List[Term], ps: List[Term], call: Term, key: Bytes, fields: List[Term]): List[Term] =
+    if empty(slots) then nil[Term]() else
+    let slot = first(slots) in
+    let field = termAt(fields, slot.num) in
+    if not(is(slot, "num") && has(field)) || cBad(field) then terms1(cPoison()) else
+    let next = replaceKids(call, cFoldArgs(ps, call.kids, key, field)) in
+    let rest = cFoldCalls(tail(slots), ps, call, key, fields) in
+    if cFailedList(rest) then rest else cons(next, rest)
+
+// Retain only the leading bindings needed by this method. Visit them
+// inside out so an earlier binding can support a later one.
+def cFoldBranch(fuel: U64, decl: Term, arm: Term): Term =
+    if fuel == 0 then cPoison() else
+    if not(is(decl, "let")) then arm else
+    let rest = cFoldBranch(fuel - 1, cBody(decl), arm) in
+    if cBad(rest) || not(cMentions(4096, rest, decl.name)) then rest else
+    replaceKids(decl, terms2(child(decl, 0), rest))
+
+// Extend the declaration environment in dependency order, then substitute
+// both telescopes in one pass. A field from the caller can have the same
+// spelling as a function or branch parameter.
+def cFoldMethod(fuel: U64, work: U64, decl: Term, values: List[Term], ps: List[Term], args: List[Term]): CReduction =
+    if fuel == 0 || work == 0 then cExhausted() else
+    if is(decl, "arm") then cReduct(applyMutual(values, first(decl.kids), ps, args), work) else
+    if not(is(decl, "let")) then cExhausted() else
+    let v = cReduct(substMany(child(decl, 0), ps, args), work) in
+    cFoldMethod(fuel - 1, v.cWork, cBody(decl), values, cons(decl, ps), cons(v.cResult, args))
+
+def cFoldStep(fuel: U64, work: U64, env: Env, g: Global, call: Term): CReduction =
+    if fuel == 0 || work == 0 then cBlocked(work) else
+    let body = cAliasBody(512, g.gBody) in
+    let subject = child(body, 0) in
+    if not(same(g.gKind, "def") && is(body, "case") && is(subject, "var")) then cBlocked(work) else
+    // Indexed, nested and mutual matches have different recursive calls.
+    // A neutral subject or a cell still goes through the full eliminator.
+    let family = global(env, body.name).gBody in
+    if not(is(family, "variants") || is(family, "higher")) ||
+       not(cRecursiveArm(tail(tail(body.kids)))) then cBlocked(work) else
+    let key = subject.name in
+    let actual = cArgumentFor(g.gParams, call.kids, key) in
+    if len(key) == 0 || not(has(actual)) || is(actual, "var") || not(cIndependentLets(512, g.gBody, key)) ||
+       cMentions(4096, g.gResult, key) || cAnyMention(4096, tail(body.kids), key) ||
+       not(cIndependentParams(g.gParams, key)) then cBlocked(work) else
+    let input = cRun(fuel - 1, work - 1, env, actual) in
+    if input.cWork == 0 then cExhausted() else
+    let value = input.cResult in
+    if not(is(value, "ctor")) then cBlocked(input.cWork) else
+    let arm = child(body, value.num + 2) in
+    let fields = skipTerms(body.num, value.kids) in
+    if not(is(arm, "arm") && same(arm.name, value.name)) || arm.num != arityOf(fields)
+    then cExhausted() else
+    let room = cCharge(4096, input.cWork, arm) in
+    if room == 0 then cExhausted() else
+    let ihs = cFoldCalls(child(arm, 1).kids, g.gParams, call, key, fields) in
+    if cFailedList(ihs) then cExhausted() else
+    let method = cFoldBranch(fuel - 1, g.gBody, arm) in
+    cFoldMethod(fuel - 1, room, method, appendTerms(fields, ihs), g.gParams, call.kids)

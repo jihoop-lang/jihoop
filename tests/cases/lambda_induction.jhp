@@ -2,7 +2,7 @@ import "../lambda.jhp" { native_lambda, rejects }
 import "../../testing/cli.jhp" { scratch }
 import libjihoop.platform { HOST_TARGET }
 import libjihoop.target { linux_target }
-import std.task { Context, Output, output, read, replace_file, write }
+import std.task { Context, Output, feed, output, read, replace_file, write }
 import std.testing { expect, expect_equal }
 import std.text { contains, replace }
 
@@ -77,6 +77,62 @@ def f(t: T): U64 = match t with Leaf(n) => n, Node(_, _) with (h, h) => h end`, 
 def f(t: T): U64 = match t with Leaf(n) => n, Node(_, _) with (l) => l end`, "expected one induction hypothesis")
     rejects(ctx, compiler, `data T = Leaf(n: U64) | Node(l: T, r: T)
 def f(t: T): T = match t with Leaf(n) => Leaf(n), Node(_, _) with (l, r) => f(l) end`, "must decrease")
+}
+
+pub fn test_pattern_aliases(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let choice = `data Letter = A | B
+def test(u: Letter): U64 = match u with first => 7, B => 8 end
+def first: Letter = A
+theorem checkValue(): Path(U64, test(A), 7) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], choice), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, choice, "B => 8", "A => 8"), "duplicate branch for A")
+    rejects(ctx, compiler, replace(ctx.mem, choice, "def first", "opaque first"), "unknown branch first")
+    rejects(ctx, compiler, replace(ctx.mem, choice, "def first:", "def first(u: Letter):"), "unknown branch first")
+    rejects(ctx, compiler, replace(ctx.mem, choice, "Letter = A\ntheorem", "Letter = if true then A else B\ntheorem"),
+        "unknown branch first")
+}
+
+// A fold over two recursive fields should fit without copying its method
+// table at every node. The larger tree must still exhaust one shared budget.
+pub fn test_structural_folds(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let tree = `data Tree(A: Type) = Leaf(value: A) | Fork(left: Tree(A), right: Tree(A))
+def build(n: U64, b: Bool): Tree(U64) =
+    if n == 0 then Leaf(U64, if b then 1 else 3) else Fork(U64, build(n - 1, true), build(n - 1, false))
+def sum(A: Type, t: Tree(A), f: A -> U64): U64 =
+    match t with
+        Leaf(x) => f(x),
+        Fork(_, _) with (l, r) => l + r
+    end
+theorem count(): Path(U64, sum(U64, build(12, true), λ x => x), 8192) = refl
+theorem captured(x: U64): Path(U64, sum(U64, Leaf(U64, 1), λ y => x + y), x + 1) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], tree), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, tree, "8192", "8193"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, tree, "x + 1)", "1 + 1)"), "refl endpoints differ")
+    let larger = replace(ctx.mem, tree, "build(12,", "build(16,")
+    rejects(ctx, compiler, replace(ctx.mem, larger, "8192", "131072"), "conversion work limit exceeded")
+    let prefix = "let step = λ y: A => f(y) in let action = λ z: A => step(z) in match t with"
+    let bound = replace(ctx.mem, tree, "match t with", prefix)
+    let using = replace(ctx.mem, bound, "Leaf(x) => f(x)", "Leaf(x) => action(x)")
+    expect_equal(feed(ctx, [compiler, "check"], using), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, using, "=> step(z)", "=> step(z) + 1"), "refl endpoints differ")
+
+    // A method can close over the original argument. Reapplying the
+    // definition at a subterm would silently change this answer to zero.
+    let captured = `data N = Z | S(n: N)
+def depth(n: N): U64 =
+    match n with Z => 0, S(_) with (d) => d + 1 end
+def remember(n: N): U64 =
+    match n with Z => depth(n), S(_) with (d) => d end
+theorem original(): Path(U64, remember(S(S(Z))), 2) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], captured), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, captured, "))), 2)", "))), 0)"), "refl endpoints differ")
+    let alias = replace(ctx.mem, captured, "match n with Z => depth(n)", "let m = n in match n with Z => depth(m)")
+    expect_equal(feed(ctx, [compiler, "check"], alias), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, alias, "))), 2)", "))), 0)"), "refl endpoints differ")
 }
 
 // Check a dependent inductive proof with both a written and an inferred

@@ -102,7 +102,8 @@ def finishNode(ctx: NameContext, t: Term, kids: List[Term]): Term =
 
 // A linked term has no checked type yet. Share the empty type and module
 // lookup fallback across the whole declaration, including its children.
-record LinkBlank(unknown: Term, absent: ModuleName)
+record LinkBlank(unknown: Term, absent: ModuleName, instances: List[ModuleName],
+                 siblings: List[ModuleName], context: Term)
 
 def linkChildren(fuel: U64, blank: LinkBlank, ctx: NameContext, parent: Term, xs: List[Term],
                  index: U64, acc: List[Term]): Checked =
@@ -115,14 +116,21 @@ def linkChildren(fuel: U64, blank: LinkBlank, ctx: NameContext, parent: Term, xs
 def linkMember(fuel: U64, blank: LinkBlank, ctx: NameContext, owner: ModuleName, head: Term,
                called: Bool, args: List[Term]): Checked =
     if fuel == 0 then bad(located(head, ctx.base + head.pos), "module expression depth exceeded") else
-    let member = moduleName(owner.members, head.name, blank.absent) in
     let site = ctx.base + head.pos in
+    if moduleTemplateKey(owner.key) then
+        bad(located(head, site), cat("instantiate parameterized module before using its members: ", owner.label))
+    else
+    let instance = moduleInstanceKey(owner.key) in
+    let entry = if instance then moduleName(blank.instances, owner.key, blank.absent) else owner in
+    let member = moduleName(entry.members, head.name, blank.absent) in
     if len(member.label) == 0 then
-        bad(located(head, site), cat3(cat("unknown export ", head.name), " in ", owner.owner))
+        bad(located(head, site), cat3(cat("unknown export ", head.name), " in ",
+                                     if instance then owner.label else owner.owner))
     else if namespace(member) then bad(located(head, site), cat("expected a member of ", head.name))
     else
         let raw = node(if called then "call" else "var", member.key, head.num, site, args) in
-        linkChildren(fuel - 1, blank, ctx, raw, args, 0, nil[Term]())
+        let linked = linkChildren(fuel - 1, blank, ctx, raw, args, 0, nil[Term]()) in
+        if instance then memberApplication(linked, located(variable(owner.key), site)) else linked
 
 // Use the built-in interpretation only when no braced declaration,
 // import or local binds the name. ua and equiv are library definitions
@@ -160,7 +168,10 @@ def linkTerm(fuel: U64, blank: LinkBlank, ctx: NameContext, t: Term): Checked =
                   else if len(item.key) != 0 then node(t.tag, item.key, t.num, site, t.kids)
                   else if ctx.braces && named then bracedDefault(t, site)
                   else located(t, site) in
-        linkChildren(fuel - 1, blank, ctx, raw, t.kids, 0, nil[Term]())
+        let linked = linkChildren(fuel - 1, blank, ctx, raw, t.kids, 0, nil[Term]()) in
+        if has(blank.context) && named && len(item.key) != 0 &&
+           same(item.key, moduleName(blank.siblings, t.name, blank.absent).key)
+        then memberApplication(linked, blank.context) else linked
 
 // Each parameter can mention earlier parameters. Record fields are not
 // binders. Never treat field, pattern-binder or level names as term uses.
@@ -174,28 +185,45 @@ def linkParams(ps: List[Term], blank: LinkBlank, ctx: NameContext, fields: Bool,
     let linked = if fields then node(p.tag, p.name, p.num, result.value.pos, result.value.kids) else result.value in
     linkParams(tail(ps), blank, inner, fields, cons(linked, acc))
 
-def linkDecls(xs: List[Global], unit: SourceUnit, acc: List[Global]): Verified =
+def linkDecls(xs: List[Global], unit: SourceUnit, instances: List[ModuleName], acc: List[Global]): Verified =
     if empty(xs) then accepted(acc) else
     let g = headOr(xs, missing()) in
-    let blank = LinkBlank(none(), noModuleName()) in
     let scope = memberScope(unit.nested, g.gId, unit.scope.visible) in
-    let root = NameContext(scope, nil[Term](), unit.base, unit.scope.braces) in
+    let space = declarationSpace(unit, g.gId) in
+    // The module header has already been linked in its enclosing scope.
+    // A member that shadows a file name cannot change a parameter's type.
+    let family = space.template in
+    let outer = if has(family) then findGlobal(acc, family.name, missing()) else missing() in
+    let application = if has(family) then localModuleCall(outer) else none() in
+    let blank = LinkBlank(none(), noModuleName(), instances, space.scope.visible, application) in
+    let key = moduleName(scope, g.gName, blank.absent).key in
+    let root = NameContext(scope, family.kids, unit.base, unit.scope.braces) in
     let ps = linkParams(g.gParams, blank, root, same(g.gKind, "record"), nil[Term]()) in
     if failed(ps) then rejected(ps) else
-    let ctx = NameContext(scope, g.gParams, unit.base, unit.scope.braces) in
+    let locals = if has(family) then appendTerms(g.gParams, family.kids) else g.gParams in
+    let ctx = NameContext(scope, locals, unit.base, unit.scope.braces) in
     let result = linkTerm(4096, blank, ctx, g.gResult) in
     if failed(result) then rejected(result) else
-    let body = linkTerm(4096, blank, ctx, g.gBody) in
+    let instance = same(g.gKind, "$instance") in
+    let body = if not(instance) then linkTerm(4096, blank, ctx, g.gBody) else
+               let target = moduleName(instances, key, blank.absent) in
+               let call = node("call", target.key, g.gBody.num, unit.base + g.gBody.pos, g.gBody.kids) in
+               if not(moduleTemplateKey(target.key)) then bad(call, cat("expected a parameterized module: ", g.gBody.name))
+               else linkChildren(4096, blank, ctx, call, call.kids, 0, nil[Term]()) in
     if failed(body) then rejected(body) else
-    let key = moduleName(scope, g.gName, blank.absent).key in
-    let next = Global(g.gKind, key, g.gId, unit.base + g.gPos, ps.value.kids, result.value, body.value) in
-    linkDecls(tail(xs), unit, cons(next, acc))
+    let params = moduleMemberParams(outer.gParams, ps.value.kids) in
+    let next = Global(if instance then "def" else g.gKind, key, g.gId, unit.base + g.gPos,
+                      params, result.value, body.value) in
+    linkDecls(tail(xs), unit, instances, cons(next, acc))
 
-def linkUnits(xs: List[SourceUnit], acc: List[Global]): Verified =
+def linkProject(xs: List[SourceUnit], instances: List[ModuleName], acc: List[Global]): Verified =
     if empty(xs) then accepted(reverseGlobals(acc, nil[Global]())) else
     let unit = headOr(xs, freshUnit("", 0, 0)) in
-    let linked = linkDecls(unit.decls, unit, acc) in
-    if failed(linked.problem) then linked else linkUnits(tail(xs), linked.checked)
+    let linked = linkDecls(unit.decls, unit, instances, acc) in
+    if failed(linked.problem) then linked else linkProject(tail(xs), instances, linked.checked)
+
+def linkUnits(xs: List[SourceUnit], acc: List[Global]): Verified =
+    linkProject(xs, moduleInstances(xs, nil[ModuleName]()), acc)
 
 def moduleFailure(issue: Checked): SourceFile =
     SourceFile(nil[Global](), lexError("", issue.where, issue.error), 0)

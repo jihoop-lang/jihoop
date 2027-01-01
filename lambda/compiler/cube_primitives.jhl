@@ -140,6 +140,16 @@ def cArgumentFor(ps: List[Term], args: List[Term], key: Bytes): Term =
     if empty(ps) || empty(args) then none() else
     if same(first(ps).name, key) then first(args) else cArgumentFor(tail(ps), tail(args), key)
 
+// A pair can return a projection of a parameter, e.g. (fst(snd(p)), q).
+// Follow only pair constructors and projections in the declaration.
+// Any pending selectors are applied to the actual argument in order.
+def cForwardedField(fuel: U64, t: Term, xs: List[Term]): CSelection =
+    if fuel == 0 then CSelection(t, xs) else
+    if cProjection(t) then cForwardedField(fuel - 1, child(t, 0), cons(t, xs)) else
+    if is(t, "pair") && not(empty(xs)) then
+        cForwardedField(fuel - 1, child(t, if is(first(xs), "fst") then 0 else 1), tail(xs))
+    else CSelection(t, xs)
+
 def cSelectBody(fuel: U64, env: Env, t: Term, xs: List[Term]): CSelection =
     if fuel == 0 || empty(xs) then CSelection(t, xs) else
     if is(t, "pair") then
@@ -150,10 +160,17 @@ def cSelectBody(fuel: U64, env: Env, t: Term, xs: List[Term]): CSelection =
         // or evaluating the lets on which its other arguments depend.
         let g = global(env, t.name) in
         if not(cTransparent(g) && is(g.gBody, "pair")) then CSelection(t, xs) else
-        let pick = cSelectBody(fuel - 1, env, g.gBody, xs) in
+        let direct = cForwardedField(fuel - 1, g.gBody, xs) in
+        // Continue into an actual argument only on this direct path.
+        // The fallback can inspect nested calls, but never visits both
+        // a constructor body and its arguments recursively.
+        let forwarded = is(direct.selected, "var") in
+        let pick = if forwarded then direct else cSelectBody(fuel - 1, env, g.gBody, xs) in
         if not(is(pick.selected, "var")) then CSelection(t, xs) else
         let value = cArgumentFor(g.gParams, t.kids, pick.selected.name) in
-        if has(value) then CSelection(value, pick.projections) else CSelection(t, xs)
+        if not(has(value)) then CSelection(t, xs) else
+        if forwarded && not(empty(pick.projections)) then cSelectBody(fuel - 1, env, value, pick.projections)
+        else CSelection(value, pick.projections)
     else if not(is(t, "let")) then CSelection(t, xs) else
     let body = cSelectBody(fuel - 1, env, child(t, 1), xs) in
     if is(body.selected, "var") && same(body.selected.name, t.name) then
@@ -181,9 +198,17 @@ def cGlobalStep(fuel: U64, work: U64, env: Env, t: Term, projections: List[Term]
     if empty(t.kids) then cReduct(cReproject(fuel - 1, pick.projections, pick.selected), work) else
     let args = cPrepare(fuel - 1, work, env, t.kids, g.gParams, nil[Term]()) in
     if args.cWork == 0 then cExhausted() else
+    let folded = if is(g.gBody, "case") || is(g.gBody, "let") then
+                     cFoldStep(fuel - 1, args.cWork, env, g, replaceKids(t, args.cResult.kids))
+                 else cBlocked(args.cWork) in
+    if folded.cWork == 0 then cExhausted() else
+    if has(folded.cResult) then
+        if empty(projections) then folded else
+        cReduct(cReproject(fuel - 1, projections, folded.cResult), folded.cWork)
+    else
     let value = substMany(pick.selected, g.gParams, args.cResult.kids) in
     if cBad(value) then cExhausted() else
-    cReduct(cReproject(fuel - 1, pick.projections, value), args.cWork)
+    cReduct(cReproject(fuel - 1, pick.projections, value), folded.cWork)
 
 // A partially applied definition can put one or more beta redexes
 // between the projection and the pair. Carry the projection through

@@ -383,3 +383,153 @@ def leak() -> U64 { S.seed }`)
 def leak() -> U64 { compute(Formula.low) }`)
     fails(ctx, check, "unknown definition compute")
 }
+
+// The family is checked once. Two instances choose different carriers.
+// Exercise a member's own inferred type argument and partial application
+// on dynamic input, including a NUL byte kept across the closure call.
+pub fn test_templates(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let base = read(ctx, "lambda/examples/namespaces/choice.jhl")
+    let client = read(ctx, "lambda/examples/choices.jhl")
+    scratch(ctx)
+    mkdir(ctx, "namespaces")
+    write(ctx, "namespaces/choice.jhl", base)
+    write(ctx, "choices.jhl", client)
+    accepts(ctx, [compiler, "-o", "app", "--", "choices.jhl", "namespaces/choice.jhl"])
+    expect_equal(feed(ctx, ["./app"], "!알림\n"), Output { code: 0, stdout: "!urgent !알림\n", stderr: "" })
+    expect_equal(feed(ctx, ["./app"], "A\0B"), Output { code: 0, stdout: ".normal A\0B", stderr: "" })
+    expect_equal(feed(ctx, ["./app"], ""), Output { code: 0, stdout: ".normal ", stderr: "" })
+    write(ctx, "entry.jhl", `import "namespaces/choice.jhl" as values
+module Early = Later(Bool, true)
+module Later(A: Type, x: A) {
+    pub def use(f: A -> A): A = f(x)
+    pub def copy(): A = x
+    pub def id[B: Type](y: B): B = y
+    pub def both(): A = id(id(x))
+}
+module Direction = values.Choice(false, true)
+def apply[A: Type](f: A -> A, x: A): A = f(x)
+theorem early(): Path(Bool, Early.use(λ b => b), Early.copy()) = refl
+theorem partial(): Path(Bool, Early.use(Early.id), Early.both()) = refl
+theorem endpoint(): Path(Bool, Direction.whenTrue(i1), false) = refl
+def main(input: Bytes): Bytes = apply(Early.id, input)`)
+    accepts(ctx, [compiler, "-o", "early", "--", "namespaces/choice.jhl", "entry.jhl"])
+    expect_equal(feed(ctx, ["./early"], "한글"), Output { code: 0, stdout: "한글", stderr: "" })
+    write(ctx, "dependent.jhl", `pub module At[A: Type](P: A -> Type, x: A, point: P(x), witness: Path(P(x), point, point)) {
+    def base(): P(x) = point
+    pub def chosen(): P(x) = base()
+    pub theorem agree(): Path(P(x), chosen(), point) = witness
+    pub def over(y: A, t: P(y)): P(y) = t
+}
+pub def constant(n: U64): Type = Bytes
+pub module Selected = At(constant, 42, "ok", refl)
+theorem choose(): Path(Bytes, Selected.chosen(), "ok") = Selected.agree()`)
+    replace_file(ctx, "entry.jhl", `import "dependent.jhl" { Selected }
+def main(input: Bytes): Bytes = Selected.over(8, cat(Selected.chosen(), input))`)
+    accepts(ctx, [compiler, "-o", "dependent", "--", "dependent.jhl", "entry.jhl"])
+    expect_equal(feed(ctx, ["./dependent"], "!"), Output { code: 0, stdout: "ok!", stderr: "" })
+    replace_file(ctx, "entry.jhl", `import "dependent.jhl" { At, constant }
+module Wrong = At(constant, 42, "ok", path i => "wrong")`)
+    fails(ctx, [compiler, "check", "--", "dependent.jhl", "entry.jhl"], "path boundary mismatch at i0")
+    replace_file(ctx, "entry.jhl", `import "namespaces/choice.jhl" { Choice as C }
+module Switch = C(true, false)
+def leak(): Bool = Switch.pick(true)`)
+    fails(ctx, [compiler, "check", "--", "entry.jhl", "namespaces/choice.jhl"], "unknown export pick")
+}
+
+// A public instance can expose selected definitions of a private family.
+// Opening a new client scope must not expose that family or its secrets.
+pub fn test_instances(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    scratch(ctx)
+    write(ctx, "library.jhp", `pub module Pointed.{u}[A: Type.{u}](x: A) {
+    def secret : A { x }
+    pub def elem : A { secret }
+    pub def id(y: A) -> A { y }
+    pub def second.{v}[B: Type.{v}](b: B) -> B { b }
+    pub opaque seal : A { x }
+    pub opaque tag.{v}[B: Type.{v}](b: B) -> A { x }
+    pub theorem first : Path(A, id(elem), x) { refl }
+    pub theorem other.{v}[B: Type.{v}](b: B) -> Path(B, second.{v}[B](b), b) { refl }
+    pub theorem equal.{v}[B: Type.{v}](b: B) -> Path(A, tag(b), tag.{v}[B](b)) { refl }
+}
+pub module Off = Pointed(false)
+pub module Nested {
+    module Hidden[A: Type](x: A) {
+        pub def read : A { x }
+        def secret : A { x }
+    }
+    pub module Public = Hidden("hello")
+}`)
+    write(ctx, "api.jhp", `pub import "library.jhp" as inner
+pub import "library.jhp" { Pointed as Pick }
+pub module Yes = inner.Pointed(true)`)
+    write(ctx, "entry.jhl", `import "api.jhp" as e
+import "api.jhp" { Pick, Yes }
+module Again = e.Pick.{0}[Bool](true)
+module Higher = Pick[Type](Bool)
+theorem eq(): Path(Bool, Yes.seal, Again.seal) = refl
+theorem tags(): Path(Bool, Yes.tag(Type), Again.tag.{2}[Type(1)](Type)) = refl
+theorem proof(): Path(Bool, Again.id(true), true) = Yes.first
+theorem large(): Path(Type, Higher.second(Bool), Bool) = Higher.other(Bool)
+theorem fromPrivate(): Path(Bytes, e.inner.Nested.Public.read, "hello") = refl
+def main(input: Bytes): Bytes =
+    if e.inner.Off.elem then "bad" else e.Yes.second.{0}[Bytes](input)`)
+    accepts(ctx, [compiler, "-o", "mixed", "--", "api.jhp", "entry.jhl", "library.jhp"])
+    expect_equal(feed(ctx, ["./mixed"], "A\0B"), Output { code: 0, stdout: "A\0B", stderr: "" })
+    let command = [compiler, "check", "--", "bad.jhl", "library.jhp", "api.jhp"]
+    for row in [["def leak(): Bool = e.Yes.secret", "unknown export secret"],
+        ["def leak(): Bytes = e.inner.Nested.Public.secret", "unknown export secret"],
+        ["module M = e.inner.Nested.Hidden(false)", "expected a parameterized module"],
+        ["def leak(): Bool = e.Pick.elem", "instantiate parameterized module"],
+        ["theorem bad(): Path(Bool, e.Yes.seal, true) = refl", "refl endpoints differ"],
+        ["theorem bad(): Path(Bool, e.Yes.seal, e.inner.Off.seal) = refl", "refl endpoints differ"],
+        ["theorem bad(): Path(Bool, e.Yes.tag(true), e.Yes.tag(false)) = refl", "refl endpoints differ"]] {
+        let source = str(row[0])
+        replace_file(ctx, "bad.jhl", format(ctx.mem, f"import \"api.jhp\" as e\n{source}"))
+        fails(ctx, command, str(row[1]))
+    }
+}
+
+// Validate the context of an empty family and the unused proofs of an
+// unapplied one. A cycle may not pretend that a shared value decreases.
+pub fn test_template_errors(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let base = "module Pick[A: Type](x: A) { pub def elem(): A = x }\n"
+    for row in [["module X = Pick", "expected module arguments in parentheses"],
+        ["module X = Pick[](true)", "empty module type argument list"],
+        ["module X[] {}", "empty implicit module parameter list"],
+        ["module X[A: Type] {} module Y = X()", "supply module type arguments"],
+        ["module X[A: Type](x: Bool) {} module Y = X(true)", "cannot infer implicit argument A"],
+        ["module X = Pick()", "missing module argument for x"],
+        ["module X = Pick(true, false)", "too many module arguments"],
+        ["module X = Pick[Bool, Bool](true)", "wrong number of implicit module arguments"],
+        ["module X = Pick[Bool](0)", "expected Bool, found U64"],
+        ["module X = Pick(X.elem)", "recursive module instance"],
+        ["module X = Pick(Y.elem) module Y = Pick(X.elem)", "recursive module instance"],
+        ["module X = Pick.{0}(true)", "wrong number of module universe arguments"],
+        ["module X = Pick(true) module Y = X(false)", "expected a parameterized module"],
+        ["module X(x: Bool, x: Bool) {}", "duplicate module parameter x"],
+        ["module X(_: Bool) {}", "a module parameter needs a name"],
+        ["module X(x: _) {}", "a module parameter needs an explicit type"],
+        ["module X(x: Missing) {}", "unbound name Missing"],
+        ["module X(x: Bool) { def f(x: Bool): Bool = x }", "duplicate local binding x"],
+        ["module X(x: Bool) { theorem lie(): Path(Bool, x, false) = refl }", "refl endpoints differ"],
+        ["module X(x: Bool) { pub data T = A }", "a parameterized module contains"],
+        ["module X(x: Bool) { module Y {} }", "a parameterized module contains"],
+        ["module X(x: Bool) { pub def bad(): Bool = y }", "unbound name y"],
+        ["module X(x: Bool) {} def leak(): Bool = x", "unbound name x"],
+        ["module X.{u}(x: Bool) { pub opaque held.{u}(): Bool = x }", "duplicate universe level u"],
+        ["module X(x: Bool) { def a(): Bool = b def b(): Bool = a }", "must decrease"],
+        ["module X[A: Type](n: U64) { def loop(x: U64): U64 = if n == 0 then 0 else loop(n - 1) }", "must decrease"]] {
+        let source = str(row[0])
+        rejects(ctx, compiler, format(ctx.mem, f"{base}{source}"), str(row[1]))
+    }
+    rejects(ctx, compiler, `module X.{u}(x: Bool) { pub opaque seal(): Bool = x }
+module Small = X.{0}(true)
+module Large = X.{1}(true)
+theorem bad(): Path(Bool, Small.seal, Large.seal) = refl`, "refl endpoints differ")
+}

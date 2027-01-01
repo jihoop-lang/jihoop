@@ -1,0 +1,110 @@
+// A parameterized module contributes a checked telescope and one global
+// for each member. An instance names one checked application of the
+// telescope, even when no member of that instance is ever used.
+def moduleTemplateKey(key: Bytes): Bool = at(key, 0) == 36 && at(key, 1) == 43
+def moduleInstanceKey(key: Bytes): Bool = at(key, 0) == 36 && at(key, 1) == 61
+
+def moduleParameters(xs: List[Term], seen: List[Term]): Checked =
+    if empty(xs) then ok(none(), none()) else
+    let p = first(xs) in
+    if same(p.name, "_") || same(slice(p.name, 0, 7), "$ignore") then
+        bad(p, "a module parameter needs a name")
+    else if is(first(p.kids), "inferParam") then bad(p, "a module parameter needs an explicit type")
+    else if termName(seen, p.name, none()) then bad(p, cat("duplicate module parameter ", p.name))
+    else moduleParameters(tail(xs), cons(p, seen))
+
+def moduleHeader(r: Cursor): Parsed =
+    if not(sees(r, "(") || sees(r, "[") || levelStart(r)) then Parsed(none(), r) else
+    let levels = parseLevels(r, true) in
+    if sees(levels.rest, "[") && sees(advance(levels.rest), "]") then
+        parseFail(levels.rest, "empty implicit module parameter list")
+    else
+    let ps = declarationParams(levels.rest, false, false) in
+    if errorAt(ps.rest) then ps else
+    let params = appendTerms(levels.tree.kids, ps.tree.kids) in
+    let issue = moduleParameters(params, nil[Term]()) in
+    if failed(issue) then Parsed(none(), lexError(r.source, issue.where, issue.error))
+    else Parsed(replaceKids(atom("params"), params), ps.rest)
+
+def moduleHeaderDecl(id: U64, key: Cursor, header: Term): Global =
+    let site = key.token.pos in
+    Global("def", key.token.name, id, site, header.kids, located(atom("Bool"), site), located(boolean(true), site))
+
+def moduleTarget(fuel: U64, r: Cursor, prefix: Bytes): Parsed =
+    if fuel == 0 then tooDeep(r) else
+    let key = cat(prefix, r.token.name) in
+    let after = if len(prefix) == 0 then identifier(r) else memberIdentifier(r) in
+    if sees(after, ".") && not(levelStart(after)) then moduleTarget(fuel - 1, advance(after), cat(key, "."))
+    else Parsed(variable(key), after)
+
+def moduleArguments(r: Cursor): Parsed =
+    let target = moduleTarget(128, r, "") in
+    let levels = parseLevels(target.rest, false) in
+    let start = levels.rest in
+    if sees(start, "[") && sees(advance(start), "]") then parseFail(start, "empty module type argument list") else
+    let hidden = if sees(start, "[") then argumentList(1024, advance(start), nil[Term](), atom("args"), "]")
+                 else Parsed(atom("args"), start) in
+    if not(sees(hidden.rest, "(")) then parseFail(hidden.rest, "expected module arguments in parentheses") else
+    let args = parseArguments(1024, advance(hidden.rest), nil[Term](), atom("args")) in
+    let terms = appendTerms(levels.tree.kids, appendTerms(hidden.tree.kids, args.tree.kids)) in
+    Parsed(node("call", target.tree.name, arityOf(hidden.tree.kids), r.token.pos, terms), args.rest)
+
+def readModuleInstance(name: ModuleName, key: Cursor, start: Cursor, unit: SourceUnit, exported: Bool): DeclInput =
+    let call = moduleArguments(start) in
+    if errorAt(call.rest) then DeclInput(unit, call.rest) else
+    let item = ModuleName(name.label, cat("$=", name.key), name.owner, nil[ModuleName](), name.site) in
+    let scope = bindName(unit.scope, item, exported, true) in
+    let site = key.token.pos in
+    let g = Global("$instance", name.label, unit.nextId, site, nil[Term](), located(atom("Bool"), site), call.tree) in
+    let next = SourceUnit(unit.file, unit.base, false, unit.uses, cons(g, unit.decls), scope,
+                          unit.nextId + 1, unit.prefix, unit.nested) in
+    DeclInput(next, call.rest)
+
+// Resolve the target where the instance was written, including forward
+// references. Aliases and re-exports carry the same instance key. Only
+// public family members are reachable through that key.
+def instanceBindings(xs: List[Global], unit: SourceUnit, names: List[ModuleName]): List[ModuleName] =
+    if empty(xs) then names else
+    let g = headOr(xs, missing()) in
+    if not(same(g.gKind, "$instance")) then instanceBindings(tail(xs), unit, names) else
+    let scope = memberScope(unit.nested, g.gId, unit.scope.visible) in
+    let key = moduleName(scope, g.gName, noModuleName()).key in
+    let target = patternName(128, scope, g.gBody.name, 0) in
+    let entry = ModuleName(key, target.key, target.owner, target.members, unit.base + g.gBody.pos) in
+    instanceBindings(tail(xs), unit, cons(entry, names))
+
+def moduleInstances(xs: List[SourceUnit], names: List[ModuleName]): List[ModuleName] =
+    if empty(xs) then names else
+    let unit = headOr(xs, freshUnit("", 0, 0)) in
+    moduleInstances(tail(xs), instanceBindings(unit.decls, unit, names))
+
+// Declarations keep all levels first. Term parameters retain their
+// dependent order, with the shared context before the member's locals.
+def moduleMemberParams(outer: List[Term], inner: List[Term]): List[Term] =
+    if empty(outer) then inner else
+    if not(is(first(inner), "levelParam")) then appendTerms(outer, inner) else
+    let levels = appendTerms(levelPrefix(outer), levelPrefix(inner)) in
+    let own = skipTerms(levelCount(inner), inner) in
+    appendTerms(levels, appendTerms(skipTerms(levelCount(outer), outer), own))
+
+def localModuleValues(xs: List[Term], pos: U64): List[Term] =
+    if empty(xs) then nil[Term]() else
+    let p = first(xs) in
+    let arg = if is(p, "levelParam") then one("levelArg", node("levelName", p.name, 0, pos, nil[Term]()))
+              else variable(p.name) in
+    cons(located(arg, pos), localModuleValues(tail(xs), pos))
+
+def localModuleCall(header: Global): Term =
+    let ps = header.gParams in
+    let hidden = implicitCount(skipTerms(levelCount(ps), ps)) in
+    node("call", header.gName, hidden, header.gPos, localModuleValues(ps, header.gPos))
+
+// A member reference contains two ordinary graph edges, one to the
+// original member and one to the checked module application. The first
+// edge is always a value reference: user-written arguments cannot count
+// as evidence that a shared module parameter decreases.
+def memberApplication(linked: Checked, context: Term): Checked =
+    if failed(linked) then linked else
+    let t = linked.value in
+    let ref = node("var", t.name, if is(t, "call") then 1 else 0, t.pos, nil[Term]()) in
+    ok(node("call", "$member", t.num, t.pos, cons(ref, cons(context, t.kids))), linked.ty)
