@@ -1,0 +1,216 @@
+// A standalone semantics for the scalar Code subset. The decoder reads
+// the emitted opcodes, ordered operands, slot indices and literal words.
+// It receives no source tree, expression shape or source operator.
+def irFlag(bit: Bool): U64 = if bit then 1 else 0
+
+def evalOperation(op: Bytes, x: U64, y: U64): ScalarRun =
+    if same(op, "+") then ReturnedScalar(x + y) else
+    if same(op, "-") then ReturnedScalar(x - y) else
+    if same(op, "*") then ReturnedScalar(x * y) else
+    if same(op, "/") then ReturnedScalar(x / y) else
+    if same(op, "%") then ReturnedScalar(x % y) else
+    if same(op, "<<") then ReturnedScalar(x << y) else
+    if same(op, ">>") then ReturnedScalar(x >> y) else
+    if same(op, "&") then ReturnedScalar(x & y) else
+    if same(op, "|") then ReturnedScalar(x | y) else
+    if same(op, "^") then ReturnedScalar(x ^ y) else
+    if same(op, "==") then ReturnedScalar(irFlag(x == y)) else
+    if same(op, "!=") then ReturnedScalar(irFlag(x != y)) else
+    if same(op, "<") then ReturnedScalar(irFlag(x < y)) else
+    if same(op, ">=") then ReturnedScalar(irFlag(x >= y)) else
+    if same(op, "<=") then ReturnedScalar(irFlag(x <= y)) else
+    if same(op, ">") then ReturnedScalar(irFlag(x > y)) else InvalidScalar
+
+def binaryRuns(op: Bytes, left: ScalarRun, right: ScalarRun): ScalarRun =
+    match left with
+        InvalidScalar => InvalidScalar,
+        ReturnedScalar(a) => match right with
+            InvalidScalar => InvalidScalar,
+            ReturnedScalar(b) => evalOperation(op, a, b)
+        end
+    end
+
+// The conditional in this subset has two total, literal arms. Validate
+// both operands so an invalid instruction cannot hide in either arm.
+def selectRuns(test: ScalarRun, yes: ScalarRun, no: ScalarRun): ScalarRun =
+    match test with
+        InvalidScalar => InvalidScalar,
+        ReturnedScalar(bit) => match yes with
+            InvalidScalar => InvalidScalar,
+            ReturnedScalar(a) => match no with
+                InvalidScalar => InvalidScalar,
+                ReturnedScalar(b) => if bit == 1 then ReturnedScalar(a) else
+                                     if bit == 0 then ReturnedScalar(b) else InvalidScalar
+            end
+        end
+    end
+
+def applyIR(op: Bytes, args: List[ScalarRun]): ScalarRun =
+    let left = headOr(args, InvalidScalar) in
+    let right = headOr(tail(args), InvalidScalar) in
+    let rest = tail(tail(args)) in
+    if empty(rest) then binaryRuns(op, left, right) else
+    if same(op, "if") && empty(tail(rest)) then selectRuns(left, right, headOr(rest, InvalidScalar))
+    else InvalidScalar
+
+def evalIR(n: U64, c: Code, x: U64, y: U64): ScalarRun =
+    if n == 0 then InvalidScalar else
+    if len(c.data) != 0 then InvalidScalar else
+    if empty(c.operands) then
+        if same(c.op, "lit") then ReturnedScalar(c.imm) else
+        if not(same(c.op, "local")) then InvalidScalar else
+        if c.imm == 0 then ReturnedScalar(x) else
+        if c.imm == 1 then ReturnedScalar(y) else InvalidScalar
+    else if c.imm != 0 then InvalidScalar else
+        applyIR(c.op, evalArguments(n - 1, c.operands, x, y))
+
+def evalArguments(n: U64, cs: List[Code], x: U64, y: U64): List[ScalarRun] =
+    if n == 0 then cons(InvalidScalar, nil[ScalarRun]()) else
+    if empty(cs) then nil[ScalarRun]() else
+    let item = headOr(cs, Code("", 0, "", nil[Code]())) in
+    cons(evalIR(n - 1, item, x, y), evalArguments(n - 1, tail(cs), x, y))
+
+def evalEntry(n: U64, fs: List[Fun], x: U64, y: U64): ScalarRun =
+    if empty(fs) || not(empty(tail(fs))) then InvalidScalar else
+    let f = headOr(fs, Fun("", 0, 0, Code("", 0, "", nil[Code]()))) in
+    if not(same(f.symbol, "main")) || f.arity != 2 || f.slots != 2 then InvalidScalar else
+    evalIR(n, f.body, x, y)
+
+def Evaluates(n: U64, c: Code, x: U64, y: U64, result: U64): Type =
+    Path(ScalarRun, evalIR(n, c, x, y), ReturnedScalar(result))
+
+theorem evalLiteral(n: U64, v: U64, x: U64, y: U64, live: PositiveDepth(n)):
+    Evaluates(n, wordResultIR(v), x, y, v) =
+    path i => if papp(live, i) then InvalidScalar else ReturnedScalar(v)
+
+def pairRuns(a: U64, b: U64): List[ScalarRun] =
+    cons(ReturnedScalar(a), cons(ReturnedScalar(b), nil[ScalarRun]()))
+
+theorem evalPairArgs(n: U64, l: Code, r: Code, x: U64, y: U64, a: U64, b: U64,
+                     room: BinaryDepth(n), left: Evaluates(leftDepth(n), l, x, y, a),
+                     right: Evaluates(rightDepth(n), r, x, y, b)):
+    Path(List[ScalarRun], evalArguments(n - 1, irPair(l, r), x, y), pairRuns(a, b)) =
+    path i =>
+        let excess = cons(InvalidScalar, nil[ScalarRun]()) in
+        let end = if papp(snd(snd(snd(room))), i) then excess else nil[ScalarRun]() in
+        let last = if papp(fst(snd(snd(room))), i) then excess else cons(papp(right, i), end) in
+        if papp(fst(snd(room)), i) then excess else cons(papp(left, i), last)
+
+theorem evalPair(n: U64, op: Bytes, l: Code, r: Code, x: U64, y: U64, a: U64, b: U64,
+                 room: BinaryDepth(n), left: Evaluates(leftDepth(n), l, x, y, a),
+                 right: Evaluates(rightDepth(n), r, x, y, b)):
+    Path(ScalarRun, evalIR(n, binaryIR(op, l, r), x, y), evalOperation(op, a, b)) =
+    path i => if papp(fst(room), i) then InvalidScalar else
+        applyIR(op, papp(evalPairArgs(n, l, r, x, y, a, b, room, left, right), i))
+
+theorem evalWord(op: ScalarOp, a: U64, b: U64):
+    Path(ScalarRun, evalOperation(scalarSymbol(op), a, b), ReturnedScalar(scalarMeaning(op, a, b))) by {
+    induction op
+    refl
+}
+
+theorem evalTest(test: ScalarTest, a: U64, b: U64):
+    Path(ScalarRun, evalOperation(testSymbol(test), a, b), ReturnedScalar(testMeaning(test, a, b))) by {
+    induction test
+    refl
+}
+
+theorem evalBit(bit: Bool):
+    Path(ScalarRun, selectRuns(ReturnedScalar(irFlag(bit)), ReturnedScalar(1), ReturnedScalar(0)),
+         ReturnedScalar(irFlag(bit))) by {
+    cases bit
+    refl
+}
+
+def conditionBit(test: ScalarTest, x: U64, y: U64): Bool =
+    match test with
+        TestEq => x == y, TestNe => x != y, TestLt => x < y,
+        TestGe => x >= y, TestLe => x <= y, TestGt => x > y
+    end
+
+theorem evalArms(n: U64, x: U64, y: U64, room: BinaryDepth(n)):
+    Path(List[ScalarRun], evalArguments(n - 1, irPair(wordResultIR(1), wordResultIR(0)), x, y),
+         pairRuns(1, 0)) =
+    evalPairArgs(n, wordResultIR(1), wordResultIR(0), x, y, 1, 0, room,
+                 evalLiteral(leftDepth(n), 1, x, y, fst(snd(snd(room)))),
+                 evalLiteral(rightDepth(n), 0, x, y, snd(snd(snd(room)))))
+
+theorem evalConditional(n: U64, test: Code, x: U64, y: U64, value: U64, room: CompareDepth(n),
+                        cond: Evaluates(leftDepth(n), test, x, y, value)):
+    Path(ScalarRun, evalIR(n, irSelect(test), x, y),
+         selectRuns(ReturnedScalar(value), ReturnedScalar(1), ReturnedScalar(0))) =
+    path i => if papp(fst(fst(room)), i) then InvalidScalar else
+        let rest = papp(evalArms(n - 1, x, y, selectionDepth(n, room)), i) in
+        let fail = cons(InvalidScalar, nil[ScalarRun]()) in
+        let args = if papp(fst(snd(fst(room))), i) then fail else cons(papp(cond, i), rest) in
+        applyIR("if", args)
+
+def EvalGate(g: ScalarGate, n: U64, l: Code, r: Code, x: U64, y: U64, a: U64, b: U64): Type =
+    GateDepth(g, n) ->
+    Evaluates(leftDepth(operandDepth(g, n)), l, x, y, a) ->
+    Evaluates(rightDepth(operandDepth(g, n)), r, x, y, b) ->
+    Evaluates(n, gateIR(g, l, r), x, y, gateValue(g, a, b))
+
+theorem evalGate(g: ScalarGate, n: U64, l: Code, r: Code, x: U64, y: U64, a: U64, b: U64):
+    EvalGate(g, n, l, r, x, y, a, b) =
+    match g motive (λ k: ScalarGate => EvalGate(k, n, l, r, x, y, a, b)) with
+        WordGate(op) => λ room => λ left => λ right => by {
+            trans evalOperation(scalarSymbol(op), a, b)
+            { exact evalPair(n, scalarSymbol(op), l, r, x, y, a, b, room, left, right) }
+            { exact evalWord(op, a, b) }
+        },
+        CompareGate(test) => λ room => λ left => λ right => by {
+            trans selectRuns(ReturnedScalar(testMeaning(test, a, b)), ReturnedScalar(1), ReturnedScalar(0))
+            {
+                exact evalConditional(n, binaryIR(testSymbol(test), l, r), x, y, testMeaning(test, a, b),
+                                      room, by {
+                    trans evalOperation(testSymbol(test), a, b)
+                    { exact evalPair(leftDepth(n), testSymbol(test), l, r, x, y, a, b, snd(room), left, right) }
+                    { exact evalTest(test, a, b) }
+                })
+            }
+            { exact evalBit(conditionBit(test, a, b)) }
+        }
+    end
+
+theorem evalIRExpression(e: ScalarExpr, n: U64, x: U64, y: U64):
+    ExpressionDepth(e, n) -> Evaluates(n, expressionIR(e), x, y, expressionValue(e, x, y)) =
+    match e motive (λ t: ScalarExpr =>
+        ExpressionDepth(t, n) -> Evaluates(n, expressionIR(t), x, y, expressionValue(t, x, y))) with
+        ReadX => λ room => path i => if papp(room, i) then InvalidScalar else ReturnedScalar(x),
+        ReadY => λ room => path i => if papp(room, i) then InvalidScalar else ReturnedScalar(y),
+        ConstantWord(value) => λ room => evalLiteral(n, value, x, y, room),
+        BinaryGate(g, l, r) => λ room =>
+            evalGate(g, n, expressionIR(l), expressionIR(r), x, y, expressionValue(l, x, y),
+                     expressionValue(r, x, y), fst(room),
+                     evalIRExpression(l, leftDepth(operandDepth(g, n)), x, y, fst(snd(room))),
+                     evalIRExpression(r, rightDepth(operandDepth(g, n)), x, y, snd(snd(room))))
+    end
+
+theorem loweredProgramCorrect(e: ScalarExpr, env: Env, x: U64, y: U64, room: ExpressionDepth(e, 8192)):
+    Path(ScalarRun, evalEntry(8192, assembledFunctions(lowerProgram(3, env, expressionPlan(expressionTerm(e)))), x, y),
+         ReturnedScalar(expressionValue(e, x, y))) by {
+    rw expressionFunctions(e, env, room)
+    exact evalIRExpression(e, 8192, x, y, room)
+}
+
+// Rejection is observable separately from a valid division result of zero.
+theorem evalUnknownSlot(x: U64, y: U64):
+    Path(ScalarRun, evalIR(1, localResult(2), x, y), InvalidScalar) = refl
+
+theorem evalMissingOperand(x: U64, y: U64):
+    Path(ScalarRun, evalIR(8, Code("-", 0, "", cons(localResult(0), nil[Code]())), x, y), InvalidScalar) = refl
+
+theorem evalUnexpectedOperand(x: U64, y: U64):
+    Path(ScalarRun, evalIR(8, Code("+", 0, "", cons(localResult(0), irPair(localResult(1), localResult(1)))),
+                           x, y), InvalidScalar) = refl
+
+theorem evalMalformedBranch(x: U64, y: U64):
+    Path(ScalarRun, evalIR(8, irSelect(wordResultIR(2)), x, y), InvalidScalar) = refl
+
+theorem evalDepthFailure(x: U64, y: U64):
+    Path(ScalarRun, evalIR(3, binaryIR("/", localResult(0), wordResultIR(0)), x, y), InvalidScalar) = refl
+
+theorem evalZeroDivision(x: U64, y: U64):
+    Path(ScalarRun, evalIR(4, binaryIR("/", localResult(0), wordResultIR(0)), x, y),
+         ReturnedScalar(0)) = refl

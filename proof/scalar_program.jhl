@@ -1,0 +1,81 @@
+// Package an arbitrary scalar expression as the pending body of main.
+// This theorem begins at a lowered program's input Plan. Parsing and type
+// checking of arbitrary expression trees are separate obligations.
+def expressionMain(body: Term): Global =
+    Global("def", "main", 0, 4, scalarParameters(), atom("U64"), body)
+
+def expressionPlan(body: Term): Plan =
+    markGlobal(Plan(0, nil[Global](), nil[Global](), nil[Block](), 0, "", 0), expressionMain(body))
+
+def expressionBodyPlan(body: Term): Plan =
+    Plan(1, cons(expressionMain(body), nil[Global]()), nil[Global](), nil[Block](), 2, "", 0)
+
+// Keep both recursive workers abstract while specializing the entry.
+// This avoids repeatedly unfolding lowerProgram under a symbolic Plan.
+// visitLower checks by conversion that substituting the real workers
+// performs exactly one step of the production implementation.
+def PlanWorker(): Type = U64 -> Env -> Plan -> Plan
+
+def installBlock(k: PlanWorker(), n: U64, env: Env, g: Global, width: U64, body: Piece): Plan =
+    if stopped(body.plan) then body.plan else
+    let f = Fun(g.gName, width, body.plan.width, body.code) in
+    k(n - 1, env, addBlock(body.plan, g.gId, f, 0))
+
+def BodyWorker(): Type = U64 -> Lexical -> Term -> Plan -> Piece
+
+def visitFunction(k: PlanWorker(), run: BodyWorker(), n: U64, env: Env, p: Plan): Plan =
+    if n == 0 then stopLower(p, none(), "function count exceeded").plan else
+    if empty(p.pending) then p else
+    let g = headOr(p.pending, missing()) in
+    let width = arityOf(g.gParams) in
+    let start = Plan(p.fresh, p.live, tail(p.pending), p.blocks, width, "", 0) in
+    let ctx = Lexical(env, paramBindings(g.gParams, 0, nil[Binding]())) in
+    let item = run(8192, ctx, g.gBody, start) in
+    if stopped(item.plan) then item.plan else
+    let f = Fun(g.gName, width, item.plan.width, item.code) in
+    k(n - 1, env, addBlock(item.plan, g.gId, f, 0))
+
+theorem visitLower(n: U64, env: Env, p: Plan):
+    Path(Plan, lowerProgram(n, env, p), visitFunction(lowerProgram, lower, n, env, p)) = refl
+
+theorem visitEntry(k: PlanWorker(), run: BodyWorker(), t: Term, env: Env):
+    Path(Plan, visitFunction(k, run, 3, env, expressionPlan(t)),
+         installBlock(k, 3, env, expressionMain(t), 2, run(8192, termContext(env), t, expressionBodyPlan(t)))) = refl
+
+theorem finishEntry(k: PlanWorker(), run: BodyWorker(), t: Term, env: Env, c: Code,
+                    computed: Path(Piece, run(8192, termContext(env), t, expressionBodyPlan(t)),
+                                   Piece(c, expressionBodyPlan(t)))):
+    Path(Plan, visitFunction(k, run, 3, env, expressionPlan(t)),
+         installBlock(k, 3, env, expressionMain(t), 2, Piece(c, expressionBodyPlan(t)))) by {
+    trans installBlock(k, 3, env, expressionMain(t), 2, run(8192, termContext(env), t, expressionBodyPlan(t)))
+    { exact visitEntry(k, run, t, env) }
+    { exact path i => installBlock(k, 3, env, expressionMain(t), 2, papp(computed, i)) }
+}
+
+def assembledFunctions(p: Plan): List[Fun] =
+    if stopped(p) then nil[Fun]() else nativeOrder(p.fresh, p.blocks, nil[Fun]())
+
+theorem orderedEntry(t: Term, env: Env, c: Code):
+    Path(List[Fun], assembledFunctions(installBlock(lowerProgram, 3, env, expressionMain(t),
+                                                     2, Piece(c, expressionBodyPlan(t)))),
+         cons(Fun("main", 2, 2, c), nil[Fun]())) = refl
+
+theorem installedEntry(t: Term, env: Env, c: Code,
+                       computed: Lowered(8192, termContext(env), expressionBodyPlan(t), t, c)):
+    Path(Plan, lowerProgram(3, env, expressionPlan(t)),
+         installBlock(lowerProgram, 3, env, expressionMain(t), 2, Piece(c, expressionBodyPlan(t)))) by {
+    trans visitFunction(lowerProgram, lower, 3, env, expressionPlan(t))
+    { exact visitLower(3, env, expressionPlan(t)) }
+    { exact finishEntry(lowerProgram, lower, t, env, c, computed) }
+}
+
+// A single main has two parameters, two slots, no further functions and
+// exactly the ordered body specified by expressionIR. 8192 is the depth
+// budget that lowerProgram passes to lower for a function body.
+theorem expressionFunctions(e: ScalarExpr, env: Env, room: ExpressionDepth(e, 8192)):
+    Path(List[Fun], assembledFunctions(lowerProgram(3, env, expressionPlan(expressionTerm(e)))),
+         cons(Fun("main", 2, 2, expressionIR(e)), nil[Fun]())) by {
+    rw installedEntry(expressionTerm(e), env, expressionIR(e),
+                      expressionLowering(e, 8192, env, expressionBodyPlan(expressionTerm(e)), refl, room))
+    exact orderedEntry(expressionTerm(e), env, expressionIR(e))
+}
