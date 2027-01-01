@@ -213,7 +213,7 @@ out/jihoop-lambda object < lambda/examples/object.jhl > out/pages.o
 
 ## 명령어 인코딩 검증
 
-[기계 모델](proof/README.md)은 x86-64 함수 8개의 바이트를 해독합니다.
+[기계 모델](proof/README.md)은 CPU별로 산술 함수 8개의 바이트를 해독합니다.
 경로 증명은 실제 백엔드가 내보낸 바이트의 모델상 동작을 임의의 레지스터
 입력에 대한 워드 연산식과 연결합니다. 오브젝트에서 `mulWide(x, y).high`처럼
 필드를 바로 읽을 때는 레지스터 두 개에 결과를 담을 수 있습니다.

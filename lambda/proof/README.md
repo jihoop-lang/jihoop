@@ -1,19 +1,19 @@
-# Checking the x86-64 word encoders
+# Checking the x86-64 and AArch64 word encoders
 
-From the repository root on x86-64 Linux, check the model on its own
-and then check the compiler and library against it. A successful check
-is silent.
+From the repository root on x86-64 or AArch64 Linux, check the word
+model on its own and then check both backends against it. Each host can
+check both instruction sets. A successful check is silent.
 
 ```sh
 ./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline
 cat lambda/proof/x86.jhl lambda/proof/laws.jhl | out/jihoop-lambda check
 
-cat lambda/compiler/common.jhl lambda/compiler/x64code.jhl \
-    lambda/compiler/x64select.jhl lambda/lib/word.jhl \
-    lambda/proof/x86.jhl lambda/proof/laws.jhl lambda/proof/emission.jhl \
+cat lambda/compiler/*.jhl lambda/lib/word.jhl lambda/proof/*.jhl \
     > out/word-proofs.jhl
 out/jihoop-lambda check < out/word-proofs.jhl
 ```
+
+## x86-64
 
 [The model](x86.jhl) describes eight complete register-returning functions.
 The decoder checks stack offsets, register choices, instruction widths,
@@ -48,6 +48,26 @@ following check must fail with `refl endpoints differ`.
 sed 's/xRegister(opcode, 0, 1)/xRegister(opcode, 1, 0)/' out/word-proofs.jhl |
   out/jihoop-lambda check
 ```
+
+## AArch64
+
+[The AArch64 paths](aarch64.jhl) decode each complete
+[register-returning leaf](../compiler/a64select.jhl) and lift its
+decoder path through the same arithmetic equations. The three input
+slots now denote X0, X1 and X2. X0 returns the first word. X1 returns
+the carry, borrow or high product word when a second result is needed.
+
+After subtraction, C means *no borrow*. `CMP XZR,X2` supplies the
+complement of the incoming Boolean to `SBCS`. `CSET LO` then converts
+the outgoing C to a borrow. Exchanging the conditions used by `CSET`
+breaks the decoder proof.
+
+```sh
+sed 's/aBool(1, if sub then aLo() else aHs())/aBool(1, if sub then aHs() else aLo())/' \
+    out/word-proofs.jhl | out/jihoop-lambda check
+```
+
+## Scope
 
 The checks assume the modeled instruction semantics, valid stack
 arguments and the specified calling convention. They leave hardware

@@ -1,0 +1,100 @@
+// The AArch64 bindings share the word equations in x86.jhl. Registers
+// supplies three argument slots. Only X0 and a possible second result in
+// X1 are observable. The unused result of a scalar operation is zero here.
+record ArmResult(value: U64, extra: U64)
+
+// Decode exact little-endian instruction words. Return the distinguishing
+// ALU instruction, or zero for any other sequence. Both rotations use
+// RORV. The additional NEG instruction identifies a left rotation.
+def armDecode(code: Bytes): U64 =
+    let two = "\xe0\x0b\x40\xf9\xe1\x03\x40\xf9" in
+    let threeArgs = "\xe0\x13\x40\xf9\xe1\x0b\x40\xf9\xe2\x03\x40\xf9" in
+    let ret = "\xc0\x03\x5f\xd6" in
+    let hs = cat("\xe1\x37\x9f\x9a", ret) in
+    let lo = cat("\xe1\x27\x9f\x9a", ret) in
+    if same(code, cat3(two, "\x00\x00\x01\xab", hs)) then 0xab010000 else
+    if same(code, cat3(threeArgs, "\x5f\x04\x00\xf1\x00\x00\x01\xba", hs)) then 0xba010000 else
+    if same(code, cat3(two, "\x00\x00\x01\xeb", lo)) then 0xeb010000 else
+    if same(code, cat3(threeArgs, "\xff\x03\x02\xeb\x00\x00\x01\xfa", lo)) then 0xfa010000 else
+    if same(code, cat3(two, "\x02\x7c\xc1\x9b\x00\x7c\x01\x9b\xe1\x03\x02\xaa", ret)) then 0x9bc17c02 else
+    if same(code, cat3(two, "\xe1\x03\x01\xcb\x00\x2c\xc1\x9a", ret)) then 0xcb0103e1 else
+    if same(code, cat3(two, "\x00\x2c\xc1\x9a", ret)) then 0x9ac12c00 else
+    if same(code, cat("\xe0\x03\x40\xf9\x00\x0c\xc0\xda", ret)) then 0xdac00c00 else 0
+
+// CSET HS copies C after addition. For subtraction C means no borrow,
+// so CSET LO returns its complement. CMP X2,#1 and CMP XZR,X2 supply
+// the respective incoming C values for ADCS and SBCS.
+def armSum(r: Registers): ArmResult = ArmResult(r.rax, flagWord(r.cf))
+def armDiff(r: Registers): ArmResult =
+    let noBorrow = not(r.cf) in ArmResult(r.rax, flagWord(not(noBorrow)))
+
+def armStep(op: U64, s: Registers): ArmResult =
+    let x = s.rax in
+    let y = s.rcx in
+    let z = s.rdx in
+    if op == 0xab010000 then armSum(aluAdd(s)) else
+    if op == 0xba010000 then armSum(aluAdc(Registers(x, y, z, z >= 1))) else
+    if op == 0xeb010000 then armDiff(aluSub(s)) else
+    if op == 0xfa010000 then armDiff(aluSbb(Registers(x, y, z, not(0 >= z)))) else
+    if op == 0x9bc17c02 then ArmResult(aluMul(s).rax, aluMul(s).rdx) else
+    if op == 0xcb0103e1 then ArmResult(aluRol(s).rax, 0) else
+    if op == 0x9ac12c00 then ArmResult(aluRor(s).rax, 0) else
+    if op == 0xdac00c00 then ArmResult(aluSwap(s).rax, 0) else ArmResult(0, 0)
+
+def armRun(code: Bytes, s: Registers): ArmResult = armStep(armDecode(code), s)
+def armAddition(r: Sum64): ArmResult = ArmResult(r.sum, flagWord(r.carry))
+def armSubtraction(r: Difference64): ArmResult = ArmResult(r.difference, flagWord(r.borrow))
+def armProduct(r: Wide64): ArmResult = ArmResult(r.low, r.high)
+
+theorem armAddEncoding(): Path(U64, armDecode(aRegisterLeaf(aFlagWords(false, false))), 0xab010000) = refl
+theorem armAdcEncoding(): Path(U64, armDecode(aRegisterLeaf(aFlagWords(false, true))), 0xba010000) = refl
+theorem armSubEncoding(): Path(U64, armDecode(aRegisterLeaf(aFlagWords(true, false))), 0xeb010000) = refl
+theorem armSbcEncoding(): Path(U64, armDecode(aRegisterLeaf(aFlagWords(true, true))), 0xfa010000) = refl
+theorem armMulEncoding(): Path(U64, armDecode(aRegisterLeaf(aProductWords())), 0x9bc17c02) = refl
+theorem armRolEncoding(): Path(U64, armDecode(aRotateLeaf(true)), 0xcb0103e1) = refl
+theorem armRorEncoding(): Path(U64, armDecode(aRotateLeaf(false)), 0x9ac12c00) = refl
+theorem armRevEncoding(): Path(U64, armDecode(aSwapLeaf()), 0xdac00c00) = refl
+
+theorem armWrongCondition():
+    Path(U64, armDecode(store(aRegisterLeaf(aFlagWords(false, false)), 13, 0x27)), 0) = refl
+theorem armMissingReturn():
+    Path(U64, armDecode(slice(aSwapLeaf(), 0, 8)), 0) = refl
+
+// Lifting each decoder path through armStep equates the two observable
+// results of the actual encoded leaf with the corresponding library call.
+theorem armAdd(s: Registers):
+    Path(ArmResult, armRun(aRegisterLeaf(aFlagWords(false, false)), s),
+         armAddition(addCarry(s.rax, s.rcx))) =
+    path i => armStep(papp(armAddEncoding(), i), s)
+
+theorem armAdc(s: Registers):
+    Path(ArmResult, armRun(aRegisterLeaf(aFlagWords(false, true)), s),
+         armAddition(addWithCarry(s.rax, s.rcx, s.rdx >= 1))) =
+    path i => armStep(papp(armAdcEncoding(), i), s)
+
+theorem armSub(s: Registers):
+    Path(ArmResult, armRun(aRegisterLeaf(aFlagWords(true, false)), s),
+         armSubtraction(subBorrow(s.rax, s.rcx))) =
+    path i => armStep(papp(armSubEncoding(), i), s)
+
+theorem armSbc(s: Registers):
+    Path(ArmResult, armRun(aRegisterLeaf(aFlagWords(true, true)), s),
+         armSubtraction(subWithBorrow(s.rax, s.rcx, not(0 >= s.rdx)))) =
+    path i => armStep(papp(armSbcEncoding(), i), s)
+
+theorem armMul(s: Registers):
+    Path(ArmResult, armRun(aRegisterLeaf(aProductWords()), s),
+         armProduct(mulWide(s.rax, s.rcx))) =
+    path i => armStep(papp(armMulEncoding(), i), s)
+
+theorem armRol(s: Registers):
+    Path(U64, armRun(aRotateLeaf(true), s).value, rotateLeft(s.rax, s.rcx)) =
+    path i => armStep(papp(armRolEncoding(), i), s).value
+
+theorem armRor(s: Registers):
+    Path(U64, armRun(aRotateLeaf(false), s).value, rotateRight(s.rax, s.rcx)) =
+    path i => armStep(papp(armRorEncoding(), i), s).value
+
+theorem armRev(s: Registers):
+    Path(U64, armRun(aSwapLeaf(), s).value, byteSwap(s.rax)) =
+    path i => armStep(papp(armRevEncoding(), i), s).value

@@ -221,7 +221,7 @@ code, syscalls or external library dependencies.
 
 ## Checking selected instructions
 
-The [machine model](proof/README.md) decodes eight x86-64 functions.
+The [machine model](proof/README.md) decodes eight arithmetic functions on each CPU.
 Its paths relate the bytes emitted by the actual backend to arithmetic
 on arbitrary register values. Direct projections such as
 `mulWide(x, y).high` can therefore use the two result registers in
