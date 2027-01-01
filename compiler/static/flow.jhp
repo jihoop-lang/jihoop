@@ -180,36 +180,60 @@ fn range_save_reads(g: *RangeFlow, target: **RangeReads, reads: *RangeReads, see
     **target = *reads
 }
 
+fn range_decided(value: WordRange) -> bool {
+    value.nonzero || (value.low == 0 && value.high == 0)
+}
+
+// Recognize the small, pure prefixes that the lowerer emits before
+// testing a nested condition. Validate the entire prefix and its
+// decision before changing the frame. Never cross a loop entry.
+fn range_test(g: *RangeFlow, frame: *RangeCell, first: *Ins) -> *Ins {
+    if first.kind == OP_FALSE { return first }
+    let next = first.next
+    if next == null { return null }
+    if first.kind == OP_COPY && first.y == 1 && next.kind == OP_LABEL && !g.blocks[next.position].loop {
+        // In a || (b && c), a false b copies the inner result to
+        // the outer one and tests it immediately after the join.
+        let test = next.next
+        if test == null || test.kind != OP_FALSE || test.x != first.dst ||
+            test.target.position <= test.position || !range_decided(frame[first.x].span) { return null }
+        range_instruction(g, frame, first)
+        return test
+    }
+    if first.kind != OP_IMM { return null }
+    if first.x == 0 && next.kind == OP_FALSE {
+        // (a || b) && c initializes its next result to false.
+        if next.x == first.dst || next.target.position <= next.position ||
+            !range_decided(frame[next.x].span) { return null }
+        range_instruction(g, frame, first)
+        return next
+    }
+    // Both !a and a || b compare the previous result to zero.
+    // A disjunction first initializes its own result to true.
+    if first.x != 0 && first.x != 1 { return null }
+    let zero = if first.x == 1 { next } else { first }
+    if zero.kind != OP_IMM || zero.x != 0 { return null }
+    let eq = zero.next
+    if eq == null || eq.kind != OP_EQ || eq.y != zero.dst || eq.x == zero.dst ||
+        eq.x == first.dst || !range_decided(frame[eq.x].span) { return null }
+    let test = eq.next
+    if test == null || test.kind != OP_FALSE || test.x != eq.dst ||
+        test.target.position <= test.position { return null }
+    if first != zero { range_instruction(g, frame, first) }
+    range_instruction(g, frame, zero)
+    range_instruction(g, frame, eq)
+    test
+}
+
 fn range_edge(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     // A short-circuit expression assigns a constant to the join word
     // on one edge. Follow that known branch before merging either arm.
     var label = i.target
     while label.position > i.position && label.kind == OP_LABEL && label.next != null &&
         !g.blocks[label.position].loop {
-        var test = label.next
-        // A further disjunction initializes its result to true and
-        // branches on the negation of the preceding result. Materialize
-        // the three pure instructions on the already decided path.
-        if test.kind == OP_IMM && test.x == 1 {
-            let zero = test.next
-            if zero == null || zero.kind != OP_IMM || zero.x != 0 { break }
-            let eq = zero.next
-            if eq == null || eq.kind != OP_EQ || eq.y != zero.dst || eq.x == zero.dst ||
-                eq.x == test.dst { break }
-            // In (a && b) || c, the edge for !a must evaluate c.
-            // Keep it separate from the arm that already proved a.
-            let prior = frame[eq.x].span
-            if !prior.nonzero && (prior.low != 0 || prior.high != 0) { break }
-            let jump = eq.next
-            if jump == null || jump.kind != OP_FALSE || jump.x != eq.dst ||
-                jump.target.position <= jump.position { break }
-            range_instruction(g, frame, test)
-            range_instruction(g, frame, zero)
-            range_instruction(g, frame, eq)
-            test = jump
-        }
-        if test.kind != OP_FALSE {
-            if range_stops_at_call(g, frame, test) { return }
+        let test = range_test(g, frame, label.next)
+        if test == null {
+            if range_stops_at_call(g, frame, label.next) { return }
             break
         }
         let value = frame[test.x].span
