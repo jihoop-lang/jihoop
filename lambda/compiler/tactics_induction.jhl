@@ -1,0 +1,80 @@
+// Tactic induction elaborates to an ordinary match. Generate names only;
+// the existing branch checker computes the constructor field types, IH
+// types and recursion slots again from the unspecialized declaration.
+def tacticBindersFor(xs: List[Term], scope: List[Term], prefix: Bytes, pos: U64, i: U64): List[Term] =
+    if empty(xs) then nil[Term]() else
+    let candidate = cat3(prefix, decimal(i + 1), cat("$ind", decimal(pos))) in
+    let name = cFresh(512, scope, candidate) in
+    if len(name) == 0 then terms1(cPoison()) else
+    let rest = tacticBindersFor(tail(xs), scope, prefix, pos, i + 1) in
+    if cFailedList(rest) then rest else cons(located(variable(name), pos), rest)
+
+def tacticArms(xs: List[Term], env: Env, site: Term, ty: Term, indexed: Bool, acc: List[Term]): Checked =
+    if empty(xs) then ok(replaceKids(atom("arms"), reversed(acc)), none()) else
+    let v = first(xs) in
+    let ctor = global(env, v.name) in
+    if not(same(ctor.gKind, "ctor")) then bad(site, "induction needs explicit branches for path constructors") else
+    let fields = ctor.gBody.kids in
+    if not(indexed) && nonuniformField(fields, ctor.gResult) then
+        bad(site, "induction requires uniform recursive fields")
+    else
+        let slots = if indexed then indexedSlots(fields, ty.name, 0)
+                    else inductionSlots(fields, ctor.gResult, 0) in
+        let scope = cons(site, env.locals) in
+        let vars = tacticBindersFor(fields, scope, "field", site.pos, 0) in
+        let paths = tacticBindersFor(slots, scope, "ih", site.pos, 0) in
+        if cFailedList(vars) || cFailedList(paths) then limit(site) else
+        let names = node("names", "", 0, site.pos, vars) in
+        let ih = node("names", "", 0, site.pos, paths) in
+        let body = first(site.kids) in
+        let branch = if empty(paths) then terms2(names, body) else terms3(names, body, ih) in
+        let arm = node("branch", v.name, 0, site.pos, branch) in
+        tacticArms(tail(xs), env, site, ty, indexed, cons(arm, acc))
+
+// Generalize an indexed subject together with its visible index. Supply
+// this return family explicitly so that a failed generalization cannot
+// silently choose a constant motive using the original index.
+def tacticMotive(env: Env, site: Term, x: Term, ty: Term, goal: Term): Checked =
+    let n = arityOf(ty.kids) - 1 in
+    let index = child(ty, n) in
+    let binding = branchNamed(env.locals, index.name) in
+    if not(is(index, "var") && has(binding)) || is(binding, "localDef") ||
+       cAnyMention(4096, takeTerms(n, ty.kids), index.name) then
+        bad(site, "indexed induction needs an independent variable index (use match with a return family)")
+    else
+        let motive = abstractIndex(env, site, x, index, goal) in
+        if cBad(motive) then limit(site) else ok(motive, none())
+
+def tacticInduction(fuel: U64, env: Env, t: Term, goal: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let binding = branchNamed(env.locals, t.name) in
+    if not(has(binding)) || is(binding, "localDef") then bad(t, "induction needs a local variable") else
+    let ty = whnf(fuel - 1, env, first(binding.kids)) in
+    if is(ty, "Bool") then
+        proofSplit(fuel - 1, env, node("cases", t.name, 0, t.pos, t.kids), goal, t.name)
+    else if not(is(ty, "data")) then bad(t, "induction expects a local data value or Bool") else
+    let family = global(env, ty.name).gBody in
+    let indexed = is(family, "indexed") in
+    if not(indexed || is(family, "variants")) then
+        bad(t, "induction requires ordinary data or a single indexed family (use an explicit match)")
+    else
+        let subject = located(variable(t.name), t.pos) in
+        let motive = if indexed then tacticMotive(env, t, subject, ty, goal) else ok(none(), none()) in
+        if failed(motive) then motive else
+        let arms = tacticArms(family.kids, env, t, ty, indexed, nil[Term]()) in
+        if failed(arms) then arms else
+        let args = cons(subject, cons(motive.value, arms.value.kids)) in
+        let result = check(fuel - 1, env, node("match", "", 1, t.pos, args), goal) in
+        if indexed && failed(result) && result.where == t.pos then
+            bad(t, cat3("induction cannot generalize the index of ", sourceDisplayName(t.name),
+                        " in this goal (use match with a return family)"))
+        else result
+
+// Bound the entire generated proof, not just the depth of a single
+// constructor branch. Repeated splits can otherwise multiply the work.
+def proofInduction(fuel: U64, env: Env, t: Term, goal: Term): Checked =
+    if fuel == 0 then limit(t) else
+    let result = tacticInduction(fuel - 1, env, t, goal) in
+    if failed(result) then result else
+    if cCharge(4096, cAllowance(), result.value) == 0 then bad(t, "induction proof size limit exceeded")
+    else result

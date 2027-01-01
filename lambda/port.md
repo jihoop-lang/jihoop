@@ -66,6 +66,34 @@ separately. Only the selected files and their imports are converted.
   Rechecking catches ill-typed output. Run the library's own examples and
   tests as well to verify behavior.
 
+## Convert all of libmath
+
+Use a new output directory for the full set of 1,646 pure library modules
+in the pinned libmath v0.2.2 checkout. This includes specialized areas of
+topology and algebra outside the dependencies of `mod.jhp`.
+
+```sh
+jh=./bootstrap/jihoop-"$(uname -m)"-linux
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port-all out/math-all
+out/jhl check out/math-all/libmath/topology/deckorbit.jhl
+out/jhl check out/math-all/libmath/twist/actionlinear.jhl
+printf 1011 | out/jhl run --package math out/math-all/libmath lambda/examples/parity.jhl
+```
+
+`--port-all` checks 1,646 library modules and five example programs.
+The full conversion takes several GiB of memory. To convert a smaller
+dependency graph, use the earlier `jhl port` examples. The library count
+excludes package and build files, tools, tests and examples.
+
+To verify the libraries again, these commands link each complete graph
+in a single process. The second check needs no access to the original
+sources or package mappings.
+
+```sh
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --check-all
+"$jh" run --offline scripts/lambda-libmath.jhp -- out/math-all/libmath --check-all-native
+```
+
 ## Reading generated code
 
 | Pure source | Lambda output | Reason |

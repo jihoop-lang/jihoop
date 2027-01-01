@@ -134,8 +134,9 @@ The checker still verifies every declaration following the script.
 
 The 174 files reachable from `libmath/mod.jhp` at `830b61f` each pass as an
 entry point, both in the original syntax and [after conversion to
-Lambda](port.md). Specialized modules outside this graph have separate
-entry points. The pure syntax covers a subset of Jihoop. An
+Lambda](port.md). The [full library check](port.md#convert-all-of-libmath)
+covers all 1,646 pure library modules together, including specialized
+modules outside this graph. The pure syntax covers a subset of Jihoop. An
 unsupported declaration or failed proof stops the build with a diagnostic.
 The project driver never invokes the old language frontend on these sources.
 Imperative `fn` declarations, mutation, foreign interfaces and general IO

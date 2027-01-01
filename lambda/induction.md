@@ -28,6 +28,37 @@ native arm without braces or an induction clause can still read a lone
 `_` as a field, as in `Leaf(_) => _`. Prefer `Leaf(x) => x` in new code.
 Run `out/jhl run lambda/examples/tree.jhl` to print `42`.
 
+## Proving that two maps compose
+
+The tree example also proves that mapping `f` and then `g` gives the
+same tree as mapping `λ x => g(f(x))` once.
+
+```jhl
+theorem mapTwice[A: Type, B: Type, C: Type](t: Tree(A), f: A -> B, g: B -> C):
+    Path(Tree(C), map(B, C, map(A, B, t, f), g), map(A, C, t, λ x => g(f(x)))) by {
+    induction t
+    simp
+}
+```
+
+`induction t` builds a `match` on the local variable `t` and runs the
+remaining proof in every branch. At a `Leaf`, both sides compute to the
+same value. At a `Fork`, the proof gets a separate induction hypothesis
+for each subtree. `simp` uses both paths to build a path between the two
+forks. The checker verifies each branch, the resulting line and both
+endpoints.
+
+You can also write `by { induction t; simp }` or use `by { simp }` on its
+own. For a `Path` in a fixed type, `simp` tries reflexivity, then local
+paths in either direction and congruence under a common constructor or
+operation. The search is bounded. Give an explicit proof if these steps
+cannot connect the endpoints.
+
+Use `induction` on `Bool`, ordinary data with direct recursive fields,
+or a [single indexed family](indexed.md) with point constructors.
+For a nested or mutual induction, an explicit return family or a path
+constructor, write out the `match`.
+
 The examples below use pure `.jhp` syntax.
 
 An ordinary pattern binds the fields of a constructor. Its optional

@@ -247,3 +247,104 @@ pub fn test_nested(ctx: *Context) {
     fails(ctx, compiler, `hit Consumer(A: Type) { use(f: A -> Bool): Consumer(A) }
 hit Bad { bad(v: Consumer(Bad)): Bad }`, "constructor field is not strictly positive")
 }
+
+// Constructor congruence uses both induction hypotheses of Fork. The
+// proof erases while the mapped tree still computes the example result.
+pub fn test_tactics(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let tree = read(ctx, "lambda/examples/tree.jhl")
+    scratch(ctx)
+    write(ctx, "tree.jhl", tree)
+    ok(ctx, [compiler, "-o", "tree", "--", "tree.jhl"])
+    expect_equal(output(ctx, ["./tree"]), Output { code: 0, stdout: "42\n", stderr: "" })
+    let naturals = `data Nat = Z | S(n: Nat)
+def plus(x: Nat, y: Nat): Nat =
+    match x with Z => y, S(_) with (k) => S(k) end
+theorem zero(x: Nat): Path(Nat, plus(x, Z), x) by { induction x; simp }
+theorem reverse(): Pi(x: Nat, Path(Nat, x, plus(x, Z))) by { intro x; induction x; simp }
+theorem assoc(x: Nat, y: Nat, z: Nat): Path(Nat, plus(plus(x, y), z), plus(x, plus(y, z))) by {
+    induction x
+    simp
+}
+def emptyNat(n: Nat): Bool = match n with Z => true, S(_) => false end
+theorem mapped(x: Nat, y: Nat, p: Path(Nat, x, y)): Path(Bool, emptyNat(x), emptyNat(y)) by { simp }
+theorem inverted(x: Bool, y: Bool, p: Path(Bool, x, y)): Path(Bool, not(y), not(x)) by { simp }
+theorem double(b: Bool): Path(Bool, not(not(b)), b) by { induction b; simp }
+theorem cong[A: Type, B: Type](x: A, y: A, p: Path(A, x, y), f: A -> B): Path(B, f(x), f(y)) by { simp }`
+    expect_equal(feed(ctx, [compiler, "check"], naturals), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, naturals, "plus(x, Z), x)", "plus(x, Z), Z)"), "simp could not prove")
+    rejects(ctx, compiler, replace(ctx.mem, naturals, "induction x; simp", "induction x; refl"), "refl endpoints differ")
+    rejects(ctx, compiler, `theorem bad(x: Bool, y: Bool, p: Path(Bool, x, x)): Path(Bool, x, y) by { simp }`,
+        "simp could not prove Path(Bool, x, y)")
+    rejects(ctx, compiler, `opaque constant(x: Bool): Bool = true
+theorem bad(x: Bool, y: Bool, p: Path(Bool, constant(x), constant(y))): Path(Bool, x, y) by { simp }`,
+        "simp could not prove")
+    rejects(ctx, compiler, `data Tree = Leaf(b: Bool) | Fork(l: Tree, r: Tree)
+def mirror(t: Tree): Tree =
+    match t with Leaf(b) => Leaf(b), Fork(_, _) with (l, r) => Fork(r, l) end
+theorem bad(t: Tree): Path(Tree, t, mirror(t)) by { induction t; simp }`,
+        "simp could not prove Path(Tree, Fork(field1, field2)")
+    rejects(ctx, compiler, "theorem t(): Path(Bool, true, true) by { induction y; simp }", "induction needs a local variable")
+    rejects(ctx, compiler, "theorem t(x: U64): Path(U64, x, x) by { induction x; simp }", "induction expects a local data")
+    rejects(ctx, compiler, "theorem t(x: Bool): Path(Bool, x, x) by { induction x }", "induction requires a proof")
+    rejects(ctx, compiler, "theorem t(x: Bool): Bool by { induction x; simp }", "simp expects a Path")
+}
+
+// A proof of a proposition at the original index is not a proof at
+// every index. Reject a motive that still mentions a dependent local.
+pub fn test_tactic_indices(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let base = `data Nat = Z | S(n: Nat)
+hit Vec(A: Type): Nat -> Type {
+    VNil: Vec(A, Z)
+    VCons(n: Nat, x: A, xs: Vec(A, n)): Vec(A, S(n))
+}
+def size[A: Type, n: Nat](v: Vec(A, n)): Nat =
+    match v with VNil => Z, VCons(_, _, _) with (k) => S(k) end
+def each[A: Type, B: Type, n: Nat](xs: Vec(A, n), f: A -> B): Vec(B, n) =
+    match xs with VNil => VNil(B), VCons(k, x, _) with (rest) => VCons(B, k, f(x), rest) end
+theorem mapped[A: Type, B: Type, C: Type, n: Nat](xs: Vec(A, n), f: A -> B, g: B -> C):
+    Path(Vec(C, n), each(each(xs, f), g), each(xs, λ x => g(f(x)))) by { induction xs; simp }
+theorem length[A: Type, B: Type, n: Nat](xs: Vec(A, n), f: A -> B):
+    Path(Nat, size(each(xs, f)), n) by { induction xs; simp }`
+    expect_equal(feed(ctx, [compiler, "check"], base), Output { code: 0, stdout: "", stderr: "" })
+    for row in [[`theorem bad[A: Type, n: Nat](xs: Vec(A, n), ys: Vec(A, n), p: Path(Vec(A, n), xs, ys)):
+    Path(Vec(A, n), xs, ys) by { induction xs; simp }`, "induction cannot generalize the index of xs"],
+        [`theorem bad[A: Type, n: Nat](xs: Vec(A, S(n))):
+    Path(Nat, size(xs), S(n)) by { induction xs; simp }`, "indexed induction needs an independent variable index"],
+        [`theorem bad[A: Type, n: Nat](xs: Vec(A, n)):
+    Path(Nat, size(xs), Z) by { induction xs; simp }`, "simp could not prove"]] {
+        let claim = str(row[0])
+        rejects(ctx, compiler, format(ctx.mem, f"{base}\n{claim}"), str(row[1]))
+    }
+}
+
+// A filler checks the whole box, then its open line and endpoints.
+// The dimension binds only the type family and the side expressions.
+pub fn test_fill(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let lines = `def fill(x: U64): U64 = x + 1
+theorem user(): Path(U64, fill(4), 5) = refl
+theorem regular[A: Type](x: A): Path(A, x, x) = fill(i => A, x, {})
+theorem line[A: Type, B: Type](p: Path(Type, A, B), x: A):
+    PathP(path i => p(i), x, transport(path i => p(i), x)) = fill(i => p(i), x, {})
+theorem cube[A: Type](x: A):
+    PathP(path j => Path(A, x, hcomp(A, x, rev(j), refl(x), j, refl(x))), refl, refl) =
+    path j => fill(i => A, x, { j = i0 => x, j = i1 => x })
+theorem side[A: Type](x: A, y: A, p: Path(A, x, y)):
+    Path(A, x, y) = fill(i => A, x, { i1 = i1 => p(i) })`
+    expect_equal(feed(ctx, [compiler, "check"], lines), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, "theorem t(x: Bool): Path(Bool, x, x) = fill(i => Bool, 2, {})", "expected Bool, found U64")
+    rejects(ctx, compiler, "theorem t(x: Bool): Path(Bool, x, not(x)) = fill(i => Bool, x, {})", "boundary mismatch at i1")
+    rejects(ctx, compiler, `theorem t(): Path(Bool, true, true) = fill(i => Bool, true, { i1 = i1 => false })`,
+        "composition side disagrees with the base")
+    rejects(ctx, compiler, `theorem t(): Path(Bool, true, true) = fill(i => Bool, true, { i = i1 => true })`,
+        "expected a scoped dimension")
+    rejects(ctx, compiler, `theorem t(x: Bool, y: Bool, p: Path(Bool, x, y)):
+    Path(Bool, x, y) = fill(i => Bool, p(i), {})`, "expected a scoped dimension")
+    rejects(ctx, compiler, `theorem t[A: Type](x: A, p: Path(A, x, x), q: Path(A, x, x)):
+    Path(A, x, x) = fill(i => A, x, { i1 = i1 => p(i), i1 = i1 => q(i) })`, "composition sides disagree")
+}

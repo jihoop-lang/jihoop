@@ -62,12 +62,28 @@ The result of `numbers` fixes `A` to `U64`. The first parameter of
 expected type, a bare function name keeps its whole dependent function
 type, including the parameters in brackets.
 
-Lambda matches the declared result against the expected type, then
-uses argument types to fill the remaining parameters. It can match
+Lambda first uses the types it can infer from the supplied arguments,
+then matches the declared result against the expected type. It can match
 nested paths, lists, dependent functions and pairs, and unfold transparent
 aliases when their outer shapes differ. It rechecks every inferred argument
 in declaration order and verifies the entire application. A local name
 introduced under a binder cannot escape into an inferred argument.
+
+A value with only universe parameters can also provide a missing type.
+
+```jhl
+def Objects.{u=0}(): Type(u+1) = Sigma(A: Type(u), A)
+def Family.{o,h}(O: Type(o)): Type(max(o,h+1)) = O -> Type(h)
+def canonical.{u=0}(): Family.{u+1,u}(Objects.{u}()) = λ x => fst(x)
+def View.{o,h}[O: Type(o)](f: Family.{o,h}(O)): Type(max(o,h)) = Sigma(x: O, f(x))
+def small(): Type(1) = View(canonical)
+def large(): Type(2) = View.{2,1}(canonical)
+```
+
+In `small`, the type of `canonical` supplies `O = Objects.{0}()` and
+the two levels `1, 0`. In `large`, the explicit levels require
+`canonical.{1}()`. Lambda uses the declared default only when the
+other arguments and the expected type leave the level open.
 
 When a parameter is absent from the available types or requires solving
 an equation, supply the complete prefix. For example, `values[Bool]()`

@@ -67,6 +67,34 @@ out/jhl run out/math/libmath-circle.jhl
   출력 코드의 타입 오류를 잡아냅니다. 동작을 확인하려면 라이브러리 자체의
   예제와 테스트도 실행하세요.
 
+## libmath 전체 옮기기
+
+위에서 사용한 libmath v0.2.2의 순수 라이브러리 모듈 1,646개를 한 번에
+옮기려면 새 출력 경로를 지정하세요. `mod.jhp`의 의존성에 포함되지 않는
+위상수학, 대수학 등 전문 분야도 함께 옮깁니다.
+
+```sh
+jh=./bootstrap/jihoop-"$(uname -m)"-linux
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port-all out/math-all
+out/jhl check out/math-all/libmath/topology/deckorbit.jhl
+out/jhl check out/math-all/libmath/twist/actionlinear.jhl
+printf 1011 | out/jhl run --package math out/math-all/libmath lambda/examples/parity.jhl
+```
+
+`--port-all`은 라이브러리 1,646개와 실행 예제 5개를 확인합니다.
+전체 변환에는 수 GiB의 메모리가 필요합니다. 가져오는 파일만 옮기려면
+위의 `jhl port` 예제를 사용하세요. 프로젝트 설정과 빌드 파일, 도구와
+테스트, 다른 예제는 전체 라이브러리 개수에 포함하지 않습니다.
+
+전체를 다시 검사할 때는 다음 두 명령으로 각 라이브러리의 모듈을
+한꺼번에 연결합니다. 두 번째 명령은 원본 경로나 패키지 등록 없이
+동작합니다.
+
+```sh
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --check-all
+"$jh" run --offline scripts/lambda-libmath.jhp -- out/math-all/libmath --check-all-native
+```
+
 ## 생성된 코드 읽기
 
 | 순수 Jihoop | Lambda | 의미 |

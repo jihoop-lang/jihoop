@@ -1,0 +1,83 @@
+// Build an open line between two endpoints. Conversion is a search
+// heuristic here. Only the ordinary checker can accept the generated
+// path and both of its boundaries. Share one budget across siblings.
+record SimpContext(scope: Env, axis: Term, rules: List[Term])
+
+def simpRules(xs: List[Term], env: Env, work: U64, acc: List[Term]): CReduction =
+    if work == 0 then cExhausted() else
+    if empty(xs) then cReuse(replaceKids(atom("rules"), reversed(acc)), work) else
+    let p = first(xs) in
+    let domain = first(p.kids) in
+    let ty = if is(domain, "app") || is(domain, "call") then cRun(512, work - 1, env, domain)
+             else cReuse(domain, work - 1) in
+    let equality = ty.cResult in
+    let more = if is(equality, "Path") then cons(param(p.name, equality), acc) else acc in
+    simpRules(tail(xs), env, ty.cWork, more)
+
+def simpOrientation(work: U64, ctx: SimpContext, rule: Term, a: Term, b: Term, backward: Bool): CReduction =
+    let ty = first(rule.kids) in
+    let left = child(ty, 1) in
+    let right = child(ty, 2) in
+    let start = cCompare(512, work, ctx.scope, a, if backward then right else left) in
+    if not(start.cEqual) then cBlocked(start.cRemaining) else
+    let end = cCompare(512, start.cRemaining, ctx.scope, b, if backward then left else right) in
+    if not(end.cEqual) then cBlocked(end.cRemaining) else
+    let dim = if backward then one("rev", ctx.axis) else ctx.axis in
+    cReduct(cPoint(variable(rule.name), dim, left, right), end.cRemaining)
+
+def simpHypothesis(xs: List[Term], work: U64, ctx: SimpContext, a: Term, b: Term): CReduction =
+    if work == 0 then cExhausted() else
+    if empty(xs) then cBlocked(work) else
+    let forward = simpOrientation(work, ctx, first(xs), a, b, false) in
+    if forward.cWork == 0 || has(forward.cResult) then forward else
+    let backward = simpOrientation(forward.cWork, ctx, first(xs), a, b, true) in
+    if backward.cWork == 0 || has(backward.cResult) then backward else
+    simpHypothesis(tail(xs), backward.cWork, ctx, a, b)
+
+def simpHead(t: Term): Bool =
+    is(t, "ctor") || is(t, "data") || is(t, "make") || is(t, "call") || is(t, "app") ||
+    is(t, "pair") || is(t, "op") || is(t, "fst") || is(t, "snd") || is(t, "field") || is(t, "if")
+
+def simpCompatible(x: Term, y: Term): Bool =
+    simpHead(x) && same(x.tag, y.tag) && same(x.name, y.name) && x.num == y.num
+
+def simpChildren(fuel: U64, work: U64, ctx: SimpContext, head: Term, xs: List[Term],
+                 ys: List[Term], acc: List[Term]): CReduction =
+    if fuel == 0 || work == 0 then cExhausted() else
+    if empty(xs) && empty(ys) then cReduct(replaceKids(head, reversed(acc)), work) else
+    if empty(xs) || empty(ys) then cBlocked(work) else
+    let part = simpLine(fuel - 1, work, ctx, first(xs), first(ys)) in
+    if part.cWork == 0 || not(has(part.cResult)) then part else
+    simpChildren(fuel - 1, part.cWork, ctx, head, tail(xs), tail(ys), cons(part.cResult, acc))
+
+def simpLine(fuel: U64, work: U64, ctx: SimpContext, a: Term, b: Term): CReduction =
+    if fuel == 0 || work == 0 then cExhausted() else
+    let equal = cCompare(512, work, ctx.scope, a, b) in
+    if equal.cEqual then cReuse(a, equal.cRemaining) else
+    let step = simpHypothesis(ctx.rules, equal.cRemaining, ctx, a, b) in
+    if step.cWork == 0 || has(step.cResult) then step else
+    let l = cRun(512, step.cWork, ctx.scope, a) in
+    let r = cRun(512, l.cWork, ctx.scope, b) in
+    let x = l.cResult in
+    let y = r.cResult in
+    if simpCompatible(x, y) then simpChildren(fuel - 1, r.cWork, ctx, x, x.kids, y.kids, nil[Term]())
+    // An open argument can leave a transparent function stuck on a
+    // match. Congruence of the original call still applies in that case.
+    else if simpCompatible(a, b) then simpChildren(fuel - 1, r.cWork, ctx, a, a.kids, b.kids, nil[Term]())
+    else cBlocked(r.cWork)
+
+def proofSimp(fuel: U64, env: Env, t: Term, goal: Term): Checked =
+    if fuel == 0 then limit(t) else
+    if not(is(goal, "Path")) then bad(t, "simp expects a Path in a fixed type") else
+    let direct = cRefl(fuel - 1, env, located(atom("refl"), t.pos), goal) in
+    if not(failed(direct)) then direct else
+    let axis = cFresh(512, cons(goal, env.locals), "$simp") in
+    if len(axis) == 0 then limit(t) else
+    let opened = cExposeLets(env.locals, cAllowance(), goal) in
+    let rules = simpRules(env.locals, env, cAfterOpening(opened.cWork), nil[Term]()) in
+    let ctx = SimpContext(env, variable(axis), rules.cResult.kids) in
+    let line = simpLine(256, rules.cWork, ctx, child(opened.cResult, 1), child(opened.cResult, 2)) in
+    if line.cWork == 0 then bad(t, "simp work limit exceeded") else
+    if not(has(line.cResult)) then bad(t, cat("simp could not prove ", describe(goal))) else
+    let body = implicitSurface(512, env, line.cResult, t.pos) in
+    check(fuel - 1, env, node("path", axis, 0, t.pos, terms1(body)), goal)

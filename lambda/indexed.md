@@ -59,6 +59,32 @@ For instance, `head` in the example accepts only a vector of length
 `suc(n)`. Its return family assigns `Bool` to zero and `A` to a successor.
 The compiler checks both branches even for a known length.
 
+The body of `lengthLaw` can also be written as `by { induction xs; simp }`.
+The tactic abstracts both `xs` and its length `n`. The index must be a
+local variable independent of the uniform parameters. For a fixed length
+such as `suc(n)`, use an explicit `match`. The checker rejects a proposed
+return family that treats a second vector of the original length as a
+vector of every length.
+
+## Filling a path through a varying type
+
+A path between two lengths gives a line of vector types. Use `fill` to
+trace a value through the line. This native `.jhl` example works for any
+path of types.
+
+```jhl
+theorem line[A: Type, B: Type](p: Path(Type, A, B), x: A):
+    PathP(path i => p(i), x, transport(path i => p(i), x)) = fill(i => p(i), x, {})
+```
+
+Here `{}` supplies no sides. The path starts at `x` and ends at its
+transport. With sides, the dimension `i` is in scope in the family and
+each side body, as in `fill(i => A, x, { i1 = i1 => p(i) })` for
+`p: Path(A, x, y)`. The base and the face conditions use the surrounding
+scope. The checker verifies that each side starts at the base, that
+overlapping sides agree and that the resulting line has the declared
+endpoints.
+
 ## Following an index around a loop
 
 With [libmath](https://github.com/jihoop-lang/libmath) beside the
