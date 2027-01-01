@@ -35,6 +35,7 @@ before emitting the process boundary. See [process.jhl](lib/process.jhl).
 | 9, 10 | Remove an empty directory or a file | name | empty |
 | 11 | List a directory | name | NUL-separated names in host order |
 | 12 | Locate this executable | | host path |
+| 14 | Read exactly len(name) bytes | name | full message, status 1 on early EOF |
 
 Statuses are 0 for success, 1 for missing input or line EOF, 2 for an
 existing destination, 3 for other errors and 4 for unsupported requests.
