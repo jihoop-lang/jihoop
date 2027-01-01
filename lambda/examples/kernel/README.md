@@ -82,10 +82,14 @@ assume a functioning clock, scheduler invocation and faithful execution.
 hardware and stack bounds remain outside the proofs.
 
 This is a single-core educational kernel for a virtual machine. The PC
-board identity maps 4 MiB, fits the loaded image in 1 MiB and gives
-each task a 128 KiB stack. A PIT interrupt at about 100 Hz switches
+board uses identity mappings in the first 4 MiB. It requires NX and
+reserves 1 MiB for the image. After startup, code pages are read-only
+and writable pages are non-executable. Each 128 KiB task slot has a
+4 KiB unmapped guard and a 124 KiB stack. The [overflow test](../../tests/kernel_overflow.jhl)
+reaches the guard, switches to a dedicated exception stack, prints `!`
+and exits with status 35. A guard is no static bound on stack usage. A PIT interrupt at about 100 Hz switches
 saved general registers and hardware interrupt frames. Generated code
 uses no floating-point or SIMD state. The scheduler runs with interrupts
 masked. Keep it short. The compiler rejects runtime or heap dependencies.
-There is no user-mode isolation, stack guard, filesystem or network stack.
+There is no user-mode isolation, filesystem or network stack.
 Use a VM for these examples.
