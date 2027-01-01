@@ -566,10 +566,12 @@ entry does not include the file, you see the file's own diagnostic.
 For native projects embedding a `jihoop` source dependency, the server
 uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 
-Editors that support diagnostic links can jump to a previous declaration,
-the precondition a call failed to meet, or the operation that invalidated
-a pointer. If an import fails to check, follow the link to the error in
-the imported file, even when the editor has yet to open it.
+In editors that support diagnostic links, follow `parameter declared here`
+from a missing or mistyped argument to the function signature. Other links
+can take you to a previous declaration, the precondition a call failed to
+meet, or the operation that invalidated a pointer. If an import fails to
+check, follow the link to the error in the imported file, even when the
+editor has yet to open it.
 
 An editor can send a whole rename in one `textDocument/didChange` notification.
 Each range addresses the text left by the preceding edit. For disjoint edits,
