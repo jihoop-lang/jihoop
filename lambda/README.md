@@ -68,6 +68,17 @@ family over the circle in which going around the loop once swaps two
 sheets. The program computes the swap, and the kernel checks that
 going around twice gives the original value.
 
+The [channel example](examples/paths.jhl) chooses a path at runtime.
+A universe path carries maps in both directions. With empty input the
+path fixes red. With nonempty input its forward action gives green and
+its reverse gives blue. The [Kan example](examples/kan.jhl) checks the
+order of three actions across a universe box.
+
+Ordinary path witnesses are erased after checking. The extractor
+rejects unresolved higher eliminations, such as transporting through a
+circle loop chosen at runtime, and cannot use an opaque theorem as an
+executable universe path. Use a checked `def` for an action.
+
 ## Inductive data
 
 ```jhl
@@ -236,7 +247,7 @@ free De Morgan interval, composition and a computational fragment of
 Glue and univalence. The checker may leave open computations stuck or
 reject a term at an implementation limit. The extractor rejects a
 reachable cubical eliminator that cannot be reduced to executable code.
-Pure path witnesses alone have no observable machine representation.
+Universe paths can have an observable runtime action.
 
 The [instruction selector](compiler/x64select.jhl) recognizes complete
 arithmetic expression trees, including flag formulas. All other trees
