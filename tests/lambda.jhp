@@ -1355,6 +1355,10 @@ theorem computed(): Path(U64,
     expect_equal(feed(ctx, [compiler, "check"], structured), Output { code: 0, stdout: "", stderr: "" })
     rejects(ctx, compiler, replace(ctx.mem, structured, "if true", "if false"), "conversion work limit exceeded")
     rejects(ctx, compiler, replace(ctx.mem, structured, "177147", "177146"), "refl endpoints differ")
+    let selected = replace(ctx.mem, structured, "p = bundle(x)", "p = fst(bundle(x))")
+    let once = replace(ctx.mem, selected, "else fst(p)", "else p")
+    expect_equal(feed(ctx, [compiler, "check"], once), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, replace(ctx.mem, once, "if true", "if false"), "conversion work limit exceeded")
     let shared = `def burn(n: U64, x: U64): U64 =
     if n == 0 then 0 else burn(n - 1, x + 1) + burn(n - 1, x + 2)
 opaque Tag(n: U64): Type = Bool
@@ -1363,6 +1367,139 @@ def cast(p: Copies(Tag(burn(12, 0)))): Copies(Tag(0)) = p`
     expect_equal(feed(ctx, [compiler, "check"], shared), Output { code: 0, stdout: "", stderr: "" })
     let small = replace(ctx.mem, shared, "burn(12", "burn(0")
     rejects(ctx, compiler, replace(ctx.mem, small, "Tag(0)", "Tag(1)"), "expected Copies")
+
+    // Functions can agree before touching a shared expensive argument,
+    // or differ as functions and nevertheless agree at this one value.
+    let actions = `def work(n: U64, x: U64): U64 =
+    if n == 0 then x else work(n - 1, x + 1) + work(n - 1, x + 2)
+def action(shift: U64): U64 -> U64 -> U64 =
+    if shift == 0 then λ y => λ z => z + 0 else λ y => λ z => z
+theorem laws(x: U64): Path(U64, action(0)(1)(work(32, x)), action(1)(2)(work(32, x))) = refl
+def select(b: Bool): U64 -> U64 -> U64 =
+    if b then λ n => λ z => z else λ n => λ z => n
+theorem atZero(): Path(U64, select(true)(1)(0), select(false)(0)(0)) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], actions), Output { code: 0, stdout: "", stderr: "" })
+    let quick = replace(ctx.mem, actions, "work(32", "work(0")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "z + 0", "z + 1"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, actions, "select(false)(0)", "select(false)(1)"),
+            "refl endpoints differ")
+}
+
+// Comparing a shared constructor can avoid an expensive head step.
+// A failed comparison must leave enough work to select just one field.
+pub fn test_projection_aliases(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def work(n: U64, x: U64): U64 =
+    if n == 0 then x else work(n - 1, x + 1) + work(n - 1, x + 2)
+def Ops(): Type = Sigma(a: U64, U64)
+def factory(x: U64): Ops() =
+    if work(32, x) == 0 then (x, x + 1) else (x, x + 2)
+def repack(p: Ops()): Ops() = (fst(p), 0)
+def wrapped(x: U64): Ops() = let n = x + 0 in repack(factory(n))
+def pairOf(x: U64, y: U64): Ops() = (x, y)
+theorem direct(x: U64): Path(U64, fst(factory(x)), fst(factory(x + 0))) = refl
+theorem wrappedValue(x: U64): Path(U64, fst(wrapped(x)), fst(factory(x))) = refl
+theorem ignored(x: U64): Path(U64, fst(pairOf(x, work(32, x))), fst(pairOf(x, 0))) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], source), Output { code: 0, stdout: "", stderr: "" })
+    let quick = replace(ctx.mem, source, "work(32", "work(0")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "def repack", "opaque repack"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "x + 0 in repack", "x + 1 in repack"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "def pairOf", "opaque pairOf"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, source, "pairOf(x, 0)", "pairOf(x + 1, 0)"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, source, "fst(pairOf(", "snd(pairOf("), "conversion work limit exceeded")
+
+    // Neither alias names the other. One is hidden under a partial
+    // application, both under two projections of the same constructor.
+    let nested = `def deck(x: U64): Sigma(p: Ops(), U64) =
+    if work(32, x) == 0 then ((x, 0), 0) else ((x, 1), 1)
+def left(x: U64): Sigma(p: Ops(), U64) = deck(x + 0)
+def right(x: U64): Sigma(p: Ops(), U64) = deck(x)
+def curried(): U64 -> Sigma(p: Ops(), U64) = λ x => right(x)
+theorem keeps(x: U64): Path(U64, fst(fst(left(x))), fst(fst(curried()(x)))) = refl`
+    let both = format(ctx.mem, f"{source}\n{nested}")
+    expect_equal(feed(ctx, [compiler, "check"], both), Output { code: 0, stdout: "", stderr: "" })
+    let tiny = replace(ctx.mem, both, "work(32", "work(0")
+    rejects(ctx, compiler, replace(ctx.mem, tiny, "def right", "opaque right"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, tiny, "deck(x + 0)", "deck(x + 1)"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, tiny, "fst(fst(curried", "snd(fst(curried"), "refl endpoints differ")
+
+    let aliases = `def again(x: U64): Ops() = factory(x + 0)
+def copy(x: U64): Ops() = again(x)
+def from(x: U64): Ops() = factory(x)
+def pack(p: Ops()): Ops() = let rest = 0 in (fst(p), rest)
+def nested(x: U64): Sigma(p: Ops(), U64) = (factory(x), 0)
+theorem through(x: U64): Path(Ops(), copy(x), factory(x)) = refl
+theorem pass(x: U64): Path(U64, fst(pack(from(x))), fst(again(x))) = refl
+theorem layered(x: U64): Path(U64, fst(fst(nested(x))), fst(again(x))) = refl`
+    let fields = format(ctx.mem, f"{source}\n{aliases}")
+    expect_equal(feed(ctx, [compiler, "check"], fields), Output { code: 0, stdout: "", stderr: "" })
+    let small = replace(ctx.mem, fields, "work(32", "work(0")
+    rejects(ctx, compiler, replace(ctx.mem, small, "def copy", "opaque copy"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, small, "fst(p), rest", "snd(p), rest"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, small, "(factory(x), 0)", "(factory(x + 1), 0)"),
+            "refl endpoints differ")
+}
+
+// Opposite directions of a structure map are stored at different
+// depths. Unfolding the composite exposes the same inverse on each
+// side without forcing its computationally expensive body.
+pub fn test_composite_maps(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def work(n: U64, x: U64): U64 =
+    if n == 0 then x else work(n - 1, x + 1) + work(n - 1, x + 2)
+def Maps(): Type = Sigma(f: U64 -> U64, Sigma(x: Bool, Sigma(g: U64 -> U64, Bool)))
+def complex(): Maps() =
+    (λ x => if work(32, x) == 0 then 0 else 1,
+        (false, (λ x => if work(32, x) == 0 then 1 else 0, true)))
+def flip(e: Maps()): Maps() = (fst(snd(snd(e))), (false, (fst(e), false)))
+def compose(h: Maps(), k: Maps()): Maps() =
+    (λ x => fst(k)(fst(h)(x)), (false, (λ x => x, false)))
+def addOne(): Maps() = (λ x => x + 1, (true, (λ x => x - 1, false)))
+def inverse(): Maps() = let e = complex() in compose(addOne(), flip(e))
+theorem projected(x: U64): Path(U64,
+    fst(complex())(fst(snd(snd(complex())))(x + 1)),
+    fst(complex())(fst(inverse())(x))) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], source), Output { code: 0, stdout: "", stderr: "" })
+    let quick = replace(ctx.mem, source, "work(32", "work(0")
+    for name in ["flip", "inverse"] {
+        rejects(ctx, compiler, replace(ctx.mem, quick, format(ctx.mem, f"def {name}"),
+                format(ctx.mem, f"opaque {name}")), "refl endpoints differ")
+    }
+    rejects(ctx, compiler, replace(ctx.mem, quick, "+ 1, (true", "+ 2, (true"), "refl endpoints differ")
+
+    // A family at a constructor reduces to its operation before that
+    // operation sees the remaining input.
+    let family = `hit Tag { chosen: Tag, other: Tag }
+def work(n: U64, x: U64): U64 =
+    if n == 0 then x else work(n - 1, x + 1) + work(n - 1, x + 2)
+def action(x: U64): U64 -> U64 = λ y => if work(32, x) == 0 then y else 0
+def family(f: U64 -> U64, tag: Tag): U64 -> U64 =
+    match tag { chosen => f, other => λ z => 0 }
+def atTag(x: U64): Tag -> U64 -> U64 = family(action(x))
+theorem select(x: U64, y: U64): Path(action(x)(y), atTag(x)(chosen, y)) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], family), Output { code: 0, stdout: "", stderr: "" })
+    let simple = replace(ctx.mem, family, "work(32", "work(0")
+    rejects(ctx, compiler, replace(ctx.mem, simple, "(chosen, y)", "(other, y)"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, simple, "def family", "opaque family"), "refl endpoints differ")
+}
+
+pub fn test_projected_operation(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let compiler = native_lambda(ctx)
+    let source = `def work(n: U64, x: U64): U64 =
+    if n == 0 then x else work(n - 1, x + 1) + work(n - 1, x + 2)
+def slow(x: U64): U64 -> U64 =
+    if work(32, x) == 0 then λ y => y else λ y => x + y
+def split(x: U64): U64 -> Sigma(c: U64, U64) = λ y => (0, slow(x)(y))
+theorem projected(x: U64, y: U64): Path(U64, snd(split(x)(y)), slow(x)(y)) = refl
+theorem mirrored(x: U64, y: U64): Path(U64, slow(x)(y), snd(split(x)(y))) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], source), Output { code: 0, stdout: "", stderr: "" })
+    let quick = replace(ctx.mem, source, "work(32", "work(0")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "def split", "opaque split"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "0, slow(x)(y)", "0, slow(x)(y + 1)"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, quick, "snd(split", "fst(split"), "refl endpoints differ")
 }
 
 // Definitionally identical calls can be expensive even at the head.
@@ -1513,6 +1650,20 @@ theorem sameCall(x: U64): Path(U64, fst(handlers())(x), applyF()(x)) = refl`
                 format(ctx.mem, f"opaque {name}")), "refl endpoints differ")
     }
     rejects(ctx, compiler, replace(ctx.mem, quick, "f(y + 0)", "f(y + 1)"), "refl endpoints differ")
+
+    // The inverse of a composite often appears as an alias in one
+    // endpoint and an explicit application in the other. Both sit under
+    // a projected map whose body need never run.
+    let nested = `def localCall(k: U64 -> U64, x: U64): U64 = let a = x + 1 in let b = a in k(b)
+def actions(): Sigma(f: U64 -> Sigma(a: U64, U64), U64) =
+    (λ x => if work(32, x) == 0 then (0, 1) else (2, 3), 0)
+theorem shared(k: U64 -> U64, x: U64):
+    Path(U64, fst(fst(actions())(k(x + 1))), fst(fst(actions())(localCall(k, x)))) = refl`
+    let outer = format(ctx.mem, f"{aliases}\n{nested}")
+    expect_equal(feed(ctx, [compiler, "check"], outer), Output { code: 0, stdout: "", stderr: "" })
+    let cheap = replace(ctx.mem, outer, "work(32", "work(0")
+    rejects(ctx, compiler, replace(ctx.mem, cheap, "a = x + 1", "a = x + 2"), "refl endpoints differ")
+    rejects(ctx, compiler, replace(ctx.mem, cheap, "def localCall", "opaque localCall"), "refl endpoints differ")
 }
 
 // Compare functions under a fresh argument and dependent pairs by
@@ -1547,6 +1698,17 @@ theorem round(A: Type, B: Type, x: Bundle(A, B), y: Bundle(A, B),
     expect_equal(feed(ctx, [compiler, "check"], maps), Output { code: 0, stdout: "", stderr: "" })
     rejects(ctx, compiler, replace(ctx.mem, maps, "papp(p, j)", "papp(q, j)"), "refl endpoints differ")
     rejects(ctx, compiler, replace(ctx.mem, maps, "papp(p, k)", "papp(q, k)"), "refl endpoints differ")
+    // The opaque path's argument binds its own i, which is unrelated
+    // to the projection's dimension. A genuine occurrence stays free.
+    let square = `opaque walk(p: Path(Bool, true, true)): Path(Bool, true, true) = p
+def square(): Path(Sigma(x: Bool, Bool), (true, false), (true, false)) =
+    path j => (walk(path i => true)(j), false)
+theorem eta(): Path(Path(Bool, true, true),
+    path i => fst(square()(i)), walk(path k => true)) = refl`
+    expect_equal(feed(ctx, [compiler, "check"], square), Output { code: 0, stdout: "", stderr: "" })
+    rejects(ctx, compiler, `opaque vary(x: Bool): Path(Bool, true, true) = refl
+theorem falseEta(p: Path(Bool, true, true)): Path(Path(Bool, true, true),
+    path i => vary(p(i))(i), vary(true)) = refl`, "refl endpoints differ")
     // The first endpoint has exactly the same open call as the goal.
     // The second still needs the expansive computation and must fail closed.
     let endpoint = `def expand(n: U64, x: U64): U64 =

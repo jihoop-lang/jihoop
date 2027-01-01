@@ -70,12 +70,16 @@ endpoints at a boundary select the empty string.
 | [decode.jhl](decode.jhl) | `decodeAt(input, i)` examines one sequence at byte `i`. `Point(s, next)` gives the checked scalar and the absolute offset of the next byte. Use `fst(s)` for its number. `End` means exactly the end of the input. `Invalid` covers malformed sequences, continuation bytes at the starting offset and offsets past the end. |
 | [decode.jhl](decode.jhl) | `inspectUtf8(input)` returns `Complete(count)` or `Malformed(offset, prefix)`. The latter gives the start of the first bad sequence and the number of complete scalars before it. `validUtf8` returns a Boolean. `countUtf8` returns `None` on any error. |
 | [boundary.jhl](boundary.jhl) | `checkedText(input)` returns `Option(Utf8())`. `isBoundary(text, i)` checks one offset. `sliceUtf8(text, start, stop)` returns `None` for an interior byte, an out-of-range endpoint or a reversed range. |
+| [reverse.jhl](reverse.jhl) | `reverseUtf8(text)` returns the bytes in reversed scalar order. `reverseLength(text)` proves that the output has the same byte length as the input. |
 
 The decoder rejects overlong forms, surrogates, out-of-range values and
 truncation. It preserves a real U+FFFD, noncharacters and the byte order
 mark. It performs no normalization. Validation and counting take one
 tail-recursive pass. Boundary checks take constant time on checked text.
-The reverse command collects one byte slice per scalar and joins once.
+The command calls `isComplete(report)` to reuse the validation from
+`inspectUtf8`. It can then reverse the text in one more pass. The
+native backends use a single private output buffer. The original bytes
+remain available even when the input is a slice.
 
 ## What is checked
 

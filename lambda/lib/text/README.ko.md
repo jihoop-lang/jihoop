@@ -71,13 +71,16 @@ printf 'A🙂' | out/jhl run --package lib lambda/lib out/word.jhl
 | [decode.jhl](decode.jhl) | `decodeAt(input, i)`는 `i`번 바이트에서 한 스칼라를 읽습니다. `Point(s, next)`는 검사된 값과 바로 다음 바이트의 절대 위치를 줍니다. 코드 포인트는 `fst(s)`로 읽습니다. 정확히 입력 끝이면 `End`입니다. 잘못된 바이트열, 연속 바이트에서 시작한 경우, 입력 끝을 넘긴 경우에는 `Invalid`입니다. |
 | [decode.jhl](decode.jhl) | `inspectUtf8(input)`은 `Complete(count)` 또는 `Malformed(offset, prefix)`를 반환합니다. `offset`은 첫 오류가 있는 바이트열의 시작 위치이고 `prefix`는 그 앞의 유효한 스칼라 개수입니다. `validUtf8`은 참·거짓을 반환하고 `countUtf8`은 오류가 하나라도 있으면 `None`을 반환합니다. |
 | [boundary.jhl](boundary.jhl) | `checkedText(input)`의 결과는 `Option(Utf8())`입니다. `isBoundary(text, i)`는 위치 하나를 검사합니다. `sliceUtf8(text, start, stop)`은 경계가 아닌 위치나 범위 밖의 위치, 거꾸로 지정한 범위에 대해 `None`을 반환합니다. |
+| [reverse.jhl](reverse.jhl) | `reverseUtf8(text)`는 스칼라의 순서를 뒤집은 바이트열을 반환합니다. `reverseLength(text)`는 결과의 바이트 길이가 원본과 같음을 증명합니다. |
 
 디코더는 필요 이상으로 긴 인코딩, 서로게이트, 허용 범위를 벗어난 값,
 도중에 끊긴 입력을 거부합니다. 실제 U+FFFD와 비문자, 바이트 순서 표식은
 보존합니다. 유니코드 정규화는 수행하지 않습니다. 유효성 검사와 개수 세기는
 각각 꼬리 재귀로 입력을 한 번 순회합니다. 검사된 문자열의 경계 확인은
-상수 시간이 걸립니다. 뒤집기 예제는 스칼라마다 원래 바이트 구간을 모아
-마지막에 한 번 합칩니다.
+상수 시간이 걸립니다. 뒤집기 예제는 `isComplete(report)`로 `inspectUtf8`의
+검사 결과를 재사용하고 입력을 한 번 더 순회해 순서를 뒤집습니다. 네이티브
+백엔드는 출력용 버퍼 하나를 사용합니다. 입력이 더 큰 바이트열의 일부여도
+원본은 그대로 유지됩니다.
 
 ## 검증 범위
 

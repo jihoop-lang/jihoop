@@ -91,6 +91,7 @@ and general IO need a manual redesign.
 jh=./bootstrap/jihoop-"$(uname -m)"-linux
 "$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port out/ported
 "$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --survey
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --reject
 "$jh" run --offline scripts/lambda-libmath.jhp -- out/ported/libmath --survey-native
 ```
 
@@ -100,3 +101,8 @@ the generated programs and the native parity client. Both surveys start
 at `mod` and check each reachable file as its own entry point. The native
 survey requires `.jhl` throughout. For the pinned revision each survey
 covers 174 entry points.
+
+`--reject` checks the 13 deliberately incorrect `tests/*_bad.jhp` clients
+independently. The diagnostic must name the client and describe the
+expected failure. A missing dependency or an exhausted work limit fails
+the test.

@@ -404,14 +404,49 @@ def variants(fuel: U64, r: Cursor, index: U64, acc: List[Term]): Parsed =
     if sees(fields.rest, "|") then variants(fuel - 1, advance(fields.rest), index + 1, xs)
     else Parsed(replaceKids(atom("variants"), reversed(xs)), fields.rest)
 
+def anonymousField(pos: U64): Bytes = cat("$ignore", decimal(pos))
+
 def patternNames(fuel: U64, r: Cursor, acc: List[Term], wildcard: Bool): Parsed =
     if fuel == 0 then parseFail(r, "too many pattern names") else
     if sees(r, ")") && empty(acc) then Parsed(atom("names"), advance(r)) else
     let after = identifier(r) in
-    let key = if wildcard && sees(r, "_") then cat("$ignore", decimal(r.token.pos)) else bindingName(r) in
+    let key = if wildcard && sees(r, "_") then anonymousField(r.token.pos) else bindingName(r) in
     let xs = cons(located(variable(key), r.token.pos), acc) in
     if sees(after, ",") then patternNames(fuel - 1, advance(after), xs, wildcard)
     else Parsed(replaceKids(atom("names"), reversed(xs)), expect(after, ")"))
+
+// Legacy "with ... end" accepted a single _ as a readable field. Keep
+// it when the branch actually refers to it. Repeated or unused _ fields
+// can then be discarded in nested patterns without shadowing a local.
+def discardCount(xs: List[Term], n: U64): U64 =
+    if empty(xs) then n else
+    discardCount(tail(xs), if same(first(xs).name, "_") then n + 1 else n)
+
+def readsDiscard(fuel: U64, t: Term): Bool =
+    if fuel == 0 then true else
+    if is(t, "branch") then
+        discardCount(first(t.kids).kids, 0) == 0 && readsDiscard(fuel - 1, child(t, 1))
+    else if not(same(t.name, "_")) then readInChildren(fuel - 1, t.kids) else
+    if is(t, "var") || is(t, "call") || is(t, "cases") then true else
+    if bindsName(t.tag) then not(is(t, "path")) && readsDiscard(fuel - 1, first(t.kids)) else
+    if is(t, "split") then readsDiscard(fuel - 1, first(t.kids)) || readsDiscard(fuel - 1, child(t, 1))
+    else readInChildren(fuel - 1, t.kids)
+
+def readInChildren(fuel: U64, xs: List[Term]): Bool =
+    if fuel == 0 then true else
+    if empty(xs) then false else
+    readsDiscard(fuel - 1, first(xs)) || readInChildren(fuel - 1, tail(xs))
+
+def discardFields(xs: List[Term]): List[Term] =
+    if empty(xs) then xs else
+    let item = first(xs) in
+    let key = if same(item.name, "_") then located(variable(anonymousField(item.pos)), item.pos) else item in
+    cons(key, discardFields(tail(xs)))
+
+def patternFields(names: Term, hypotheses: Term, body: Term): Term =
+    let n = discardCount(names.kids, 0) in
+    if n == 0 || (n == 1 && not(has(hypotheses)) && readsDiscard(4096, body)) then names
+    else replaceKids(names, discardFields(names.kids))
 
 def patternHead(fuel: U64, r: Cursor, prefix: Bytes): Parsed =
     if fuel == 0 then tooDeep(r) else
@@ -431,12 +466,13 @@ def parseArms(fuel: U64, r: Cursor, acc: List[Term], braced: Bool): Parsed =
     let after = key.rest in
     let names = if sees(after, "(") then patternNames(256, advance(after), nil[Term](), braced)
                 else Parsed(atom("names"), after) in
-    let hypotheses = if braced && sees(names.rest, "with") then
+    let hypotheses = if sees(names.rest, "with") then
                          patternNames(256, expect(advance(names.rest), "("), nil[Term](), true)
                      else Parsed(none(), names.rest) in
     let body = expression(fuel - 1, expect(hypotheses.rest, "=>"), 1) in
-    let children = if has(hypotheses.tree) then terms3(names.tree, body.tree, hypotheses.tree)
-                   else terms2(names.tree, body.tree) in
+    let fields = if braced then names.tree else patternFields(names.tree, hypotheses.tree, body.tree) in
+    let children = if has(hypotheses.tree) then terms3(fields, body.tree, hypotheses.tree)
+                   else terms2(fields, body.tree) in
     let arm = node("branch", key.tree.name, 0, r.token.pos, children) in
     let xs = cons(arm, acc) in
     if sees(body.rest, ",") then parseArms(fuel - 1, advance(body.rest), xs, braced)
@@ -472,6 +508,10 @@ def parseReturnFamilies(fuel: U64, r: Cursor, acc: List[Term]): Parsed =
     let next = if sees(result.rest, ",") then advance(result.rest) else result.rest in
     parseReturnFamilies(fuel - 1, next, cons(value, acc))
 
+def hasInductionClause(arms: List[Term]): Bool =
+    if empty(arms) then false else
+    not(empty(tail(tail(first(arms).kids)))) || hasInductionClause(tail(arms))
+
 def parseMatch(fuel: U64, r: Cursor): Parsed =
     if fuel == 0 then tooDeep(r) else
     let subject = expression(fuel - 1, advance(r), 1) in
@@ -483,7 +523,8 @@ def parseMatch(fuel: U64, r: Cursor): Parsed =
     let start = if braced then advance(family.rest) else expect(family.rest, "with") in
     let arms = parseArms(fuel - 1, start, nil[Term](), braced) in
     let kids = cons(subject.tree, cons(family.tree, arms.tree.kids)) in
-    Parsed(node("match", "", if braced then 1 else 0, r.token.pos, kids), arms.rest)
+    let inferMotive = braced || hasInductionClause(arms.tree.kids) in
+    Parsed(node("match", "", if inferMotive then 1 else 0, r.token.pos, kids), arms.rest)
 
 // Both "as h" and "motive P" are optional. Keep the ordinary
 // nondependent form compact in the compiler's own source.

@@ -92,6 +92,7 @@ out/jhl run out/math/libmath-circle.jhl
 jh=./bootstrap/jihoop-"$(uname -m)"-linux
 "$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --port out/ported
 "$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --survey
+"$jh" run --offline scripts/lambda-libmath.jhp -- ../libmath --reject
 "$jh" run --offline scripts/lambda-libmath.jhp -- out/ported/libmath --survey-native
 ```
 
@@ -101,3 +102,7 @@ jh=./bootstrap/jihoop-"$(uname -m)"-linux
 도달할 수 있는 모든 파일을 하나씩 진입점으로 삼아 검사합니다.
 `--survey-native`는 모든 모듈이 `.jhl`인지도 확인합니다. 위 버전에서는
 양쪽 모두 174개 진입점을 검사합니다.
+
+`--reject`는 의도적으로 틀린 `tests/*_bad.jhp` 예제 13개를 하나씩
+검사합니다. 예제 파일 안에서 예상한 원인으로 거부해야 통과합니다.
+의존 파일이 없거나 검사 한도에 걸려 중단되면 실패로 처리합니다.

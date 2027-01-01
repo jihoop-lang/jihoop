@@ -5,7 +5,30 @@
 Native `.jhl` files support the same `match ... return { ... } { ... }`
 and `with` clauses as pure `.jhp` sources. See the
 [native example](examples/namespaces/store.jhl) for a `mutual` block
-inside a namespace. The examples below use pure `.jhp` syntax.
+inside a namespace.
+
+The native `match ... with ... end` form also accepts an induction
+clause after a constructor pattern. The [tree example](examples/tree.jhl)
+ignores the two subtrees and uses their sums in left-to-right order.
+
+```jhl
+data Tree(A: Type) = Leaf(value: A) | Fork(left: Tree(A), right: Tree(A))
+
+def sum(t: Tree(U64)): U64 =
+    match t with
+        Fork(_, _) with (l, r) => l + r,
+        Leaf(x) => x
+    end
+```
+
+Each `_` occupies one field or hypothesis slot. Repeated wildcards
+introduce no readable binding, so a surrounding name remains in scope.
+Ordinary names in a pattern must be distinct. For compatibility, a
+native arm without braces or an induction clause can still read a lone
+`_` as a field, as in `Leaf(_) => _`. Prefer `Leaf(x) => x` in new code.
+Run `out/jhl run lambda/examples/tree.jhl` to print `42`.
+
+The examples below use pure `.jhp` syntax.
 
 An ordinary pattern binds the fields of a constructor. Its optional
 `with` clause binds a result for each recursive field, in field order.
