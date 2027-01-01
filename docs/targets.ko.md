@@ -1,49 +1,87 @@
-# 네이티브 대상
+# 네이티브 타깃
 
-`jihoop targets`로 대상 이름을 확인하세요. `build`, `stream`, `tool`에서
-`--target`을 생략하면 현재 호스트가 선택됩니다. `run`은 항상 호스트용으로
-컴파일합니다. 교차 컴파일은 파일을 생성하는 단계까지 수행합니다. 명령어,
-실행 파일 헤더, 링크 정보와 프로세스 코드는 컴파일러가 직접 작성합니다.
+[English](targets.md) · [Windows x64](windows.ko.md) · [Apple Silicon](macos.ko.md) · [네이티브 도구](tool.ko.md)
 
-| 대상 | 실행 파일 | 기계 식별자 | 실행 환경 |
-|---|---|---:|---|
-| `x86_64-linux` | 정적 ELF64 | 62 | Linux 시스템 호출 |
-| `aarch64-linux` | 정적 ELF64 | 183 | Linux 시스템 호출 |
-| `x86_64-windows` | PE32+ 콘솔 | 0x8664 | Windows x64 시스템 DLL |
-| `aarch64-macos` | Mach-O arm64 PIE | 0x100000c | dyld와 libSystem |
-
-기존 별칭 `x86_64`와 `aarch64`는 어느 호스트에서나 Linux를 가리킵니다.
-`windows`는 Windows x64, `macos`는 Apple Silicon입니다. `main`의 선택적
-세 번째 인자와 `driver`의 두 번째 인자에는 실행 파일의 기계 식별자가 들어갑니다.
+`out/jihoop`에 Jihoop 0.32를 준비하고 저장소 루트에서 실행하세요.
+출력 파일에는 새 이름을 사용합니다. 먼저 [모듈 예제](../examples/modules/main.jhl)를
+검사해 봅니다.
 
 ```sh
-out/jihoop build --target x86_64-windows -o out/compass.exe lambda/examples/modules/main.jhl
-out/jihoop build --target aarch64-macos -o out/compass-mac lambda/examples/modules/main.jhl
-out/jihoop tool --target x86_64-windows -o out/jihoop.exe -- lambda/compiler/*.jhl
-out/jihoop tool --target aarch64-macos -o out/jihoop-mac -- lambda/compiler/*.jhl
+out/jihoop targets
+out/jihoop check examples/modules/main.jhl
+out/jihoop prove examples/modules/main.jhl
+out/jihoop run examples/modules/main.jhl
 ```
 
-같은 소스로 모든 대상의 컴파일러를 만들 수 있습니다. 재현성을 위해 파일 목록은
-바이트 순서로 정렬하세요. 셸에서는 `LC_ALL=C`, PowerShell에서는 파일 이름을
-정렬한 배열을 쓰면 됩니다. 모든 대상에서 기존 파일을 덮어쓰지 않습니다.
+컴파일러가 진입 파일의 `import`를 따라가며 필요한 파일을 찾습니다.
+이 예제에서 `prove`는 파일 세 개에 걸친 정리 두 개를 검사하고 `run`은
+`south`를 출력합니다. 소스 파일 목록을 모두 직접 지정할 때는 `-- FILE...`을
+사용하세요.
 
-## 호스트별 동작
+## 프로그램과 오브젝트 파일
 
-- Linux에서는 익명 파일과 `execveat`으로 실행합니다. 커널이 실행 가능한 memfd를
-  허용해야 합니다. 허용하지 않으면 실행 가능한 볼륨에서 `build -o NEW`로 저장해
-  실행하세요.
-- Windows에서는 UTF-8 경로와 인자를 UTF-16으로 변환합니다. `run`은 새 임시
-  실행 파일과 `CreateProcessW`를 사용하며 표준 스트림을 상속합니다.
-  빈 인자와 공백을 보존하려면 인자 배열을 사용하세요. 파이프에서는 바이트가
-  그대로 전달됩니다. 소스의 import 경로에는 슬래시를 사용하세요.
-- Apple Silicon 실행 파일은 macOS 11 이상을 대상으로 합니다. 컴파일러가 arm64
-  명령어와 dyld 바인딩, 파일 페이지를 검사하는 임시 서명을 만듭니다.
-  개발자 신원 확인과 공증은 별개이며 macOS 보안 정책이 적용됩니다.
-  `run`은 전용 임시 실행 파일과 `posix_spawn`을 사용합니다.
-- 두 데스크톱 환경에서는 운영체제 정책에 따라 실행이나 쓰기가 제한될 수 있습니다.
-  `build -o NEW`로 결과를 따로 검사할 수 있습니다. 다른 대상의 실행 파일은 해당
-  환경에서 실행하세요.
+`build`, `stream`, `tool`, `object`에서 `--target`을 생략하면 현재 호스트가
+선택됩니다. `run`은 항상 호스트용으로 컴파일합니다. 교차 컴파일로 만든
+파일은 선택한 환경으로 옮겨서 사용할 수 있습니다.
 
-호스트와 통신하는 방법은 [네이티브 도구](tool.ko.md)를 참고하세요. 기계어 증명은
-지정된 워드 연산에 적용됩니다. PE와 Mach-O 로더, 운영체제 서비스, 서명 구현은
-증명 범위 밖입니다.
+| 타깃 | 실행 파일 | 오브젝트 | 머신 식별자 | 실행 환경 |
+|---|---|---|---:|---|
+| `x86_64-linux` | 정적 ELF64 | ELF64 | `62` | Linux 시스템 호출 |
+| `aarch64-linux` | 정적 ELF64 | ELF64 | `183` | Linux 시스템 호출 |
+| `x86_64-windows` | PE32+ 콘솔 | COFF | `0x8664` | Win32 |
+| `aarch64-macos` | Mach-O arm64 PIE | Mach-O | `0x100000c` | dyld와 libSystem |
+
+별칭 `x86_64`와 `aarch64`는 어느 호스트에서나 Linux를 가리킵니다.
+`windows`는 Windows x64, `macos`는 Apple Silicon입니다. `main`의 선택적
+세 번째 인자에는 실행 중인 프로그램의 머신 식별자가 들어갑니다.
+도구에서는 [다시 시작한 뒤](tool.ko.md#도구-다시-시작하기)에도
+`hostMachine(machine)`으로 같은 식별자를 얻을 수 있습니다.
+
+```sh
+out/jihoop build --target x86_64-windows -o out/compass.exe examples/modules/main.jhl
+out/jihoop build --target aarch64-macos -o out/compass-mac examples/modules/main.jhl
+out/jihoop stream --target aarch64-linux -o out/lines-arm examples/stream.jhl
+out/jihoop tool --target x86_64-linux -o out/echo-x64 examples/tool.jhl
+out/jihoop object --target aarch64-linux -o out/ring-arm.o examples/object_pair.jhl
+out/jihoop build selfhost --target x86_64-windows -o out/compiler-win.exe
+```
+
+- `build`의 진입점은 `main`입니다. `build selfhost`는 [컴파일러 소스](../compiler/)를
+  파일 이름순으로 정렬하고 선택한 타깃용 도구로 Jihoop 자체를 빌드합니다.
+- `stream`은 입력 바이트마다 [`step`](../examples/stream.jhl)을 호출하며
+  `U64` 상태를 이어 갑니다. `tool`은 `driver`가 반환하는 요청을 처리합니다.
+- `object`는 C에서 호출할 `jihoop_main`을 내보냅니다.
+  [링 버퍼 예제](../examples/object_pair.jhl)는 바이트 범위를 빌려 읽고
+  두 워드를 반환합니다. 링크할 때는 선택한 타깃의 C ABI를 따르세요.
+  컴파일러는 힙이 필요한 코드를 거부합니다.
+
+## 부팅 가능한 커널
+
+`kernel`에는 별도의 타깃 목록이 있고 모든 호스트에서 기본값은
+`x86_64-multiboot`입니다. 같은 [스케줄링 정책](../examples/kernel/round_robin.jhl)을
+두 종류의 단일 코어 QEMU 보드에서 실행할 수 있습니다.
+
+```sh
+out/jihoop targets kernel
+out/jihoop kernel --target x86_64-multiboot -o out/schedule.bin examples/kernel/round_robin.jhl
+out/jihoop kernel --target aarch64-virt -o out/schedule.elf examples/kernel/round_robin.jhl
+```
+
+컴파일러가 초기화 코드와 타이머 인터럽트 처리, 태스크 전환 코드를 생성합니다.
+커널 진입점과 실행 방법은 [부팅 안내와 제한 사항](../examples/kernel/README.ko.md)과
+[커널 연산](../lib/kernel.jhl)을 참고하세요.
+
+## 프로그램 실행
+
+- Linux에서 `run`은 실행 권한이 있는 익명 파일과 `execveat`을 사용합니다.
+  커널이 실행 가능한 `memfd` 파일을 허용해야 합니다.
+- [Windows](windows.ko.md)는 UTF-8 경로와 인자를 UTF-16으로 변환하고
+  `CreateProcessW`로 임시 실행 파일을 시작합니다. 소스의 `import` 경로에는
+  슬래시를 사용하세요.
+- [Apple Silicon](macos.ko.md)에서는 macOS 11 이상이 필요합니다. `run`은
+  전용 임시 파일과 `posix_spawn`을 사용합니다. 컴파일러가 로컬 무결성
+  확인용 애드혹 서명을 만들며 실행 여부는 시스템 정책에 따릅니다.
+
+운영체제 정책으로 실행이 차단되면 실행 가능한 볼륨에 `build -o NEW`로
+저장하세요. [기계어 증명](../proof/README.ko.md)은 명시된 연산에 적용됩니다.
+로더와 운영체제 서비스, 서명 구현은 증명 범위 밖입니다.

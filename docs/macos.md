@@ -9,8 +9,10 @@ neither an Apple SDK nor an external linker to build an executable.
 
 ## Build and check a compiler
 
-Run these commands at the repository root with a working `out/jihoop`.
-Choose fresh output names. The compiler refuses to replace a file.
+Run these commands in a POSIX shell at the repository root with Jihoop
+0.32 in `out/jihoop`. Choose fresh output names. The compiler refuses to
+replace a file. `build selfhost` builds Jihoop from [compiler](../compiler/).
+The second command builds a [closure example](../examples/closure.jhl).
 
 ```sh
 out/jihoop build selfhost --target aarch64-macos -o out/jihoop-mac
@@ -20,10 +22,11 @@ out/check-macos < out/jihoop-mac
 out/check-macos < out/hello-mac
 ```
 
-The host-side check reads the Mach-O commands and segment protections,
-checks the import tables, tests SHA-256 against known answers and verifies
-each 4 KiB page against the code directory. Segment
-boundaries follow the 16 KiB mapping granularity of Apple Silicon.
+Build the [host-side checker](../tests/formats/macos_image.jhl) with an explicit
+source list after `--`. It inspects load commands, segment permissions
+and imports, tests SHA-256 against known answers and verifies each 4 KiB
+page against the code directory. Segment boundaries follow the 16 KiB
+mapping granularity of Apple Silicon. A successful check exits silently.
 
 On an Apple Silicon Mac, use the same checkout and run the following
 checks. The example prints `42`. With identical compiler sources, the second
@@ -47,12 +50,15 @@ System policy still controls whether downloaded programs may run.
 
 ## Link a freestanding object
 
-The [ring reader](examples/object_pair.jhl) takes an immutable byte range
+The [ring reader](../examples/object_pair.jhl) takes an immutable byte range
 and a cursor. Its two-word result contains the next cursor and the byte at
-the old cursor. A value of 256 indicates an invalid position.
+the old cursor. A value of 256 indicates an invalid position. Both
+`prove` and `object` follow the entry's imports automatically. The checker
+from the previous section also accepts objects.
 
 ```sh
-out/jihoop object --target aarch64-macos -o out/ring.o -- lib/width.jhl lib/bounded.jhl examples/object_pair.jhl
+out/jihoop prove examples/object_pair.jhl
+out/jihoop object --target aarch64-macos -o out/ring.o examples/object_pair.jhl
 out/check-macos object < out/ring.o
 ```
 
@@ -78,21 +84,23 @@ C
 out/read-ring
 ```
 
-The entry accepts up to six `uint64_t` arguments. A leading `Bytes` consumes
-two slots for a pointer and a length. Keep the range readable and unchanged
-until the call returns. A null pointer is valid at length zero. Results
-occupy one word or two words, with a Boolean field encoded as `uint64_t`
-holding 0 or 1. The wrapper preserves the frame record, stack alignment
-and callee-saved registers, and leaves the platform register X18 untouched.
+The caller exits with status 0 on success. An entry takes up to six
+`U64` arguments or a leading `Bytes` followed by up to four `U64` values.
+Pass `Bytes` as a pointer and a `uint64_t` length. Keep the range readable
+and unchanged until the call returns. A null pointer is valid at length
+zero. Return a `U64` or a record of two `U64` or `Bool` fields. Each field
+occupies one `uint64_t`, with 0 or 1 for a Boolean. The wrapper preserves
+the frame record, stack alignment and callee-saved registers and leaves
+the platform register X18 untouched.
 
 ## Process behavior
 
 Batch programs, named-file programs, `stream` and [tools](tool.md) share
-the same runtime services. The optional machine argument is `0x100000c`.
-A tool can perform file and directory operations, read exact byte counts
-or individual lines, and start a native program. Paths and arguments may
-contain spaces and non-ASCII bytes. Embedded NUL ends the process with
-status 2 before that path or argument reaches the OS.
+the same runtime services. The machine ID is `0x100000c`. A tool can
+recover it with `hostMachine(machine)` after a [restart](tool.md#restarting-a-tool).
+Paths and OS arguments may contain spaces and non-ASCII bytes. Embedded
+NUL ends the process with status 2 before that path or argument reaches
+the OS.
 
 `run` writes the finished image to a fresh file under `/tmp`, marks it
 executable for its owner and closes it. `posix_spawn` receives the argument
