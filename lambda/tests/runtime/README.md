@@ -49,7 +49,7 @@ POSIX 셸에서 실행하세요. 163,953개 입력과 커널의 항 비용 계�
         done
     done
 
-    checker=$(printf '%s\n' compiler/*.jhl | grep -Ev '/(a64|armboard|driver|lower|mac|main|pc|tool|win|x64)')
+    checker=$(printf '%s\n' compiler/*.jhl | grep -Ev '/(a64|armboard|driver|json|lower|mac|main|pc|tool|win|x64)')
     out/jihoop build -o "$work/charges" -- $checker tests/fixtures/charges.jhl
     "$work/charges" > "$work/messages" 2>&1
     test ! -s "$work/messages"
