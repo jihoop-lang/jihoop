@@ -67,11 +67,25 @@ sed 's/aBool(1, if sub then aLo() else aHs())/aBool(1, if sub then aHs() else aL
     out/word-proofs.jhl | out/jihoop-lambda check
 ```
 
+## Instruction selection
+
+The [selection theorems](selection.jhl) give the real `xFunction` and
+`aFunction` emitters eight specified IR trees, in freestanding mode.
+Each path quantifies over the function name and function index. It
+checks the entire returned `XText`, which includes the instruction bytes
+and the mask of required runtime services. These bytes are the inputs to
+the decoder proofs above. The expected service mask is zero.
+
+Two further theorems check that the fast path declines a near miss.
+Using `sum <= x` for the outgoing carry sets it incorrectly when both
+inputs are zero. Naming this function `addCarry` cannot force a match.
+
 ## Scope
 
 The checks assume the modeled instruction semantics, valid stack
-arguments and the specified calling convention. They leave hardware
-behavior, the compiler's pattern matcher, record allocation and linking
-outside the proof. Both the model and library use the same base-2³²
+arguments and the specified calling convention. They cover the listed
+IR shapes. Parsing, lowering, the general correctness of the matcher on
+other trees, hardware behavior, allocation and linking remain outside
+the proofs. Both the model and library use the same base-2³²
 identity for the high product word. Their agreement alone does not
 prove that identity over arbitrary-precision integers.
