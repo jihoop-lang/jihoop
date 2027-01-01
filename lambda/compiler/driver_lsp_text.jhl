@@ -1,0 +1,103 @@
+// The protocol uses UTF-8 byte counts on the wire and zero-based UTF-16
+// code units inside documents. Keep both separate from source byte offsets.
+def lspBadIndex(): U64 = 0xffffffff
+
+def lspDecimal(n: U64, s: Bytes, i: U64, value: U64): U64 =
+    if n == 0 then value else
+    let c = at(s, i) in
+    if not(asciiDigit(c)) then lspBadIndex() else
+    let next = value * 10 + c - 48 in
+    if next > 0x7fffffff then lspBadIndex() else lspDecimal(n - 1, s, i + 1, next)
+
+def lspNatural(s: Bytes): U64 =
+    if len(s) == 0 then lspBadIndex() else lspDecimal(len(s), s, 0, 0)
+
+def lspIndex(v: Json, key: Bytes): U64 =
+    let field = jsonGet(v, key) in
+    if same(field.kind, "number") then lspNatural(field.value) else lspBadIndex()
+
+def lspWidth(s: Bytes, i: U64): U64 =
+    let w = cliWidth(s, i) in
+    if w == 0 then jsonBrokenWidth(s, i) else w
+
+def lspUnits(n: U64, s: Bytes, i: U64, end: U64, column: U64): U64 =
+    if n == 0 || i >= end || at(s, i) == 10 || at(s, i) == 13 then column else
+    let width = lspWidth(s, i) in
+    lspUnits(n - 1, s, i + width, end, column + (if width == 4 then 2 else 1))
+
+def lspLine(n: U64, s: Bytes, i: U64, lines: U64): U64 =
+    if n == 0 || lines == 0 then i else
+    let c = at(s, i) in
+    let br = c == 10 || (c == 13 && at(s, i + 1) != 10) in
+    lspLine(n - 1, s, i + 1, if br then lines - 1 else lines)
+
+def lspOffsetInLine(n: U64, s: Bytes, i: U64, column: U64, want: U64): U64 =
+    if n == 0 || column >= want || at(s, i) == 10 || at(s, i) == 13 then i else
+    let width = lspWidth(s, i) in
+    let next = column + (if width == 4 then 2 else 1) in
+    if next > want then i else lspOffsetInLine(n - 1, s, i + width, next, want)
+
+def lspOffset(s: Bytes, line: U64, column: U64): U64 =
+    let start = lspLine(len(s), s, 0, line) in
+    lspOffsetInLine(len(s) - start, s, start, 0, column)
+
+def lspPosition(s: Bytes, index: U64): Bytes =
+    let i = if index > len(s) then len(s) else index in
+    let p = locate(i, s, 0, 0, 0) in
+    let col = lspUnits(i - p.lineStart, s, p.lineStart, i, 0) in
+    cat3("{\"line\":", decimal(p.lineNumber), cat3(",\"character\":", decimal(col), "}"))
+
+def lspRange(s: Bytes, start: U64, end: U64): Bytes =
+    let left = cat("{\"start\":", lspPosition(s, start)) in
+    cat3(left, ",\"end\":", cat(lspPosition(s, end), "}"))
+
+def lspMark(s: Bytes, start: U64): Bytes =
+    let c = at(s, start) in
+    let end = if start >= len(s) || c == 10 || c == 13 then start else
+              if identStart(c) then skipName(len(s) - start, s, start) else start + lspWidth(s, start) in
+    lspRange(s, start, end)
+
+// Handle file URIs only. Reject remote authorities, query components,
+// broken escapes and embedded NUL. Decode once before path normalization.
+def lspDecode(n: U64, s: Bytes, i: U64, rev: List[Bytes]): Bytes =
+    if i == len(s) then finishBytes(rev) else
+    let c = at(s, i) in
+    if n == 0 || c == 0 || c == 35 || c == 63 then "" else
+    if c != 37 then lspDecode(n - 1, s, i + 1, cons(byte(c), rev)) else
+    let a = hexDigit(at(s, i + 1)) in
+    let b = hexDigit(at(s, i + 2)) in
+    if a >= 16 || b >= 16 || a + b == 0 then "" else
+    lspDecode(n - 1, s, i + 3, cons(byte(a * 16 + b), rev))
+
+def lspDrive(s: Bytes): Bool =
+    let c = at(s, 0) in
+    ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) && at(s, 1) == 58 && at(s, 2) == 47
+
+def lspFile(uri: Bytes, host: U64): Bytes =
+    let base = if same(slice(uri, 0, 8), "file:///") then 7 else
+               if same(slice(uri, 0, 17), "file://localhost/") then 16 else
+               if same(slice(uri, 0, 6), "file:/") && at(uri, 6) != 47 then 5 else 0 in
+    if base == 0 then "" else
+    let pathName = lspDecode(len(uri), uri, base, nil[Bytes]()) in
+    if len(pathName) == 0 || not(cliText(len(pathName), pathName, 0)) then "" else
+    if host != 0x8664 then modulePath(pathName) else
+    let win = hostPath(host, slice(pathName, 1, len(pathName))) in
+    if not(lspDrive(win)) then "" else
+    let drive = byte(at(win, 0) & 0xdf) in
+    cat3(drive, ":", modulePath(slice(win, 2, len(win))))
+
+def lspEscaped(n: U64, s: Bytes, rev: List[Bytes]): Bytes =
+    if n == 0 then joinBytes(rev) else
+    let c = at(s, n - 1) in
+    let plain = asciiDigit(c) || identStart(c) || c == 45 || c == 46 || c == 47 || c == 58 || c == 126 in
+    let step = if plain then byte(c) else cat3("%", lockDigit(c >> 4), lockDigit(c & 15)) in
+    lspEscaped(n - 1, s, cons(step, rev))
+
+def lspUri(s: Bytes): Bytes =
+    let prefix = if lspDrive(s) then "file:///" else "file://" in
+    cat(prefix, lspEscaped(len(s), s, nil[Bytes]()))
+
+def lspArray(rev: List[Bytes]): Bytes = cat3("[", finishBytes(rev), "]")
+
+def lspAppend(rev: List[Bytes], item: Bytes): List[Bytes] =
+    cons(item, if empty(rev) then rev else cons(",", rev))

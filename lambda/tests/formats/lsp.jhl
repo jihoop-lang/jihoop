@@ -1,0 +1,85 @@
+// Compile with common.jhl, driver_text.jhl and json.jhl. Generate a
+// complete stdin conversation or inspect its independently framed output.
+def wire(s: Bytes): Bytes =
+    cat3("content-length: ", decimal(len(s)), cat("\r\nContent-Type: application/vscode-jsonrpc\r\n\r\n", s))
+
+def request(id: Bytes, method: Bytes, params: Bytes): Bytes =
+    let tag = if len(id) == 0 then "" else cat(",\"id\":", id) in
+    let left = cat3("{\"jsonrpc\":\"2.0\",\"method\":", jsonQuote(method), tag) in
+    wire(cat3(left, ",\"params\":", cat(params, "}")))
+
+def libUri(): Bytes = "file:///C%3A/jihoop-test/%ed%95%9c%ea%b8%80%20lib.jhl"
+def docUri(): Bytes = "file:///C%3A/jihoop-test/main.jhl"
+
+def document(uri: Bytes, fields: Bytes): Bytes =
+    cat3("{\"textDocument\":{\"uri\":", jsonQuote(uri), cat(fields, "}"))
+
+def opening(uri: Bytes, text: Bytes): Bytes =
+    let more = cat(",\"languageId\":\"jihoop\",\"version\":1,\"text\":", jsonQuote(text)) in
+    request("", "textDocument/didOpen", cat(document(uri, more), "}"))
+
+def editing(n: U64, text: Bytes): Bytes =
+    let doc = document(docUri(), cat(",\"version\":", decimal(n))) in
+    let edits = cat3(",\"contentChanges\":[{\"text\":", jsonQuote(text), "}]}") in
+    request("", "textDocument/didChange", cat(doc, edits))
+
+def query(id: Bytes, method: Bytes): Bytes =
+    let cursor = ",\"position\":{\"line\":1,\"character\":19}}" in
+    request(id, cat("textDocument/", method), cat(document(docUri(), ""), cursor))
+
+def manyEdits(n: U64, text: Bytes, rev: List[Bytes]): Bytes =
+    if n == 0 then joinBytes(rev) else
+    manyEdits(n - 1, text, cons(editing(n + 1, text), rev))
+
+def conversation(): Bytes =
+    let start = cat(wire("{"), request("\"시작\"", "initialize", "{}")) in
+    let lib = opening(libUri(), "pub def twice(x: U64) = x + x\nprivate def secret() = 0") in
+    let bad = opening(docUri(), "def main(): U64 = let s = \"😀\" in true") in
+    let text = "import \"한글 lib.jhl\" { twice as dbl }\r\ndef main(): U64 = dbl(21)\r\n" in
+    let good = manyEdits(80, text, nil[Bytes]()) in
+    let ask = cat3(query("1", "hover"), query("2", "definition"), query("3", "documentSymbol")) in
+    let close = request("", "textDocument/didClose", cat(document(docUri(), ""), "}")) in
+    let end = cat3(close, request("4", "shutdown", "null"), request("", "exit", "null")) in
+    cat3(cat(start, lib), cat(bad, good), cat(ask, end))
+
+def decimalSize(n: U64, s: Bytes, i: U64, x: U64): U64 =
+    if n == 0 then x else decimalSize(n - 1, s, i + 1, x * 10 + at(s, i) - 48)
+
+def correct(index: U64, msg: Json): Bool =
+    if not(same(jsonString(msg, "jsonrpc"), "2.0")) then false else
+    let result = jsonGet(msg, "result") in
+    let id = jsonGet(msg, "id") in
+    let params = jsonGet(msg, "params") in
+    let diagnostics = jsonGet(params, "diagnostics") in
+    let doc = jsonString(params, "uri") in
+    let version = jsonGet(params, "version").value in
+    if index == 0 then same(jsonGet(jsonGet(msg, "error"), "code").value, "-32700") else
+    if index == 1 then same(id.value, "시작") && same(jsonString(jsonGet(result, "serverInfo"), "name"), "jihoop") else
+    if index == 84 then same(id.value, "1") && same(jsonString(jsonGet(result, "contents"), "value"), "def twice(x: U64): U64") else
+    if index == 85 then same(id.value, "2") && same(jsonString(result, "uri"), libUri()) else
+    if index == 86 then same(id.value, "3") && same(jsonString(headOr(result.items, jsonInvalid()), "name"), "main") else
+    if index == 88 then same(id.value, "4") && same(result.kind, "null") else
+    if not(same(jsonString(msg, "method"), "textDocument/publishDiagnostics") && same(diagnostics.kind, "array")) then false else
+    if index == 2 then same(doc, libUri()) && empty(diagnostics.items) else
+    if not(same(doc, docUri())) then false else
+    if index == 3 then
+        let issue = headOr(diagnostics.items, jsonInvalid()) in
+        let pos = jsonGet(jsonGet(issue, "range"), "start") in
+        same(jsonGet(pos, "character").value, "34") && same(jsonString(issue, "message"), "expected U64, found Bool")
+    else empty(diagnostics.items) && same(version, if index == 87 then "81" else decimal(index - 2))
+
+def packets(n: U64, s: Bytes, i: U64, index: U64): U64 =
+    if n == 0 then (if i == len(s) then 0 else index + 1) else
+    if not(same(slice(s, i, 16), "Content-Length: ")) then index + 1 else
+    let start = i + 16 in
+    let end = jsonDigits(len(s) - start, s, start) in
+    if end == start || end - start > 8 || not(same(slice(s, end, 4), "\r\n\r\n")) then index + 1 else
+    let length = decimalSize(end - start, s, start, 0) in
+    let msg = jsonParse(slice(s, end + 4, length)) in
+    if not(correct(index, msg)) then index + 1 else packets(n - 1, s, end + 4 + length, index + 1)
+
+def main(input: Bytes, args: List[Bytes]): Output =
+    if empty(args) then Output(0, conversation(), "") else
+    let issue = packets(89, input, 0, 0) in
+    if issue == 0 then Output(0, "89 LSP messages passed\n", "")
+    else Output(1, "", cat3("unexpected LSP frame ", decimal(issue), "\n"))

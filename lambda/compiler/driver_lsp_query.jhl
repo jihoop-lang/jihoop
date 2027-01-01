@@ -1,0 +1,117 @@
+// Editor navigation follows linked identifiers. Never guess an import
+// target by searching every source file for a matching spelling.
+def lspQuestion(method: Bytes): Bool =
+    same(method, "textDocument/hover") || same(method, "textDocument/definition") ||
+    same(method, "textDocument/documentSymbol") || same(method, "textDocument/completion")
+
+def lspDeclaration(kind: Bytes): Bool =
+    same(kind, "def") || same(kind, "opaque") || same(kind, "theorem") || same(kind, "lemma") ||
+    same(kind, "data") || same(kind, "record")
+
+def lspSymbols(xs: List[Global], s: Bytes, rev: List[Bytes]): Bytes =
+    if empty(xs) then lspArray(rev) else
+    let g = headOr(xs, missing()) in
+    if not(lspDeclaration(g.gKind)) then lspSymbols(tail(xs), s, rev) else
+    let kind = if same(g.gKind, "record") then "23" else if same(g.gKind, "data") then "10" else "12" in
+    let range = lspMark(s, g.gPos) in
+    let head = cat3("{\"name\":", jsonQuote(g.gName), cat(",\"kind\":", kind)) in
+    let info = cat3(",\"detail\":", jsonQuote(g.gKind), cat(",\"range\":", range)) in
+    let item = cat3(head, info, cat3(",\"selectionRange\":", range, "}")) in
+    lspSymbols(tail(xs), s, lspAppend(rev, item))
+
+def lspKeywordItems(n: U64, r: Cursor, rev: List[Bytes]): List[Bytes] =
+    if n == 0 || not(is(r.token, "id")) then rev else
+    let item = cat3("{\"kind\":14,\"label\":", jsonQuote(r.token.name), "}") in
+    lspKeywordItems(n - 1, advance(r), lspAppend(rev, item))
+
+def lspSuggestions(xs: List[ModuleName], rev: List[Bytes]): Bytes =
+    if empty(xs) then lspArray(rev) else
+    let name = headOr(xs, noModuleName()) in
+    let item = cat3("{\"kind\":", if namespace(name) then "9" else "3",
+                    cat3(",\"label\":", jsonQuote(name.label), "}")) in
+    lspSuggestions(tail(xs), lspAppend(rev, item))
+
+def lspComplete(src: Source, files: List[Source], roots: List[PackageRoot]): Bytes =
+    let words = cat3("def data record theorem lemma opaque import pub private module mutual by let in if then else ",
+                     "U64 Bool Bytes List Type Sigma Path PathP true false ",
+                     "intro have change exact assumption apply refine exists constructor cases induction rfl refl symm trans funext rw decide ring simp aesop") in
+    let keys = lspKeywordItems(100, scan(words, 0), nil[Bytes]()) in
+    let group = readUnits(files, roots, 0, InputSet(nil[SourceUnit](), noScope(false), 0)) in
+    if failed(group.legacy.issue) then
+        let unit = readUnit(len(src.contents) + 1, moduleCursor(src, src.name), freshUnit(src.name, 0, 0), false, roots) in
+        lspSuggestions(unit.scope.visible, keys)
+    else
+        let modules = resolveUnits(group.units, group, Interfaces(nil[SourceUnit](), ok(none(), none()))) in
+        let unit = sourceUnit(modules.ready, src.name, freshUnit(src.name, 0, 0)) in
+        lspSuggestions(unit.scope.visible, keys)
+
+def lspToken(n: U64, r: Cursor, offset: U64): Term =
+    if n == 0 || errorAt(r) || is(r.token, "eof") || r.token.pos > offset then none() else
+    if r.next > offset then r.token else lspToken(n - 1, advance(r), offset)
+
+def lspRef(n: U64, xs: List[Term], pos: U64): Bytes =
+    if n == 0 || empty(xs) then "" else
+    let t = first(xs) in
+    if t.pos == pos && (is(t, "call") || is(t, "var") || is(t, "param") || is(t, "implicit"))
+    then t.name else
+    let inner = lspRef(n - 1, t.kids, pos) in
+    if len(inner) > 0 then inner else lspRef(n - 1, tail(xs), pos)
+
+def lspParam(xs: List[Term], key: Bytes): Global =
+    if empty(xs) then missing() else
+    let p = first(xs) in
+    if same(p.name, key) then Global("parameter", p.name, 0, p.pos, nil[Term](), first(p.kids), none())
+    else lspParam(tail(xs), key)
+
+def lspTarget(xs: List[Global], all: List[Global], pos: U64, limit: U64): Global =
+    if empty(xs) then missing() else
+    let g = headOr(xs, missing()) in
+    if g.gPos == pos then g else
+    if g.gPos > limit then lspTarget(tail(xs), all, pos, limit) else
+    let terms = cons(g.gResult, cons(g.gBody, g.gParams)) in
+    let key = lspRef(4096, terms, pos) in
+    if len(key) == 0 then lspTarget(tail(xs), all, pos, limit) else
+    let local = lspParam(g.gParams, key) in
+    if len(local.gKind) != 0 then local else findGlobal(all, key, missing())
+
+def lspParameters(xs: List[Term], rev: List[Bytes]): Bytes =
+    if empty(xs) then finishBytes(rev) else
+    let p = first(xs) in
+    let name = sourceDisplayName(p.name) in
+    let part = if is(p, "levelParam") then name else cat3(name, ": ", describe(first(p.kids))) in
+    let text = if is(p, "implicit") then cat3("[", part, "]") else part in
+    lspParameters(tail(xs), cons(text, if empty(rev) then rev else cons(", ", rev)))
+
+def lspSignature(g: Global): Bytes =
+    let name = sourceDisplayName(g.gName) in
+    if same(g.gKind, "parameter") then cat3(name, ": ", describe(g.gResult)) else
+    let args = cat3("(", lspParameters(g.gParams, nil[Bytes]()), ")") in
+    let label = cat3(g.gKind, " ", cat(name, args)) in
+    if same(g.gKind, "record") || same(g.gKind, "data") || not(has(g.gResult)) then label
+    else cat3(label, ": ", describe(g.gResult))
+
+def lspHover(body: Bytes, pos: U64, detail: Bytes): Bytes =
+    let content = cat("{\"contents\":{\"kind\":\"plaintext\",\"value\":", jsonQuote(detail)) in
+    cat3(content, "},\"range\":", cat(lspMark(body, pos), "}"))
+
+def lspQuery(method: Bytes, src: Source, line: U64, col: U64, group: Loaded, state: LspState): Bytes =
+    if group.issue.status != 0 then "null" else
+    let body = src.contents in
+    if same(method, "textDocument/documentSymbol") then
+        let unit = readUnit(len(body) + 1, moduleCursor(src, src.name), freshUnit(src.name, 0, 0), false, state.roots) in
+        lspSymbols(unit.decls, body, nil[Bytes]())
+    else if same(method, "textDocument/completion") then lspComplete(src, group.files, state.roots) else
+    let pos = lspOffset(body, line, col) in
+    let token = lspToken(len(body) + 1, scan(body, 0), pos) in
+    let definition = same(method, "textDocument/definition") in
+    if not(is(token, "id") || (not(definition) && is(token, "sym") && same(token.name, "?"))) then "null" else
+    let parsed = parseSources(group.files, state.roots) in
+    let target = lspTarget(parsed.decls, parsed.decls, token.pos, len(body)) in
+    if definition then
+        if len(target.gKind) == 0 then "null" else lspLocation(lspSite(group.files, target.gPos), state.docs)
+    else
+        let typed = verify(parsed) in
+        if failed(typed.problem) && typed.problem.where == token.pos then lspHover(body, token.pos, typed.problem.error) else
+        if len(target.gKind) == 0 then "null" else
+        let decl = if same(target.gKind, "parameter") then target else findGlobal(typed.checked, target.gName, target) in
+        lspHover(body, token.pos, lspSignature(decl))
