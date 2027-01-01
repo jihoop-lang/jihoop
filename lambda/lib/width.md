@@ -6,7 +6,13 @@ pair contains two paths. `fst(snd(x))` proves the width is valid and
 `snd(snd(x))` proves that masking the bits to that width leaves them
 unchanged. This also works for non-byte widths such as `Word(12)`.
 
+From a source file in `examples/`, import the constructors by relative
+path. Both conversions preserve the low byte of `0x80`. Only the signed
+conversion extends its high bit into the upper byte.
+
 ~~~jhl
+import "../lib/width.jhl" { Word, exactWord, zeroExtend, signExtend }
+
 def octet(): Word(8) = exactWord(8, 0x80, refl, refl)
 def unsigned(): Word(16) = zeroExtend(8, 16, octet(), refl, refl)
 def signed(): Word(16) = signExtend(8, 16, octet(), refl, refl)
@@ -54,8 +60,8 @@ that boundary before the primitive `U64` shift can wrap its count.
 ## Check the laws and run a sensor decoder
 
 ~~~sh
-out/jihoop-lambda check -- lambda/lib/width.jhl lambda/lib/width_laws.jhl
-out/jihoop-lambda -o out/temperature -- lambda/lib/width.jhl lambda/examples/width.jhl
+out/jihoop prove lib/width_laws.jhl
+out/jihoop build -o out/temperature examples/width.jhl
 printf '\365\340' | out/temperature
 ~~~
 
@@ -70,16 +76,13 @@ for arbitrary words. In `checkedRoundTrip`, cubical composition joins
 the successful check to the range proof, showing that every input word
 survives validation with its bits intact for every fallback.
 
-Run `out/jihoop test --offline lambda/width` to check the decoder and
-compare the [compiled operations](../tests/width.jhl) with an
-[independent calculation](../../testing/lambda_width.jhp). The test
-uses 1,952 input triples per width, including shifts at and beyond the
-width, for 124,928 comparisons across all 64 widths.
-
-To see a rejected proof, append this declaration to `width.jhl` before
-running `check`. The two mask invariants differ.
+To see a rejected proof, put the following in a separate file under
+`examples/` and run `out/jihoop check` on that file. The two masks differ,
+so the types cannot be identified by reflexivity.
 
 ~~~jhl
+import "../lib/width.jhl" { Word }
+
 theorem wrongWidth(): Path(Type, Word(8), Word(16)) = refl
 ~~~
 
@@ -90,8 +93,8 @@ The [12-bit bias example](../examples/object_width.jhl) adds two
 Its C signature is `uint64_t jihoop_main(uint64_t sample, uint64_t bias)`.
 
 ~~~sh
-out/jihoop-lambda object -o out/bias.o -- lambda/lib/width.jhl lambda/examples/object_width.jhl
-out/jihoop test --offline lambda/scalar
+out/jihoop prove examples/object_width.jhl
+out/jihoop object -o out/bias.o examples/object_width.jhl
 ~~~
 
 The [object pass](../compiler/x64scalar.jhl) checks the entire reachable
@@ -100,4 +103,5 @@ trailing component must reduce to a literal zero in this representation.
 The erased path witnesses meet this condition. Recognized two-register
 arithmetic operations keep their own calling convention. General products
 that would require an allocator remain outside the freestanding ABI.
-The test invokes the object from C for every pair of 12-bit inputs.
+The [Apple Silicon guide](../macos.md) shows how to link a C caller
+against an object that also takes an immutable byte range.

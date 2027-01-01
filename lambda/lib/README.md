@@ -1,14 +1,21 @@
-# Words and memory in Jihoop Lambda
+# Words and memory in Jihoop
 
-[Word arithmetic](word.jhl) and [memory](memory.jhl) are independent
-Lambda source files. Combine the ones a program uses with one entry
-point. Run these commands from the repository root on x86-64 or AArch64 Linux.
-Use a fresh name for each output file.
+Check or build an example by naming its entry file. Jihoop resolves
+each relative import from the directory that contains it. For example,
+[dot.jhl](../examples/dot.jhl) uses these two imports.
+
+~~~jhl
+import "../lib/memory.jhl" { load64LE, encode64LE }
+import "../lib/word.jhl" { Wide64, addCarry, addWithCarry, mulWide }
+~~~
+
+Run the commands below from the repository root with a working
+`out/jihoop`. Choose a fresh name for each output file.
 
 ~~~sh
-./bootstrap/jihoop-"$(uname -m)"-linux build lambda --offline
-out/jihoop-lambda check -- lambda/lib/*.jhl
-out/jihoop-lambda -o out/dot -- lambda/lib/word.jhl lambda/lib/memory.jhl lambda/examples/dot.jhl
+out/jihoop check examples/dot.jhl
+out/jihoop prove lib/laws.jhl
+out/jihoop build -o out/dot examples/dot.jhl
 printf '\003\0\0\0\0\0\0\0\005\0\0\0\0\0\0\0' | out/dot | od -An -tx1
 ~~~
 
@@ -26,16 +33,29 @@ overflow beyond 128 bits exits 2. Neither case writes a partial sum.
 | Sources | Property |
 | --- | --- |
 | [bits](bits.jhl) and [bits_laws](bits_laws.jhl) | Carry and borrow equations by induction over arbitrary bit columns, interpreted as natural numbers |
-| [product](product.jhl) with bits and bits_laws | A two-word product, quotient and remainder bounds for any positive radix |
+| [product](product.jhl) | A two-word product, quotient and remainder bounds for any positive radix |
 | [width](width.md) and [width_laws](width_laws.jhl) | Word widths, masking invariants, conversions and checked constructors |
 | [bounded](bounded.jhl) and [bounded_laws](bounded_laws.jhl) | A length-indexed image and address type, updates, and the values preserved by an exchange |
 | [paths](paths.jhl) and [path_laws](path_laws.jhl) | Inverting transport, recovering both actions, and the round trip for paths |
 | [equivalence](equivalence.jhl) and [univalence](univalence.jhl) | Univalence at every universe level via contractible fibers |
 
-The [guide](../README.md) explains which files each example uses.
+The [product example](../examples/product.jhl) uses unary
+natural numbers and `exactProduct`. The compiler loads the column and
+carry proofs through [bits_laws.jhl](bits_laws.jhl). The example below
+multiplies 12 by 34 and prints `0408`.
+
+~~~sh
+out/jihoop prove lib/product.jhl
+printf '1234\n' | out/jihoop run examples/product.jhl
+out/jihoop prove lib/bounded_laws.jhl
+out/jihoop prove lib/univalence.jhl
+~~~
+
+Use the [module guide](../modules.md) for import aliases and re-exports.
 
 ## Arithmetic
 
+[Word arithmetic](word.jhl) operates on 64-bit machine words.
 Let M = 2⁶⁴ and let a flag denote 0 or 1. All results below describe
 unsigned integers. The equations are over mathematical integers, even
 when a machine result wraps.
@@ -58,7 +78,8 @@ each intermediate cross term stays below B².
 
 ## Memory
 
-Offsets are unsigned byte indices, with no alignment requirement.
+[Memory operations](memory.jhl) take unsigned byte offsets with no
+alignment requirement.
 A range fits when the offset is at most the image length and the
 width is at most the remaining length. Checking the subtraction
 after the offset comparison avoids a wrapped end address.
@@ -80,13 +101,13 @@ The [entry example](../examples/entry.jhl) reads an ELF64 executable
 as bytes and finds its entry point and corresponding file offset.
 
 ~~~sh
-out/jihoop-lambda -o out/entry -- lambda/lib/memory.jhl lambda/examples/entry.jhl
-out/entry < out/jihoop-lambda
-out/entry < out/entry
+out/jihoop build -o out/entry examples/entry.jhl
+out/jihoop build --target aarch64-linux -o out/hello.elf examples/closure.jhl
+out/entry < out/hello.elf
 ~~~
 
-It accepts little-endian x86-64 and AArch64 `ET_EXEC` headers with ordinary 56-byte
-program headers. It requires the entry byte to lie in the file-backed
+The reader accepts little-endian x86-64 and AArch64 `ET_EXEC` headers
+with ordinary 56-byte program headers. It requires the entry byte to lie in the file-backed
 part of an executable load segment. It checks only the fields needed
 for that lookup.
 
