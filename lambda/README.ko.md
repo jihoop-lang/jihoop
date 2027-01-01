@@ -390,6 +390,31 @@ out/jihoop-lambda object -o out/pages.o -- lambda/examples/object.jhl
 out/jihoop-lambda object -o out/bias.o -- lambda/lib/width.jhl lambda/examples/object_width.jhl
 ```
 
+### 힙 없이 고차 함수 사용하기
+
+[두 채널 예제](examples/object_fold.jhl)에서는 같은 재귀 함수에 서로 다른
+함수를 인자로 전달합니다. 입력 바이트를 둘씩 묶어서
+`a × 왼쪽 값 + b × 오른쪽 값`을 2⁶⁴로 나눈 나머지로 누적합니다.
+마지막에 한 바이트만 남으면 건너뜁니다. 첫 번째 함수는 또 다른 함수를
+캡처합니다.
+
+```sh
+out/jihoop-lambda object -o out/fold.o -- lambda/examples/object_fold.jhl
+out/jihoop test --offline lambda/lifting lambda/factories
+```
+
+```c
+#include <stdint.h>
+extern uint64_t jihoop_main(const unsigned char *samples, uint64_t length,
+                            uint64_t a, uint64_t b);
+```
+
+호출할 함수를 컴파일 시점에 알 수 있으면 [컴파일러](compiler/lower_object.jhl)가
+각 경우의 코드를 만들고 캡처한 값을 일반 인자로 넘깁니다. 재귀할 때는
+캡처한 값이 바뀌어도 같은 코드를 다시 쓸 수 있습니다. 캡처가 없으면 추가
+인자도 없습니다. 입력에 따라 실행 중에 함수를 고르거나 재귀마다 캡처가
+계속 늘어나는 경우에는 일반 실행 파일을 사용하세요.
+
 ### 상태와 결과를 함께 반환하기
 
 필드 두 개가 각각 `U64` 또는 `Bool`인 레코드는 선언 순서대로 64비트

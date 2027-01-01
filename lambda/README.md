@@ -405,6 +405,32 @@ one machine word. No allocation is needed in the resulting object.
 out/jihoop-lambda object -o out/bias.o -- lambda/lib/width.jhl lambda/examples/object_width.jhl
 ```
 
+### Higher-order functions without a heap
+
+The [two-channel example](examples/object_fold.jhl) calls the same
+recursive accumulator twice with different functions. For each complete
+pair of bytes it adds `a × left + b × right` modulo 2⁶⁴. An odd byte
+at the end is ignored. One of its functions captures another function.
+
+```sh
+out/jihoop-lambda object -o out/fold.o -- lambda/examples/object_fold.jhl
+out/jihoop test --offline lambda/lifting lambda/factories
+```
+
+```c
+#include <stdint.h>
+extern uint64_t jihoop_main(const unsigned char *samples, uint64_t length,
+                            uint64_t a, uint64_t b);
+```
+
+When the compiler can determine the function at each call site, it
+[specializes the callee](compiler/lower_object.jhl) and passes captured
+values as ordinary arguments. A recursive call can reuse the same code
+with different values. A closed function takes no environment slots.
+The freestanding subset excludes calls through a function selected at
+runtime and recursion that grows the captured environment indefinitely.
+Ordinary executables can allocate closures for both cases.
+
 ### Returning a state and a result
 
 A two-field record of `U64` or `Bool` returns two 64-bit integers in
