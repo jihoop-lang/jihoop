@@ -6,26 +6,6 @@ fn tactic_candidate(name: *u8) -> bool {
         equal(name, "contract") || equal(name, "exact?") || equal(name, "{ exact? }")
 }
 
-// A tactic, qualification or import can expose a second error. Check
-// the whole draft with the same open imports, keeping its index and
-// any new diagnostics out of the live document.
-fn draft_passes(w: *Server, a: *Arena, d: *Document, edit: facts.Span, name: *u8) -> bool {
-    let extra = length(name) - edit.size
-    if d.text.size + extra > wire.MAX_SOURCE || w.total + extra > MAX_TEXT { return false }
-    let text = buffer(a)
-    append(text, d.text.data, edit.start)
-    append_string(text, name)
-    let tail = edit.start + edit.size
-    append(text, d.text.data + tail, d.text.size - tail)
-    var draft = *d
-    draft.text.data = as_c_string(text)
-    draft.text.size = text.len
-    let g = analyze(w, &draft, d.fragment)
-    let ok = g.complete
-    release(g.mem)
-    ok
-}
-
 fn qualified_name(a: *Arena, text: *u8, member: *u8) -> bool {
     if identifier(text) { return true }
     var n = 0
@@ -76,60 +56,91 @@ fn delimiter_fix(d: *Document) -> bool {
         (name[1] == 0 || (name[1] == old && name[2] == 0))
 }
 
+struct Suggestion { edit: facts.Span, before: *u8, name: *u8, check: bool }
+
 // The checker supplies the token and edit category for this snapshot.
 // Never interpret a client diagnostic or the compiler's prose as an edit.
+fn suggestion(a: *Arena, d: *Document) -> *Suggestion {
+    let g = d.graph
+    let s = g.problem
+    if g.complete || g.message == null || g.replacement == null || g.files[s.file] != g.root { return null }
+    var edit = g.edit
+    var name = g.replacement
+    if edit.size > 256 || length(name) > 256 { return null }
+    let before = substring(a, d.text.data + edit.start, edit.size)
+    let tactic = equal(before, "?")
+    if g.edit_kind == facts.ADD_IMPORT {
+        if edit.start != s.start || edit.size != s.size || !selective_import(a, name, before) { return null }
+        let site = facts.import_site(d.text.data, d.text.size)
+        name = join(a, name, site.newline)
+        edit.start = site.offset
+        edit.size = 0
+    } else if g.edit_kind == facts.CLOSE_DELIMITER {
+        if !delimiter_fix(d) { return null }
+    } else if g.edit_kind == facts.DROP_EMPTY_CALL {
+        if edit.start != s.start || edit.size != s.size + 2 || !identifier(name) { return null }
+        let alias = equal(name, "len") && (equal(before, "size()") || equal(before, "length()"))
+        if !alias && !equal(before, join(a, name, "()")) { return null }
+    } else if g.edit_kind == facts.BORROW_PARAMETER {
+        let prefix = join(a, before, ": []")
+        if edit.start != s.start || edit.size != s.size || !identifier(before) ||
+            !has_prefix(name, prefix) || !identifier(name + length(prefix)) { return null }
+    } else if g.edit_kind == facts.USE_VISIBLE {
+        if !identifier(before) || !qualified_name(a, name, before) { return null }
+    } else if g.edit_kind != 0 { return null }
+    else if tactic {
+        if edit.start != s.start || edit.size != s.size || !tactic_candidate(name) { return null }
+    } else if equal(name, "==") || equal(name, "&&") || equal(name, "||") {
+        if edit.size != 1 || before[0] != name[0] { return null }
+    } else if !identifier(name) || !identifier(before) { return null }
+    let result = alloc_one(Suggestion, a)
+    *result = Suggestion { edit, before, name, check: g.edit_kind != 0 || tactic }
+    result
+}
+
+fn apply_suggestion(w: *Server, original: *Document, draft: *Document, fix: *Suggestion, next: *Buffer) -> bool {
+    let limit = document_limit(w, original)
+    let text = &draft.text
+    if !facts.apply_fix(next, text.data, text.size, fix.edit.start, fix.edit.size, fix.name, limit) { return false }
+    text.data = as_c_string(next)
+    text.size = next.len
+    true
+}
+
+// A tactic, qualification or import can expose a second error. Check
+// the whole draft with the same open imports, keeping its index and
+// any new diagnostics out of the live document.
+fn draft_passes(w: *Server, a: *Arena, d: *Document, fix: *Suggestion) -> bool {
+    var draft = *d
+    if !apply_suggestion(w, d, &draft, fix, buffer(a)) { return false }
+    let g = analyze(w, &draft, d.fragment)
+    let ok = g.complete
+    release(g.mem)
+    ok
+}
+
 fn quick_fix(b: *Buffer, w: *Server, d: *Document, start: i64, end: i64) {
     let g = d.graph
     let s = g.problem
-    if g.complete || g.message == null || g.replacement == null || g.files[s.file] != g.root { return }
     // Accept a cursor on either edge, or a selection covering part of the error.
     let focus = if g.edit_kind == facts.DROP_EMPTY_CALL { g.edit } else { s }
     if start == end {
         let insertion = g.edit_kind == facts.CLOSE_DELIMITER && g.edit.size == 0 && start == g.edit.start
         if !insertion && (start < focus.start || start > focus.start + focus.size) { return }
     } else if start >= focus.start + focus.size || end <= focus.start { return }
-    var edit = g.edit
-    var name = g.replacement
-    if edit.size > 256 { return }
-    let before = substring(b.arena, d.text.data + edit.start, edit.size)
+    let fix = suggestion(b.arena, d)
+    if fix == null || (fix.check && !draft_passes(w, b.arena, d, fix)) { return }
+    let edit = fix.edit
+    let name = fix.name
     let title = buffer(b.arena)
     if g.edit_kind == facts.ADD_IMPORT {
-        if edit.start != s.start || edit.size != s.size || !selective_import(b.arena, name, before) { return }
-        let line = name
-        let site = facts.import_site(d.text.data, d.text.size)
-        name = join(b.arena, line, site.newline)
-        edit.start = site.offset
-        edit.size = 0
-        if !draft_passes(w, b.arena, d, edit, name) { return }
         append_string(title, "Add '")
-        append_string(title, line)
+        append_string(title, g.replacement)
     } else {
-        if g.edit_kind == facts.CLOSE_DELIMITER {
-            if !delimiter_fix(d) || !draft_passes(w, b.arena, d, edit, name) { return }
-        } else if g.edit_kind == facts.DROP_EMPTY_CALL {
-            if edit.start != s.start || edit.size != s.size + 2 || !identifier(name) { return }
-            let alias = equal(name, "len") && (equal(before, "size()") || equal(before, "length()"))
-            if !alias && !equal(before, join(b.arena, name, "()")) { return }
-            if !draft_passes(w, b.arena, d, edit, name) { return }
-        } else if g.edit_kind == facts.BORROW_PARAMETER {
-            let prefix = join(b.arena, before, ": []")
-            if edit.start != s.start || edit.size != s.size || !identifier(before) ||
-                !has_prefix(name, prefix) || !identifier(name + length(prefix)) ||
-                !draft_passes(w, b.arena, d, edit, name) { return }
-        } else if g.edit_kind == facts.USE_VISIBLE {
-            if !identifier(before) || !qualified_name(b.arena, name, before) ||
-                !draft_passes(w, b.arena, d, edit, name) { return }
-        } else if g.edit_kind != 0 { return }
-        else if equal(before, "?") {
-            if edit.start != s.start || edit.size != s.size || !tactic_candidate(name) ||
-                !draft_passes(w, b.arena, d, edit, name) { return }
-        } else if equal(name, "==") || equal(name, "&&") || equal(name, "||") {
-            if edit.size != 1 || before[0] != name[0] { return }
-        } else if !identifier(name) || !identifier(before) { return }
         if edit.size == 0 { append_string(title, "Insert '") }
         else {
             append_string(title, "Change '")
-            append_string(title, before)
+            append_string(title, fix.before)
             append_string(title, "' to '")
         }
         append_string(title, name)
