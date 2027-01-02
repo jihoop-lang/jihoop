@@ -326,6 +326,49 @@ breaks, encoding took about 4–5% longer with either function order.
 To repeat the table, use the JSON commands above at `38e0de6e` and
 substitute `fd473cae` and `d4b2a17e` for the two library revisions.
 
+### Scanning and encoding JSON strings
+
+The scanner checks runs of plain ASCII eight bytes at a time. For a
+top-level string that needs no escaping, the encoder copies the validated
+bytes directly. The [codec benchmark](../bench/json_codec.jhp) reports
+the median time for a whole batch. Each arrow compares the libraries
+at `8d2ac3b5` and `05420465`, in that order.
+
+| Case | Bytes per document | Documents | Decode (ms) | Encode (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `tiny` | 9 | 49,152 | 11.547 → 11.593 | 4.925 → 4.952 |
+| `hover` | 155 | 12,288 | 13.804 → 12.462 | 11.509 → 9.752 |
+| `didOpen` | 73,885 | 16 | 6.051 → 5.127 | 7.877 → 6.190 |
+| `depth64` | 129 | 3,072 | 6.220 → 5.070 | 5.563 → 5.740 |
+| `records` | 28,166 | 48 | 11.686 → 11.461 | 6.457 → 4.765 |
+| `ascii` | 65,538 | 32 | 4.385 → 1.419 | 8.641 → 1.137 |
+| `unicode` | 65,534 | 24 | 2.811 → 2.161 | 5.578 → 2.604 |
+| `escapes` | 65,538 | 16 | 7.952 → 6.411 | 5.455 → 4.286 |
+
+In [all 15 pairs](../bench/results/checked-programs/json-codec-05420465.tsv),
+`ascii` decoded faster and both `ascii` and `unicode` encoded faster.
+The `unicode` string repeats `ä서울🌒`. Encoding `records` improved in only
+8 pairs. The two inputs without strings had mixed results. Both medians for
+`tiny` rose about 0.5%, and encoding `depth64` took 3.2% longer.
+
+We ran on x86-64 Linux on 2 January 2027, pinned to CPU 4 of an AMD
+EPYC 9V74. To reproduce the same binaries, use the commands below.
+Choose an available CPU, discard the first pair and run 15 more pairs,
+starting with `after` on even-numbered pairs. Each process discards
+one warmup and takes the median of nine trials per case. The table
+shows the median of those 15 results for each version.
+
+```sh
+mkdir -p out
+dir=$(mktemp -d out/json-codec.XXXXXXXX)
+git archive 8d2ac3b5 bootstrap compiler lib proof bench/json_codec.jhp | tar -xf - -C "$dir"
+(cd "$dir" && ./bootstrap/stage1 && out/jihoop build --offline -O3 bench/json_codec.jhp -o before)
+git archive 05420465 lib | tar -xf - -C "$dir"
+(cd "$dir" && out/jihoop build --offline -O3 bench/json_codec.jhp -o after)
+taskset -c 4 "$dir/before"
+taskset -c 4 "$dir/after"
+```
+
 ### Repeated JSON object lookups
 
 The [field benchmark](../bench/json_fields.jhp) reads 8,192 fields in

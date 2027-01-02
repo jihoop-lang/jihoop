@@ -325,6 +325,49 @@ ASCII 문자열은 중앙값이 늘었습니다. 한글과 이모지, 이스케�
 인코딩에 4~5% 더 걸렸습니다. 표를 재현하려면 `38e0de6e`에서 위의 JSON
 명령을 실행하되 두 라이브러리 버전을 `fd473cae`와 `d4b2a17e`로 바꾸세요.
 
+### JSON 문자열 검사와 인코딩
+
+일반 ASCII 문자가 이어지면 한 번에 8바이트씩 검사합니다. 문서 전체가
+이스케이프할 필요 없는 문자열이면 인코더가 검사를 마친 바이트를 그대로
+복사합니다. 표는 [벤치마크](../../bench/json_codec.jhp)에서 문서 한 묶음을
+처리하는 데 걸린 시간의 중앙값을 보여 줍니다. 화살표 앞은 `8d2ac3b5`, 뒤는 `05420465`의
+라이브러리로 측정한 결과입니다.
+
+| 입력 | 문서당 바이트 수 | 문서 수 | 디코딩(ms) | 인코딩(ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `tiny` | 9 | 49,152 | 11.547 → 11.593 | 4.925 → 4.952 |
+| `hover` | 155 | 12,288 | 13.804 → 12.462 | 11.509 → 9.752 |
+| `didOpen` | 73,885 | 16 | 6.051 → 5.127 | 7.877 → 6.190 |
+| `depth64` | 129 | 3,072 | 6.220 → 5.070 | 5.563 → 5.740 |
+| `records` | 28,166 | 48 | 11.686 → 11.461 | 6.457 → 4.765 |
+| `ascii` | 65,538 | 32 | 4.385 → 1.419 | 8.641 → 1.137 |
+| `unicode` | 65,534 | 24 | 2.811 → 2.161 | 5.578 → 2.604 |
+| `escapes` | 65,538 | 16 | 7.952 → 6.411 | 5.455 → 4.286 |
+
+[15쌍 모두](../../bench/results/checked-programs/json-codec-05420465.tsv)에서
+`ascii` 디코딩과 인코딩, `unicode` 인코딩이 빨라졌습니다. `unicode`는
+`ä서울🌒`을 반복한 문자열입니다. `records` 인코딩은 8쌍에서만 빨라졌습니다.
+문자열이 없는 두 입력은 결과가 엇갈렸습니다. `tiny`는 두 중앙값이 모두
+약 0.5% 늘었고 `depth64` 인코딩은 3.2% 더 걸렸습니다.
+
+2027년 1월 2일 x86-64 Linux에서 AMD EPYC 9V74의 CPU 4에 고정해
+측정했습니다. 같은 실행 파일을 만들려면 아래 명령을 사용하세요.
+CPU 번호는 환경에 맞게 바꾸고 두 프로그램을 한 번씩 실행해 예열하세요.
+이후 15쌍을 측정하되 짝수 번째 쌍에서는 `after`를 먼저 실행하세요.
+각 프로그램은 항목마다 한 번 예열한 뒤 9회 측정한 중앙값을 출력합니다.
+표에는 버전별로 이 값 15개의 중앙값을 실었습니다.
+
+```sh
+mkdir -p out
+dir=$(mktemp -d out/json-codec.XXXXXXXX)
+git archive 8d2ac3b5 bootstrap compiler lib proof bench/json_codec.jhp | tar -xf - -C "$dir"
+(cd "$dir" && ./bootstrap/stage1 && out/jihoop build --offline -O3 bench/json_codec.jhp -o before)
+git archive 05420465 lib | tar -xf - -C "$dir"
+(cd "$dir" && out/jihoop build --offline -O3 bench/json_codec.jhp -o after)
+taskset -c 4 "$dir/before"
+taskset -c 4 "$dir/after"
+```
+
 ### JSON 객체에서 필드 여러 번 찾기
 
 [필드 벤치마크](../../bench/json_fields.jhp)는 필드 8,192개의 순서를 섞어
