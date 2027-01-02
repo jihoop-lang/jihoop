@@ -28,6 +28,7 @@ for (const [source, code, en, ko] of [
   ['fn add(x, y) = x + y\nprintln(add(42))', 'JH1044', 'pipeline', '첫 번째 인자'],
   ['type Token = End | Number(i64)\nprintln(End())', 'JH1045', 'Number(42)', '이름만 쓰세요'],
   ['type T = Pair(i64, i64)\nprintln(Pair(1))', 'JH1046', 'Pair(x, _)', '값 두 개'],
+  ['fn main(i: i64) -> i64 { let n = i' + ' ^ 1'.repeat(34) + '\n[42][n] }', 'JH1047', 'unrelated branches', '관련 없는 분기'],
   ['println(f"{}")', 'JH1032', 'literal {', '중괄호'],
   ['fn square(n: i64) { n * n; }\nprintln(square(3))', 'JH1033', 'trailing semicolon', '세미콜론'],
   ['println("item " + 3)', 'JH1034', 'text[n..]', '같이 출력'],

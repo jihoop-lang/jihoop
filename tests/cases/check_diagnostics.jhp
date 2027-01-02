@@ -364,6 +364,98 @@ fn quote() -> i64 = price(7)`], "")
     expect_equal(json.get(proof, "message"), "could not prove integer postcondition")
 }
 
+// Each non-affine operation needs a fresh integer on this path.
+fn guard_sample(ctx: *Context, n: i64, expression: str) -> str {
+    let ops = repeat(ctx.mem, " ^ 1", n)
+    format(ctx.mem, f"fn main(argc: i64) -> i64 {{\r\n    let 값 = argc{ops}\r\n    {expression}\r\n}}")
+}
+
+// Locate the pending check and retain the earlier stopping point as a note.
+pub fn test_guard_variables(ctx: *Context) {
+    let issue = event(ctx, ["--ko", "-"], guard_sample(ctx, 34, "[42][값]"))
+    span(issue, 3, 9, 193, 1)
+    expect_equal(json.get(issue, "code"), "JH1047")
+    expect_equal(json.get(issue, "message"),
+        "too many independent symbolic integers while checking the index bounds (limit 32 integers)")
+    expect(contains(str(from_c(json.get(issue, "hint"))), "관련 없는 분기"))
+    expect(json.field(issue, "fix") == null)
+    let notes = json.field(issue, "notes")
+    let note = json.at(notes, 0)
+    span(note, 2, 148, 176, 1)
+    expect_equal(json.get(note, "message"), "symbolic verification stopped here")
+    expect(json.at(notes, 1) == null)
+    let slice = event(ctx, ["-"], guard_sample(ctx, 34, "[42][..값].len"))
+    span(slice, 3, 9, 193, 1)
+    expect(contains(str(from_c(json.get(slice, "message"))), "slice range"))
+    let safe = guard_sample(ctx, 34, "if 값 < 0 || 값 >= 1 { return 0 }; [42][값]")
+    expect_input(ctx, [ctx.compiler, "check", "--diagnostics-json", "-"], safe, 0, exact(""), exact(""))
+}
+
+// At the exact limit the divisor check can still run. Avoid a note pointing to itself.
+pub fn test_guard_division(ctx: *Context) {
+    let ordinary = event(ctx, ["-"], guard_sample(ctx, 31, "42 / 값"))
+    expect_equal(json.get(ordinary, "code"), "JH1037")
+    let division = event(ctx, ["-"], guard_sample(ctx, 32, "42 / 값"))
+    span(division, 3, 8, 184, 1)
+    expect_equal(json.get(division, "code"), "JH1047")
+    expect(contains(str(from_c(json.get(division, "message"))), "this division"))
+    expect(json.field(division, "notes") == null)
+    let remainder = event(ctx, ["-"], guard_sample(ctx, 34, "42 % 값"))
+    span(remainder, 3, 8, 192, 1)
+    expect(contains(str(from_c(json.get(remainder, "message"))), "this remainder"))
+}
+
+// A return ends the active path before the check on the queued alternative.
+pub fn test_guard_queue(ctx: *Context) {
+    let ops = repeat(ctx.mem, " ^ 1", 34)
+    let source = format(ctx.mem, f"pub fn get(flag: bool, i: i64) -> i64 {{\n    var n = i\n    if flag {{ n = i{ops}; return n }}\n    [42][n]\n}}")
+    let issue = event(ctx, ["--lib", "-"], source)
+    expect_equal(json.get(issue, "code"), "JH1047")
+    span(issue, 4, 9, 230, 1)
+    span(json.at(json.field(issue, "notes"), 0), 3, 145, 198, 1)
+    // The active path jumps over the division and a range-proved index.
+    let jump = replace(ctx.mem, source, "; return n }", " } else { return 42 / n }")
+    let body = replace(ctx.mem, jump, "    [42][n]", "    let xs = [[42]][n & 0]\n    xs[n]")
+    let target = event(ctx, ["--lib", "-"], body)
+    span(target, 5, 7, body.len - 5, 1)
+    expect(contains(str(from_c(json.get(target, "message"))), "index bounds"))
+}
+
+// A proof inside a verified declaration still points directly to its own obligation.
+pub fn test_guard_proof(ctx: *Context) {
+    let ops = repeat(ctx.mem, " & 1", 34)
+    let source = format(ctx.mem, f"pub verified fn mask(x: i64) -> i64 ensures result >= 0 = x{ops}")
+    let proof = event(ctx, ["--lib", "-"], source)
+    span(proof, 1, 185, 184, 1)
+    expect_equal(json.get(proof, "message"), "too many independent symbolic integers")
+    expect(json.field(proof, "code") == null && json.field(proof, "notes") == null)
+}
+
+// Report the guarded call even when copying or exploring branch states stops first.
+pub fn test_guard_work(ctx: *Context) {
+    var prefix: str = "fn checked(x: i64) -> i64 requires x >= 0 ensures result == x = x\nfn main(argc: i64) -> i64 {\n    var n = 0\n"
+    for i in 0..11 {
+        prefix = format(ctx.mem, f"{prefix}    if (argc & {1 << i}) == 0 {{ n += 1 }}\n")
+    }
+    let source = format(ctx.mem, f"{prefix}    checked(n)\n}}")
+    let work = event(ctx, ["--runtime-checks", "-"], source)
+    span(work, 15, 5, 498, 7)
+    expect_equal(json.get(work, "code"), "JH1047")
+    expect_equal(json.get(work, "message"),
+        "symbolic verification work limit exceeded while checking this call's precondition (limit 100000 steps)")
+    let note = json.at(json.field(work, "notes"), 0)
+    expect_equal(json.get(note, "message"), "symbolic verification stopped here")
+    expect(json.integer(json.field(note, "line")) < 15)
+    let dense = replace(ctx.mem, prefix, "var n = 0", "var n = 0\n    var pad = zeroed([4096]i64)\n    let p = &pad")
+    let frame = event(ctx, ["-"], format(ctx.mem, f"{dense}    checked(n+(*p)[0])\n}}"))
+    span(frame, 17, 5, 547, 7)
+    expect_equal(json.get(frame, "code"), "JH1047")
+    expect_equal(json.get(frame, "message"),
+        "symbolic frame budget exceeded while checking this call's precondition (limit 1000000 frame words)")
+    let safe = replace(ctx.mem, source, "checked(n)", "checked(0)")
+    expect_input(ctx, [ctx.compiler, "check", "--diagnostics-json", "-"], safe, 0, exact(""), exact(""))
+}
+
 // Keep a short explanation alongside each suggested edit and type-specific diagnostic.
 pub fn test_summaries(ctx: *Context) {
     let size = event(ctx, ["-e", "let xs = [1, 2]; println(xs.size)"], "")

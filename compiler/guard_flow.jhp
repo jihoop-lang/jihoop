@@ -7,6 +7,8 @@ struct GuardFlow {
     static_safety: bool
     exec: *Execution
     last: *Ins
+    cursor: *Ins
+    instructions: **Ins
     needed: *bool
     addressable: *bool
     addressed: bool
@@ -14,6 +16,81 @@ struct GuardFlow {
     packed: bool
     orders: *GuardEvidence
     loads: *GuardEvidence
+}
+
+// On exhaustion only, reuse the dependency pass's instruction index.
+// Replace each entry with the first check reachable from there. As in
+// guard_path, a return or a loop back edge ends the current path. A
+// proof on one path cannot discharge another, so only skip range proofs.
+fn pending_guard(g: *GuardFlow) -> *Ins {
+    let end = g.last.position
+    let checks = g.instructions
+    var n = end
+    var next: *Ins = null
+    while n > 0 {
+        n -= 1
+        let i = checks[n]
+        if i.bounds != null || (i.kind == OP_CALL && !never_returns(i) && guarded_call(i.func)) ||
+            (g.static_safety && !i.range_proved && (bounds_check(i) || integer_division(i))) {
+            next = i
+        } else if i.kind == OP_RETURN || never_returns(i) { next = null }
+        else if i.kind == OP_JUMP || (i.kind == OP_FALSE && next == null) {
+            let pos = i.target.position
+            next = if pos > i.position && pos <= end { checks[pos - 1] } else { null }
+        }
+        checks[n] = next
+    }
+    // The active path may end before a pending check on a loop exit.
+    // Visit queued alternatives in the same order as the verifier.
+    var pc = g.cursor
+    var path = g.exec.todo
+    while pc != null || path != null {
+        if pc != null && pc.position > 0 && pc.position <= end && checks[pc.position - 1] != null {
+            return checks[pc.position - 1]
+        }
+        if path == null { break }
+        pc = path.pc
+        path = path.next
+    }
+    null
+}
+
+fn guard_description(i: *Ins) -> *u8 {
+    if i.bounds != null { return " while checking the allocation bounds" }
+    if i.kind == OP_CALL { return " while checking this call's precondition" }
+    if i.kind == OP_MOD || i.kind == OP_UMOD { return " while checking this remainder" }
+    if integer_division(i) { return " while checking this division" }
+    if i.kind == OP_END {
+        if spelled(i.token, "slice_from") { return " while checking the slice length" }
+        return " while checking the slice range"
+    }
+    if i.kind == OP_BOUNDS && i.guard_only {
+        if spelled(i.token, "str") || spelled(i.token, "slice_from") { return " while checking this pointer" }
+        return " while checking the closure's code address"
+    }
+    " while checking the index bounds"
+}
+
+fn symbolic_limit(v: *Prover, message: *u8, limit: i64, units: *u8) {
+    // Verified declarations have their own obligation sites.
+    if v.guard == null { error(v.site, message) }
+    let next = pending_guard(v.guard)
+    var site = if v.site != null && v.site.src != null { v.site } else { v.owner }
+    var related: *Token = null
+    let b = buffer(arena())
+    append_string(b, message)
+    if next != null && written_token(next.token) {
+        site = next.token
+        append_string(b, guard_description(next))
+        if written_token(v.site) && (v.site.src != site.src || index_offset(v.site) != index_offset(site)) {
+            related = v.site
+        }
+    }
+    append_string(b, " (limit ")
+    append_int(b, limit)
+    append_string(b, units)
+    push(b, ')')
+    finish_buffered_error(site, advice.GUARD_LIMIT, b, related, "symbolic verification stopped here")
 }
 
 // Slots appended to each path retain an address and the value observed
@@ -251,6 +328,7 @@ fn guard_inputs(g: *GuardFlow) -> *Ins {
         i = i.next
     }
     let instructions = alloc_array(*Ins, a, count)
+    g.instructions = instructions
     i = e.body.first
     while i != null {
         instructions[i.position - 1] = i
@@ -696,6 +774,7 @@ fn guard_call(g: *GuardFlow, p: *IntPath, i: *Ins) -> bool {
     }
     if i.bounds != null { guard_bounds(e, p, i) }
     if i == g.last { return false }
+    g.cursor = i.next
     if guard_effect(g, i) {
         forget_observations(g, p)
         if !update_guard_cells(g, p, i) { forget_exposed(g, p) }
@@ -733,17 +812,22 @@ fn guard_path(g: *GuardFlow, p: *IntPath) {
         let i = p.pc
         let op = i.kind
         p.pc = i.next
+        g.cursor = i
         v.site = i.token
         v.q.k.site = i.token
         linear_step(v)
         if i.bounds != null && (op != OP_CALL || never_returns(i)) {
             guard_bounds(e, p, i)
+            g.cursor = i.next
         }
         if g.static_safety && bounds_check(i) {
             if !i.range_proved { prove_guarded_index(e, p, i) }
             continue
         }
-        if g.static_safety && !i.range_proved && integer_division(i) { prove_guarded_division(e, p, i) }
+        if g.static_safety && !i.range_proved && integer_division(i) {
+            prove_guarded_division(e, p, i)
+            g.cursor = i.next
+        }
         if i == g.last && op != OP_CALL { return }
         if op == OP_RETURN || never_returns(i) { return }
         if g.orders != null || g.loads != null {
@@ -842,6 +926,8 @@ fn guard_flow(q: *Logic, f: *Function, last: *Ins, static_safety: bool) {
     flow.last = last
     var first = zeroed(IntPath)
     first.pc = guard_inputs(&flow)
+    flow.cursor = first.pc
+    v.guard = &flow
     first.frame = alloc_array(*Linear, v.mem, e.slots)
     var field = f.args
     var slot = 0
