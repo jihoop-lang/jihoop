@@ -228,6 +228,13 @@ and spans `length` bytes. A zero length marks a position such as EOF.
   that invalidated a pointer. For a generic function, up to six call
   sites can follow.
 
+`JH1047` means the verifier reached a [symbolic limit](symbolic.md#limits)
+while checking ordinary code. The proof is incomplete, even if the input
+is safe. Start with the highlighted operation. When the verifier stopped
+elsewhere, a note points to that expression. For example, before reading
+`xs[i]`, return early if `i < 0 || i >= xs.len`. Moving unrelated branches
+into a helper can also reduce the number of paths to check.
+
 ## Preview and apply fixes
 
 On a native host, run `jihoop fix` with one source file to see the

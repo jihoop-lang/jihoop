@@ -1222,3 +1222,8 @@ Optimization and machine-code correctness remain outside the guarantee.
   bounds on search work, frame copies, expression depth, coefficients
   and proof weights. Exceeding a limit fails verification. The
   [kernel budgets](compiler.md#cubical-work-limits) also apply.
+- In ordinary code, checking a function's safety conditions and calls
+  allows 100,000 symbolic steps and 1,000,000 words of saved frames in
+  total. If either budget or the per-path integer limit runs out,
+  [JH1047](compiler.md#read-check-diagnostics-in-ci) gives the limit and
+  points to a pending check when one can be located.
