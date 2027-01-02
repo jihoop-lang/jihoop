@@ -272,6 +272,11 @@ elsewhere, a note points to that expression. For example, before reading
 `xs[i]`, return early if `i < 0 || i >= xs.len`. Moving unrelated branches
 into a helper can also reduce the number of paths to check.
 
+`JH1048` marks the function whose [return type](language.md#call-a-function-from-itself)
+the compiler needs when it reaches the nesting limit. Declaring the
+result on that function lets its caller proceed without first checking
+the entire body. The compiler still checks the body against the declaration.
+
 ## Preview and apply fixes
 
 On a native host, run `jihoop fix` with one source file to see the

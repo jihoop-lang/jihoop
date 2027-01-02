@@ -514,8 +514,8 @@ When an ordinary function just passes its typed parameters on in order,
 as in `fn read(x: i64) = fetch(x)`, Jihoop can follow a long chain of
 such calls and infer the result from the last function. Each call still
 has to type check. More complex calls, such as `fetch(x + 1)`, can reach
-the definition nesting limit. Give an intermediate function a return
-type such as `-> i64` or define the called functions above their callers.
+the definition nesting limit. If you get `JH1048`, give the highlighted
+function a return type such as `-> i64` or move it above its caller.
 
 ### Return early from a block
 

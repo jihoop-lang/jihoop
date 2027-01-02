@@ -32,6 +32,8 @@ for (const [source, code, en, ko] of [
   ['type Token = End | Number(i64)\nprintln(End())', 'JH1045', 'Number(42)', '이름만 쓰세요'],
   ['type T = Pair(i64, i64)\nprintln(Pair(1))', 'JH1046', 'Pair(x, _)', '값 두 개'],
   ['fn main(i: i64) -> i64 { let n = i' + ' ^ 1'.repeat(34) + '\n[42][n] }', 'JH1047', 'unrelated branches', '관련 없는 분기'],
+  [Array.from({length: 42}, (_, i) => `fn step${i}(n: i64) = step${i + 1}(n + 1)`).join('\n') +
+    '\nfn step42(n: i64) = n\nprintln(step0(0))', 'JH1048', 'return type', '반환 타입'],
   ['println(f"{}")', 'JH1032', 'literal {', '중괄호'],
   ['fn square(n: i64) { n * n; }\nprintln(square(3))', 'JH1033', 'trailing semicolon', '세미콜론'],
   ['println("item " + 3)', 'JH1034', 'text[n..]', '같이 출력'],
