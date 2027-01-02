@@ -396,6 +396,51 @@ out/jihoop build --offline -O3 bench/json_fields.jhp -o out/json-fields
 taskset -c 4 out/json-fields
 ```
 
+## Moving overlapping byte ranges
+
+[This benchmark](../bench/move.jhp) shifts a byte range one place to
+the right with `std.bytes.move_within`, as when inserting a character.
+After timing each batch it checks every byte. The table compares
+`36250a0a` with `8d60f683`. Each cell gives the elapsed time for all
+calls in one batch, in milliseconds.
+
+| Bytes per move | Calls | `-O0` (ms) | `-O3` (ms) |
+| ---: | ---: | ---: | ---: |
+| 1 | 127,101 | 1.833 → 1.444 | 0.544 → 0.571 |
+| 7 | 107,547 | 3.275 → 3.245 | 0.818 → 1.060 |
+| 8 | 104,858 | 2.799 → 1.695 | 0.739 → 0.887 |
+| 9 | 102,301 | 2.963 → 2.255 | 0.878 → 0.830 |
+| 32 | 65,537 | 4.920 → 1.833 | 1.377 → 0.643 |
+| 63 | 44,151 | 6.598 → 2.237 | 1.658 → 0.591 |
+| 256 | 14,564 | 8.432 → 1.313 | 2.027 → 0.329 |
+| 1,024 | 3,972 | 8.056 → 1.372 | 2.091 → 0.282 |
+| 65,536 | 64 | 8.321 → 1.409 | 2.130 → 0.271 |
+| 1,048,576 | 4 | 9.280 → 1.194 | 2.080 → 0.274 |
+
+Reading eight bytes at a time helped most on long overlaps. At `-O3`
+the extra setup cost more for seven and eight bytes. For 32 bytes and
+above, the new version finished sooner in all [11 pairs](../bench/results/checked-programs/move-8d60f683.tsv)
+at both optimization levels. These results cover right shifts by one byte.
+
+On 2 January 2027 we used CPU 2 of an AMD EPYC 9V74 on x86-64 Linux.
+To repeat the comparison, build both programs from `8d60f683` as below.
+Use the first run for warmup, then alternate the order of the two binaries
+for 11 pairs per level. Each program reports a median of seven timed
+batches after a warmup batch. The table shows the median of the 11 reports.
+
+```sh
+./bootstrap/stage1
+dir=$(mktemp -d out/move.XXXXXXXX)
+for rev in 36250a0a 8d60f683; do
+  mkdir "$dir/$rev"
+  git archive "$rev" lib | tar -xf - -C "$dir/$rev"
+  for opt in -O0 -O3; do
+    JIHOOP_LIB="$PWD/$dir/$rev/lib" out/jihoop build --offline "$opt" bench/move.jhp -o "$dir/$rev/move$opt"
+    taskset -c 2 "$dir/$rev/move$opt"
+  done
+done
+```
+
 ## Check time in the development compiler
 
 Both compilers checked the same inputs with `check --offline`. The two
