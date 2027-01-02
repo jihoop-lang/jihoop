@@ -10,12 +10,16 @@ import "string.jhp" { append, view }
 import "grapheme.jhp" { Segmenter, starts_cluster }
 import "utf8.jhp" { Scalar, decode_at }
 import "vec.jhp" as vec
+import "slice.jhp" { clone }
+import "internal/regex_tokens.jhp" as token_iter
+pub import "internal/regex_tokens.jhp" { Token, Tokens }
 
 include "internal/regex_parse.jhp"
 include "internal/regex_program.jhp"
 include "internal/regex_search.jhp"
 include "internal/regex_replace.jhp"
 include "internal/regex_stream.jhp"
+include "internal/regex_set.jhp"
 include "internal/regex_automata.jhp"
 
 // The message is static. The offset counts bytes from the start of the pattern.
@@ -63,15 +67,8 @@ pub fn compile(mem: *Arena, pattern: str) -> Result(*Regex, RegexError) {
 // Parse and compile without allocating mutable search queues.
 pub fn prepare(mem: *Arena, pattern: str) -> Result(*Program, RegexError) {
     if mem == null { return Err(RegexError { offset: 0, message: "missing arena" }) }
-    if pattern.len > MAX_PATTERN {
-        return Err(RegexError { offset: MAX_PATTERN, message: "pattern too long" })
-    }
     var p = zeroed(Parser)
-    p.mem = mem
-    p.source = pattern
-    let expr = expression(&p, 0)
-    if p.error.message.len != 0 { return Err(p.error) }
-    if p.pos < pattern.len { return Err(RegexError { offset: p.pos, message: "unmatched ')'" }) }
+    let expr = parse_regex(&p, mem, pattern)?
     Ok(program(mem, expr, p.groups, p.names))
 }
 
@@ -398,6 +395,68 @@ pub fn split_n(mem: *Arena, re: *Regex, text: str, limit: i64) -> []str {
     if 0 <= start <= text.len { vec.push(fields, str(text[start..])) }
     vec.view(fields)
 }
+
+// Set and lexer diagnostics identify a zero-based rule and a byte offset
+// within its pattern. A rule index of -1 refers to the entire collection.
+pub struct RuleError { rule: i64, offset: i64, message: str }
+
+pub struct RegexSet { private re: *Regex, private count: i64 }
+
+// Compile many independent patterns into one ordered instruction graph.
+pub fn compile_set(mem: *Arena, patterns: []str) -> Result(*RegexSet, RuleError) {
+    let re = combined(mem, patterns, false)?
+    let set = alloc_one(RegexSet, mem)
+    *set = RegexSet { re, count: patterns.len }
+    Ok(set)
+}
+
+// Report each matching index once, in declaration order.
+pub fn matching(mem: *Arena, set: *RegexSet, text: str) -> []i64 {
+    indices(mem, set, text, false)
+}
+
+pub fn matching_full(mem: *Arena, set: *RegexSet, text: str) -> []i64 {
+    indices(mem, set, text, true)
+}
+
+pub fn set_is_match(set: *RegexSet, text: str) -> bool {
+    set != null && is_match(set.re, text)
+}
+
+pub struct Rule { kind: str, pattern: str }
+pub struct Lexer { private re: *Regex, private kinds: []str }
+
+// Require each rule to consume input. Longest match wins at each position,
+// with ties going to the first rule. Names and patterns may expire.
+pub fn lexer(mem: *Arena, rules: []Rule) -> Result(*Lexer, RuleError) {
+    if rules.len > MAX_RULES || rules.len == 0 || mem == null {
+        return Err(bad_rules(mem))
+    }
+    let kinds = alloc_slice(str, mem, rules.len)
+    let patterns = alloc_slice(str, mem, rules.len)
+    for i in 0..rules.len {
+        let name = rules[i].kind
+        if name.len == 0 || name.len > 256 {
+            return Err(RuleError { rule: i, offset: 0, message: "expected a token name of 1 to 256 bytes" })
+        }
+        if i < kinds.len && i < patterns.len {
+            kinds[i] = str(clone(u8, mem, name))
+            patterns[i] = rules[i].pattern
+        }
+    }
+    let re = combined(mem, patterns, true)?
+    let result = alloc_one(Lexer, mem)
+    *result = Lexer { re, kinds }
+    Ok(result)
+}
+
+// Iterate without dropping any input. Unrecognized scalars produce a
+// token with an empty kind and rule -1, including a malformed byte.
+pub fn tokenize(lex: *Lexer, text: str) -> Tokens(Lexer) {
+    token_iter.cursor(lex, text, read_token)
+}
+
+pub fn next_token(cursor: *Tokens(Lexer)) -> Option(Token) { token_iter.next(cursor) }
 
 // Language comparisons use full matches and ignore captures and priority.
 // Unknown is distinct from a proof and from a concrete counterexample.

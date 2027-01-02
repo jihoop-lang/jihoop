@@ -1,0 +1,136 @@
+// A collection shares the expansion budget and is additionally bounded
+// by rule count and total source bytes, including large character classes.
+const MAX_RULES = 1024
+const MAX_SOURCE = 131072
+
+fn bad_rules(mem: *Arena) -> RuleError {
+    let message: str = if mem == null { "missing arena" } else { "expected 1 to 1024 regex rules" }
+    RuleError { rule: -1, offset: 0, message }
+}
+
+// A lexer must always make progress. Reject any syntactically nullable
+// rule, even when its assertions would contradict each other.
+fn nullable(expr: *Branch) -> bool {
+    var b = expr
+    while b != null {
+        var a = b.last
+        var empty = true
+        while a != null && empty {
+            if a.min > 0 {
+                if a.body != null { empty = nullable(a.body) }
+                else {
+                    match a.op {
+                        Literal(_) => { empty = false }
+                        Class(_, _) => { empty = false }
+                        Dot => { empty = false }
+                        Cluster => { empty = false }
+                        _ => {}
+                    }
+                }
+            }
+            a = a.prior
+        }
+        if empty { return true }
+        b = b.prior
+    }
+    false
+}
+
+fn combined(mem: *Arena, patterns: []str, lex: bool) -> Result(*Regex, RuleError) {
+    if mem == null || patterns.len == 0 || patterns.len > MAX_RULES { return Err(bad_rules(mem)) }
+    let roots = alloc_slice(*Branch, mem, patterns.len)
+    var size = 2 * patterns.len - 1
+    var bytes = 0
+    for i in 0..patterns.len {
+        if patterns[i].len > MAX_SOURCE - bytes {
+            return Err(RuleError { rule: i, offset: 0, message: "combined pattern source too long" })
+        }
+        bytes += patterns[i].len
+        var parser = zeroed(Parser)
+        match parse_regex(&parser, mem, patterns[i]) {
+            Err(e) => { return Err(RuleError { rule: i, offset: e.offset, message: e.message }) }
+            Ok(expr) => {
+                if lex && nullable(expr) {
+                    return Err(RuleError { rule: i, offset: 0, message: "lexer rule may match empty text" })
+                }
+                if i < roots.len { roots[i] = expr }
+                size += expr.size
+                if size > MAX_STEPS {
+                    return Err(RuleError { rule: i, offset: 0, message: "combined regex program too large" })
+                }
+            }
+        }
+    }
+    var code = zeroed(Builder)
+    code.steps = alloc_slice(Step, mem, size)
+    var entry: *Step = null
+    var i = roots.len
+    while i > 0 && i <= roots.len {
+        i -= 1
+        let accept = step(&code, Accept, null)
+        accept.rule = i
+        let first = emit(&code, roots[i], accept)
+        if entry == null { entry = first }
+        else { entry = choice(step(&code, Fork, null), first, entry, false) }
+    }
+    Ok(new_matcher(mem, finish_program(mem, &code, entry, 0, zeroed([]str))))
+}
+
+struct Selection {
+    hits: [var]bool
+    count: i64
+    end: i64
+    rule: i64
+}
+
+// Unlike leftmost-first search, sets need every match, and a lexer keeps
+// running past an accepting state until no longer token is possible.
+fn record_accept(selection: *Selection, rule: i64, pos: i64) {
+    let hits = selection.hits
+    if rule >= 0 && rule < hits.len && !hits[rule] {
+        hits[rule] = true
+        selection.count += 1
+    }
+    if pos > selection.end || (pos == selection.end && rule < selection.rule) {
+        selection.end = pos
+        selection.rule = rule
+    }
+}
+
+fn indices(mem: *Arena, set: *RegexSet, text: str, full: bool) -> []i64 {
+    if set == null || set.re == null || mem == null { return zeroed([]i64) }
+    let hits = alloc_slice(bool, mem, set.count)
+    var chosen = Selection { hits, count: 0, end: -1, rule: -1 }
+    var scan = start_scan(set.re, 0, -1, false, full)
+    scan.here.selection = &chosen
+    while !scan.done && chosen.count < hits.len { scan_scalar(&scan, decode_at(text, scan.here.pos)) }
+    let result = alloc_slice(i64, mem, chosen.count)
+    var n = 0
+    for i in 0..hits.len {
+        if hits[i] && 0 <= n < result.len { result[n] = i; n += 1 }
+    }
+    result
+}
+
+fn read_token(lex: *Lexer, input: *token_iter.Input) -> Option(Token) {
+    if lex == null || lex.re == null || input == null { return None }
+    let text = input.text
+    let start = input.pos
+    if start < 0 || start >= text.len { return None }
+    let prev = if start > 0 { text[start - 1] as i64 } else { -1 }
+    var chosen = Selection { hits: zeroed([var]bool), count: 0, end: -1, rule: -1 }
+    var scan = start_scan(lex.re, start, prev, false, false)
+    scan.anchored = true
+    scan.here.selection = &chosen
+    scan.segments = input.segments
+    while !scan.done { scan_scalar(&scan, decode_at(text, scan.here.pos)) }
+    let index = chosen.rule
+    let kinds = lex.kinds
+    var kind: str = ""
+    if index >= 0 && index < kinds.len { kind = kinds[index] }
+    let end = if index < 0 { start + decode_at(text, start).width } else { chosen.end }
+    if end <= start || end > text.len { fatal("non-advancing lexer") }
+    input.pos = end
+    if lex.re.code.clusters { move_segments(&input.segments, text, start, end) }
+    Some(Token { kind, rule: index, text: text[start..end], start, end })
+}

@@ -137,3 +137,31 @@ For `a.*z|b`, a first chunk of `ab` might still be followed by `z`.
 A returned span is final, and later calls give the same result.
 `stream_group(s, index)` and `stream_named(s, name)` read final captures.
 To recover the matching bytes, retain the corresponding input yourself.
+
+## Match many rules
+
+`compile_set(mem, patterns)` combines a nonempty `[]str` into a single
+instruction graph. On success, use `set_is_match(set, text)` for a boolean,
+`matching(mem, set, text)` for all matching rule indices or
+`matching_full(mem, set, text)` to require whole-input matches.
+The indices are zero-based and appear once each in declaration order.
+For example, patterns `["b", "a", "a"]` on `"abb"` yield `[0, 1, 2]`.
+Each pattern can use its own group names and flags.
+
+To split an expression into tokens, run
+[`jihoop examples/script/regex_lexer.jhp`](../examples/script/regex_lexer.jhp).
+Pass a slice of `Rule { kind, pattern }` to `lexer(mem, rules)`. The lexer
+chooses the longest match starting at the current position. The earliest
+rule wins a tie. For example, `if` can win over a later identifier rule,
+while `iffy` selects the longer identifier. Even a lazy repeat or the
+alternative `=|==` takes the longest possible token.
+
+Iterate with `for tok in tokenize(lex, text)` or advance a saved cursor
+with `next_token(&cursor)`. Each token gives its `kind`, `rule`, borrowed
+`text` and byte range `[start, end)`. Unrecognized input produces rule
+`-1` with an empty kind and consumes one scalar. The lexer rejects rules
+with a potentially empty path, including assertions alone. Kinds must
+contain 1 to 256 bytes. Sets and lexers accept up to 1,024 rules,
+131,072 combined pattern bytes and 8,192 expanded instructions including
+the branches between rules. A `RuleError` includes the rule index
+(`-1` for a collection error), byte offset and message.

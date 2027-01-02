@@ -1,0 +1,133 @@
+import std.option { Some, None }
+import std.regex { Rule }
+import std.regex
+import std.result { Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+
+fn matches(actual: []i64, expected: []i64) { expect_equal(actual, expected) }
+
+// Return all matching rule numbers once in source order, including duplicate patterns.
+pub fn test_set(ctx: *Context) {
+    let mem = ctx.mem
+    let patterns = [`\d+`, `(?m)^\p{Hangul}+$`, "z", "a", `\d+`, "^$", ""]
+    match regex.compile_set(mem, patterns) {
+        Err(e) => fail(e.message)
+        Ok(set) => {
+            matches(regex.matching(mem, set, "a\n서울\n42 43"), [0, 1, 3, 4, 6])
+            matches(regex.matching_full(mem, set, "42"), [0, 4])
+            matches(regex.matching_full(mem, set, ""), [5, 6])
+            expect_equal(regex.matching_full(mem, set, "a\n서울\n42 43").len, 0)
+            expect(regex.set_is_match(set, ""))
+        }
+    }
+}
+
+// Compare set acceptance against separate searches, including shared prefixes and assertions.
+pub fn test_agreement(ctx: *Context) {
+    let mem = ctx.mem
+    let patterns = [`(a|ab)`, `b\b`, `(?<a>a+)b`, `(?i)Z`, `\X{2}`, `a$`, `(?s)\A.+\z`]
+    match regex.compile_set(mem, patterns) {
+        Err(e) => fail(e.message)
+        Ok(set) => {
+            for line in ["", "ab", "za", "가나\n", "a\n", "aab", "b.", "\xff", "éx"] {
+                let hits = regex.matching(mem, set, line)
+                let all = regex.matching_full(mem, set, line)
+                var i = 0
+                var j = 0
+                for n, pattern in patterns {
+                    if let Ok(re) = regex.compile(mem, pattern) {
+                        if regex.is_match(re, line) {
+                            if i < 0 || i >= hits.len { fail("missing set hit"); return }
+                            expect_equal(hits[i], n)
+                            i += 1
+                        }
+                        if regex.full_match(re, line) {
+                            if j < 0 || j >= all.len { fail("missing full set hit"); return }
+                            expect_equal(all[j], n)
+                            j += 1
+                        }
+                    }
+                }
+                expect_equal(i, hits.len)
+                expect_equal(j, all.len)
+                expect_equal(regex.set_is_match(set, line), hits.len > 0)
+            }
+        }
+    }
+}
+
+fn token(kind: str, rule: i64, text: str, start: i64) -> regex.Token {
+    regex.Token { kind, rule, text, start, end: start + text.len }
+}
+
+// Longest match overrides lazy repetition and short alternatives. Declaration order breaks ties.
+pub fn test_longest(ctx: *Context) {
+    let mem = ctx.mem
+    let rules = [
+        Rule { kind: "IF", pattern: "if" },
+        Rule { kind: "WORD", pattern: `\w+?` },
+        Rule { kind: "EQ", pattern: "=|==" },
+        Rule { kind: "ANY", pattern: `\X` }
+    ]
+    let expected = [
+        token("IF", 0, "if", 0), token("EQ", 2, "==", 2),
+        token("WORD", 1, "iff", 4), token("ANY", 3, "🇰🇷", 7),
+        token("EQ", 2, "=", 15), token("WORD", 1, "42", 16)
+    ]
+    match regex.lexer(mem, rules) {
+        Err(e) => fail(e.message)
+        Ok(lex) => {
+            var count = 0
+            for i, tok in regex.tokenize(lex, "if==iff🇰🇷=42") {
+                if 0 <= i < expected.len { expect_equal(tok, expected[i]) }
+                count += 1
+            }
+            expect_equal(count, expected.len)
+        }
+    }
+}
+
+// The token cursor is copyable. Unknown scalars and malformed bytes are reported and consumed.
+pub fn test_recovery(ctx: *Context) {
+    var name = [73u8, 68u8]
+    let rules = [Rule { kind: str(name), pattern: `\w+` }, Rule { kind: "OPEN", pattern: "^:" }]
+    match regex.lexer(ctx.mem, rules) {
+        Err(e) => fail(e.message)
+        Ok(lex) => {
+            name[0] = 88
+            var left = regex.tokenize(lex, ":가:x\xff")
+            expect_equal(regex.next_token(&left), Some(token("OPEN", 1, ":", 0)))
+            var right = left
+            expect_equal(regex.next_token(&left), Some(token("", -1, "가", 1)))
+            expect_equal(regex.next_token(&left), Some(token("", -1, ":", 4)))
+            expect_equal(regex.next_token(&left), Some(token("ID", 0, "x", 5)))
+            expect_equal(regex.next_token(&right), Some(token("", -1, "가", 1)))
+            expect_equal(regex.next_token(&left), Some(token("", -1, "\xff", 6)))
+            expect_equal(regex.next_token(&left), None)
+            expect_equal(regex.next_token(&left), None)
+        }
+    }
+}
+
+// Reject empty token paths, oversized sets and syntax errors in later rules.
+pub fn test_errors(ctx: *Context) {
+    let mem = ctx.mem
+    let first = Rule { kind: "ID", pattern: "abc" }
+    for invalid in ["", "x*", "a|", "(?:a?)*", `\b`, "(?i)^$"] {
+        match regex.lexer(mem, [first, Rule { kind: "EMPTY", pattern: invalid }]) {
+            Err(e) => expect_equal(e.rule, 1)
+            Ok(_) => fail("accepted a nullable token")
+        }
+    }
+    if let Ok(_) = regex.lexer(mem, [Rule { kind: "", pattern: "x" }]) { fail("empty kind") }
+    if let Ok(_) = regex.compile_set(mem, zeroed([]str)) { fail("empty set") }
+    if let Ok(_) = regex.compile_set(null, ["x"]) { fail("null arena") }
+    match regex.compile_set(mem, ["a", "서울("]) {
+        Err(e) => { expect_equal(e.rule, 1); expect_equal(e.offset, 6) }
+        Ok(_) => fail("accepted invalid second rule")
+    }
+    let big = repeat(mem, "x", 4096)
+    if let Ok(_) = regex.compile_set(mem, [big, big]) { fail("excessive combined size") }
+}
