@@ -58,7 +58,8 @@ match regex.compile_with_lookaround(mem, `(?<=#\s*)(?<price>\d+)(?=원)`) {
   `for`나 `next`로 순회하세요. `next_captures(mem, &cursor)`로 캡처한 뒤
   `look_named(code, groups, "price")`로 이름을 찾거나 `next_extract`로
   구조체를 읽을 수도 있습니다. 순회 중에는 프로그램과 원본 입력, 커서용
-  아레나를 유지하세요. 결과의 텍스트는 원본 입력을 빌립니다.
+  아레나를 유지하세요. 일반 일치와 캡처 결과는 원본을 빌립니다. 구조체로
+  변환한 결과는 텍스트를 결과용 아레나에 복사합니다.
 - `look_full_match(mem, code, text)`는 입력을 소비하는 부분이 전체 입력과
   일치하는지 `Result(bool, str)`로 돌려줍니다.
 

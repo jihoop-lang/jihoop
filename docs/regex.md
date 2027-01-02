@@ -5,8 +5,10 @@
 [Lookaround](regex-lookaround.md) · [Static patterns](regex-static.md) · [Typed captures](regex-extract.md) · [Canonical matching](regex-nfc.md) · [Language analysis](regex-analysis.md)
 
 Run `jihoop examples/script/regex_rewrite.jhp` to [read and rearrange dates](../examples/script/regex_rewrite.jhp).
-The first day, `02`, starts at byte 15 in the original input. All matches
-borrow their text. Keep the input alive as long as you need any of the views.
+The first day, `02`, starts at byte 15 in the original input. Ordinary
+search results and captures borrow the input. Keep it alive while using
+their views. Typed extraction copies `str` and `Match.text` into the
+destination arena.
 
 ## Choose a search
 
@@ -77,13 +79,15 @@ program, matcher and input alive. Calling `indexed` on an indexed cursor
 returns it unchanged. Prefer the ordinary cursor if the first result
 usually suffices.
 
-For a fixed pattern the index takes linear time to build. Reading all
-spans also takes linear time, even when they overlap. The reverse pass
+For a fixed pattern, building the index and reading all its endpoints
+takes linear time in the searched text, even with overlaps. The reverse pass
 uses two rows of endpoints and independent ordered searches through
 zero-width instructions. This keeps the same priority for a nullable loop
 such as `(a?)*`. `next_captures` and `next_extract` replay the selected span
-with the actual boundary context. Their extra work scales with the sum of
-span lengths, which can be quadratic for overlapping captures.
+with the actual boundary context. Replay work scales with the sum of
+span lengths, which can be quadratic for overlapping captures. Type
+conversion costs extra. With `scan_nfc`, converting a position back to
+the original text uses a binary search over the normalization edits.
 
 Each index retains four bytes per input byte plus four for the final
 boundary, measured on the searched text after any normalization. The

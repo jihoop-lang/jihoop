@@ -57,8 +57,9 @@ Outer groups keep their ordinary names, numbering and priority.
 - `look_matches(mem, code, text)` returns `Result(Matches, str)`. Iterate
   with `for` or `next`, use `next_captures(mem, &cursor)` followed by
   `look_named(code, groups, "price")`, or read a typed record through
-  `next_extract`. Keep the program, input and cursor arena alive. Match
-  text borrows the original input.
+  `next_extract`. Keep the program, input and cursor arena alive.
+  Ordinary matches and captures borrow the original input. Typed records
+  copy their text into the destination arena.
 - `look_full_match(mem, code, text)` returns `Result(bool, str)` and
   requires the consuming part to cover the entire input.
 

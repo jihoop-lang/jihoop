@@ -40,9 +40,10 @@ escaped dollars and malformed references follow `replace_expand`.
 
 `lint` looks for **a match anywhere**. Its shortest input can include
 context. For example, `\Ba` matches the `a` in `0a` even though no whole
-input matches. `a^` cannot match anywhere. An analysis limit or an
-unsupported atom such as `\X` produces an inconclusive report. It can
-still include structural warnings. Exit status is 0 for no warnings,
+input matches. `a^` cannot match anywhere. If the pattern matches empty input,
+the shortest example is already known. Otherwise an analysis limit or
+an unsupported atom such as `\X` produces an inconclusive report.
+That report can still include structural warnings. Exit status is 0 for no warnings,
 1 for warnings and 2 for a syntax error or an inconclusive analysis.
 Use `--` before a pattern that starts with two dashes.
 
