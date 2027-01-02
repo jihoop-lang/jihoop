@@ -105,6 +105,67 @@ out/bench-check-column "$old" --current "$late" --cpu 2 --repeats 9 \
 "$late" bench/editor.jhp -- "$old" --current "$late" --cpu 2 --repeats 7 --json out/editor-late.json
 ```
 
+## Text search and JSON processing
+
+We built both versions of each benchmark with the same stage 1 compiler
+and sources from `fd473cae`, changing only the library. On 2 January 2027
+we pinned each process to CPU 4 of an AMD EPYC 9V74 on x86-64 Linux.
+Each cell gives the median of 15 process results. Each process discarded
+one warmup and reported the median of 11 timed batches for text or nine
+for JSON. Compilation and process startup are excluded.
+
+The [text benchmark](../bench/text.jhp) scans one input per batch in the
+rows below. The [full samples](../bench/results/checked-programs/text-fd473cae.tsv)
+also cover repeated short searches. Searching for 96 consecutive `z` bytes
+in a log with no `z` lets the search skip 96 bytes at a time. The near-match
+on repeated `a` bytes requires more comparisons.
+
+| Operation | Bytes | `5a8c543d` (µs) | `fd473cae` (µs) |
+| --- | ---: | ---: | ---: |
+| Walk 512 CRLF lines | 656,384 | 449.252 | 129.735 |
+| Count `서울` | 656,384 | 2,862.047 | 1,030.303 |
+| Split on `::` and visit each field | 163,840 | 665.567 | 436.473 |
+| Search for absent `FAIL` | 656,384 | 1,157.594 | 218.127 |
+| Search for 96 consecutive `z` bytes | 656,384 | 1,407.909 | 9.955 |
+| Search for a near-match | 524,288 | 1,091.174 | 983.342 |
+
+Each arrow in the [JSON benchmark](../bench/json_codec.jhp) compares one
+batch at `226b7415` with the same batch at `7c26943e`. Times include arena
+resets and both passes of `json.encode`. The JSON-RPC cases exercise only
+the codec. Encoding
+`hover` took longer in [14 of 15 pairs](../bench/results/checked-programs/json-codec-7c26943e.tsv).
+The `records` encoding median also rose, with seven slower pairs.
+
+| Case | Bytes per document | Documents | Decode (ms) | Encode (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `tiny` | 9 | 49,152 | 14.375 → 12.096 | 5.361 → 5.341 |
+| `hover` | 155 | 12,288 | 16.026 → 13.995 | 13.859 → 16.171 |
+| `didOpen` | 73,885 | 16 | 6.844 → 5.611 | 9.333 → 7.494 |
+| `depth64` | 129 | 3,072 | 8.825 → 6.302 | 6.047 → 5.974 |
+| `records` | 28,166 | 48 | 14.852 → 12.208 | 10.682 → 10.817 |
+| `ascii` | 65,538 | 32 | 6.195 → 3.605 | 9.117 → 7.097 |
+| `unicode` | 65,534 | 24 | 9.695 → 3.337 | 21.467 → 6.590 |
+| `escapes` | 65,538 | 16 | 9.577 → 8.273 | 8.735 → 6.515 |
+
+To reproduce, start at `fd473cae` and choose an available CPU. For each
+benchmark, run the two `taskset` commands once to warm up. Then run 15
+pairs, starting with `after` on even-numbered pairs.
+
+```sh
+./bootstrap/stage1
+git archive --prefix=out/scan/5a8c543d/ 5a8c543d lib | tar -xf -
+git archive --prefix=out/scan/226b7415/ 226b7415 lib | tar -xf -
+git archive --prefix=out/scan/7c26943e/ 7c26943e lib | tar -xf -
+JIHOOP_LIB="$PWD/out/scan/5a8c543d/lib" out/jihoop build --offline -O3 bench/text.jhp -o out/scan/text-before
+JIHOOP_LIB="$PWD/lib" out/jihoop build --offline -O3 bench/text.jhp -o out/scan/text-after
+JIHOOP_LIB="$PWD/out/scan/226b7415/lib" out/jihoop build --offline -O3 bench/json_codec.jhp -o out/scan/json-before
+JIHOOP_LIB="$PWD/out/scan/7c26943e/lib" out/jihoop build --offline -O3 bench/json_codec.jhp -o out/scan/json-after
+taskset -c 4 out/scan/text-before
+taskset -c 4 out/scan/text-after
+taskset -c 4 out/scan/json-before
+taskset -c 4 out/scan/json-after
+```
+
 ## Check time in the development compiler
 
 Both compilers checked the same inputs with `check --offline`. The two

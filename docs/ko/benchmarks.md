@@ -105,6 +105,68 @@ out/bench-check-column "$old" --current "$late" --cpu 2 --repeats 9 \
 "$late" bench/editor.jhp -- "$old" --current "$late" --cpu 2 --repeats 7 --json out/editor-late.json
 ```
 
+## 텍스트 검색과 JSON 처리
+
+`fd473cae`의 1단계 컴파일러와 벤치마크 소스를 그대로 두고 라이브러리만
+바꿔 각각 빌드했습니다. 2027년 1월 2일 x86-64 Linux에서 AMD EPYC 9V74의
+CPU 4에 각 프로세스를 고정했습니다. 각 프로세스는 한 번 예열한 뒤 같은
+입력 묶음을 텍스트는 11회, JSON은 9회 처리해 시간의 중앙값을 출력합니다.
+표는 이 값을 프로세스 15개에서 얻어 다시 중앙값을 구한 결과입니다.
+컴파일과 프로세스 시작 시간은 제외했습니다.
+
+[텍스트 벤치마크](../../bench/text.jhp)의 아래 항목은 입력 하나를 한 번씩
+훑습니다. [전체 측정값](../../bench/results/checked-programs/text-fd473cae.tsv)에는
+짧은 문자열을 반복 검색한 결과도 있습니다. `z`가 없는 로그에서 연속된
+`z` 96개를 찾을 때는 96바이트씩 건너뛸 수 있습니다. `a`가 반복되는
+입력에서 거의 일치하는 패턴을 찾을 때는 더 많은 비교가 필요합니다.
+
+| 작업 | 바이트 수 | `5a8c543d` (µs) | `fd473cae` (µs) |
+| --- | ---: | ---: | ---: |
+| CRLF로 끝나는 512줄 순회 | 656,384 | 449.252 | 129.735 |
+| `서울` 개수 세기 | 656,384 | 2,862.047 | 1,030.303 |
+| `::`로 나누고 각 필드 순회 | 163,840 | 665.567 | 436.473 |
+| 입력에 없는 `FAIL` 검색 | 656,384 | 1,157.594 | 218.127 |
+| 연속된 `z` 96개 검색 | 656,384 | 1,407.909 | 9.955 |
+| 거의 일치하는 패턴 검색 | 524,288 | 1,091.174 | 983.342 |
+
+[JSON 벤치마크](../../bench/json_codec.jhp)의 화살표는 같은 문서 묶음을
+`226b7415`와 `7c26943e`에서 처리한 시간을 차례로 보여줍니다. 측정 시간에는
+아레나 초기화와 `json.encode`의 두 순회가 포함됩니다. JSON-RPC 항목은
+코덱만 측정합니다.
+`hover` 인코딩은 [15쌍 중 14쌍](../../bench/results/checked-programs/json-codec-7c26943e.tsv)에서
+더 오래 걸렸습니다. `records` 인코딩도 중앙값은 늘었지만 더 느린 경우는
+7쌍이었습니다.
+
+| 항목 | 문서당 바이트 수 | 문서 수 | 디코딩 (ms) | 인코딩 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `tiny` | 9 | 49,152 | 14.375 → 12.096 | 5.361 → 5.341 |
+| `hover` | 155 | 12,288 | 16.026 → 13.995 | 13.859 → 16.171 |
+| `didOpen` | 73,885 | 16 | 6.844 → 5.611 | 9.333 → 7.494 |
+| `depth64` | 129 | 3,072 | 8.825 → 6.302 | 6.047 → 5.974 |
+| `records` | 28,166 | 48 | 14.852 → 12.208 | 10.682 → 10.817 |
+| `ascii` | 65,538 | 32 | 6.195 → 3.605 | 9.117 → 7.097 |
+| `unicode` | 65,534 | 24 | 9.695 → 3.337 | 21.467 → 6.590 |
+| `escapes` | 65,538 | 16 | 9.577 → 8.273 | 8.735 → 6.515 |
+
+재현하려면 `fd473cae`에서 시작하고 사용 가능한 CPU를 지정하세요.
+각 벤치마크의 `taskset` 명령 두 개를 한 번씩 실행해 예열하세요. 그다음
+15쌍을 실행하되 짝수 번째 쌍에서는 `after`를 먼저 실행하세요.
+
+```sh
+./bootstrap/stage1
+git archive --prefix=out/scan/5a8c543d/ 5a8c543d lib | tar -xf -
+git archive --prefix=out/scan/226b7415/ 226b7415 lib | tar -xf -
+git archive --prefix=out/scan/7c26943e/ 7c26943e lib | tar -xf -
+JIHOOP_LIB="$PWD/out/scan/5a8c543d/lib" out/jihoop build --offline -O3 bench/text.jhp -o out/scan/text-before
+JIHOOP_LIB="$PWD/lib" out/jihoop build --offline -O3 bench/text.jhp -o out/scan/text-after
+JIHOOP_LIB="$PWD/out/scan/226b7415/lib" out/jihoop build --offline -O3 bench/json_codec.jhp -o out/scan/json-before
+JIHOOP_LIB="$PWD/out/scan/7c26943e/lib" out/jihoop build --offline -O3 bench/json_codec.jhp -o out/scan/json-after
+taskset -c 4 out/scan/text-before
+taskset -c 4 out/scan/text-after
+taskset -c 4 out/scan/json-before
+taskset -c 4 out/scan/json-after
+```
+
 ## 개발 버전의 검사 시간
 
 두 버전의 컴파일러로 같은 소스에 `check --offline`을 실행했습니다.
