@@ -1,6 +1,6 @@
 # 정규식
 
-[English](../regex.md) · [패턴과 일치 결과](api.md#정규식으로-찾기)
+[English](../regex.md) · [패턴과 일치 결과](api.md#정규식으로-찾기) · [편집기 지원](compiler.md#정규식-편집) · [패턴 진단](regex-analysis.md#패턴과-치환-템플릿-검사하기)
 
 [전방·후방 탐색](regex-lookaround.md) · [정적 패턴](regex-static.md) · [타입이 있는 캡처](regex-extract.md) · [정규화 검색](regex-nfc.md) · [정규식 비교](regex-analysis.md)
 

@@ -1,0 +1,158 @@
+// Diagnostics use the parser's actual alternatives and byte spans. A
+// literal '|' in a class, an escaped bar and an x-mode comment never split
+// an alternative. Equal spelling is comparable only in the same flag mode.
+import "../string.jhp" { hash as pattern_hash }
+import "../hashmap.jhp" as lint_map
+import "../sort/generic.jhp" as lint_sort
+
+struct Alternative { text: str, flags: i64 }
+struct Inspection {
+    scratch: *Arena
+    source: str
+    warnings: *vec.Vec(Warning)
+    replacement: bool
+    used: [var]bool
+}
+
+fn inspect_choices(info: *Inspection, expr: *Branch) {
+    if expr.prior == null { return }
+    let source = info.source
+    let first = lint_map.new(Alternative, i64, info.scratch,
+        fn key => pattern_hash(key.text) ^ key.flags, fn(a, b) => a == b)
+    // The parser's list is reversed. Keep the leftmost source position.
+    var b = expr
+    while b != null {
+        let start = b.start
+        let end = b.end
+        if 0 <= start <= end <= source.len {
+            let key = Alternative { text: source[start..end], flags: b.flags }
+            lint_map.put(first, key, start)
+        }
+        b = b.prior
+    }
+    b = expr
+    while b != null {
+        let start = b.start
+        let end = b.end
+        if 0 <= start <= end <= source.len {
+            let key = Alternative { text: source[start..end], flags: b.flags }
+            if let Some(pos) = lint_map.get(first, key) {
+                if pos < start {
+                    vec.push(info.warnings, Warning { code: "duplicate-alternative",
+                        message: "same alternative appeared earlier", start, end, related: pos, group: 0 })
+                }
+            }
+        }
+        b = b.prior
+    }
+}
+
+fn inspect_groups(info: *Inspection, expr: *Branch, unreachable: bool) {
+    inspect_choices(info, expr)
+    var b = expr
+    while b != null {
+        var a = b.last
+        while a != null {
+            let dead = unreachable || a.max == 0
+            if a.quantified && a.min == 1 && a.max == 1 {
+                vec.push(info.warnings, Warning { code: "unit-repeat",
+                    message: "repeating exactly once has no effect", start: a.repeat_at,
+                    end: a.repeat_end, related: -1, group: 0 })
+            }
+            if a.body != null {
+                let group = a.group
+                if 0 < group && group < info.used.len {
+                    if dead {
+                        vec.push(info.warnings, Warning { code: "unreachable-capture",
+                            message: "a zero repeat prevents this group from participating",
+                            start: a.offset, end: a.body.end + 1, related: -1, group })
+                    } else if info.replacement && !info.used[group] {
+                        vec.push(info.warnings, Warning { code: "unused-capture",
+                            message: "the replacement does not reference this group",
+                            start: a.offset, end: a.body.end + 1, related: -1, group })
+                    }
+                }
+                inspect_groups(info, a.body, dead)
+            }
+            a = a.prior
+        }
+        b = b.prior
+    }
+}
+
+// A full match may be impossible even when a search can succeed, e.g.
+// \Ba in "0a". Surround the program with two all-scalar loops directly
+// in the graph. Re-parsing a wrapped string would change flag scopes,
+// x-mode comments, limits and diagnostic offsets.
+fn search_language(mem: *Arena, expr: *Branch) -> *Regex {
+    var code = zeroed(Builder)
+    code.steps = alloc_slice(Step, mem, expr.size + 5)
+    let accept = step(&code, Accept, null)
+    let tail = step(&code, Fork, null)
+    let last = step(&code, Dot, tail)
+    last.flags = FLAG_S
+    choice(tail, accept, last, false)
+    let pattern = emit(&code, expr, tail)
+    let head = step(&code, Fork, null)
+    let first = step(&code, Dot, head)
+    first.flags = FLAG_S
+    choice(head, pattern, first, false)
+    // Save instructions are inert for language exploration.
+    new_matcher(mem, finish_program(mem, &code, head, 0, zeroed([]str)))
+}
+
+fn inspect_pattern(mem: *Arena, pattern: str, template: Option(str)) -> Result(LintReport, LintError) {
+    if mem == null { return Err(LintError { template: false, offset: 0, message: "missing arena" }) }
+    let scratch = arena()
+    defer release(scratch)
+    var parser = zeroed(Parser)
+    let expr = match parse_regex(&parser, scratch, pattern) {
+        Err(e) => { return Err(LintError { template: false, offset: e.offset, message: e.message }) }
+        Ok(expr) => expr
+    }
+    let code = program(scratch, expr, parser.groups, parser.names)
+    let re = new_matcher(scratch, code)
+    var info = zeroed(Inspection)
+    info.scratch = scratch
+    info.source = pattern
+    info.used = alloc_slice(bool, scratch, parser.groups + 1)
+    info.warnings = vec.new(Warning, scratch)
+    if let Some(text) = template {
+        info.replacement = true
+        match replacement_parts(scratch, re, text) {
+            Err(e) => { return Err(LintError { template: true, offset: e.offset, message: e.message }) }
+            Ok(parts) => {
+                for part in parts {
+                    if let Reference(i) = part {
+                        if 0 < i && i < info.used.len { info.used[i] = true }
+                    }
+                }
+            }
+        }
+    }
+    inspect_groups(&info, expr, false)
+    var report = zeroed(LintReport)
+    report.groups = parser.groups
+    report.instructions = code.steps.len
+    report.prefix = str(clone(u8, mem, code.plan.prefix))
+    report.matches_empty = full_match(re, "")
+    report.example = None
+    if report.matches_empty { report.example = Some("") }
+    else {
+        match shortest_example(mem, search_language(scratch, expr)) {
+            Err(reason) => { report.inconclusive = reason }
+            Ok(sample) => {
+                report.example = sample
+                if let None = sample {
+                    vec.push(info.warnings, Warning { code: "empty-language",
+                        message: "no input can contain a match", start: 0, end: pattern.len,
+                        related: -1, group: 0 })
+                }
+            }
+        }
+    }
+    let warnings = clone(Warning, mem, vec.view(info.warnings))
+    lint_sort.by(warnings, fn(a, b) => a.start < b.start || (a.start == b.start && a.end < b.end))
+    report.warnings = warnings
+    Ok(report)
+}

@@ -1,6 +1,6 @@
 # Regular expressions
 
-[한국어](ko/regex.md) · [Patterns and matches](api.md#match-regular-expressions)
+[한국어](ko/regex.md) · [Patterns and matches](api.md#match-regular-expressions) · [Editor support](compiler.md#edit-a-regular-expression) · [Lint](regex-analysis.md#check-a-pattern-and-its-replacement)
 
 [Lookaround](regex-lookaround.md) · [Static patterns](regex-static.md) · [Typed captures](regex-extract.md) · [Canonical matching](regex-nfc.md) · [Language analysis](regex-analysis.md)
 

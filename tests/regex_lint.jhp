@@ -1,0 +1,131 @@
+import "../testing/cli.jhp" { scratch, expect_output, failure, success }
+import std.arena { Arena, arena, release }
+import std.option { Some, None }
+import std.regex
+import std.result { Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+
+fn report(mem: *Arena, pattern: str) -> regex.LintReport {
+    match regex.lint(mem, pattern) {
+        Ok(r) => r
+        Err(e) => { fail(e.message); zeroed(regex.LintReport) }
+    }
+}
+
+// Keep scopes, escaped delimiters, comments and byte offsets intact.
+pub fn test_alternatives(ctx: *Context) {
+    let issues = report(ctx.mem, `서울|부산|서울|서울`).warnings
+    expect_equal(issues.len, 2)
+    if issues.len != 2 { return }
+    expect_equal(issues[0].code, "duplicate-alternative")
+    expect_equal(issues[0].start, 14)
+    expect_equal(issues[0].end, 20)
+    expect_equal(issues[1].start, 21)
+    expect_equal(issues[1].related, 0)
+    expect_equal(report(ctx.mem, `(?:(?:a|a)|[|])`).warnings.len, 1)
+    for text in [`a|(?i)b|a`, `a\|a`, `[a|a]`, `(?:a)|(?i:a)`, `a|ab`, "(?x)a # |a", "a||b"] {
+        expect_equal(report(ctx.mem, text).warnings.len, 0)
+    }
+    let empty = report(ctx.mem, "||")
+    expect_equal(empty.warnings.len, 2)
+    expect_equal(empty.example, Some(str("")))
+    expect(empty.matches_empty)
+}
+
+// Only an explicit replacement makes an unused capture a warning.
+pub fn test_groups(ctx: *Context) {
+    let pattern: str = `(?<도시>\p{L}+)-(\d+)(x)?`
+    expect_equal(report(ctx.mem, pattern).warnings.len, 0)
+    match regex.lint_replace(ctx.mem, pattern, `${도시} $$3 $2`) {
+        Ok(r) => {
+            expect_equal(r.groups, 3)
+            expect_equal(r.warnings.len, 1)
+            for issue in r.warnings {
+                expect_equal(issue.code, "unused-capture")
+                expect_equal(issue.group, 3)
+                if 0 <= issue.start <= issue.end <= pattern.len {
+                    expect_equal(str(pattern[issue.start..issue.end]), "(x)")
+                } else { fail("invalid capture range") }
+            }
+        }
+        Err(e) => { fail(e.message) }
+    }
+    let issues = report(ctx.mem, "(?:a(b(c))){0}z{1,1}?").warnings
+    expect_equal(issues.len, 3)
+    if issues.len == 3 {
+        expect_equal(issues[0].code, "unreachable-capture")
+        expect_equal(issues[0].group, 1)
+        expect_equal(issues[1].group, 2)
+        expect_equal(issues[2].code, "unit-repeat")
+    }
+}
+
+// A shortest search input can require context before or after the result.
+pub fn test_language(ctx: *Context) {
+    for raw in [`\Ba`, `\b`, `a\B`, `\A\w\b`, `(?m)^b$`, "(?x) a # to end", `\0`] {
+        let pattern = str(raw)
+        let r = report(ctx.mem, pattern)
+        expect_equal(r.warnings.len, 0)
+        expect_equal(r.inconclusive, "")
+        if let Some(word) = r.example {
+            if let Ok(re) = regex.compile(ctx.mem, pattern) { expect(regex.is_match(re, word)) }
+        } else { fail("missing search witness") }
+    }
+    expect_equal(report(ctx.mem, `\Ba`).example, Some(str("0a")))
+    for pattern in ["a^", `\b\B`, `\z.`, `[^\s\S]`, `a\A`] {
+        let r = report(ctx.mem, pattern)
+        expect_equal(r.warnings.len, 1)
+        for issue in r.warnings { expect_equal(issue.code, "empty-language") }
+        expect_equal(r.example, None)
+        expect_equal(r.inconclusive, "")
+    }
+    let unsupported = report(ctx.mem, `\X`)
+    expect(unsupported.inconclusive.len > 0)
+    expect_equal(unsupported.warnings.len, 0)
+    expect_equal(unsupported.example, None)
+}
+
+// Error offsets are relative to the right source, even when both are bad.
+pub fn test_errors(ctx: *Context) {
+    match regex.lint_replace(ctx.mem, "한(", "$unknown") {
+        Err(e) => { expect(!e.template); expect_equal(e.offset, 3) }
+        Ok(_) => { fail("bad pattern") }
+    }
+    match regex.lint_replace(ctx.mem, "한", "한$unknown") {
+        Err(e) => { expect(e.template); expect_equal(e.offset, 3) }
+        Ok(_) => { fail("bad template") }
+    }
+    if let Ok(_) = regex.lint(null, "a") { fail("missing destination arena") }
+}
+
+// The report does not borrow source strings or its analysis workspace.
+pub fn test_storage(ctx: *Context) {
+    let tmp = arena()
+    let source = repeat(tmp, "abcd", 8)
+    let r = report(ctx.mem, source)
+    release(tmp)
+    expect_equal(r.prefix, repeat(ctx.mem, "abcd", 8))
+    expect_equal(r.example, Some(r.prefix))
+    expect_equal(r.instructions, 33)
+}
+
+// A command can distinguish warnings from syntax errors and inconclusive analysis.
+pub fn test_cli(ctx: *Context) {
+    scratch(ctx)
+    success(ctx, ["regex", "lint", "--json", `\Ba`],
+        `{"groups":0,"instructions":3,"prefix":"a","matches_empty":false,"example":"0a","inconclusive":null,"warnings":[]}
+`)
+    expect_output(ctx, ["regex", "lint", "--json", "--replace", "$1", "(a)(b)"], 1,
+        `{"groups":2,"instructions":7,"prefix":"ab","matches_empty":false,"example":"ab","inconclusive":null,"warnings":[{"code":"unused-capture","start":3,"end":6,"group":2}]}
+`, "")
+    expect_output(ctx, ["regex", "lint", "--ko", "a|a"], 1,
+        "명령 수  4    캡처 수  0    빈 입력 일치  아니요\n최단 검색 입력  \"a\"\n바이트 2..3  [duplicate-alternative] 앞에 같은 선택지가 있습니다.  앞 선택지의 위치 0\n", "")
+    expect_output(ctx, ["regex", "lint", "--json", "--replace", "$9", "a"], 2, "",
+        "{\"error\":\"template\",\"offset\":0,\"message\":\"unknown capture number\"}\n")
+    failure(ctx, ["regex", "lint", "--replace", "x", "--replace", "y", "a"], 2, "jihoop regex lint")
+    failure(ctx, ["regex", "lint", "서울("], 2, "Pattern, byte 6  unclosed group")
+    failure(ctx, ["regex", "compare", "--replace", "x", "a", "b"], 2, "jihoop regex lint")
+    success(ctx, ["regex", "lint", "--", "--x"], "Instructions  4    Captures  0    Matches empty input  no\nRequired prefix  \"--x\"\nShortest search input  \"--x\"\n")
+}

@@ -20,10 +20,48 @@ Each example has the fewest Unicode scalars in its direction. Ties go
 to the lexicographically first scalar sequence. This command exits with
 status 1 because the accepted inputs changed.
 
-All four analysis commands use **full matches**. You can omit `--full`.
+`example`, `compare`, `prove` and `verify` use **full matches**. You can omit `--full`.
 For example, `a|ab` and `ab|a` accept the same inputs. A call to `find`
 on `ab` still picks different spans. Equivalence says nothing about
 alternative priority, group names, capture contents or replacement text.
+
+## Check a pattern and its replacement
+
+```sh
+jihoop regex lint --replace '$id' '(?<id>a|a)(b){0}c{1}'
+jihoop regex lint --json --replace '$1' '(a)(b)'
+jihoop regex lint '\Ba'
+```
+
+The first command reports a duplicate `a`, a group inside a zero
+repeat, and a redundant `{1}`. The second reports the second capture
+as unused. Omitting `--replace` disables that warning. Names, numbers,
+escaped dollars and malformed references follow `replace_expand`.
+
+`lint` looks for **a match anywhere**. Its shortest input can include
+context. For example, `\Ba` matches the `a` in `0a` even though no whole
+input matches. `a^` cannot match anywhere. An analysis limit or an
+unsupported atom such as `\X` produces an inconclusive report. It can
+still include structural warnings. Exit status is 0 for no warnings,
+1 for warnings and 2 for a syntax error or an inconclusive analysis.
+Use `--` before a pattern that starts with two dashes.
+
+The library calls `lint(mem, pattern)` and `lint_replace(mem, pattern,
+template)` return `Result(LintReport, LintError)`. An error's `template`
+flag identifies the source of its byte offset. A report owns the
+required literal prefix found by the optimizer, instruction and group
+counts, `matches_empty`, `example`, `inconclusive` and `warnings`.
+Offsets form half-open UTF-8 byte ranges. Duplicate detection compares
+identical source alternatives at the same nesting level and in the same
+flag mode. It does not attempt to rewrite equivalent expressions.
+
+| Warning code | Meaning |
+| --- | --- |
+| `duplicate-alternative` | The same branch appears earlier at `related` |
+| `unreachable-capture` | A zero repeat excludes `group` |
+| `unused-capture` | The replacement never references `group` |
+| `unit-repeat` | The quantifier repeats its operand exactly once |
+| `empty-language` | No possible input can contain a match |
 
 ## Generate examples
 
