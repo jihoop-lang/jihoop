@@ -173,6 +173,20 @@ fn same_at(xs: []i64, ys: []i64, i: i64) -> bool {
 }
 ```
 
+When both lengths must match, test equality once before the loop.
+On the remaining path, either length bounds the index into both slices.
+Replacing a slice needs a fresh check.
+
+```jihoop check
+fn same_values(xs: []i64, ys: []i64) -> bool {
+    if xs.len != ys.len { return false }
+    for i in 0..xs.len {
+        if xs[i] != ys[i] { return false }
+    }
+    true
+}
+```
+
 Successful builds leave no `bounds`, `index` or `endpoint` instructions
 in emitted Core. These also cover text and SIMD indexing, length and null
 checks when constructing views, and checks for empty closures. An export

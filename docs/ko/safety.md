@@ -169,6 +169,20 @@ fn same_at(xs: []i64, ys: []i64, i: i64) -> bool {
 }
 ```
 
+두 길이가 같아야 한다면 반복문 앞에서 한 번만 비교해도 됩니다.
+길이가 같다고 확인한 뒤에는 어느 쪽 길이를 반복 범위의 끝으로 써도
+두 슬라이스를 함께 읽을 수 있습니다. 슬라이스를 교체하면 다시 검사하세요.
+
+```jihoop check
+fn same_values(xs: []i64, ys: []i64) -> bool {
+    if xs.len != ys.len { return false }
+    for i in 0..xs.len {
+        if xs[i] != ys[i] { return false }
+    }
+    true
+}
+```
+
 빌드에 성공하면 출력한 Core에 `bounds`, `index`, `endpoint` 명령이 남지
 않습니다. 여기에는 문자열과 SIMD의 인덱스 검사, 뷰를 만들 때의 길이와
 널 포인터 검사, 클로저가 비어 있는지 확인하는 검사도 포함됩니다.
