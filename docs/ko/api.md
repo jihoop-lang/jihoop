@@ -456,6 +456,14 @@ release(mem)
 `str(item.key)`로 이름을 읽을 수 있습니다. 값이 없거나 스칼라이면
 반복하지 않습니다. [도시별 평균 예제](../../examples/script/averages.jhp)를 참고하세요.
 
+`str`로 받은 이름의 필드가 하나만 있어야 한다면 `json.unique_field(row, name)`을
+쓰세요. 메모리를 새로 할당하지 않고 `/`와 `~`를 글자 그대로 읽습니다.
+이름이 없거나 중복된 경우, 이름에 NUL이 있거나 입력이 객체가 아닌 경우에는
+널 포인터를 반환합니다. `{"x":1,"\u0078":2}`는 두 키 모두 `x`로 해석하므로
+`json.unique_field(row, "x")`의 결과는 널입니다. C 문자열을 받는
+`json.field(row, "x")`는 첫 번째 값을 반환합니다.
+[JSON Lines 예제](../../examples/script/jsonl.jhp)를 참고하세요.
+
 인덱스로 여러 번 찾을 때는 `let rows = json.collect(mem, json.children(items))`로
 한 번만 모아 두세요. `0 <= i < rows.len`이면 `rows[i]`를 상수 시간에 읽을 수
 있습니다. 모으는 시간은 커서에 남은 자식 수에 비례하고, `mem`에 자식마다

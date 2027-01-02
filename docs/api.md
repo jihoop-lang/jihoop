@@ -452,6 +452,14 @@ array or object. Object members keep their input order and any repeated
 keys. Read the name with `str(item.key)`. Missing values and scalars
 yield no children. See the [city averages](../examples/script/averages.jhp).
 
+Use `json.unique_field(row, name)` to require exactly one field with a
+given `str` name. It treats `/` and `~` literally and allocates no memory.
+Missing and repeated names, names containing NUL and non-objects give a
+null pointer. In `{"x":1,"\u0078":2}`, both keys decode to `x`, so
+`json.unique_field(row, "x")` returns null. `json.field(row, "x")` accepts
+a C string and returns the first match. See the
+[JSON Lines example](../examples/script/jsonl.jhp).
+
 For repeated lookups, use `let rows = json.collect(mem, json.children(items))`
 once. The resulting slice gives constant-time access to `rows[i]` when
 `0 <= i < rows.len`. Collection takes linear time and stores one pointer
