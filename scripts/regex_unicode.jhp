@@ -1,0 +1,341 @@
+// Included by unicode.jhp. Store each distinct combination of General_Category,
+// Script, Script_Extensions and binary properties once. Adjacent equal rows
+// share a single run, including the large unassigned ranges.
+import std.internal.regex_codes as rc
+import std.internal.regex_unicode as recheck
+
+struct RegexAlias { spelling: str, key: str, id: i64 }
+struct Traits {
+    category: i64
+    script: i64
+    extensions: i64
+    flags: [19]u8
+}
+
+fn add_alias(names: *vec.Vec(RegexAlias), spelling: str, id: i64) {
+    if spelling == "" { return }
+    let storage = alloc_slice(u8, names.mem, 64)
+    let size = rc.key(storage, spelling)
+    if size < 1 || size > storage.len { fail("invalid Unicode alias") }
+    vec.push(names, RegexAlias { spelling, key: str(storage[..size]), id })
+}
+
+fn alias_id(names: []RegexAlias, name: str) -> i64 {
+    for entry in names { if entry.spelling == name { return entry.id } }
+    0
+}
+
+fn regex_aliases(ctx: *Context, dir: str) -> []RegexAlias {
+    let names = vec.new(RegexAlias, ctx.mem)
+    add_alias(names, "Any", rc.ANY)
+    add_alias(names, "ASCII", rc.ASCII)
+    add_alias(names, "Assigned", rc.ASSIGNED)
+    var categories = 0
+    var scripts = 0
+    for line in lines(data(ctx, dir, "PropertyValueAliases")) {
+        if !starts_with(line, "gc ") && !starts_with(line, "sc ") { continue }
+        let row = fields(line, 3)
+        let short = row[1]
+        var id = 0
+        if row[0] == "gc" {
+            if short.len != 1 && short.len != 2 { fail("invalid general category") }
+            id = rc.category(short[0], if short.len == 2 { short[1] } else { 0u8 })
+            categories += 1
+        } else {
+            if short != "Zzzz" { scripts += 1; id = rc.SCRIPT + scripts }
+            else { id = rc.SCRIPT }
+        }
+        for name in row[1..] { add_alias(names, name, id) }
+    }
+    var binary = 0
+    var enabled = false
+    for line in lines(data(ctx, dir, "PropertyAliases")) {
+        if line == "# Binary Properties" { enabled = true; continue }
+        if !enabled || line == "" || starts_with(line, "#") { continue }
+        let row = fields(line, 2)
+        for name in row { add_alias(names, name, rc.BINARY + binary) }
+        binary += 1
+    }
+    if categories != 38 || scripts != 178 || binary != rc.BINARY_COUNT {
+        fail("incomplete Unicode 18 property aliases")
+    }
+    if ctx.args.len == 3 {
+        for entry in vec.view(names) {
+            if recheck.property(entry.spelling) != entry.id { fail("Unicode property alias mismatch") }
+        }
+    }
+    vec.view(names)
+}
+
+fn alias_before(a: RegexAlias, b: RegexAlias) -> bool { rc.compare(a.key, b.key) < 0 }
+
+// Store the variable-length names in a single string, indexed by fixed
+// width records. Duplicate normalized spellings must have the same value.
+fn alias_table(mem: *Arena, entries: []RegexAlias) -> str {
+    let names = vec.new(RegexAlias, mem)
+    vec.append(names, entries)
+    let sorted = vec.view(names)
+    by(sorted, alias_before)
+    var index = table(mem, 11)
+    let keys = buffer(mem)
+    var column = 0
+    for i, name in sorted {
+        if i > 0 && name.key == sorted[i - 1].key {
+            if name.id != sorted[i - 1].id { fail("ambiguous Unicode property alias") }
+            continue
+        }
+        if column > 0 {
+            column += 1
+            if column + name.key.len > 96 { push(keys, 10); column = 0 }
+            else { push(keys, 32) }
+        }
+        record(&index)
+        hex(index.body, name.id, 4)
+        hex(index.body, keys.len, 4)
+        hex(index.body, name.key.len, 2)
+        append(keys, name.key)
+        column += name.key.len
+    }
+    if index.count != 571 { fail("incomplete Unicode 18 normalized aliases") }
+    let result = render(mem, &index, "property_aliases", "")
+    let text = str(view(keys))
+    format(mem, f"{result}\nfn property_keys() -> str {{\n    return `{text}`\n}}\n")
+}
+
+fn set_flag(row: *Traits, id: i64) {
+    let flag = id - rc.BINARY
+    let i = flag / 4
+    if flag < 0 || flag >= rc.BINARY_COUNT || i < 0 || i >= row.flags.len {
+        fail("invalid binary property")
+    }
+    let mask = (1 << (flag % 4)) as u8
+    if row.flags[i] & mask != 0 { fail("overlapping binary property ranges") }
+    row.flags[i] = row.flags[i] | mask
+}
+
+fn add_property(rows: [var]Traits, span: [2]i64, id: i64) {
+    let first = span[0]
+    let last = span[1]
+    if first < 0 || last >= rows.len || id < rc.SCRIPT { fail("unknown Unicode property") }
+    for cp in first..last + 1 {
+        if id >= 0x4000 {
+            if rows[cp].category != 0 { fail("overlapping general categories") }
+            rows[cp].category = id
+        } else if id < rc.EXTENSIONS {
+            if rows[cp].script != 0 { fail("overlapping scripts") }
+            rows[cp].script = id - rc.SCRIPT
+        } else { set_flag(&rows[cp], id) }
+    }
+}
+
+fn property_rows(rows: [var]Traits, names: []RegexAlias, text: str, normalization: bool) {
+    for line in lines(text) {
+        if line == "" || starts_with(line, "#") { continue }
+        let row = fields(line, 2)
+        if row[1] == "InCB" { continue }
+        let id = alias_id(names, row[1])
+        // DerivedNormalizationProps also defines non-binary properties.
+        if normalization && id == 0 { continue }
+        add_property(rows, code_range(row[0]), id)
+    }
+}
+
+fn other_binary(ctx: *Context, dir: str, rows: [var]Traits, names: []RegexAlias) {
+    let exclusion = alias_id(names, "Composition_Exclusion")
+    for line in lines(data(ctx, dir, "CompositionExclusions")) {
+        if line == "" || starts_with(line, "#") { continue }
+        let row = fields(line, 1)
+        add_property(rows, code_range(row[0]), exclusion)
+    }
+    for line in lines(data(ctx, dir, "Unikemet")) {
+        if !contains(line, "\tkEH_NoMirror\t") && !contains(line, "\tkEH_NoRotate\t") { continue }
+        var code = -1
+        var id = 0
+        for i, word in words(line) {
+            if i == 0 && word.len > 2 && starts_with(word, "U+") { code = point(str(word[2..])) }
+            if i == 1 { id = alias_id(names, word) }
+            if i == 2 && word != "Y" { fail("invalid Unikemet binary property") }
+        }
+        add_property(rows, [code, code], id)
+    }
+}
+
+// An explicit Script_Extensions set replaces the Script value. An absent
+// list means the default singleton {Script}, even for Unknown.
+fn extension_table(ctx: *Context, dir: str, rows: [var]Traits, names: []RegexAlias) -> str {
+    var items = table(ctx.mem, 3)
+    record(&items)
+    hex(items.body, 0, 2)
+    for line in lines(data(ctx, dir, "ScriptExtensions")) {
+        if line == "" || starts_with(line, "#") { continue }
+        let row = fields(line, 2)
+        let start = items.count
+        var count = 0
+        for _ in words(row[1]) { count += 1 }
+        if count == 0 { fail("empty Script_Extensions set") }
+        record(&items)
+        hex(items.body, count, 2)
+        let span = code_range(row[0])
+        for name in words(row[1]) {
+            let id = alias_id(names, name)
+            if id < rc.SCRIPT || id >= rc.EXTENSIONS { fail("unknown script extension") }
+            record(&items)
+            hex(items.body, id - rc.SCRIPT, 2)
+            if ctx.args.len == 3 {
+                for cp in span {
+                    if !recheck.contains(rc.EXTENSIONS + id - rc.SCRIPT, cp) {
+                        fail("script extension mismatch")
+                    }
+                }
+            }
+        }
+        let first = span[0]
+        let last = span[1]
+        if first < 0 || last >= rows.len { fail("invalid script extension range") }
+        for cp in first..last + 1 {
+            if rows[cp].extensions != 0 { fail("overlapping script extensions") }
+            rows[cp].extensions = start
+        }
+    }
+    if items.count != 1030 { fail("incomplete Unicode 18 script extensions") }
+    render(ctx.mem, &items, "script_lists", "")
+}
+
+fn trait_index(entries: *vec.Vec(Traits), row: Traits) -> i64 {
+    for i, other in vec.view(entries) { if row == other { return i } }
+    vec.push(entries, row)
+    entries.len - 1
+}
+
+// Check every property run against the actual lookup path, including
+// both sides of the ASCII fast path. Surrogates are not scalar values.
+fn check_traits(rows: []Traits) {
+    for cp, row in rows {
+        if cp > 128 && rows[cp - 1] == row { continue }
+        if 0xd800 <= cp <= 0xdfff { continue }
+        if !recheck.contains(row.category, cp) || !recheck.contains(rc.SCRIPT + row.script, cp) {
+            fail("unexpected Unicode general category or script")
+        }
+        if row.extensions == 0 && !recheck.contains(rc.EXTENSIONS + row.script, cp) {
+            fail("unexpected default script extension")
+        }
+        for i in 0..rc.BINARY_COUNT {
+            let expected = (row.flags[i / 4] as i64 & (1 << (i % 4))) != 0
+            if recheck.contains(rc.BINARY + i, cp) != expected { fail("binary property mismatch") }
+        }
+    }
+}
+
+fn trait_tables(mem: *Arena, rows: []Traits) -> str {
+    let entries = vec.new(Traits, mem)
+    var spans = table(mem, 10)
+    var latin = table(mem, 4)
+    var index = 0
+    for cp, row in rows {
+        if row.category == 0 { fail("missing general category") }
+        if cp == 0 || rows[cp - 1] != row {
+            index = trait_index(entries, row)
+            record(&spans)
+            hex(spans.body, cp, 6)
+            hex(spans.body, index, 3)
+        }
+        if cp < 128 {
+            record(&latin)
+            hex(latin.body, index, 3)
+        }
+    }
+    var data = table(mem, 28)
+    for row in vec.view(entries) {
+        record(&data)
+        push(data.body, row.category >> 8)
+        push(data.body, row.category & 255)
+        hex(data.body, row.script, 2)
+        hex(data.body, row.extensions, 4)
+        for mask in row.flags { hex(data.body, mask as i64, 1) }
+    }
+    if spans.count != 5899 || entries.len != 1405 { fail("incomplete Unicode 18 regex properties") }
+    let ascii = render(mem, &latin, "ascii_rows", "")
+    let bounds = render(mem, &spans, "property_runs", "")
+    let traits = render(mem, &data, "property_values", "")
+    format(mem, f"{ascii}\n{bounds}\n{traits}")
+}
+
+fn inverse_before(a: Mapping, b: Mapping) -> bool {
+    if a.cp == b.cp { return a.dest[0] < b.dest[0] }
+    a.cp < b.cp
+}
+
+// C and S map one scalar to one canonical simple fold. The inverse maps
+// the canonical representative to its remaining class members (up to 3).
+fn simple_folds(ctx: *Context, dir: str, license: str) -> str {
+    let mem = ctx.mem
+    let direct = vec.new(Mapping, mem)
+    let inv = vec.new(Mapping, mem)
+    var previous = -1
+    for line in lines(data(ctx, dir, "CaseFolding")) {
+        if line == "" || starts_with(line, "#") { continue }
+        let row = fields(line, 3)
+        if row[1] != "C" && row[1] != "S" { continue }
+        let source = point(row[0])
+        let target = point(row[2])
+        if source <= previous || source == target || target == 0 { fail("invalid simple fold") }
+        if ctx.args.len == 3 && (recheck.fold(source) != target || recheck.fold(target) != target ||
+            !recheck.fold_range(source, source, target) || !recheck.fold_range(target, target, source)) {
+            fail("unexpected Unicode simple fold")
+        }
+        previous = source
+        vec.push(direct, Mapping { cp: source, dest: [target, 0, 0], full: false })
+        vec.push(inv, Mapping { cp: target, dest: [source, 0, 0], full: false })
+    }
+    if direct.len != 1533 { fail("incomplete Unicode 18 simple fold set") }
+    let sources = vec.view(direct)
+    let rows = vec.view(inv)
+    by(rows, inverse_before)
+    var j = 0
+    var n = 0
+    for i in 0..rows.len {
+        let row = rows[i]
+        while j >= 0 && j < sources.len && sources[j].cp < row.cp { j += 1 }
+        if j >= 0 && j < sources.len && sources[j].cp == row.cp { fail("non-idempotent simple fold") }
+        if n < 0 || n > i { fail("invalid inverse fold index") }
+        if n == 0 || rows[n - 1].cp != row.cp {
+            rows[n] = row
+            n += 1
+        } else if rows[n - 1].dest[1] == 0 { rows[n - 1].dest[1] = row.dest[0] }
+        else if rows[n - 1].dest[2] == 0 { rows[n - 1].dest[2] = row.dest[0] }
+        else { fail("simple case fold class larger than four scalars") }
+    }
+    inv.len = n
+    let sets = vec.new([3]i64, mem)
+    let mapping = runs(direct, sets, "simple_fold")
+    let inverse = runs(inv, sets, "fold_inverse")
+    let members = expansions(sets, "fold_members", license)
+    format(mem, f"{mapping}\n{inverse}\n{members}")
+}
+
+fn regex_data(ctx: *Context, dir: str, license: str) -> str {
+    let mem = ctx.mem
+    let names = regex_aliases(ctx, dir)
+    let rows = alloc_slice(Traits, mem, 0x110000)
+    let extracted = format(mem, f"{dir}/extracted")
+    property_rows(rows, names, data(ctx, extracted, "DerivedGeneralCategory"), false)
+    property_rows(rows, names, data(ctx, extracted, "DerivedBinaryProperties"), false)
+    for name in ["Scripts", "PropList", "DerivedCoreProperties"] {
+        property_rows(rows, names, data(ctx, dir, str(name)), false)
+    }
+    property_rows(rows, names, data(ctx, dir, "DerivedNormalizationProps"), true)
+    property_rows(rows, names, emoji_source(ctx, dir), false)
+    other_binary(ctx, dir, rows, names)
+    let extensions = extension_table(ctx, dir, rows, names)
+    if ctx.args.len == 3 { check_traits(rows) }
+    let metadata = alias_table(mem, names)
+    let properties = trait_tables(mem, rows)
+    let cases = simple_folds(ctx, dir, license)
+    let note: str = `// Generated by scripts/unicode.jhp using Unicode 18.0.0. See scripts/regex_unicode.jhp.
+// Alias index: property (4), key offset (4) and byte length (2).
+// Run index: first code point (6) and property row (3). Each row stores a
+// category (2), script (2), Script_Extensions list offset (4) and flags (19).
+// Fold runs use the format in case_data.jhp. Members embed the Unicode license.
+`
+    format(mem, f"{note}{metadata}\n{properties}\n{extensions}\n{cases}")
+}

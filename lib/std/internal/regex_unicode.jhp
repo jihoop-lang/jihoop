@@ -1,0 +1,212 @@
+// Unicode property escapes and simple case closure. All tables are
+// read-only. A successful lookup returns a non-zero property identifier.
+import "regex_codes.jhp" as code
+import "ucd.jhp" { hex, run }
+include "regex_data.jhp"
+
+fn alias(name: str) -> i64 {
+    let keys = property_keys()
+    var lo = 0
+    var hi = PROPERTY_ALIASES_COUNT
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let row = property_aliases() + 11 * mid
+        let first = hex(row + 4, 4)
+        let end = first + hex(row + 8, 2)
+        if first < 0 || first > end || end > keys.len { return 0 }
+        let order = code.compare(name, str(keys[first..end]))
+        if order == 0 { return hex(row, 4) }
+        if order > 0 { lo = mid + 1 } else { hi = mid }
+    }
+    0
+}
+
+fn named(raw: str) -> i64 {
+    var storage = zeroed([64]u8)
+    let n = code.key(storage[..], raw)
+    if n < 1 || n > storage.len { return 0 }
+    alias(str(storage[..n]))
+}
+
+// Accept bare property values and aliases, or restrict lookup to the
+// namespace before '=' or ':'. Script_Extensions needs an explicit prefix.
+pub fn property(name: str) -> i64 {
+    for i in 0..name.len {
+        if name[i] != '=' && name[i] != ':' { continue }
+        var storage = zeroed([64]u8)
+        let n = code.key(storage[..], str(name[..i]))
+        if n < 1 || n > storage.len { return 0 }
+        let kind = str(storage[..n])
+        let id = named(str(name[i + 1..]))
+        if kind == "gc" || kind == "generalcategory" {
+            return if id >= 0x4000 { id } else { 0 }
+        }
+        if id < code.SCRIPT || id >= code.EXTENSIONS { return 0 }
+        if kind == "sc" || kind == "script" { return id }
+        if kind == "scx" || kind == "scriptextensions" { return id - code.SCRIPT + code.EXTENSIONS }
+        return 0
+    }
+    named(name)
+}
+
+fn scalar(cp: i64) -> bool { 0 <= cp <= 0x10ffff && !(0xd800 <= cp <= 0xdfff) }
+
+fn member(id: i64, index: i64) -> bool {
+    let row = property_values() + 28 * index
+    if id >= 0x4000 {
+        if id >> 8 != row[0] as i64 { return false }
+        let sub = id & 255
+        if sub == 0 { return true }
+        if id == code.category('L', 'C') {
+            return row[1] == 'u' || row[1] == 'l' || row[1] == 't'
+        }
+        return sub == row[1] as i64
+    }
+    if id >= code.BINARY {
+        let flag = id - code.BINARY
+        if flag >= code.BINARY_COUNT { return false }
+        return (hex(row + 8 + flag / 4, 1) & (1 << (flag % 4))) != 0
+    }
+    if id >= code.EXTENSIONS {
+        let script = id - code.EXTENSIONS
+        let list = hex(row + 4, 4)
+        if list == 0 { return script == hex(row + 2, 2) }
+        let base = script_lists() + 3 * list
+        for i in 0..hex(base, 2) {
+            if script == hex(base + 3 + i * 3, 2) { return true }
+        }
+        return false
+    }
+    if id >= code.SCRIPT { return id - code.SCRIPT == hex(row + 2, 2) }
+    id == code.ASSIGNED && !(row[0] == 'C' && row[1] == 'n')
+}
+
+pub fn contains(id: i64, cp: i64) -> bool {
+    if id <= 0 || !scalar(cp) { return false }
+    if id == code.ANY { return true }
+    if id == code.ASCII { return cp < 128 }
+    if cp < 128 { return member(id, hex(ascii_rows() + cp * 4, 3)) }
+    let entry = run(property_runs(), PROPERTY_RUNS_COUNT, 10, cp)
+    entry != null && member(id, hex(entry + 6, 3))
+}
+
+// Simple folding maps each scalar to a single representative, even for
+// classes such as σ/ς/Σ. There are no full expansions (ß → ss) or locale rules.
+pub fn fold(cp: i64) -> i64 {
+    if cp < 128 { return if 65 <= cp <= 90 { cp + 32 } else { cp } }
+    let row = run(simple_fold(), SIMPLE_FOLD_COUNT, 16, cp)
+    if row == null { return cp }
+    let offset = cp - hex(row, 6)
+    if offset > hex(row + 6, 2) || (row[8] == '2' && (offset & 1) != 0) { return cp }
+    hex(row + 9, 6) + offset
+}
+
+// Inverse runs use a zero step for sets with two or three extra members.
+// Zero terminates a short list and is never a source of simple folding.
+fn members(row: *u8, offset: i64) -> [3]i64 {
+    let target = hex(row + 9, 6)
+    if row[8] != '0' { return [target + offset, 0, 0] }
+    let set = fold_members() + 19 * target
+    [hex(set, 6), hex(set + 6, 6), hex(set + 12, 6)]
+}
+
+fn alternatives(cp: i64) -> [3]i64 {
+    let row = run(fold_inverse(), FOLD_INVERSE_COUNT, 16, cp)
+    if row == null { return [0, 0, 0] }
+    let offset = cp - hex(row, 6)
+    if offset > hex(row + 6, 2) || (row[8] == '2' && (offset & 1) != 0) { return [0, 0, 0] }
+    members(row, offset)
+}
+
+// Closing just the endpoints fails for ranges that change script, case
+// or direction in the middle. Test the bounded equivalence class instead.
+pub fn fold_range(low: i64, high: i64, cp: i64) -> bool {
+    if !scalar(cp) || high < low { return false }
+    if low <= cp <= high { return true }
+    let key = fold(cp)
+    if low <= key <= high { return true }
+    if key < 128 && high < 128 { return 97 <= key <= 122 && low <= key - 32 <= high }
+    for other in alternatives(key) {
+        if other == 0 { break }
+        if low <= other <= high { return true }
+    }
+    false
+}
+
+pub fn fold_property(id: i64, cp: i64) -> bool {
+    if contains(id, cp) { return true }
+    let key = fold(cp)
+    if key != cp && contains(id, key) { return true }
+    for other in alternatives(key) {
+        if other == 0 { break }
+        if other != cp && contains(id, other) { return true }
+    }
+    false
+}
+
+// A nontrivial class crosses a predicate boundary exactly when it has
+// both members in the set and members outside. Only the latter are added.
+// The callbacks feed a set of cut points, so order and duplicates do not
+// affect the partition used by automata.
+fn additions(id: i64, low: i64, high: i64, comptime emit: fn(i64)) {
+    for i in 0..FOLD_INVERSE_COUNT {
+        let row = fold_inverse() + 16 * i
+        let start = hex(row, 6)
+        let last = hex(row + 6, 2)
+        let step = if row[8] == '2' { 2 } else { 1 }
+        var offset = 0
+        while offset <= last {
+            let rest = members(row, offset)
+            let group = [start + offset, rest[0], rest[1], rest[2]]
+            offset += step
+            var yes = false
+            var missing = 0
+            for j, cp in group {
+                if cp == 0 { break }
+                if (if id == 0 { low <= cp <= high } else { contains(id, cp) }) { yes = true }
+                else { missing = missing | (1 << j) }
+            }
+            if yes && missing != 0 {
+                for j, cp in group {
+                    if missing & (1 << j) != 0 { emit(cp); emit(cp + 1) }
+                }
+            }
+        }
+    }
+}
+
+// Include both the literal range and all of its simple case equivalents.
+pub fn case_boundaries(low: i64, high: i64, comptime emit: fn(i64)) {
+    if low < 0 || low > high || high > 0x10ffff { return }
+    emit(low)
+    emit(high + 1)
+    if high - low > 16 { additions(0, low, high, emit); return }
+    for cp in low..=high {
+        let key = fold(cp)
+        if key < low || key > high { emit(key); emit(key + 1) }
+        for other in alternatives(key) {
+            if other == 0 { break }
+            if other < low || other > high { emit(other); emit(other + 1) }
+        }
+    }
+}
+
+// Emit each transition of the requested property. A bitset consumer can
+// union these with other partitions without scanning a million scalars.
+pub fn property_boundaries(id: i64, folded: bool, comptime emit: fn(i64)) {
+    if id <= 0 { return }
+    if id == code.ANY { emit(0); emit(0xd800); emit(0xe000); emit(0x110000); return }
+    if id == code.ASCII { emit(0); emit(128) }
+    else {
+        var previous = false
+        for i in 0..PROPERTY_RUNS_COUNT {
+            let row = property_runs() + i * 10
+            let cp = hex(row, 6)
+            let current = scalar(cp) && member(id, hex(row + 6, 3))
+            if previous != current { emit(cp) }
+            previous = current
+        }
+        if previous { emit(0x110000) }
+    }
+    if folded { additions(id, 0, 0, emit) }
+}
