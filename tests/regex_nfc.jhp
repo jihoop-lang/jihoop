@@ -1,10 +1,11 @@
 import std.arena { Arena }
+import std.grapheme { clusters }
 import std.option { Option, Some, None }
 import std.regex
 import std.result { Ok, Err }
 import std.task { Context }
 import std.testing { expect, expect_equal, fail }
-import std.text { repeat }
+import std.text { join, repeat }
 
 fn compiled(mem: *Arena, pattern: str) -> *regex.Regex {
     match regex.compile_nfc(mem, pattern) {
@@ -93,6 +94,54 @@ pub fn test_shared(ctx: *Context) {
     let twice = compiled(mem, `\u0344{2}`)
     expect(regex.full_match_nfc(mem, twice, "\xcd\x84\xcd\x84"))
     expect(!regex.full_match_nfc(mem, twice, "\xcd\x84"))
+}
+
+// Keep every boundary in equal-width runs. The last composition can
+// share a source scalar with a following mark and split off the run.
+pub fn test_runs(ctx: *Context) {
+    let mem = ctx.mem
+    let prefix = repeat(mem, "Ạ", 2048)
+    let suffix = repeat(mem, "क़", 2048)
+    let source = join(mem, [prefix, "x\xcd\x84q\xff", suffix], "")
+    let view = regex.nfc_text(mem, source)
+    var cursor = regex.scan_nfc(compiled(mem, "."), view)
+    for i in 0..2048 { expect_equal(regex.next(&cursor), hit(3 * i, 3 * i + 3, "Ạ")) }
+    let offset = prefix.len
+    expect_equal(regex.next(&cursor), hit(offset, offset + 3, "x\xcd\x84"))
+    expect_equal(regex.next(&cursor), hit(offset + 3, offset + 4, "q"))
+    expect_equal(regex.next(&cursor), hit(offset + 4, offset + 5, "\xff"))
+    for i in 0..2048 {
+        let start = offset + 5 + 3 * i
+        expect_equal(regex.next(&cursor), hit(start, start + 3, "क़"))
+    }
+    expect_equal(regex.next(&cursor), None)
+    var marked = regex.scan_nfc(compiled(mem, "(ẍ)()(́)"), view)
+    let groups = regex.next_captures(mem, &marked)
+    expect_equal(groups.len, 4)
+    if groups.len != 4 { return }
+    expect_equal(groups[1], hit(offset, offset + 3, "x\xcd\x84"))
+    expect_equal(groups[2], hit(offset + 3, offset + 3, ""))
+    expect_equal(groups[3], hit(offset, offset + 3, "x\xcd\x84"))
+}
+
+// NFC projection preserves original grapheme boundaries and malformed
+// bytes, including incomplete prefixes next to reordering and composition.
+pub fn test_graphemes(ctx: *Context) {
+    let mem = ctx.mem
+    let unit = "한\xea\xb0é\xf0\x9f́क़\0क्‍ष\xed\xa0\x80👩🏾‍🚀🇯🇰🇷\r\nq̀̕𝅗𝅥"
+    let re = compiled(mem, `\X`)
+    for size in [1, 257] {
+        let source = repeat(mem, unit, size)
+        var cursor = regex.find_all_nfc(mem, re, source)
+        var start = 0
+        for part in clusters(source) {
+            let end = start + part.len
+            expect_equal(regex.next(&cursor), hit(start, end, part))
+            start = end
+        }
+        expect_equal(start, source.len)
+        expect_equal(regex.next(&cursor), None)
+    }
 }
 
 // Reordered marks share a contiguous interval, leaving adjacent text separate.

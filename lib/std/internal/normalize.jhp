@@ -1,6 +1,7 @@
 // Canonical decomposition, stable ordering and composition from UAX #15.
 // Preserve malformed bytes as boundaries between valid UTF-8 runs.
-import "../arena.jhp" { Arena, Buffer, buffer, reserve, reserve_array, push }
+import "../arena.jhp" { Arena, Buffer, arena, release, buffer, reserve, reserve_array, push }
+import "../slice.jhp" { clone }
 import "../string.jhp" { append, view }
 import "../vec.jhp" as vec
 import "../utf8.jhp" { decode_at }
@@ -89,9 +90,16 @@ fn combine(a: i64, b: i64) -> i64 {
     hex(row, 5)
 }
 
-// Regular text normalization uses a byte in the existing mark padding.
-// Only mapped NFC carries the original source span through reordering.
-struct Mark(T) { code: u32, cc: u8, source: T }
+// A decomposed mark comes from one input scalar, at most four bytes.
+// Mapped NFC tracks its position through reordering. Plain NFC and NFD
+// use a byte in the existing padding and carry no source information.
+struct Mark(T) { code: u32, cc: u8, width: u8, start: T }
+
+fn mark_source(m: Mark(u32)) -> Span {
+    let start = m.start as i64
+    Span { start, end: start + m.width as i64 }
+}
+
 struct Sequence(T) {
     out: *Buffer
     compose: bool
@@ -102,8 +110,8 @@ struct Sequence(T) {
     unordered: bool
     temp: *Mark(T)
     space: i64
-    source: T
-    origin: T
+    source: Span
+    origin: Span
     trace: *Trace
 }
 
@@ -160,7 +168,7 @@ fn finish(comptime T: type, s: *Sequence(T), next: i64, may_join: bool) {
             if last < cc {
                 let joined = combine(s.starter, mark.code as i64)
                 if joined >= 0 {
-                    if comptime T == Span { s.origin = covering(s.origin, mark.source) }
+                    if comptime T == u32 { s.origin = covering(s.origin, mark_source(mark)) }
                     s.starter = joined
                     continue
                 }
@@ -172,7 +180,7 @@ fn finish(comptime T: type, s: *Sequence(T), next: i64, may_join: bool) {
         if kept == 0 && may_join {
             let joined = combine(s.starter, next)
             if joined >= 0 {
-                if comptime T == Span { s.origin = covering(s.origin, s.source) }
+                if comptime T == u32 { s.origin = covering(s.origin, s.source) }
                 s.starter = joined
                 return
             }
@@ -181,17 +189,17 @@ fn finish(comptime T: type, s: *Sequence(T), next: i64, may_join: bool) {
     if s.starter >= 0 {
         let before = s.out.len
         scalar(s.out, s.starter)
-        if comptime T == Span { record(s.trace, before, s.out.len, s.origin) }
+        if comptime T == u32 { record(s.trace, before, s.out.len, s.origin) }
     }
     var i = 0
     while i < kept {
         let before = s.out.len
         scalar(s.out, s.marks[i].code as i64)
-        if comptime T == Span { record(s.trace, before, s.out.len, s.marks[i].source) }
+        if comptime T == u32 { record(s.trace, before, s.out.len, mark_source(s.marks[i])) }
         i += 1
     }
     s.starter = next
-    if comptime T == Span { s.origin = s.source }
+    if comptime T == u32 { s.origin = s.source }
 }
 
 fn decompose(comptime T: type, s: *Sequence(T), cp: i64) {
@@ -216,7 +224,12 @@ fn decompose(comptime T: type, s: *Sequence(T), cp: i64) {
     if cc == 0 { finish(s, cp, (info & CHECK_NFC) != 0); return }
     if s.count > 0 && s.marks[s.count - 1].cc as i64 > cc { s.unordered = true }
     reserve_array(s.out.arena, &s.marks, s.count, &s.cap, s.count + 1)
-    s.marks[s.count] = Mark(T) { code: cp as u32, cc: cc as u8, source: s.source }
+    var mark = Mark(T) { code: cp as u32, cc: cc as u8, width: 0, start: zeroed(T) }
+    if comptime T == u32 {
+        mark.start = s.source.start as u32
+        mark.width = (s.source.end - s.source.start) as u8
+    }
+    s.marks[s.count] = mark
     s.count += 1
 }
 
@@ -231,12 +244,12 @@ fn normalize_to(comptime T: type, mem: *Arena, text: []u8, compose: bool, trace:
     var i = 0
     while (i as u64) < (text.len as u64) {
         let ch = decode_at(text, i)
-        if comptime T == Span { s.source = Span { start: i, end: i + ch.width } }
+        if comptime T == u32 { s.source = Span { start: i, end: i + ch.width } }
         if ch.valid { decompose(&s, ch.code) }
         else {
             finish(&s, -1, false)
             push(out, text[i] as i64)
-            if comptime T == Span { trace.covered = i + 1 }
+            if comptime T == u32 { trace.covered = i + 1 }
         }
         i += ch.width
     }
@@ -259,7 +272,12 @@ pub fn normalized(mem: *Arena, text: []u8, compose: bool) -> *Buffer {
 }
 
 struct Span { start: i64, end: i64 }
-struct Edit { output: Span, source: Span }
+
+// reserve(out, input.len) and all subsequent growth are bounded by the
+// arena's 1 GiB allocation limit. Positions, widths and counts fit u32.
+// Adjacent edits with equal widths form a run. The boundaries between
+// copies remain addressable even when millions of syllables compose.
+struct Edit { output: u32, source: u32, output_width: u32, source_width: u32, count: u32 }
 struct Trace { input: str, covered: i64, edits: *vec.Vec(Edit) }
 
 pub struct MappedText {
@@ -272,6 +290,24 @@ fn covering(a: Span, b: Span) -> Span {
     let start = if a.start < b.start { a.start } else { b.start }
     let end = if a.end > b.end { a.end } else { b.end }
     Span { start, end }
+}
+
+fn output_at(e: Edit, index: i64) -> i64 { e.output as i64 + e.output_width as i64 * index }
+fn source_at(e: Edit, index: i64) -> i64 { e.source as i64 + e.source_width as i64 * index }
+
+fn add_edit(edits: *vec.Vec(Edit), output: i64, source: i64, out_size: i64, size: i64) {
+    let rows = vec.view(edits)
+    let i = rows.len - 1
+    if i >= 0 && i < rows.len {
+        let e = rows[i]
+        if e.output_width as i64 == out_size && e.source_width as i64 == size &&
+            output_at(e, e.count as i64) == output && source_at(e, e.count as i64) == source {
+            rows[i].count += 1
+            return
+        }
+    }
+    vec.push(edits, Edit { output: output as u32, source: source as u32,
+        output_width: out_size as u32, source_width: size as u32, count: 1 })
 }
 
 // Aligned scalars with unchanged widths need no entry. A split source
@@ -297,19 +333,30 @@ fn record(t: *Trace, before: i64, after: i64, source: Span) {
     while start < prefix {
         let rows = vec.view(edits)
         let i = rows.len - 1
-        if i < 0 || i >= rows.len || rows[i].source.end <= start {
+        if i < 0 || i >= rows.len || source_at(rows[i], rows[i].count as i64) <= start {
             // The first part of a split scalar may have had the source
             // width and therefore lived in an implicit linear gap.
             first -= prefix - start
             break
         }
-        first = rows[i].output.start
-        prefix = rows[i].source.start
-        edits.len = i
+        // Keep any complete copies before the overlap. A composition
+        // can absorb just the last copy of an otherwise uniform run.
+        let e = rows[i]
+        let size = e.source_width as i64
+        let keep = if start > e.source as i64 && size > 0 { (start - e.source as i64) / size } else { 0 }
+        first = output_at(e, keep)
+        prefix = source_at(e, keep)
+        if keep == 0 { edits.len = i } else { rows[i].count = keep as u32 }
         if start > prefix { start = prefix }
     }
-    vec.push(edits, Edit { output: Span { start: first, end: after }, source: Span { start, end } })
+    add_edit(edits, first, start, after - first, end - start)
     t.covered = end
+}
+
+fn map_normalized(mem: *Arena, source: str) -> MappedText {
+    var trace = Trace { input: source, covered: 0, edits: vec.new(Edit, mem) }
+    let out = normalize_to(u32, mem, source, true, &trace)
+    MappedText { source, text: str(view(out)), edits: vec.view(trace.edits) }
 }
 
 // Both byte views borrow their storage. Inputs passing the quick check
@@ -318,9 +365,17 @@ pub fn mapped_nfc(mem: *Arena, source: str) -> MappedText {
     if !needs_work(source, true) {
         return MappedText { source, text: source, edits: zeroed([]Edit) }
     }
-    var trace = Trace { input: source, covered: 0, edits: vec.new(Edit, mem) }
-    let out = normalize_to(Span, mem, source, true, &trace)
-    MappedText { source, text: str(view(out)), edits: vec.view(trace.edits) }
+    // Long non-starter sequences can retain large temporary mark arrays.
+    // Avoid creating an extra arena for short strings. On larger inputs
+    // keep only the finished byte view and live edit runs in the caller.
+    if source.len <= 4096 { return map_normalized(mem, source) }
+    let scratch = arena()
+    defer release(scratch)
+    let result = map_normalized(scratch, source)
+    if result.edits.len == 0 && result.text == source {
+        return MappedText { source, text: source, edits: zeroed([]Edit) }
+    }
+    MappedText { source, text: str(clone(mem, result.text)), edits: clone(mem, result.edits) }
 }
 
 fn preceding(map: *MappedText, pos: i64) -> i64 {
@@ -329,10 +384,18 @@ fn preceding(map: *MappedText, pos: i64) -> i64 {
     var hi = edits.len
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        if mid >= 0 && mid < edits.len && edits[mid].output.start <= pos { lo = mid + 1 }
+        if mid >= 0 && mid < edits.len && edits[mid].output as i64 <= pos { lo = mid + 1 }
         else { hi = mid }
     }
     lo - 1
+}
+
+// An index equal to count denotes the following unchanged byte range.
+fn copy_at(e: Edit, pos: i64) -> i64 {
+    let width = e.output_width as i64
+    if width <= 0 { return e.count as i64 }
+    let index = (pos - e.output as i64) / width
+    if index < e.count as i64 { index } else { e.count as i64 }
 }
 
 // Positions outside an indivisible edit are exact. Round an interior
@@ -343,9 +406,12 @@ pub fn source_offset(map: *MappedText, pos: i64, right: bool) -> i64 {
     let i = preceding(map, pos)
     if i < 0 || i >= edits.len { return pos }
     let edit = edits[i]
-    if pos >= edit.output.end { return edit.source.end + (pos - edit.output.end) }
-    if right && pos > edit.output.start { return edit.source.end }
-    edit.source.start
+    let k = copy_at(edit, pos)
+    let output = output_at(edit, k)
+    let source = source_at(edit, k)
+    if k == edit.count as i64 { return source + (pos - output) }
+    if right && pos > output { return source + edit.source_width as i64 }
+    source
 }
 
 // A non-overlapping iterator must skip the rest of the same source span.
@@ -354,7 +420,8 @@ pub fn next_boundary(map: *MappedText, pos: i64) -> i64 {
     let edits = map.edits
     let i = preceding(map, pos)
     if i < 0 || i >= edits.len { return pos }
-    let out = edits[i].output
-    if out.start < pos && pos < out.end { return out.end }
+    let edit = edits[i]
+    let k = copy_at(edit, pos)
+    if k < edit.count as i64 && pos > output_at(edit, k) { return output_at(edit, k + 1) }
     pos
 }

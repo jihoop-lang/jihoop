@@ -47,12 +47,20 @@ the second.
   and its storage, the arena and the expression alive while iterating.
   Returned `Match.text` views borrow the original input.
 
+For many inputs, keep the compiled pattern in one arena and reset a
+separate input arena after each search. A view that passes the NFC quick
+check borrows the original bytes directly. Normalization uses a stable
+counting sort for out-of-order marks, so even long combining sequences
+take linear time to prepare. The byte map stores adjacent changes of
+equal input and output widths as one run with separate match boundaries.
+
 ## Keep pattern syntax intact
 
 `e\u0301` composes into `é`. Group boundaries, assertions, changes of flags,
 classes and quantifiers separate literal runs. Write `(?:e\u0301)+` to
 repeat the whole spelling. In `e\u0301+` the plus applies only to the
-combining mark. `[e\u0301]` still selects one of two scalars. Capture
+combining mark. Even `{1}` keeps the quantified literal separate from
+its neighbors. `[e\u0301]` still selects one of two scalars. Capture
 names keep their original spelling. NFC preserves compatibility
 distinctions such as `①` and `1`. Malformed bytes remain separate units.
 
