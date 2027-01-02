@@ -460,7 +460,15 @@ null pointer. In `{"x":1,"\u0078":2}`, both keys decode to `x`, so
 a C string and returns the first match. See the
 [JSON Lines example](../examples/script/jsonl.jhp).
 
-For repeated lookups, use `let rows = json.collect(mem, json.children(items))`
+For many lookups in a large object, build `let fields = json.index_fields(mem, row)`
+once. `json.lookup(fields, name)` returns the same node as
+`json.unique_field(row, name)` in O(log n) key comparisons. Sorting takes
+O(n log n) comparisons and one pointer per field in `mem`. The original
+tree stays in source order. Keep both the index and the unmodified tree
+alive during lookup. A missing arena, a missing node or a non-object
+produces an empty index. See the [field benchmark](../bench/json_fields.jhp).
+
+For repeated array lookups, use `let rows = json.collect(mem, json.children(items))`
 once. The resulting slice gives constant-time access to `rows[i]` when
 `0 <= i < rows.len`. Collection takes linear time and stores one pointer
 per remaining child in `mem`. It leaves the cursor in place. Reordering the

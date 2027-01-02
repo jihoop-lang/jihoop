@@ -464,7 +464,16 @@ release(mem)
 `json.field(row, "x")`는 첫 번째 값을 반환합니다.
 [JSON Lines 예제](../../examples/script/jsonl.jhp)를 참고하세요.
 
-인덱스로 여러 번 찾을 때는 `let rows = json.collect(mem, json.children(items))`로
+필드가 많은 객체에서 이름으로 여러 번 찾을 때는
+`let fields = json.index_fields(mem, row)`로 색인을 한 번 만드세요.
+`json.lookup(fields, name)`은 키를 O(log n)번 비교해
+`json.unique_field(row, name)`과 같은 노드를 돌려줍니다. 색인을 정렬할 때는
+키를 O(n log n)번 비교하고 `mem`에 필드마다 포인터 하나를 저장합니다.
+원본의 필드 순서는 그대로입니다. 조회하는 동안 색인과 트리를 해제하거나
+트리를 수정하지 마세요. 아레나나 노드가 없거나 입력이 객체가 아니면 색인이
+비어 있습니다. [필드 조회 벤치마크](../../bench/json_fields.jhp)도 참고하세요.
+
+배열의 원소를 인덱스로 여러 번 찾을 때는 `let rows = json.collect(mem, json.children(items))`로
 한 번만 모아 두세요. `0 <= i < rows.len`이면 `rows[i]`를 상수 시간에 읽을 수
 있습니다. 모으는 시간은 커서에 남은 자식 수에 비례하고, `mem`에 자식마다
 포인터 하나를 저장합니다. 커서 위치는 그대로이며 슬라이스 순서를 바꿔도

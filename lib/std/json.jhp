@@ -2,7 +2,8 @@
 pub import "internal/json.jhp" *
 import "arena.jhp" { Arena, Buffer, alloc, alloc_slice }
 import "bigint.jhp" as bigint
-import "bytes.jhp" { ascii_digit }
+import "bytes.jhp" { ascii_digit, compare, equal }
+import "sort/generic.jhp" { by }
 import "string.jhp" { view }
 import "input.jhp" { parse_int, parse_f64 }
 import "result.jhp" { Result, Ok, Err, result_or }
@@ -105,9 +106,20 @@ pub fn at(value: *Value, index: i64) -> *Value {
     child
 }
 
-// Compare counted bytes to a terminated key. Only JSON Pointer tokens
-// interpret ~0 and ~1. Decode once so ~01 names the two bytes ~1.
-fn matches_key(key: *u8, token: str, pointer_token: bool) -> bool {
+// Use the same byte order as compare, stopping at the key's terminator.
+// A counted name containing NUL cannot compare equal, even at the end.
+fn compare_name(key: *u8, name: str) -> i64 {
+    for i, c in name {
+        let k = key[i]
+        if k == 0 { return -1 }
+        if k != c { return (k as i64) - (c as i64) }
+    }
+    key[name.len] as i64
+}
+
+// Only JSON Pointer tokens interpret ~0 and ~1. Decode once so ~01
+// names the two bytes ~1.
+fn matches_token(key: *u8, token: str) -> bool {
     var j = 0
     var escaped = false
     for byte in token {
@@ -117,21 +129,23 @@ fn matches_key(key: *u8, token: str, pointer_token: bool) -> bool {
             else if c == '1' { c = '/' }
             else { return false }
             escaped = false
-        } else if pointer_token && c == '~' { escaped = true; continue }
+        } else if c == '~' { escaped = true; continue }
         if c == 0 || key[j] != c { return false }
         j += 1
     }
     !escaped && key[j] == 0
 }
 
-fn find_unique(value: *Value, token: str, pointer_token: bool) -> *Value {
+fn find_unique(value: *Value, token: str, comptime matches: fn(*u8, str) -> bool) -> *Value {
     if value == null || value.kind != OBJECT { return null }
     var found: *Value = null
-    for child in children(value) {
-        if matches_key(child.key, token, pointer_token) {
+    var child = value.first
+    while child != null {
+        if matches(child.key, token) {
             if found != null { return null }
             found = child
         }
+        child = child.next
     }
     found
 }
@@ -145,7 +159,48 @@ fn find_unique(value: *Value, token: str, pointer_token: bool) -> *Value {
 // > println(as_int(unique_field(row, "a/b")), unique_field(row, "x") == null)
 // > release(mem)
 pub fn unique_field(value: *Value, name: str) -> *Value {
-    find_unique(value, name, false)
+    find_unique(value, name, fn(key, token) => compare_name(key, token) == 0)
+}
+
+// A sorted view of one object's fields. The tree stays in source order.
+pub struct FieldIndex { private fields: []*Value }
+
+fn before(a: *Value, b: *Value) -> bool { compare(a.key, b.key) < 0 }
+
+// Prepare repeated lookups by name. The index stores one pointer per
+// field in mem. Keep the decoded tree alive and unchanged while using it.
+// Missing values and non-objects produce an empty index.
+// > import std.arena { arena, release }
+// > import std.json { decode, lookup, as_int }
+// > let mem = arena()
+// > let row = decode(mem, `{"a/b":42,"x":0,"x":1}`)
+// > let fields = index_fields(mem, row)
+// > println(as_int(lookup(fields, "a/b")), lookup(fields, "x") == null)
+// > release(mem)
+pub fn index_fields(mem: *Arena, value: *Value) -> FieldIndex {
+    if mem == null || value == null || value.kind != OBJECT { return zeroed(FieldIndex) }
+    let fields = collect(mem, children(value))
+    by(fields, before)
+    FieldIndex { fields }
+}
+
+// Find the same node as unique_field in logarithmically many comparisons.
+// Repeated names give null without hiding unrelated fields.
+pub fn lookup(index: FieldIndex, name: str) -> *Value {
+    let fields = index.fields
+    var lo = 0
+    var hi = fields.len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if compare_name(fields[mid].key, name) < 0 { lo = mid + 1 }
+        else { hi = mid }
+    }
+    // Lower bound finds the first possible match. Only the next field
+    // can make it ambiguous, even when sorting permutes equal keys.
+    if lo >= fields.len || compare_name(fields[lo].key, name) != 0 { return null }
+    let next = lo + 1
+    if 0 <= next < fields.len && equal(fields[lo].key, fields[next].key) { return null }
+    fields[lo]
 }
 
 fn pointer_child(value: *Value, token: str) -> *Value {
@@ -155,7 +210,7 @@ fn pointer_child(value: *Value, token: str) -> *Value {
         for c in token { if !ascii_digit(c) { return null } }
         return at(value, parse_int(token) |> result_or(-1))
     }
-    find_unique(value, token, true)
+    find_unique(value, token, matches_token)
 }
 
 // Borrow a decoded value by an RFC 6901 JSON Pointer. An empty pointer

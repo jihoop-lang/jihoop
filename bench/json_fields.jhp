@@ -1,0 +1,74 @@
+// Run with out/jihoop run -O3 bench/json_fields.jhp. Each row reads all
+// 8,192 fields in shuffled order. Include building the index once per
+// object. Exclude decoding and preparing the names for all three APIs.
+import std.arena { alloc_slice, arena, buffer, push, release }
+import std.json
+import std.sort { insertion_sort }
+import std.string { append, to_c, view }
+import std.testing { expect, fail }
+import std.time { monotonic_ns }
+
+const FIELDS = 8192
+
+struct Query { name: str, c_name: *u8 }
+
+fn timed(objects: []*json.Value, queries: []Query, mode: i64, expected: i64) -> i64 {
+    let mem = arena()
+    defer release(mem)
+    var total = 0
+    let start = monotonic_ns()
+    for row in objects {
+        if mode == 0 {
+            for i, q in queries { total += (i + 1) * json.integer(json.field(row, q.c_name)) }
+        } else if mode == 1 {
+            for i, q in queries { total += (i + 1) * json.integer(json.unique_field(row, q.name)) }
+        } else {
+            let index = json.index_fields(mem, row)
+            for i, q in queries { total += (i + 1) * json.integer(json.lookup(index, q.name)) }
+        }
+    }
+    let elapsed = monotonic_ns() - start
+    expect(total == expected && elapsed > 0)
+    elapsed
+}
+
+fn measure(n: i64) {
+    if n < 1 || n > FIELDS { fail("invalid object size") }
+    let mem = arena()
+    defer release(mem)
+    let queries = alloc_slice(Query, mem, n)
+    let b = buffer(mem)
+    push(b, '{')
+    var expected = 0
+    for i in 0..queries.len {
+        if i > 0 { push(b, ',') }
+        append(b, format(mem, f"\"key{i}\":{i}"))
+        let q = (i * 48271) & (n - 1)
+        let name = format(mem, f"key{q}")
+        queries[i] = Query { name, c_name: to_c(mem, name) }
+        expected += (i + 1) * q
+    }
+    push(b, '}')
+    let objects = alloc_slice(*json.Value, mem, FIELDS / n)
+    for i in 0..objects.len { objects[i] = json.decode(mem, str(view(b))) }
+    expected *= objects.len
+
+    // Discard one warmup per API, then rotate the first API on each trial.
+    var samples = zeroed([3][9]i64)
+    for trial in 0..10 {
+        for step in 0..3 {
+            let mode = (trial + step) % 3
+            let elapsed = timed(objects, queries, mode, expected)
+            if trial > 0 { samples[mode][trial - 1] = elapsed }
+        }
+    }
+    insertion_sort(samples[0][..])
+    insertion_sort(samples[1][..])
+    insertion_sort(samples[2][..])
+    println(n, objects.len, samples[0][4], samples[1][4], samples[2][4])
+}
+
+fn main() {
+    println("fields_per_object objects field_ns unique_field_ns index_and_lookup_ns")
+    for n in [8, 128, 1024, FIELDS] { measure(n) }
+}

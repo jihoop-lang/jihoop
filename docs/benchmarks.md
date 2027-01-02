@@ -290,6 +290,33 @@ breaks, encoding took about 4–5% longer with either function order.
 To repeat the table, use the JSON commands above at `38e0de6e` and
 substitute `fd473cae` and `d4b2a17e` for the two library revisions.
 
+### Repeated JSON object lookups
+
+The [field benchmark](../bench/json_fields.jhp) reads 8,192 fields in
+shuffled order and checks the weighted sum. Each object has distinct keys.
+`json.field` can stop at the first match. Both `json.unique_field` and
+`json.lookup` require the name to occur exactly once. For eight fields per
+object, the first-match scan was fastest. With 128 or more in this run,
+building one index per object and looking up all its fields took less time.
+
+| Fields per object | Objects | `field` (ms) | `unique_field` (ms) | `index_fields` + `lookup` (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 1,024 | 0.415 | 1.070 | 0.858 |
+| 128 | 64 | 6.035 | 14.345 | 2.131 |
+| 1,024 | 8 | 39.467 | 97.679 | 2.826 |
+| 8,192 | 1 | 390.157 | 862.329 | 5.360 |
+
+These [nine-trial medians](../bench/results/checked-programs/json-fields-cpu4.txt)
+include allocating and sorting the index. They exclude decoding and preparing
+the query strings. We ran on x86-64 Linux on 2 January 2027, pinned to CPU 4
+of an AMD EPYC 9V74. We discarded one warmup and rotated the order of the
+three methods. Use an available CPU on your machine.
+
+```sh
+out/jihoop build --offline -O3 bench/json_fields.jhp -o out/json-fields
+taskset -c 4 out/json-fields
+```
+
 ## Check time in the development compiler
 
 Both compilers checked the same inputs with `check --offline`. The two
