@@ -147,3 +147,90 @@ JSON 형식 버전 1에서 `tree[i]`는 `i + 1`번 상태를 만드는
 재구성과 모든 전이를 확인하는 단계마다 한도를 별도로 적용합니다.
 [테스트](../../tests/regex_automata.jhp)에서 전체 일치 검색 결과와 반례를
 대조하는 방법을 볼 수 있습니다.
+
+## 전체 전이 표 내보내기
+
+`full_machine(mem, source)`에 준비한 `*Program`이나 컴파일한 `*Regex`를
+넘기면 `Result(Machine, str)`를 반환합니다. 표의 데이터는 `mem`에 저장하므로
+원래 프로그램을 해제한 뒤에도 쓸 수 있습니다. 이 예제는 `true false`를
+출력합니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok }
+import std.utf8 { decode_at }
+
+fn run(m: regex.Machine, text: str) -> bool {
+    var state = 0
+    var pos = 0
+    while pos < text.len {
+        let ch = decode_at(text, pos)
+        var col = 0
+        for cut in m.cuts {
+            if cut.start > ch.code { break }
+            col = cut.column
+        }
+        let i = state * m.width + col
+        let next = m.next
+        if i < 0 || i >= next.len { return false }
+        state = next[i]
+        pos += ch.width
+    }
+    let bits = m.accepting
+    0 <= state < bits.len && bits[state]
+}
+
+let mem = arena()
+defer release(mem)
+if let Ok(code) = regex.prepare(mem, `(?i:k)\d+`) {
+    if let Ok(m) = regex.full_machine(mem, code) {
+        println(run(m, "K42"), run(m, "xK42"))
+    }
+}
+```
+
+0번 상태에서 시작하세요. 각 구간은 `start`부터 다음 구간의 시작값 직전까지이며
+첫 구간은 0에서 시작하고 마지막 구간의 끝은 0x110000 미만입니다. 입력은
+서로게이트 범위를 제외한 유니코드 스칼라입니다. `decode_at`은 잘못된 입력
+바이트마다 U+FFFD 하나를 반환합니다. 예제는 스칼라 이하인 마지막 시작값을
+찾습니다. 구간이 많으면 이진 검색을 쓰세요.
+
+`next`는 상태 `accepting.len`개와 열 `width`개로 이뤄진 행 우선 표입니다.
+모든 상태에서 전이가 같은 구간은 열을 공유하고 같은 열을 쓰는 이웃 구간은
+합칩니다. 각 상태에는 앵커와 단어 경계에 필요한 문맥이 들어 있습니다.
+입력을 모두 읽은 뒤 일치 여부를 검사하세요. 표 생성에도 위 검색 한도를
+적용합니다. 상태는 최대 16,384개, 열을 압축하기 전 전이는 최대
+1,048,576개입니다.
+
+## jproof로 큐비컬 증명 검사하기
+
+작은 정규식 두 개를 비교할 때 `prove --cubical`로 독립적인 Jihoop 파일을
+만들 수 있습니다. `--subset`, `--disjoint` 또는 기본값 `--equivalent`를
+고르세요. 실행 경로에 `jihoop`과 `jproof`가 있다면 다음 명령을 실행하세요.
+
+```sh
+jihoop regex prove --cubical --subset '\d+' '\w+' > digits.jhp
+jihoop check --cubical-proof digits.jcube digits.jhp
+jihoop regex prove --cubical --subset '\d+' '\w+' > expected.jhp
+jihoop check --cubical-goals expected.jgoals expected.jhp
+jproof digits.jcube expected.jgoals
+```
+
+마지막에 `matched expected cubical goals`가 출력됩니다. 다른 사람이 준
+증명을 검사할 때는 검증할 패턴 두 개와 관계를 직접 지정해서 예상 목표를
+생성하세요. 목표에는 입력 스칼라 분류 함수와 양쪽 전이 표가 포함됩니다.
+예를 들어 `a*`를 `b*`로 바꾸면 그래프 모양은 같아도 입력 분류가 달라집니다.
+
+생성된 `preserves` 정리는 임의 길이의 단어에 대한 귀납법을 사용합니다.
+빈 단어 분기마다 두 상태의 일치 여부를 검사합니다. 기호를 읽는 각 분기는
+두 기계가 실제로 이동한 상태 쌍에 귀납 가설을 적용해야 합니다. 두 번째
+정리는 입력 스칼라를 분류한 뒤 두 기계를 0번 상태에서 시작합니다.
+[큐비컬 검증기](kernel.md)는 이 모델에 대한 정리를 검사합니다. 유니코드
+표를 포함해 정규식 텍스트를 모델로 바꾸는 과정은 여전히 컴파일러와 표준
+라이브러리에 의존합니다.
+
+이 방식은 기계별 상태 64개, 도달 가능한 상태 쌍 64개, 서로 다른 공통 기호
+64개, 스칼라 구간 4,096개, 소스 256 KiB까지 지원합니다. 한도를 넘으면 종료
+코드 2를 반환합니다. 더 큰 그래프에는 별도 한도를 쓰는 JSON 증명서 방식을
+사용할 수 있습니다.

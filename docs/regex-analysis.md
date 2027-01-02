@@ -149,3 +149,91 @@ states, 1,048,576 transitions, 2,097,152 stored instruction references,
 1,048,576 range visits during alphabet construction. Replay separately
 budgets reconstruction and closure. The [tests](../tests/regex_automata.jhp)
 check witnesses against full matches and exercise these distinctions.
+
+## Export a complete transition table
+
+Use `full_machine(mem, source)` with a prepared `*Program` or a compiled
+`*Regex`. It returns `Result(Machine, str)`. The table owns its data in
+`mem` and can outlive the program. This example prints `true false`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok }
+import std.utf8 { decode_at }
+
+fn run(m: regex.Machine, text: str) -> bool {
+    var state = 0
+    var pos = 0
+    while pos < text.len {
+        let ch = decode_at(text, pos)
+        var col = 0
+        for cut in m.cuts {
+            if cut.start > ch.code { break }
+            col = cut.column
+        }
+        let i = state * m.width + col
+        let next = m.next
+        if i < 0 || i >= next.len { return false }
+        state = next[i]
+        pos += ch.width
+    }
+    let bits = m.accepting
+    0 <= state < bits.len && bits[state]
+}
+
+let mem = arena()
+defer release(mem)
+if let Ok(code) = regex.prepare(mem, `(?i:k)\d+`) {
+    if let Ok(m) = regex.full_machine(mem, code) {
+        println(run(m, "K42"), run(m, "xK42"))
+    }
+}
+```
+
+Start in state zero. Each cut starts a half-open interval ending at the
+next cut or 0x110000. The first start is zero. Inputs are Unicode scalars,
+excluding the surrogate range. `decode_at` yields one U+FFFD for each
+malformed input byte. The example looks up the last cut at or below the
+scalar. Use binary search for large interval lists.
+
+`next` is a row-major table with `accepting.len` states and `width` columns.
+Intervals share a column when every state takes the same transition.
+Adjacent intervals with equal columns merge. States retain the context
+needed for anchors and word boundaries. Only test the acceptance bit once
+the input ends. The search budgets above also apply to table construction,
+including 16,384 states and 1,048,576 transitions before column compression.
+
+## Check a cubical proof with jproof
+
+For a small pair of expressions, `prove --cubical` generates a standalone
+Jihoop file. Use `--subset`, `--disjoint` or the default `--equivalent`.
+With `jihoop` and `jproof` on your path, run
+
+```sh
+jihoop regex prove --cubical --subset '\d+' '\w+' > digits.jhp
+jihoop check --cubical-proof digits.jcube digits.jhp
+jihoop regex prove --cubical --subset '\d+' '\w+' > expected.jhp
+jihoop check --cubical-goals expected.jgoals expected.jhp
+jproof digits.jcube expected.jgoals
+```
+
+Expect `matched expected cubical goals`. To check a proof from someone
+else, generate the expected goals yourself from the patterns and relation
+you intend to check. The goals include the scalar classifier and both
+transition tables. Changing `a*` to `b*` can preserve the shape of a
+graph while changing its input classes.
+
+The generated `preserves` theorem uses induction over words of arbitrary
+length. Each empty-word branch checks the two acceptance bits. Every
+symbol branch must apply the induction hypothesis at the pair reached
+by both machines. The second theorem starts the machines at state zero
+on the classes of the input scalars. [Cubical replay](kernel.md) checks
+the theorem about these models. The translation from regex text to the
+models, including the Unicode tables, still relies on the compiler and
+standard library.
+
+This export supports up to 64 states per machine, 64 reachable pairs,
+64 distinct joint symbols, 4,096 scalar intervals and 256 KiB of source.
+Exceeding a limit exits with status 2. The JSON certificate path has its
+own budgets and remains available for larger graphs.
