@@ -41,6 +41,45 @@ separate scratch arena for the results if you want to reset it between
 matches. Saved groups remain valid across searches until their arena or
 the original input expires.
 
+## Reuse a cache for repeated yes or no questions
+
+When you only need to know whether an input matches, `lazy_dfa` can save
+work by remembering the transitions it has seen. Pass a prepared program
+or a compiled matcher. Keep the program alive and give each worker its
+own cache. The cache retains no input text.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok }
+
+let mem = arena()
+defer release(mem)
+if let Ok(code) = regex.prepare(mem, `#\d+`) {
+    let d = regex.lazy_dfa(mem, code)
+    for input in ["서울 #42", "#42", "#x"] {
+        let text = str(input)
+        println(regex.dfa_is_match(d, text), regex.dfa_full_match(d, text))
+    }
+}
+```
+
+This prints `true false`, `true true`, then `false false`. The first
+column checks for a match anywhere, the second checks the whole input.
+Use the ordinary matcher when you need a span or captures.
+
+`dfa_stats(d)` reports states, transitions and cache hits, including hits
+at the end of the input. A cache can store up to 1,024 states, 16,384
+transitions and 65,536 instruction references. If a limit is reached,
+construction takes too much work or a pattern uses an unsupported atom
+such as `\X`, the ordinary matcher retries the whole input and handles
+all future calls. Check `reason` and `fallbacks` for the cause and number
+of calls handled this way.
+
+Building the first transitions can cost more than a single search.
+Run `jihoop run --offline -O3 bench/regex.jhp` to [compare first queries
+and warmed batches](../bench/regex.jhp) on your machine.
+
 ## Replace or split
 
 Use `escape(mem, text)` to quote literal input for insertion into a

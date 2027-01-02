@@ -39,6 +39,44 @@
 초기화하려면 별도 아레나를 쓰세요. 다시 검색해도 원본과 결과 아레나가
 살아 있는 동안 저장한 그룹은 유효합니다.
 
+## 일치 여부를 반복해서 확인할 때 캐시 쓰기
+
+일치 여부만 필요할 때는 `lazy_dfa`로 한 번 계산한 상태 전이를 재사용할
+수 있습니다. 준비한 프로그램이나 컴파일한 정규식을 넘기세요. 캐시를
+쓰는 동안 프로그램을 유지하고 작업자마다 별도 캐시를 사용하세요.
+입력 문자열은 캐시에 남지 않습니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok }
+
+let mem = arena()
+defer release(mem)
+if let Ok(code) = regex.prepare(mem, `#\d+`) {
+    let d = regex.lazy_dfa(mem, code)
+    for input in ["서울 #42", "#42", "#x"] {
+        let text = str(input)
+        println(regex.dfa_is_match(d, text), regex.dfa_full_match(d, text))
+    }
+}
+```
+
+차례로 `true false`, `true true`, `false false`가 출력됩니다. 첫 열은
+일치하는 부분이 있는지, 둘째 열은 입력 전체가 일치하는지 보여 줍니다.
+일치 범위나 캡처가 필요하면 일반 매처를 쓰세요.
+
+`dfa_stats(d)`는 상태 수와 전이 수, 입력 끝을 포함한 캐시 적중 횟수를
+알려 줍니다. 캐시 하나에는 상태 최대 1,024개, 전이 16,384개, 명령 참조
+65,536개를 저장합니다. 저장 한도나 계산량 한도에 도달하거나 `\X`처럼
+캐시에서 지원하지 않는 요소를 만나면 일반 매처로 처음부터 다시 검사하고
+이후에도 일반 매처를 씁니다. `reason`에서 이유를, `fallbacks`에서 이렇게
+처리한 호출 횟수를 확인하세요.
+
+처음 전이를 계산하는 비용이 한 번 검색하는 비용보다 클 수 있습니다.
+`jihoop run --offline -O3 bench/regex.jhp`로 [첫 검색과 캐시를 채운 뒤의
+반복 검색](../../bench/regex.jhp)을 직접 비교해 보세요.
+
 ## 치환과 분할
 
 `escape(mem, text)`로 일반 문자열을 이스케이프하면 문자 클래스 바깥에서
