@@ -1165,6 +1165,10 @@ signatures, types and checked proofs. On a changed program, the checker
 rebuilds modules binding `main` or `_start` and lowers runtime functions
 again. Work limits and statistics apply to each check's new work.
 
+Two imports can reach the same file through hard links. If a new import
+through a directory listed in `verified()` adds proof requirements to a
+cached module, the checker reloads the graph without reusing prior results.
+
 The cache lives in memory for this process only. To bound retained
 history, the checker starts fresh after retaining another 128 MiB of
 changed inputs and their results.
