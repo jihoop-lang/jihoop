@@ -42,7 +42,8 @@ out/jihoop learn --ko
 컴파일 오류가 나면 `out/jihoop fix --ko hello.jhp`로
 [수정 제안을 미리 보세요](docs/ko/compiler.md#수정-제안-미리-보고-적용하기).
 패치를 확인한 다음 `out/jihoop fix --write hello.jhp`를 쓰면 검사를 통과한
-코드를 저장합니다.
+코드를 저장합니다. 편집기에서 [오류 모두 수정](docs/ko/compiler.md#현재-파일의-오류-모두-수정)을
+선택하면 저장 전인 파일을 검사해 변경 사항을 한 번에 제안합니다.
 
 Jihoox용 사용자 프로그램은
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`로 빌드하세요.
@@ -114,9 +115,22 @@ jihoop doc --ko start
 jihoop search --ko 커널
 ```
 
+컴파일러를 빌드한 뒤 저장소 루트에서 다음 명령을 실행해 보세요.
+
+| 명령 | 확인할 내용 |
+| --- | --- |
+| `out/jihoop check --timings examples/verified_common_prefix.jhp` | [두 슬라이스가 처음으로 다른 위치](docs/ko/verified-workflows.md#처음으로-다른-위치-찾기)를 증명하면서 [단계별 검사 시간](docs/ko/compiler.md#검사-시간-측정하기)을 봅니다. |
+| `out/jihoop fmt --diff --recursive examples/learn` | 디렉터리 전체의 [서식 변경 내역](docs/ko/compiler.md#소스-서식-정리)을 미리 봅니다. 고칠 부분이 없으면 아무것도 출력하지 않습니다. |
+| `out/jihoop test --offline --report-junit out/hello.xml programs/hello` | 인사 예제의 테스트 결과를 [CI용 JUnit XML](docs/ko/testing.md#ci용-junit-xml)로 저장합니다. |
+
 기본 설정으로 빌드한 `examples/hello.jhp`는 리눅스 x86-64에서 818바이트,
 AArch64에서 828바이트입니다. 다섯 호스트 타깃에서 인사 예제와 증명 검사기,
 컴파일러를 빌드한 [전체 파일 크기](docs/ko/optimization.md#코드-크기)를 비교해 보세요.
+
+[편집기와 컴파일러 벤치마크](docs/ko/benchmarks.md#편집기-요청-분기-실행과-안전성-검사)에서는
+한 번에 12,001곳의 이름 바꾸기, 정의로 이동하기, 연속된 정수 키를 쓰는 `match`
+실행과 컴파일러 자체 검사 시간을 비교합니다. 작은 입력에서 느려진 경우도
+포함해 측정값과 재현 명령을 볼 수 있습니다.
 
 [검사 시간 벤치마크](docs/ko/benchmarks.md#개발-버전의-검사-시간)에서는
 두 버전의 컴파일러로 Jihoop과 Jem의 같은 소스를 검사합니다. 측정 명령에

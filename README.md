@@ -50,6 +50,8 @@ with `out/jihoop repl --en`.
 When a file fails to compile, [preview the suggested fixes](docs/compiler.md#preview-and-apply-fixes)
 with `out/jihoop fix hello.jhp`. Review the patch, then use
 `out/jihoop fix --write hello.jhp` to save a version that passes the check.
+In an editor, [Fix All](docs/compiler.md#fix-all-in-the-current-file) checks the
+unsaved file and proposes the changes in one edit.
 
 ### Make an array of squares
 
@@ -480,6 +482,11 @@ The default build of `examples/hello.jhp` is 818 bytes on Linux x86-64
 and 828 bytes on Linux AArch64. [Compare whole files](docs/optimization.md#code-size)
 for the greeting, proof checker and compiler on five hosted targets.
 
+The [editor and compiler benchmarks](docs/benchmarks.md#editor-requests-dispatch-and-safety-checks)
+measure a rename with 12,001 edits, definition lookups, dense integer `match`
+expressions and the time to check the compiler itself. The raw samples and
+commands include small inputs where a change cost more time.
+
 The [check time benchmark](docs/benchmarks.md#check-time-in-the-development-compiler)
 compares compiler versions on Jihoop, Jem and generated programs of
 increasing size. Use `--source FILE` to measure your own project.
@@ -500,6 +507,8 @@ to compare a local build. Both suites check every timed result.
 | Command | What it does |
 | --- | --- |
 | `./bootstrap/stage1` | Verify the bundled seed and build `out/jihoop` from source. |
+| `out/jihoop check --timings examples/verified_common_prefix.jhp` | [Time each phase](docs/compiler.md#time-a-check) while proving [where two slices first differ](docs/verified-workflows.md#find-the-first-difference). |
+| `out/jihoop fmt --diff --recursive examples/learn` | [Preview formatting changes](docs/compiler.md#format-source) in a directory. A clean tree prints nothing. |
 | `out/jihoop -C testing/terminal fetch` | Fetch the locked terminal test helpers once with Git. |
 | `out/jihoop ci --offline` | Check the compiler and checker, run native tests at both optimization levels and exercise the package example. |
 | `out/jihoop test --show tasks/starter` | Inspect the native project test before running it. |
@@ -508,6 +517,7 @@ to compare a local build. Both suites check every timed result.
 | `out/jihoop test --list programs` | Browse individual program checks with source locations. |
 | `out/jihoop test --show programs/hello` | Show the greeting test without running it. |
 | `out/jihoop test programs/hello` | Run this one case. Use `out/jihoop test programs` for the group. |
+| `out/jihoop test --offline --report-junit out/hello.xml programs/hello` | Save a [JUnit report](docs/testing.md#junit-xml-for-ci) for CI. |
 | `out/jihoop test interfaces signature-errors private-fields callbacks callback-errors` | Check module contracts, field access and specialization over named functions. |
 | `out/jihoop test native-os native-fields` | Check target names, child processes, nonblocking I/O and native handle access. |
 | `out/jihoop test cc cc-driver cc-errors` | Exercise C programs, mixed builds and diagnostics. |
