@@ -923,6 +923,7 @@ see the fields of `Point` that are visible here. The same works after
 replaces the whole name.
 
 After `import std`, type `std.io.pr` to complete `println` or `print_int`.
+Comments between names and dots are allowed, as in `std. /* output */ io.pr`.
 Each dot follows the [module's public names](modules.md#publish-an-interface),
 including re-exports. Inside a module you can also complete private helpers
 by name. A local alias from `open std { io as console }` makes `console.`

@@ -219,18 +219,59 @@ fn access_dot(data: *u8, end: i64) -> bool {
     end > 0 && data[end - 1] == '.' && (end < 2 || data[end - 2] != '.')
 }
 
+// A line comment may end with a valid name or dot. Only skip spans from
+// the document's lexer, including nested comments and text inside holes.
+fn path_comment(d: *Document, at: i64) -> facts.Span {
+    if d.lexemes != null {
+        var r = facts.lexeme_reader(d.lexemes, d.lexeme_size, at)
+        var t = zeroed(facts.Record)
+        if facts.next(&r, &t) && t.tag == facts.LEX_COMMENT && t.site.start <= at { return t.site }
+    }
+    zeroed(facts.Span)
+}
+
+// Most paths need no lexer request. A block comment must end in */
+// and a line comment must have // before a skipped newline.
+fn possible_comment(data: *u8, end: i64, pos: i64) -> bool {
+    if end < 2 { return false }
+    if data[end - 1] == '/' && data[end - 2] == '*' { return true }
+    var i = end
+    while i < pos && data[i] != 10 { i += 1 }
+    if i == pos { return false }
+    i = end
+    while i >= 2 && data[i - 1] != 10 {
+        if data[i - 1] == '/' && data[i - 2] == '/' { return true }
+        i -= 1
+    }
+    false
+}
+
+fn before_path(w: *Server, d: *Document, pos: i64) -> i64 {
+    let data = d.text.data
+    var at = pos
+    var end = before_space(data, at)
+    while possible_comment(data, end, at) {
+        if !load_lexemes(w, d) { break }
+        let gap = path_comment(d, end - 1)
+        if gap.size == 0 { break }
+        at = gap.start
+        end = before_space(data, at)
+    }
+    end
+}
+
 // Only the first name in a path can come from the lexical scope. For
 // std.io.println follow each checked public table. Never try 'io' as a
 // standalone alias after a missing, private or non-module receiver.
-fn path_binding(a: *Arena, f: *File, end: i64) -> *facts.Record {
-    let data = f.text.data
+fn path_binding(w: *Server, a: *Arena, d: *Document, f: *File, end: i64) -> *facts.Record {
+    let data = d.text.data
     var first = end
     var start = word_start(data, end)
     if start == end { return null }
     while true {
-        let left = before_space(data, start)
+        let left = before_path(w, d, start)
         if !access_dot(data, left) { break }
-        first = before_space(data, left - 1)
+        first = before_path(w, d, left - 1)
         start = word_start(data, first)
         if start == first { return null }
     }
@@ -239,7 +280,13 @@ fn path_binding(a: *Arena, f: *File, end: i64) -> *facts.Record {
     while i < end {
         var entry = exports(f.graph, r)
         if entry == null { return null }
-        while i < end && (ascii_space(data[i]) || data[i] == '.') { i += 1 }
+        while i < end {
+            if ascii_space(data[i]) || data[i] == '.' { i += 1; continue }
+            if data[i] != '/' { break }
+            let gap = path_comment(d, i)
+            if gap.size == 0 || gap.start != i { return null }
+            i += gap.size
+        }
         let word = i
         while i < end && name_byte(data[i]) { i += 1 }
         if word == i { return null }
@@ -254,8 +301,8 @@ fn path_binding(a: *Arena, f: *File, end: i64) -> *facts.Record {
     r
 }
 
-fn complete_qualified(c: *Choices, f: *File, dot: i64) {
-    let owner = path_binding(c.output.arena, f, before_space(f.text.data, dot))
+fn complete_qualified(w: *Server, c: *Choices, d: *Document, f: *File, dot: i64) {
+    let owner = path_binding(w, c.output.arena, d, f, before_path(w, d, dot))
     if owner == null { return }
     if owner.kind == facts.MODULE {
         var member = exports(f.graph, owner)
@@ -271,7 +318,7 @@ fn complete_qualified(c: *Choices, f: *File, dot: i64) {
     }
 }
 
-fn completions(w: *Server, b: *Buffer, d: *Document, at: i64, limit: i64) {
+fn completions(w: *Server, b: *Buffer, d: *Document, g: *Graph, at: i64, limit: i64) {
     let data = d.text.data
     let start = word_start(data, at)
     var c = zeroed(Choices)
@@ -289,20 +336,20 @@ fn completions(w: *Server, b: *Buffer, d: *Document, at: i64, limit: i64) {
         c.range = as_c_string(range)
     }
     push(b, 91)
-    let left = before_space(data, start)
+    let left = before_path(w, d, start)
     let dot = access_dot(data, left)
     var receiver: *facts.Record = null
-    if d.graph.root != null && dot {
-        let detail = details_at(b.arena, w, d.graph.root, left - 1)
+    if g.root != null && dot {
+        let detail = details_at(b.arena, w, g.root, left - 1)
         if detail != null { receiver = &detail.record }
     }
     if receiver != null && receiver.tag == facts.BUILTIN {
         offer(&c, "len", receiver.detail, facts.FIELD)
     } else if receiver != null && receiver.tag == facts.RECEIVER {
-        complete_members(&c, receiver.target, d.graph.files[receiver.target.file], receiver.scope != 0)
-    } else if d.graph.root != null {
-        if dot { complete_qualified(&c, d.graph.root, left - 1) }
-        else { scope_names(b.arena, d.graph.root, at, &c, null); }
+        complete_members(&c, receiver.target, g.files[receiver.target.file], receiver.scope != 0)
+    } else if g.root != null {
+        if dot { complete_qualified(w, &c, d, g.root, left - 1) }
+        else { scope_names(b.arena, g.root, at, &c, null); }
     }
     if !dot {
         if left >= 2 && data[left - 2] == '-' && data[left - 1] == '>' {
@@ -453,15 +500,14 @@ fn signature_parameters(b: *Buffer, label: *u8, open: i64) -> i64 {
     count
 }
 
-fn signature(w: *Server, b: *Buffer, d: *Document, call: Group) {
-    let f = d.graph.root
+fn signature(w: *Server, b: *Buffer, d: *Document, f: *File, call: Group) {
     if f == null { return }
     let end = call.before
     if end == 0 { return }
     var hit = selected(w, f, end - 1)
     if hit.ambiguous { return }
     var choices = inspect_reference(b.arena, w, f, &hit, end - 1)
-    if hit.definition == null { hit.definition = path_binding(b.arena, f, end) }
+    if hit.definition == null { hit.definition = path_binding(w, b.arena, d, f, end) }
     if hit.definition == null { return }
     var written = zeroed(Entry)
     if choices == null {
@@ -601,18 +647,16 @@ fn suggest(w: *Server, b: *Buffer, d: *Document, at: i64, help: bool) {
     if help && cursor.call.before == 0 { return }
     let g = if suffix != null { check_draft(w, d, at, cursor, suffix) } else { null }
     if g == null {
-        if !help { completions(w, b, d, at, COMPLETION_LIMIT) }
-        else { signature(w, b, d, cursor.call) }
+        if !help { completions(w, b, d, d.graph, at, COMPLETION_LIMIT) }
+        else { signature(w, b, d, d.graph.root, cursor.call) }
         return
     }
-    // Keep the original text for cursor positions and replacement ranges.
-    var draft = *d
-    draft.graph = g
+    // Resolve against the draft, keeping the original text and lexer cache.
     let items = if help { buffer(b.arena) } else { b }
     let hint = if help { b } else { buffer(b.arena) }
     if cursor.in_text { append_string(items, "[]") }
-    else { completions(w, items, &draft, at, if help { DRAFT_ANSWER_LIMIT } else { COMPLETION_LIMIT }) }
-    if cursor.call.before != 0 { signature(w, hint, &draft, cursor.call) }
+    else { completions(w, items, d, g, at, if help { DRAFT_ANSWER_LIMIT } else { COMPLETION_LIMIT }) }
+    if cursor.call.before != 0 { signature(w, hint, d, g.root, cursor.call) }
     release(g.mem)
     saved.document = d
     saved.at = at
