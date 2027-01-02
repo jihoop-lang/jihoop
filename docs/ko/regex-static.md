@@ -43,8 +43,10 @@ match regex.static_extract(Ticket, mem, TICKET, "서울-42") {
   넣습니다. `regex.load(mem, IMAGE)`는 새 검색기를 `Result`로 돌려줍니다.
   [전체 예제](../../examples/script/regex_static.jhp)에서 확인하세요.
 
-세 함수는 직접 호출해야 합니다. 가져올 때 별칭을 붙여도 됩니다.
-실행 중에 받은 패턴에는 `compile(mem, pattern)`을 쓰세요.
+세 함수는 직접 호출해야 합니다. 가져올 때 붙인 별칭이나
+`let pattern: str = TICKET`처럼 값을 바꿀 수 없는 바인딩은 원래 리터럴과
+소스 위치를 유지합니다. 가변 바인딩이나 실행 중에 계산한 패턴에는
+`compile(mem, pattern)`을 쓰세요.
 
 ## 컴파일한 데이터 재사용하기
 

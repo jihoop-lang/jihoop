@@ -43,8 +43,10 @@ Pattern offsets count decoded UTF-8 bytes from zero.
   `regex.load(mem, IMAGE)` returns a fresh matcher as a `Result`.
   See the [complete example](../examples/script/regex_static.jhp).
 
-These three static calls must be direct. An import alias works. Use
-`compile(mem, pattern)` for a pattern supplied at run time.
+These three static calls must be direct. Import aliases and immutable
+bindings such as `let pattern: str = TICKET` keep the original literal
+and its source position. Use `compile(mem, pattern)` for a mutable
+binding or a pattern computed at run time.
 
 ## Reusing compiled data
 
