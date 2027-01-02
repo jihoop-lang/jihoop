@@ -374,9 +374,19 @@ struct Cursor {
     inner: Group, call: Group, in_text: bool, in_hole: bool
 }
 
+// Remember at most one line start per KiB of an unchanged document.
+// Outside comments, quotes and interpolation holes the last token and
+// the open groups fully describe the prefix. Deeper groups still use
+// the ordinary scan, starting at the previous usable line.
+const CURSOR_STEP = 1024
+const CURSOR_GROUPS = 4
+struct CursorPoint {
+    at: i64, token: i64, depth: i64, groups: [CURSOR_GROUPS]Group
+}
+
 // Find the innermost call at the cursor even when its ')' is still
 // missing. Do not count commas inside comments, strings or nested groups.
-fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
+fn scan_cursor(data: *u8, end: i64, suffix: *Buffer, points: [var]CursorPoint) -> Cursor {
     var cursor = zeroed(Cursor)
     var stack = zeroed([128]Group)
     var depth = 0
@@ -386,6 +396,19 @@ fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
     var holes = 0
     var token = 0
     var i = 0
+    var page = end / CURSOR_STEP
+    while 0 < page <= points.len {
+        let p = &points[page - 1]
+        let saved = p.depth
+        if 0 < p.at <= end && 0 <= saved <= CURSOR_GROUPS {
+            i = p.at
+            token = p.token
+            depth = saved
+            for j, group in p.groups { stack[j] = group }
+            break
+        }
+        page -= 1
+    }
     while i < end {
         let c = data[i]
         i += 1
@@ -415,7 +438,19 @@ fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
             continue
         }
         if i < end && c == '/' && data[i] == '*' { comments = 1; i += 1; continue }
-        if ascii_space(c) { continue }
+        if ascii_space(c) {
+            if c == 10 && holes == 0 && depth <= CURSOR_GROUPS {
+                let n = i / CURSOR_STEP
+                if 0 < n <= points.len && points[n - 1].at == 0 {
+                    let p = &points[n - 1]
+                    p.at = i
+                    p.token = token
+                    p.depth = depth
+                    for j in 0..CURSOR_GROUPS { p.groups[j] = stack[j] }
+                }
+            }
+            continue
+        }
         let before = token
         token = i
         if c == 34 || c == 39 || c == 96 {
@@ -465,6 +500,13 @@ fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
         if previous == ')' || previous == ']' { break }
     }
     cursor
+}
+
+fn document_cursor(d: *Document, at: i64, suffix: *Buffer) -> Cursor {
+    if at >= CURSOR_STEP && d.cursors.len == 0 {
+        d.cursors = alloc_slice(CursorPoint, d.mem, d.text.size / CURSOR_STEP)
+    }
+    scan_cursor(d.text.data, at, suffix, d.cursors)
 }
 
 fn signature_parameters(b: *Buffer, label: *u8, open: i64) -> i64 {
@@ -572,11 +614,11 @@ fn close_interpolation(text: *wire.Text, at: i64, end: i64, suffix: *Buffer) -> 
 
 // Close calls and subscripts on the current line if they are still open
 // at EOF. A later ')' in a multiline call must be allowed to close it.
-fn close_groups(text: *wire.Text, at: i64, end: i64, suffix: *Buffer) -> i64 {
+fn close_groups(d: *Document, at: i64, end: i64, suffix: *Buffer) -> i64 {
     suffix.len = 0
-    let tail = scan_cursor(text.data, end, suffix)
+    let tail = document_cursor(d, end, suffix)
     if suffix.len == 0 || tail.in_hole || tail.inner.open >= at || tail.inner.close == '}' { return end }
-    let stop = wire.line_end(text, wire.line_at(text, at))
+    let stop = wire.line_end(&d.text, wire.line_at(&d.text, at))
     if stop >= end { return end }
     // A pending '(' or '[' can hide the function's existing closing brace.
     // Leave the enclosing block and any subsequent declarations in place.
@@ -608,7 +650,7 @@ fn check_draft(w: *Server, d: *Document, at: i64, cursor: Cursor, suffix: *Buffe
     let eof = end
     if at != end {
         if cursor.in_hole && !cursor.in_text && close_interpolation(&d.text, at, end, suffix) { end = at }
-        else { end = close_groups(&d.text, at, end, suffix) }
+        else { end = close_groups(d, at, end, suffix) }
     }
     let limit = document_limit(w, d)
     if suffix.len == 0 || d.text.size + suffix.len > limit { return null }
@@ -618,9 +660,10 @@ fn check_draft(w: *Server, d: *Document, at: i64, cursor: Cursor, suffix: *Buffe
     append(text, d.text.data + end, d.text.size - end)
     if end < eof {
         // Once the call is closed, a later brace can close its own block.
-        // Supply only delimiters still missing at EOF.
+        // Supply only delimiters still missing at EOF. Never save cursor
+        // positions from this edited copy in the original document.
         suffix.len = 0
-        scan_cursor(text.data, text.len, suffix)
+        scan_cursor(text.data, text.len, suffix, zeroed([var]CursorPoint))
         if text.len + suffix.len <= limit { append(text, suffix.data, suffix.len) }
     }
     var draft = *d
@@ -642,7 +685,7 @@ fn suggest(w: *Server, b: *Buffer, d: *Document, at: i64, help: bool) {
         if reply.len != 0 { append(b, reply.data, reply.len); return }
     }
     let suffix = if !d.graph.complete && d.graph.root != null { buffer(b.arena) } else { null }
-    let cursor = scan_cursor(d.text.data, at, suffix)
+    let cursor = document_cursor(d, at, suffix)
     if !help && cursor.in_text { append_string(b, "[]"); return }
     if help && cursor.call.before == 0 { return }
     let g = if suffix != null { check_draft(w, d, at, cursor, suffix) } else { null }
