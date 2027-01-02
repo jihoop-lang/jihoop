@@ -643,6 +643,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 | [현재 인수 확인](#호출-도움말) | `textDocument/signatureHelp` |
 | [추론한 타입을 이름 옆에 표시](#인레이-힌트) | `textDocument/inlayHint` |
 | [이름과 필드 자동 완성](#식-안에서-자동-완성) | `textDocument/completion` |
+| [정규식 편집](#정규식-편집) | `textDocument/completion`, `textDocument/hover` |
 | [호출별 타입 확인](#제네릭-함수-호출) | `textDocument/hover` |
 | [사용처 찾기](#참조-찾기와-이름-변경) | `textDocument/references` |
 | [이름 바꾸기](#참조-찾기와-이름-변경) | `textDocument/rename` |
@@ -897,6 +898,45 @@ println(total // answer
 현재 위치에서 접근 가능한 `Point`의 필드를 확인하세요. `make_point().` 뒤에서도
 같은 방법을 쓸 수 있습니다. 필드 이름 중간에서 자동 완성을 선택하면 이름 전체를
 바꿉니다.
+
+### 정규식 편집
+
+[정규식 패턴](regex.md)을 편집할 때 양쪽 백틱을 남겨 두세요. 아래 예제는
+`42 봄`을 출력합니다. 패턴 안의 `이름`에 마우스를 올리면 캡처 번호와 필드
+타입이 보입니다. **정의로 이동**을 실행하면 `Label`의 필드 선언을 엽니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok }
+
+struct Label { id: u64, 이름: str }
+
+let mem = arena()
+defer release(mem)
+let rule = `(?<id>\d+)-(?<이름>\p{Hangul}+)`
+if let Ok(label) = regex.static_extract(Label, mem, rule, "42-봄") {
+    println(label.id, label.이름)
+}
+```
+
+- 역슬래시를 입력하면 이스케이프를 제안합니다. `(?` 뒤에서 자동 완성을
+  요청하면 그룹 문법과 플래그가 보입니다. `\b`는 문자 클래스 안에서는
+  백스페이스를, 밖에서는 ASCII 단어 경계를 뜻합니다.
+- `\p{` 또는 `\P{` 뒤에서 자동 완성을 요청해 유니코드 속성을 찾아보세요.
+  중괄호 안에 `Script=` 또는 `gc=`를 입력하면 해당 종류의 속성만 보입니다.
+- [`static_extract`](regex-static.md)에서 `(?<` 뒤에 커서를 놓고 자동 완성을
+  요청하면 아직 캡처하지 않은 공개 필드를 제안합니다. 필드 이름을 바꿀 때는
+  문자열 안의 캡처 이름도 함께 고치세요.
+
+서버는 별칭으로 가져온 함수를 포함해 `std.regex`로 확인된 호출에서 패턴을
+검사합니다. 큰따옴표나 백틱으로 쓴 리터럴과 이름을 붙인 문자열 상수도 검사합니다.
+`compile`, `prepare`와 두 함수의 `_nfc` 버전, `compile_with_lookaround`에서
+문법 오류가 나면 프로그램이 직접 처리할 수 있으므로 편집기에서는 힌트로
+표시합니다. [정적 함수](regex-static.md)에서는 컴파일 오류로 보고합니다.
+큰따옴표 안의 이스케이프도 소스에 적힌 위치에 맞춰 표시합니다.
+패턴 안에서 구문 강조, 마우스 도움말, 자동 완성을 사용하려면 백틱 문자열을
+쓰세요. 테마에서 `regexp` 토큰에 별도 색을 지정할 수 있습니다.
 
 ### 제네릭 함수 호출
 

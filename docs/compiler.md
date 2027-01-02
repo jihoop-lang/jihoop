@@ -650,6 +650,7 @@ chooses the first supported entry in `general.positionEncodings`. For example,
 | [Check the current argument](#signature-help) | `textDocument/signatureHelp` |
 | [Show inferred types inline](#inlay-hints) | `textDocument/inlayHint` |
 | [Complete a name or field](#completion-in-expressions) | `textDocument/completion` |
+| [Edit a regular expression](#edit-a-regular-expression) | `textDocument/completion`, `textDocument/hover` |
 | [Inspect the type of a call](#generic-calls) | `textDocument/hover` |
 | [Find uses of a name](#references-and-rename) | `textDocument/references` |
 | [Rename a symbol](#references-and-rename) | `textDocument/rename` |
@@ -790,10 +791,10 @@ and share at least one token type with the server.
 
 The server supports `textDocument/semanticTokens/full` and
 `textDocument/semanticTokens/range` with relative positions in the negotiated
-encoding. It splits multiline comments and raw strings into one token per
-nonempty line. Requests use the current buffer and checked names from its
-imports. If a check fails, the server still highlights complete literals,
-comments, reserved words and names resolved before the error.
+encoding. It splits multiline comments and ordinary raw strings into one
+token per nonempty line. Requests use the current buffer and checked names
+from its imports. If a check fails, the server still highlights complete
+literals, comments, reserved words and names resolved before the error.
 
 Editors that advertise `textDocument.semanticTokens.requests.full.delta`
 can send the latest `resultId` as `previousResultId` in a
@@ -909,6 +910,46 @@ nested records. If `rows[0].point` is a `Point`, type `rows[0].point.` to
 see the fields of `Point` that are visible here. The same works after
 `make_point().`. Choosing a completion in the middle of a field name
 replaces the whole name.
+
+### Edit a regular expression
+
+Keep both backticks around a [regex pattern](regex.md) while editing it.
+This example prints `42 봄`. Hover over `이름` in the pattern to see the
+capture number and field type. Use **Go to Definition** to jump to the
+field in `Label`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok }
+
+struct Label { id: u64, 이름: str }
+
+let mem = arena()
+defer release(mem)
+let rule = `(?<id>\d+)-(?<이름>\p{Hangul}+)`
+if let Ok(label) = regex.static_extract(Label, mem, rule, "42-봄") {
+    println(label.id, label.이름)
+}
+```
+
+- Type a backslash to see escapes. Request completion after `(?` to see
+  group forms and flags. Inside a character class, `\b` means backspace.
+  Outside it, `\b` marks an ASCII word boundary.
+- Request completion after `\p{` or `\P{` to browse Unicode properties.
+  Try `Script=` or `gc=` inside the braces to narrow the choices.
+- In [`static_extract`](regex-static.md), request completion after `(?<`
+  to see public fields that still need a capture. When renaming a field,
+  update its capture in the string too.
+
+The server recognizes calls resolved to `std.regex`, including imports
+with aliases. It checks quoted and raw pattern literals, including named
+constants. Syntax errors in `compile`, `prepare`, their `_nfc` variants and
+`compile_with_lookaround` appear as hints because the program can handle
+the error. The [static functions](regex-static.md) report compiler errors.
+The server maps each position back to the source, including escapes in
+double quotes. Highlighting, hover and completion inside the pattern use
+raw strings. A theme can color the `regexp` tokens separately from strings.
 
 ### Generic calls
 
