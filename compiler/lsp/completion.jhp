@@ -101,21 +101,6 @@ fn visible(r: *facts.Record, at: i64, start: i64) -> bool {
     r.scope == 0 || (start <= r.site.start && r.site.start < at && at <= r.scope && (!local || at >= r.finish))
 }
 
-fn local_owner(f: *File, name: *u8, at: i64) -> *facts.Span {
-    var e = f.first
-    var owner: *facts.Span = null
-    let start = declaration_start(f, at)
-    while e != null {
-        let r = &e.record
-        if equal(r.name, name) && visible(r, at, start) {
-            if r.kind == facts.VARIABLE || r.kind == facts.PARAMETER { owner = &r.target }
-            else if r.kind == facts.ENUM { owner = &r.site }
-        }
-        e = e.next
-    }
-    owner
-}
-
 fn complete_members(c: *Choices, owner: facts.Span, type_file: *File, private_fields: bool) {
     var field = type_file.first
     while field != null {
@@ -128,98 +113,167 @@ fn complete_members(c: *Choices, owner: facts.Span, type_file: *File, private_fi
     }
 }
 
-fn complete_file(c: *Choices, f: *File, at: i64, qualifier: *u8) {
-    let qualified = qualifier[0] != 0
-    let start = declaration_start(f, at)
-    if qualified {
-        let owner = local_owner(f, qualifier, at)
-        if owner != null {
-            // A scalar or an unresolved parameter still shadows an import.
-            if !valid(f.graph, *owner) { return }
-            let type_file = f.graph.files[owner.file]
-            // Without a checked dot, the owner could be in a sibling
-            // module even when both declarations share one file.
-            complete_members(c, *owner, type_file, false)
-            return
-        }
-    } else {
-        // Bindings closest to the cursor take precedence over top-level
-        // declarations, imports and builtins.
-        var locals: *Entry = null
-        var item = f.first
-        while item != null {
-            let r = &item.record
-            if r.scope != 0 && r.kind != facts.FIELD && visible(r, at, start) { attach(c.output.arena, &locals, r) }
-            item = item.next
-        }
-        while locals != null {
-            let r = &locals.record
-            offer(c, r.name, r.detail, r.kind)
-            locals = locals.next
-        }
-    }
-    var i = 1
-    while i <= f.graph.count && c.count < 4096 {
-        let part = f.graph.files[i]
-        if part.module_id == f.module_id { complete_module(c, f, part, at, qualifier, start) }
-        i += 1
-    }
-    if qualified { return }
-    var builtin = f.graph.builtins
-    while builtin != null {
-        let r = &builtin.record
+// Look up a single name for a qualification or unfinished call, or list
+// choices in exactly the same scope order. Preserve the local spelling of
+// an import even when its signature comes from a different declaration.
+fn candidate(c: *Choices, g: *Graph, r: *facts.Record, name: *u8) -> bool {
+    if c == null { return equal(r.name, name) }
+    if r.tag != facts.IMPORT && r.tag != facts.EXPORT {
         offer(c, r.name, r.detail, r.kind)
-        builtin = builtin.next
+    } else if r.kind == facts.MODULE {
+        offer(c, r.name, "module", facts.MODULE)
+    } else if has_prefix(r.name, c.prefix) {
+        let def = declaration(g.files[r.target.file], r.target.start)
+        if def != null { offer(c, r.name, def.detail, def.kind) }
     }
+    false
 }
 
-fn complete_module(c: *Choices, f: *File, part: *File, at: i64, qualifier: *u8, start: i64) {
-    let qualified = qualifier[0] != 0
-    if !qualified {
-        var item = part.first
+fn module_names(c: *Choices, f: *File, owner: facts.Span, name: *u8) -> *facts.Record {
+    var item = f.first
+    while item != null {
+        let r = &item.record
+        item = item.next
+        if r.scope != 0 || r.kind == facts.FIELD { continue }
+        var parent = r.target
+        if r.kind == facts.MEMBER {
+            // A constructor is a sibling of its enum in the namespace.
+            let ty = declaration(f, parent.start)
+            if ty == null { continue }
+            parent = ty.target
+        }
+        if same_target(parent, owner) && candidate(c, f.graph, r, name) { return r }
+    }
+    null
+}
+
+fn scope_names(a: *Arena, f: *File, at: i64, c: *Choices, name: *u8) -> *facts.Record {
+    let start = declaration_start(f, at)
+    let locals = vec.new(*facts.Record, a)
+    var item = f.first
+    while item != null {
+        let r = &item.record
+        item = item.next
+        if r.scope != 0 && r.kind != facts.FIELD && visible(r, at, start) &&
+            (if c == null { equal(r.name, name) } else { has_prefix(r.name, c.prefix) }) {
+            vec.push(locals, r)
+        }
+    }
+    var i = locals.len
+    while i > 0 && i <= locals.len {
+        i -= 1
+        let r = locals.data[i]
+        if candidate(c, f.graph, r, name) { return r }
+    }
+    // A block-local open precedes declarations in the enclosing module.
+    item = f.imports
+    while item != null {
+        let r = &item.record
+        item = item.next
+        if r.scope != 0 && visible(r, at, start) && candidate(c, f.graph, r, name) { return r }
+    }
+    // A function can use private helpers of its own and enclosing
+    // namespaces. Siblings are accessible only through a public path.
+    var scope = declaration(f, start)
+    if scope != null && (scope.kind != facts.MODULE || at >= scope.finish) {
+        scope = if scope.target.file == f.id { declaration(f, scope.target.start) } else { null }
+    }
+    while scope != null && scope.kind == facts.MODULE {
+        let r = module_names(c, f, scope.site, name)
+        if r != null { return r }
+        if scope.target.file != f.id || scope.target.start >= scope.site.start { break }
+        scope = declaration(f, scope.target.start)
+    }
+    i = 1
+    while i <= f.graph.count && (c == null || c.count < 4096) {
+        let part = f.graph.files[i]
+        i += 1
+        if part.module_id != f.module_id { continue }
+        let own = module_names(c, part, zeroed(facts.Span), name)
+        if own != null { return own }
+        item = part.imports
         while item != null {
             let r = &item.record
-            if r.scope == 0 && r.kind != facts.FIELD && (r.target.file == 0 || r.kind == facts.MEMBER) {
-                offer(c, r.name, r.detail, r.kind)
-            }
             item = item.next
+            if r.scope == 0 && candidate(c, f.graph, r, name) { return r }
         }
     }
-    var imp = part.imports
-    while imp != null && c.count < 4096 {
-        let r = &imp.record
-        imp = imp.next
-        if (part != f && r.scope != 0) || !visible(r, at, start) { continue }
-        if !qualified && r.detail[0] != 0 {
-            offer(c, r.detail, "module", facts.MODULE)
-        } else if equal(r.detail, qualifier) && has_prefix(r.name, c.prefix) {
-            let def = declaration(f.graph.files[r.target.file], r.target.start)
-            if def != null { offer(c, r.name, def.detail, def.kind) }
-            else { offer(c, r.name, null, facts.MODULE) }
-        }
+    item = f.graph.builtins
+    while item != null {
+        if candidate(c, f.graph, &item.record, name) { return &item.record }
+        item = item.next
     }
+    null
+}
+
+fn exports(g: *Graph, r: *facts.Record) -> *Entry {
+    if r == null || r.kind != facts.MODULE { return null }
+    let site = if r.tag == facts.DECLARATION { r.site } else { r.target }
+    if !valid(g, site) { return null }
+    let members = g.files[site.file].exports
+    if members == null { return null }
+    value_or(map.get(members, site.start), null)
 }
 
 fn access_dot(data: *u8, end: i64) -> bool {
     end > 0 && data[end - 1] == '.' && (end < 2 || data[end - 2] != '.')
 }
 
-fn qualifier_at(a: *Arena, data: *u8, start: i64) -> *u8 {
-    let end = before_space(data, start)
-    if access_dot(data, end) {
-        let stop = before_space(data, end - 1)
-        let name = word_start(data, stop)
-        // In row.child. the last field is not a standalone import alias.
-        if access_dot(data, before_space(data, name)) { return "" }
-        return substring(a, data + name, stop - name)
+// Only the first name in a path can come from the lexical scope. For
+// std.io.println follow each checked public table. Never try 'io' as a
+// standalone alias after a missing, private or non-module receiver.
+fn path_binding(a: *Arena, f: *File, end: i64) -> *facts.Record {
+    let data = f.text.data
+    var first = end
+    var start = word_start(data, end)
+    if start == end { return null }
+    while true {
+        let left = before_space(data, start)
+        if !access_dot(data, left) { break }
+        first = before_space(data, left - 1)
+        start = word_start(data, first)
+        if start == first { return null }
     }
-    ""
+    var r = scope_names(a, f, start, null, substring(a, data + start, first - start))
+    var i = first
+    while i < end {
+        var entry = exports(f.graph, r)
+        if entry == null { return null }
+        while i < end && (ascii_space(data[i]) || data[i] == '.') { i += 1 }
+        let word = i
+        while i < end && name_byte(data[i]) { i += 1 }
+        if word == i { return null }
+        let name = substring(a, data + word, i - word)
+        while entry != null && !equal(entry.record.name, name) { entry = entry.next }
+        if entry == null { return null }
+        r = &entry.record
+    }
+    if r != null && (r.tag == facts.IMPORT || r.tag == facts.EXPORT) && r.kind != facts.MODULE {
+        return declaration(f.graph.files[r.target.file], r.target.start)
+    }
+    r
+}
+
+fn complete_qualified(c: *Choices, f: *File, dot: i64) {
+    let owner = path_binding(c.output.arena, f, before_space(f.text.data, dot))
+    if owner == null { return }
+    if owner.kind == facts.MODULE {
+        var member = exports(f.graph, owner)
+        while member != null && c.count < 4096 {
+            candidate(c, f.graph, &member.record, null)
+            member = member.next
+        }
+    } else if owner.kind == facts.ENUM || owner.kind == facts.VARIABLE || owner.kind == facts.PARAMETER {
+        // Without a checked receiver, the declaration might belong to a
+        // sibling namespace even when both declarations share one file.
+        let target = if owner.kind == facts.ENUM { owner.site } else { owner.target }
+        if valid(f.graph, target) { complete_members(c, target, f.graph.files[target.file], false) }
+    }
 }
 
 fn completions(w: *Server, b: *Buffer, d: *Document, at: i64, limit: i64) {
     let data = d.text.data
     let start = word_start(data, at)
-    let qualifier = qualifier_at(b.arena, data, start)
     var c = zeroed(Choices)
     c.output = b
     c.limit = limit
@@ -246,10 +300,11 @@ fn completions(w: *Server, b: *Buffer, d: *Document, at: i64, limit: i64) {
         offer(&c, "len", receiver.detail, facts.FIELD)
     } else if receiver != null && receiver.tag == facts.RECEIVER {
         complete_members(&c, receiver.target, d.graph.files[receiver.target.file], receiver.scope != 0)
-    } else if d.graph.root != null && (!dot || qualifier[0] != 0) {
-        complete_file(&c, d.graph.root, at, qualifier)
+    } else if d.graph.root != null {
+        if dot { complete_qualified(&c, d.graph.root, left - 1) }
+        else { scope_names(b.arena, d.graph.root, at, &c, null); }
     }
-    if !dot && qualifier[0] == 0 {
+    if !dot {
         if left >= 2 && data[left - 2] == '-' && data[left - 1] == '>' {
             offer(&c, "never", "The function cannot return to its caller", 0)
         }
@@ -365,49 +420,6 @@ fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
     cursor
 }
 
-// When the closing parenthesis is still missing the compiler may stop
-// before lowering the call. Search the scopes and imports it did resolve.
-fn incomplete_call(a: *Arena, f: *File, end: i64) -> *facts.Record {
-    let data = f.text.data
-    let start = word_start(data, end)
-    if start == end { return null }
-    let name = substring(a, data + start, end - start)
-    let qualifier = qualifier_at(a, data, start)
-    if has_suffix(f.path, ".jhp") {
-        let left = before_space(data, start)
-        if left > 0 && data[left - 1] == '.' && (qualifier[0] == 0 || local_owner(f, qualifier, start) != null) {
-            return null
-        }
-    }
-    var result: *facts.Record = null
-    let scope = declaration_start(f, end)
-    if qualifier[0] == 0 {
-        var e = f.first
-        while e != null {
-            if equal(e.record.name, name) && visible(&e.record, end, scope) { result = &e.record }
-            e = e.next
-        }
-        if result != null { return result }
-    }
-    var imp = f.imports
-    while imp != null {
-        let r = &imp.record
-        if equal(r.detail, qualifier) && equal(r.name, name) && visible(r, end, scope) {
-            let target = follow(f.graph, r.target)
-            if valid(f.graph, target) { return declaration(f.graph.files[target.file], target.start) }
-        }
-        imp = imp.next
-    }
-    if qualifier[0] == 0 {
-        var builtin = f.graph.builtins
-        while builtin != null {
-            if equal(builtin.record.name, name) { return &builtin.record }
-            builtin = builtin.next
-        }
-    }
-    null
-}
-
 fn signature_parameters(b: *Buffer, label: *u8, open: i64) -> i64 {
     var i = open
     append_string(b, ",\"parameters\":[")
@@ -449,7 +461,7 @@ fn signature(w: *Server, b: *Buffer, d: *Document, call: Group) {
     var hit = selected(w, f, end - 1)
     if hit.ambiguous { return }
     var choices = inspect_reference(b.arena, w, f, &hit, end - 1)
-    if hit.definition == null { hit.definition = incomplete_call(b.arena, f, end) }
+    if hit.definition == null { hit.definition = path_binding(b.arena, f, end) }
     if hit.definition == null { return }
     var written = zeroed(Entry)
     if choices == null {

@@ -918,6 +918,12 @@ see the fields of `Point` that are visible here. The same works after
 `make_point().`. Choosing a completion in the middle of a field name
 replaces the whole name.
 
+After `import std`, type `std.io.pr` to complete `println` or `print_int`.
+Each dot follows the [module's public names](modules.md#publish-an-interface),
+including re-exports. Inside a module you can also complete private helpers
+by name. A local alias from `open std { io as console }` makes `console.`
+available until the end of that block.
+
 ### Edit a regular expression
 
 Keep both backticks around a [regex pattern](regex.md) while editing it.
