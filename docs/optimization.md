@@ -172,6 +172,13 @@ symbolic checker tries to prove the remaining obligation. A safe program
 can still be rejected. The [final audit](../compiler/static_bounds.jhp)
 checks the emitted functions again after optimization.
 
+An inner loop can preserve a check from the current outer iteration.
+For instance, after checking `0 <= i <= rest.len - sep.len`, you can
+compare `rest[..i]` with a string and then take `rest[i + sep.len..]`.
+The comparison itself uses a loop. The compiler checks the bound on
+every path back to its header, including `continue`. A later iteration
+of the outer loop must check the new `rest` again.
+
 ### Counted loops
 
 [Loop analysis](../compiler/opt/loops.jhp) matches the operations and data
