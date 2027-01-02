@@ -25,6 +25,9 @@ for (const [code, [en, ko]] of Object.entries(guidance)) {
 for (const [source, code, en, ko] of [
   ['println(sum([14, 28]))', 'JH1010', 'import', 'import'],
   ['println([1,2)', 'JH1018', 'innermost pair', '여는 괄호'],
+  ['println([1,2][2])', 'JH1013', 'index 0', '첫 인덱스'],
+  ['println([1,2][..=2])', 'JH1038', 'xs[start..=last]', '유효한 인덱스'],
+  ['fn main() { slice_from(null as *i64, -1) }', 'JH1041', 'element count', '원소 수'],
   ['fn add(x, y) = x + y\nprintln(add(42))', 'JH1044', 'pipeline', '첫 번째 인자'],
   ['type Token = End | Number(i64)\nprintln(End())', 'JH1045', 'Number(42)', '이름만 쓰세요'],
   ['type T = Pair(i64, i64)\nprintln(Pair(1))', 'JH1046', 'Pair(x, _)', '값 두 개'],

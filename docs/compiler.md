@@ -308,9 +308,15 @@ replacement. A clean file keeps its original contents and timestamp.
 ## Understand an error during a run
 
 Try `out/jihoop eval 'let xs = [7, 9]; let i = 2; xs[i]'`. The compiler
-points to `[` and reports that it cannot prove the index is in bounds.
-The valid indices are `0` and `1`. Try again with `xs[i - 1]`. Use `--en`
+points to `[` and reports `(index 2). Check 0 <= i < 2`. The valid indices
+are `0` and `1`. Try again with `xs[i - 1]`. Use `--en`
 or `--ko` for an extra hint, or look up `jihoop doc JH1013`.
+
+The compiler shows each value it knows. For a length supplied at run
+time it can say `i < length`. For a length of zero, no index is valid.
+The slice `xs[..2]` takes both elements, while `xs[..=2]` also asks for
+element 2. The latter reports `last index 2, length 2` with code `JH1038`.
+These details also appear in the editor and in `check --diagnostics-json`.
 
 - For Jihoop source, `check`, `build`, `run` and `emit-core` require
   [static safety proofs](safety.md#require-bounds-at-compile-time) by
