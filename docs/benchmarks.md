@@ -10,32 +10,40 @@ The aliases refer to two modules with 256 exports each. The benchmark
 checks the label, kind and UTF-16 replacement range of each reply after
 timing the session. A private name shares the first prefix.
 
-| Aliases | `b0059652` (ms) | `d3a3e4ef` (ms) | Faster pairs |
-| ---: | ---: | ---: | ---: |
-| 1 | 29.776 | 28.001 | 7/11 |
-| 8 | 38.273 | 26.648 | 11/11 |
-| 128 | 219.971 | 38.875 | 11/11 |
+Two separate runs compare `4bea2967` with the [original compiler](../bench/results/checked-programs/completion-b0059652-4bea2967.json)
+and with the [version immediately before cursor reuse](../bench/results/checked-programs/completion-4aa74e7f-4bea2967.json).
+Each arrow shows the median session time in milliseconds before and after
+the change. Wins count pairs where `4bea2967` finished sooner.
 
-Sharing the export list across aliases made the largest difference with
-128 aliases. With one alias, the difference is small relative to the
-variation between runs. The [individual samples](../bench/results/checked-programs/completion-d3a3e4ef.json)
-come from two stage 1 compilers on 2 January 2027, pinned to CPU 2 of an
-AMD EPYC 9V74 on x86-64 Linux. Each column shows the median of 11 runs
-after one warmup. The order alternated within pairs.
+| Aliases | From `b0059652` | Wins | From `4aa74e7f` | Wins |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 26.033 → 15.962 | 21/21 | 28.964 → 18.507 | 19/21 |
+| 8 | 43.975 → 21.340 | 21/21 | 24.213 → 17.201 | 20/21 |
+| 128 | 218.821 → 20.928 | 21/21 | 34.766 → 23.571 | 21/21 |
 
-To repeat the measurement from `d3a3e4ef`, use an available CPU number.
+[Sharing the list of public names](../bench/results/checked-programs/completion-d3a3e4ef.json)
+helps most when many aliases refer to the same module. Reusing line starts
+helps even with a single alias. The server saves at most one cursor state
+per KiB and drops the states when the document text changes. These runs
+keep the file open and unchanged for all 256 requests.
+
+On 2 January 2027 both stage 1 compilers ran on CPU 2 of an AMD EPYC 9V74
+on x86-64 Linux. Each comparison alternated order for 21 pairs after one
+warmup pair. To repeat it from `4bea2967`, use an available CPU number.
 
 ```sh
-for rev in b0059652 d3a3e4ef; do
+for rev in b0059652 4aa74e7f 4bea2967; do
   dir=out/perf/$rev
   mkdir -p "$dir"
   git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
   (cd "$dir" && ./bootstrap/stage1)
 done
-tested=out/perf/d3a3e4ef/out/jihoop
+tested=out/perf/4bea2967/out/jihoop
 "$tested" build --offline bench/completion.jhp -o out/completion
-out/completion out/perf/b0059652/out/jihoop --current "$tested" \
-  --cpu 2 --repeats 11 --json out/completion-d3a3e4ef.json
+for prev in b0059652 4aa74e7f; do
+  out/completion "out/perf/$prev/out/jihoop" --current "$tested" \
+    --cpu 2 --repeats 21 --json "out/completion-$prev-4bea2967.json"
+done
 ```
 
 ### Compiler and editor at `4030b9d1`

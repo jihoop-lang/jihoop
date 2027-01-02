@@ -10,32 +10,40 @@
 응답마다 이름과 종류, UTF-16 기준 교체 범위를 확인합니다. 첫 번째 접두어와
 일치하는 비공개 이름도 하나 있습니다.
 
-| 별칭 수 | `b0059652` (ms) | `d3a3e4ef` (ms) | 시간이 줄어든 쌍 |
-| ---: | ---: | ---: | ---: |
-| 1 | 29.776 | 28.001 | 7/11 |
-| 8 | 38.273 | 26.648 | 11/11 |
-| 128 | 219.971 | 38.875 | 11/11 |
+`4bea2967`과 [기존 컴파일러](../../bench/results/checked-programs/completion-b0059652-4bea2967.json)를
+비교하고 [커서 위치를 재사용하기 직전 버전](../../bench/results/checked-programs/completion-4aa74e7f-4bea2967.json)과도
+별도로 비교했습니다. 각 화살표는 변경 전후의 세션 시간 중앙값을 밀리초로
+표시합니다. 그 옆에는 `4bea2967`이 더 빨리 끝난 쌍의 수를 적었습니다.
 
-별칭끼리 공개 이름 목록을 공유한 효과는 별칭이 128개일 때 가장 컸습니다.
-별칭이 하나일 때는 측정마다 걸린 시간의 편차에 비해 차이가 작았습니다.
-[개별 측정값](../../bench/results/checked-programs/completion-d3a3e4ef.json)은
+| 별칭 수 | `b0059652`에서 변경 | 단축된 쌍 | `4aa74e7f`에서 변경 | 단축된 쌍 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 26.033 → 15.962 | 21/21 | 28.964 → 18.507 | 19/21 |
+| 8 | 43.975 → 21.340 | 21/21 | 24.213 → 17.201 | 20/21 |
+| 128 | 218.821 → 20.928 | 21/21 | 34.766 → 23.571 | 21/21 |
+
+[공개 이름 목록을 공유](../../bench/results/checked-programs/completion-d3a3e4ef.json)한
+효과는 같은 모듈을 가리키는 별칭이 많을 때 가장 컸습니다. 줄 시작 위치는
+별칭이 하나일 때도 재사용할 수 있습니다. 서버는 문서 1KiB당 최대 한 곳에서
+커서 상태를 기억하고 내용이 바뀌면 기록을 지웁니다. 측정 중에는 파일을
+열어 둔 채 수정 없이 256번 요청했습니다.
+
 2027년 1월 2일 x86-64 Linux에서 두 1단계 컴파일러를 AMD EPYC 9V74의
-CPU 2에 고정해 얻었습니다. 한 쌍을 예열에 쓰고 11쌍을 측정해 각 버전의
-중앙값을 구했습니다. 먼저 실행하는 버전은 매번 바꿨습니다.
-
-`d3a3e4ef`에서 재현하려면 사용 가능한 CPU 번호를 고르세요.
+CPU 2에 고정했습니다. 한 쌍으로 예열한 뒤 실행 순서를 번갈아 바꿔 21쌍을
+측정했습니다. `4bea2967`에서 재현하려면 사용 가능한 CPU 번호를 고르세요.
 
 ```sh
-for rev in b0059652 d3a3e4ef; do
+for rev in b0059652 4aa74e7f 4bea2967; do
   dir=out/perf/$rev
   mkdir -p "$dir"
   git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
   (cd "$dir" && ./bootstrap/stage1)
 done
-tested=out/perf/d3a3e4ef/out/jihoop
+tested=out/perf/4bea2967/out/jihoop
 "$tested" build --offline bench/completion.jhp -o out/completion
-out/completion out/perf/b0059652/out/jihoop --current "$tested" \
-  --cpu 2 --repeats 11 --json out/completion-d3a3e4ef.json
+for prev in b0059652 4aa74e7f; do
+  out/completion "out/perf/$prev/out/jihoop" --current "$tested" \
+    --cpu 2 --repeats 21 --json "out/completion-$prev-4bea2967.json"
+done
 ```
 
 ### `4030b9d1`에서의 컴파일러와 편집기 성능
