@@ -1,5 +1,81 @@
 # 컴파일러, 검증, 실행 성능
 
+## 편집기 요청, 분기 실행과 안전성 검사
+
+**컴파일러 자체를 검사할 때**는 원본 `f7860135`의 컴파일러 소스와 표준
+라이브러리를 두 빌드에 똑같이 사용했습니다. `check --offline`의
+[9회 측정 중앙값](../../bench/results/checked-programs/compiler-cpu2.json)은
+`f7860135`에서 6.378초, 수명 검사도 개선한 `2f5000ba`에서 4.243초였습니다.
+이 작업은 실행 파일을 생성하지 않습니다.
+
+2027년 1월 1~2일에 x86-64 Linux에서 AMD EPYC 9V74의 CPU 2에 프로세스를
+고정했습니다. 1단계 컴파일러 두 개로 한 번씩 예열한 뒤 실행 순서를 번갈아
+바꿨습니다. 표는 입력별 전체 프로세스 실행 시간의 중앙값이며 링크에서
+모든 측정값을 확인할 수 있습니다. 편집기 시간에는 서버 시작, 파일 검사,
+메시지 교환과 응답 읽기가 포함됩니다.
+
+| 입력 | 횟수 | `f7860135` (ms) | `627c50a0` (ms) |
+| --- | ---: | ---: | ---: |
+| [한 번에 257곳 편집](../../bench/results/checked-programs/editor-cpu2.json) | 7 | 48.805 | 30.466 |
+| [한 번에 12,001곳 편집](../../bench/results/checked-programs/editor-cpu2.json) | 7 | 37,699.153 | 212.493 |
+| [정의로 이동, 사용 위치 64곳](../../bench/results/checked-programs/editor-cpu2.json) | 7 | 35.142 | 41.688 |
+| [정의로 이동, 사용 위치 65,536곳](../../bench/results/checked-programs/editor-cpu2.json) | 7 | 765.809 | 385.254 |
+| [정의로 이동, 한 줄에 사용 위치 8,192곳](../../bench/results/checked-programs/editor-cpu2.json) | 7 | 993.977 | 80.508 |
+| [연속된 정수 키 16개의 `match`](../../bench/results/checked-programs/match-cpu2.json) | 9 | 7.531 | 3.040 |
+| [연속된 정수 키 1,024개의 `match`](../../bench/results/checked-programs/match-cpu2.json) | 9 | 537.302 | 3.597 |
+| [분기 합류 지점 700개 검사](../../bench/results/checked-programs/range-cpu2.json) | 9 | 102.299 | 14.975 |
+
+[편집기 벤치마크](../../bench/editor.jhp)는 한글 식별자와 CRLF 줄바꿈이 있는
+파일에서 이름 변경에 필요한 편집을 한꺼번에 적용합니다. 정의로 이동할 때는
+입력마다 응답 1,024개를 확인합니다. 가장 작은 파일에서 정의를 찾는 시간은
+늘었습니다. [분기 실행 벤치마크](../../bench/match.jhp)는 일치하지 않는 키도
+포함해 총 1,048,576번 조회하고 결과의 합을 확인합니다. 키가 1,024개일 때
+`-O3` 실행 파일이 20,838바이트에서 1,844바이트로 줄었습니다.
+실행 시간에 컴파일 시간은 포함하지 않았습니다.
+
+길이 확인, 원소 읽기와 쓰기를 300번 반복하는 프로그램도
+[별도로 9회 검사](../../bench/results/checked-programs/reads-cpu2.json)했습니다.
+검사 시간은 `627c50a0`에서 96.956ms, `fba3dee2`에서 14.957ms였습니다.
+쓰기가 일어나면 이전에 읽은 길이를 다시 쓸 수 없으므로 그 값을
+이후의 모든 분기까지 추적할 필요가 없습니다.
+
+[JSON 조회](../../bench/json.jhp)는 `627c50a0` 한 빌드에서 두 API를 비교했습니다.
+두 방법 모두 레코드 8,192개를 순서를 섞어 읽습니다. 큰 배열 하나를
+`json.at`으로 반복 조회하면 131.510ms, `json.collect`로 한 번 색인을
+만들어 조회하면 0.900ms가 걸렸습니다. 원소 8개짜리 배열 1,024개에서는
+반복 조회가 0.212ms로 색인을 만드는 0.264ms보다 빨랐습니다.
+[7회 측정한 중앙값](../../bench/results/checked-programs/json-cpu2.txt)에는
+색인 할당이 포함되며 디코딩은 제외했습니다.
+
+재현하려면 `fba3dee2`의 벤치마크 소스를 사용하고 프로세스가 쓸 수 있는
+CPU 번호를 지정하세요. 편집기 명령에 `--quick`을 넣으면 큰 파일을 건너뜁니다.
+
+```sh
+for rev in f7860135 627c50a0 fba3dee2 2f5000ba; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+old=out/perf/f7860135/out/jihoop
+mid=out/perf/627c50a0/out/jihoop
+new=out/perf/fba3dee2/out/jihoop
+indexed=out/perf/2f5000ba/out/jihoop
+"$indexed" build --offline bench/names.jhp -o out/bench-check
+JIHOOP_LIB="$PWD/out/perf/f7860135/lib" out/bench-check "$old" --current "$indexed" \
+  --cpu 2 --repeats 9 --source out/perf/f7860135/compiler/main.jhp --json out/compiler.json
+"$mid" bench/editor.jhp -- "$old" --current "$mid" --cpu 2 --repeats 7 --json out/editor.json
+"$mid" bench/match.jhp -- "$old" --current "$mid" --cpu 2 --repeats 9 --json out/match.json
+"$new" run --offline bench/range_joins.jhp -- 700 >out/range-700.jhp
+"$new" run --offline bench/range_joins.jhp -- --reads 300 >out/reads-300.jhp
+"$mid" bench/names.jhp -- "$old" --current "$mid" --cpu 2 --repeats 9 \
+  --source out/range-700.jhp --json out/range.json
+"$new" bench/names.jhp -- "$mid" --current "$new" --cpu 2 --repeats 9 \
+  --source out/reads-300.jhp --json out/reads.json
+"$mid" build --offline -O3 bench/json.jhp -o out/bench-json
+taskset -c 2 out/bench-json
+```
+
 ## 개발 버전의 검사 시간
 
 두 버전의 컴파일러로 같은 소스에 `check --offline`을 실행했습니다.

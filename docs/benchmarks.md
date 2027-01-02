@@ -1,5 +1,81 @@
 # Compiler, verification and runtime benchmarks
 
+## Editor requests, dispatch and safety checks
+
+**Checking Jihoop itself** used the same `f7860135` compiler source
+and standard library for both builds. The [nine-trial median](../bench/results/checked-programs/compiler-cpu2.json)
+for `check --offline` fell from 6.378 s at `f7860135` to 4.243 s at
+`2f5000ba`, which also includes the lifetime index. This command does
+not emit a binary.
+
+These are whole-process medians on x86-64 Linux, pinned to CPU 2 of
+an AMD EPYC 9V74 on 1–2 January 2027. We discarded a warmup pair and
+alternated which stage 1 build went first. The links give every sample.
+Each row measures one workload. In particular, the editor rows include
+starting the server, checking the file, exchanging messages and reading
+the replies.
+
+| Input | Trials | `f7860135` (ms) | `627c50a0` (ms) |
+| --- | ---: | ---: | ---: |
+| [One batch of 257 edits](../bench/results/checked-programs/editor-cpu2.json) | 7 | 48.805 | 30.466 |
+| [One batch of 12,001 edits](../bench/results/checked-programs/editor-cpu2.json) | 7 | 37,699.153 | 212.493 |
+| [Go to definition, 64 uses](../bench/results/checked-programs/editor-cpu2.json) | 7 | 35.142 | 41.688 |
+| [Go to definition, 65,536 uses](../bench/results/checked-programs/editor-cpu2.json) | 7 | 765.809 | 385.254 |
+| [Go to definition, 8,192 uses on one line](../bench/results/checked-programs/editor-cpu2.json) | 7 | 993.977 | 80.508 |
+| [Dense `match`, 16 keys](../bench/results/checked-programs/match-cpu2.json) | 9 | 7.531 | 3.040 |
+| [Dense `match`, 1,024 keys](../bench/results/checked-programs/match-cpu2.json) | 9 | 537.302 | 3.597 |
+| [Check 700 branch joins](../bench/results/checked-programs/range-cpu2.json) | 9 | 102.299 | 14.975 |
+
+The [editor benchmark](../bench/editor.jhp) applies a rename to a file
+with Korean names and CRLF line endings. The navigation runs check
+1,024 replies each. The smallest navigation case got slower.
+The [dispatch benchmark](../bench/match.jhp) runs 1,048,576 queries,
+including misses, and checks the sum. With 1,024 keys the `-O3` executable
+shrank from 20,838 to 1,844 bytes. Compilation time is excluded.
+
+A separate [nine-trial check](../bench/results/checked-programs/reads-cpu2.json)
+of 300 repeated length checks, indexed reads and writes took 96.956 ms
+at `627c50a0` and 14.957 ms at `fba3dee2`. A write clears the remembered
+length, so it need not travel to every later branch.
+
+For [JSON lookups](../bench/json.jhp) we compared two APIs in the
+same `627c50a0` build. Both read 8,192 records in shuffled order. On
+one large array, repeated `json.at` took 131.510 ms. Collecting an index
+once with `json.collect` and using it took 0.900 ms. With 1,024 arrays of
+eight records, repeated lookup won, 0.212 ms to 0.264 ms. These
+[seven-trial medians](../bench/results/checked-programs/json-cpu2.txt)
+include index allocation and exclude decoding.
+
+To reproduce, use the benchmark sources at `fba3dee2` and select a CPU
+available to your process. Add `--quick` to the editor command to skip
+the largest files.
+
+```sh
+for rev in f7860135 627c50a0 fba3dee2 2f5000ba; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+old=out/perf/f7860135/out/jihoop
+mid=out/perf/627c50a0/out/jihoop
+new=out/perf/fba3dee2/out/jihoop
+indexed=out/perf/2f5000ba/out/jihoop
+"$indexed" build --offline bench/names.jhp -o out/bench-check
+JIHOOP_LIB="$PWD/out/perf/f7860135/lib" out/bench-check "$old" --current "$indexed" \
+  --cpu 2 --repeats 9 --source out/perf/f7860135/compiler/main.jhp --json out/compiler.json
+"$mid" bench/editor.jhp -- "$old" --current "$mid" --cpu 2 --repeats 7 --json out/editor.json
+"$mid" bench/match.jhp -- "$old" --current "$mid" --cpu 2 --repeats 9 --json out/match.json
+"$new" run --offline bench/range_joins.jhp -- 700 >out/range-700.jhp
+"$new" run --offline bench/range_joins.jhp -- --reads 300 >out/reads-300.jhp
+"$mid" bench/names.jhp -- "$old" --current "$mid" --cpu 2 --repeats 9 \
+  --source out/range-700.jhp --json out/range.json
+"$new" bench/names.jhp -- "$mid" --current "$new" --cpu 2 --repeats 9 \
+  --source out/reads-300.jhp --json out/reads.json
+"$mid" build --offline -O3 bench/json.jhp -o out/bench-json
+taskset -c 2 out/bench-json
+```
+
 ## Check time in the development compiler
 
 Both compilers checked the same inputs with `check --offline`. The two
