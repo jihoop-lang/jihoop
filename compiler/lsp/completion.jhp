@@ -209,6 +209,10 @@ fn scope_names(a: *Arena, f: *File, at: i64, c: *Choices, name: *u8) -> *facts.R
 fn exports(g: *Graph, r: *facts.Record) -> *Entry {
     if r == null || r.kind != facts.MODULE { return null }
     let site = if r.tag == facts.DECLARATION { r.site } else { r.target }
+    exports_at(g, site)
+}
+
+fn exports_at(g: *Graph, site: facts.Span) -> *Entry {
     if !valid(g, site) { return null }
     let members = g.files[site.file].exports
     if members == null { return null }
@@ -301,15 +305,37 @@ fn path_binding(w: *Server, a: *Arena, d: *Document, f: *File, end: i64) -> *fac
     r
 }
 
+fn offer_exports(c: *Choices, g: *Graph, head: *Entry) {
+    var member = head
+    while member != null && c.count < 4096 {
+        candidate(c, g, &member.record, null)
+        member = member.next
+    }
+}
+
+// The checker records the resolved path even if the name being typed
+// fails to bind. A group of imports can have several such lists.
+fn import_members(w: *Server, c: *Choices, d: *Document, f: *File, inner: Group, left: i64) -> bool {
+    if f == null || f.paths == null || inner.close != '}' || left <= 0 { return false }
+    let pick = left == inner.open + 1 || d.text.data[left - 1] == ','
+    if !pick && !(left >= 2 && word_start(d.text.data, left) == left - 2 &&
+        equal_bytes(d.text.data + left - 2, "as", 2)) { return false }
+    let end = before_path(w, d, inner.open)
+    for path in vec.view(f.paths) {
+        if path.site.start + path.site.size == end && f.graph.files[path.target.file].module_id != f.module_id {
+            // An alias after "as" introduces a name chosen by the author.
+            if pick { offer_exports(c, f.graph, exports_at(f.graph, path.target)) }
+            return true
+        }
+    }
+    false
+}
+
 fn complete_qualified(w: *Server, c: *Choices, d: *Document, f: *File, dot: i64) {
     let owner = path_binding(w, c.output.arena, d, f, before_path(w, d, dot))
     if owner == null { return }
     if owner.kind == facts.MODULE {
-        var member = exports(f.graph, owner)
-        while member != null && c.count < 4096 {
-            candidate(c, f.graph, &member.record, null)
-            member = member.next
-        }
+        offer_exports(c, f.graph, exports(f.graph, owner))
     } else if owner.kind == facts.ENUM || owner.kind == facts.VARIABLE || owner.kind == facts.PARAMETER {
         // Without a checked receiver, the declaration might belong to a
         // sibling namespace even when both declarations share one file.
@@ -318,7 +344,7 @@ fn complete_qualified(w: *Server, c: *Choices, d: *Document, f: *File, dot: i64)
     }
 }
 
-fn completions(w: *Server, b: *Buffer, d: *Document, g: *Graph, at: i64, limit: i64) {
+fn completions(w: *Server, b: *Buffer, d: *Document, g: *Graph, at: i64, inner: Group, limit: i64) {
     let data = d.text.data
     let start = word_start(data, at)
     var c = zeroed(Choices)
@@ -337,6 +363,7 @@ fn completions(w: *Server, b: *Buffer, d: *Document, g: *Graph, at: i64, limit: 
     }
     push(b, 91)
     let left = before_path(w, d, start)
+    if import_members(w, &c, d, g.root, inner, left) { push(b, 93); return }
     let dot = access_dot(data, left)
     var receiver: *facts.Record = null
     if g.root != null && dot {
@@ -642,8 +669,37 @@ fn remember_answer(slot: *Buffer, answer: *Buffer) {
     else if answer.len <= DRAFT_ANSWER_LIMIT { append(slot, answer.data, answer.len) }
 }
 
-// An unfinished block prevents lowering even a complete parameter list.
-// Ask the compiler about a temporary copy with just the open groups closed.
+fn after_import(w: *Server, d: *Document, at: i64) -> bool {
+    let data = d.text.data
+    let end = before_path(w, d, at)
+    end >= 6 && word_start(data, end) == end - 6 && equal_bytes(data + end - 6, "import", 6)
+}
+
+// An empty selection fails before the compiler can record its target.
+// Recognize a quoted path or dotted import, never a bare package group.
+fn empty_selection(w: *Server, d: *Document, at: i64, inner: Group) -> bool {
+    if inner.close != '}' || inner.before == 0 || before_path(w, d, at) != inner.open + 1 { return false }
+    let data = d.text.data
+    var next = at
+    while next < d.text.size && ascii_space(data[next]) { next += 1 }
+    if next < d.text.size && data[next] != '}' { return false }
+    let ch = data[inner.before - 1]
+    if ch == 34 || ch == 96 { return after_import(w, d, inner.before - 1) }
+    let start = word_start(data, inner.before)
+    if start == inner.before { return false }
+    var left = before_path(w, d, start)
+    while access_dot(data, left) {
+        let end = before_path(w, d, left - 1)
+        let name = word_start(data, end)
+        if name == end { return false }
+        if after_import(w, d, name) { return true }
+        left = before_path(w, d, name)
+    }
+    false
+}
+
+// Only the temporary copy gets missing delimiters or a stand-in name.
+// The original text, diagnostics and navigation targets stay unchanged.
 fn check_draft(w: *Server, d: *Document, at: i64, cursor: Cursor, suffix: *Buffer) -> *Graph {
     var end = d.text.size
     while end > at && (d.text.data[end - 1] == 10 || d.text.data[end - 1] == 13) { end -= 1 }
@@ -652,10 +708,15 @@ fn check_draft(w: *Server, d: *Document, at: i64, cursor: Cursor, suffix: *Buffe
         if cursor.in_hole && !cursor.in_text && close_interpolation(&d.text, at, end, suffix) { end = at }
         else { end = close_groups(d, at, end, suffix) }
     }
+    let empty = empty_selection(w, d, at, cursor.inner)
     let limit = document_limit(w, d)
-    if suffix.len == 0 || d.text.size + suffix.len > limit { return null }
+    if (suffix.len == 0 && !empty) || d.text.size + suffix.len + (empty as i64) > limit { return null }
     let text = buffer(suffix.arena)
-    append(text, d.text.data, end)
+    if empty {
+        append(text, d.text.data, at)
+        push(text, '_')
+        append(text, d.text.data + at, end - at)
+    } else { append(text, d.text.data, end) }
     append(text, suffix.data, suffix.len)
     append(text, d.text.data + end, d.text.size - end)
     if end < eof {
@@ -690,7 +751,7 @@ fn suggest(w: *Server, b: *Buffer, d: *Document, at: i64, help: bool) {
     if help && cursor.call.before == 0 { return }
     let g = if suffix != null { check_draft(w, d, at, cursor, suffix) } else { null }
     if g == null {
-        if !help { completions(w, b, d, d.graph, at, COMPLETION_LIMIT) }
+        if !help { completions(w, b, d, d.graph, at, cursor.inner, COMPLETION_LIMIT) }
         else { signature(w, b, d, d.graph.root, cursor.call) }
         return
     }
@@ -698,7 +759,7 @@ fn suggest(w: *Server, b: *Buffer, d: *Document, at: i64, help: bool) {
     let items = if help { buffer(b.arena) } else { b }
     let hint = if help { b } else { buffer(b.arena) }
     if cursor.in_text { append_string(items, "[]") }
-    else { completions(w, items, d, g, at, if help { DRAFT_ANSWER_LIMIT } else { COMPLETION_LIMIT }) }
+    else { completions(w, items, d, g, at, cursor.inner, if help { DRAFT_ANSWER_LIMIT } else { COMPLETION_LIMIT }) }
     if cursor.call.before != 0 { signature(w, hint, d, g.root, cursor.call) }
     release(g.mem)
     saved.document = d
