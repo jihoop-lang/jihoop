@@ -78,8 +78,102 @@ fn main(argc: i64) -> i64 = even(argc & 63)`
     expect(!contains(read(ctx, file), "\x49\x04\x40\0\x0b"))
     expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "--static-safety", "-O0", "-e", large],
         1, exact(""), includes("Wasm stack fits in 8 MiB"))
+    let indirect = replace(ctx.mem, large, "fn main(argc: i64) -> i64 = even(argc & 63)",
+        `fn run(x: i64) -> i64 = even(x & 63)
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
+fn main(argc: i64) -> i64 = apply(run, argc)`)
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "--static-safety", "-O0", "-e", indirect],
+        1, exact(""), includes("Wasm stack fits in 8 MiB"))
     expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "--static-safety", "-O0", "-e", open],
         1, exact(""), includes("recursive call"))
+}
+
+fn prove_callback(ctx: *Context, source: str) {
+    let file = format(ctx.mem, f"{ctx.tmp}/callback.wasm")
+    for mode in ["-O0", "-O3"] {
+        let level = str(mode)
+        jihoop(ctx, ["check", "--offline", "--target", "wasm32", "--static-safety", level, "-e", source])
+        let plain = invoke(ctx, [ctx.compiler, "emit-core", level, "--target", "wasm32", "-e", source])
+        let strict = invoke(ctx, [ctx.compiler, "emit-core", level, "--target", "wasm32", "--static-safety", "-e", source])
+        expect(contains(strict, " = invoke %"))
+        expect_equal(strict, plain)
+        jihoop(ctx, ["build", "--offline", "--target", "wasm32", "--static-safety", level, "-e", source, "-o", file])
+        expect_image(file, "wasm32")
+    }
+}
+
+// Resolve agreeing direct callers, reordered callback parameters and copied captures.
+pub fn test_forwarded(ctx: *Context) {
+    prove_callback(ctx, `fn inc(x: i64) -> i64 = x + 1
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
+fn main(argc: i64) -> i64 = apply(inc, argc)`)
+    prove_callback(ctx, `fn inc(x: i64) -> i64 = x + 1
+fn twice(x: i64) -> i64 = x * 2
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
+fn relay(x: i64, f: fn(i64) -> i64) -> i64 = apply(f, x)
+fn run(f: fn(i64) -> i64, x: i64, g: fn(i64) -> i64) -> i64 = relay(g(x), f)
+fn main(argc: i64) -> i64 {
+    let n = run(inc, argc, twice)
+    if argc > 1 { return relay(n, inc) }
+    apply(inc, n)
+}`)
+    prove_callback(ctx, `fn apply(f: fn[1](i64) -> i64, x: i64) -> i64 = f(x)
+fn relay(x: i64, f: fn[1](i64) -> i64) -> i64 = apply(f, x)
+fn main(argc: i64) -> i64 {
+    let f: fn[1](i64) -> i64 = fn x => x + argc
+    relay(41, f)
+}`)
+}
+
+// Follow a comparator through sort.by, including the ten-word median call.
+pub fn test_sort(ctx: *Context) {
+    prove_callback(ctx, `import std.sort { by }
+struct Item { key: i64, x: i64, y: i64 }
+fn earlier(a: Item, b: Item) -> bool = a.key < b.key
+fn main() -> i64 {
+    var data = zeroed([35]Item)
+    for i in 0..data.len { data[i] = Item { key: (i * 17) % 35, x: i, y: i + 1 } }
+    by(data[..], earlier)
+    for i in 0..data.len { if data[i].key != i || data[i].y != data[i].x + 1 { return 1 } }
+    42
+}`)
+}
+
+// A single conflicting, mutable, exposed or unresolved source prevents inference.
+pub fn test_open_callbacks(ctx: *Context) {
+    let helpers: str = `fn inc(x: i64) -> i64 = x + 1
+fn twice(x: i64) -> i64 = x * 2
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
+fn relay(f: fn(i64) -> i64, x: i64) -> i64 = apply(f, x)
+fn change(p: *fn(i64) -> i64) { *p = twice }`
+    for body in [
+        "if argc > 1 { return apply(inc, argc) }; relay(twice, argc)",
+        "var f = inc; if argc > 1 { f = twice }; relay(f, argc)",
+        "var f = inc; change(&f); apply(f, argc)",
+        "let run = relay; let n = relay(inc, argc); run(twice, n)",
+        "let table = [inc, inc]; apply(table[argc & 1], argc)",
+        "let table = [inc, twice]; if argc > 1 { return apply(inc, argc) }; relay(table[argc & 1], argc)",
+    ] {
+        let source = format(ctx.mem, f"{helpers}\nfn main(argc: i64) -> i64 {{ {body} }}")
+        for level in ["-O0", "-O3"] {
+            expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "--static-safety", level, "-e", source],
+                1, exact(""), includes("could not bound Wasm stack for indirect call"))
+        }
+    }
+}
+
+// A known callback can close a cycle in the active call chain.
+pub fn test_callback_cycle(ctx: *Context) {
+    let source: str = `fn apply(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
+fn step(x: i64) -> i64 {
+    if x == 0 { return 1 }
+    apply(step, x - 1)
+}
+fn main(argc: i64) -> i64 = step(argc)`
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "--static-safety", level, "-e", source],
+            1, exact(""), includes("could not bound Wasm stack for recursive call"))
+    }
 }
 
 // Unknown stack costs fail at the source call in all three modes.
@@ -88,7 +182,8 @@ pub fn test_unknown(ctx: *Context) {
 fn main(argc: i64) -> i64 = sum(argc)`
     let indirect: str = `fn inc(x: i64) -> i64 = x + 1
 fn apply(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
-fn main(argc: i64) -> i64 = apply(inc, argc)`
+fn twice(x: i64) -> i64 = x * 2
+fn main(argc: i64) -> i64 = apply(if argc > 1 { inc } else { twice }, argc)`
     let file = format(ctx.mem, f"{ctx.tmp}/unknown.wasm")
     for source in [recursion, indirect] {
         let site = if str(source) == recursion { "<eval>:1:52:" } else { "<eval>:2:47:" }

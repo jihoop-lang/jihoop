@@ -39,9 +39,13 @@ struct WasmCall {
     site: *Token
     target: *WasmStack
     next: *WasmCall
+    parameter: *WasmParameter
+    inputs: i64
+    outputs: i64
 }
 
 struct WasmStack {
+    parameters: *WasmParameter
     site: *Token
     frame: i64
     rank: i64
@@ -51,6 +55,105 @@ struct WasmStack {
     active: bool
     done: bool
     parent: *WasmStack
+}
+
+// Each incoming direct call must supply the same code word. A forwarded
+// parameter stays pending until all of its own callers have been checked.
+// Each function owns its parameter list even in a shared rank group.
+struct WasmParameter {
+    slot: i64
+    next: *WasmParameter
+    target: *Function
+    unknown: bool
+    pending: i64
+    uses: *WasmForward
+    ready: *WasmParameter
+}
+
+struct WasmForward { to: *WasmParameter, next: *WasmForward }
+struct WasmOrigin { function: *Function, parameter: *WasmParameter }
+
+fn wasm_stack_plan(c: *Compiler, w: *Wasm) {
+    w.stack = alloc_array(WasmStack, c.mem, w.count + w.functions)
+    if c.entry == null || c.foreign_peer != null || c.object != null { return }
+    // Bound both the number of recorded dependencies and the extra
+    // copy chains followed at direct calls. Exhaustion gives no evidence.
+    w.callback_steps = 65536
+    var f = c.funcs
+    while f != null {
+        if f.live && f != c.entry && !f.startup && f.export_symbol == null &&
+            f.callback_label == null && !f.c_declaration && !f.code.c_adapter &&
+            !f.code.unstructured {
+            let owner = w.stack + f.label.offset
+            // Bound a lookup by the number of callbacks. A wide record
+            // before a comparator need not consume this allowance.
+            var left = 64
+            var slot = 0
+            var field = f.args
+            while field != null && slot < f.code.inputs && left > 0 && w.callback_steps > 0 {
+                // The type identifies the code slot only. A concrete
+                // OP_FUNCTION must still justify the value reaching it.
+                if lambda_type(field.ty) {
+                    let p = alloc_one(WasmParameter, c.mem)
+                    p.slot = slot
+                    p.next = owner.parameters
+                    owner.parameters = p
+                    left -= 1
+                    w.callback_steps -= 1
+                }
+                slot += words(field.ty)
+                field = field.next
+            }
+        }
+        f = f.next
+    }
+    var ref = c.static_functions
+    while ref != null {
+        w.stack[ref.func.label.offset].parameters = null
+        ref = ref.next
+    }
+}
+
+// An address can be encountered after uses have already been recorded.
+// Invalidate those uses too, even when every observed direct call agrees.
+fn wasm_open_parameters(owner: *WasmStack) {
+    var p = owner.parameters
+    while p != null { p.unknown = true; p = p.next }
+    owner.parameters = null
+}
+
+fn wasm_supply(p: *WasmParameter, target: *Function) {
+    if target == null || (p.target != null && p.target != target) { p.unknown = true }
+    else { p.target = target }
+}
+
+fn wasm_resolved(p: *WasmParameter) -> bool {
+    !p.unknown && p.pending == 0 && p.target != null
+}
+
+// Propagate a solved parameter once. A cycle has no last dependency,
+// even if a separate direct caller supplied a known function address.
+fn wasm_resolve_parameters(w: *Wasm) {
+    var ready: *WasmParameter = null
+    for n in w.count..w.count + w.functions {
+        var p = w.stack[n].parameters
+        while p != null {
+            if wasm_resolved(p) { p.ready = ready; ready = p }
+            p = p.next
+        }
+    }
+    while ready != null {
+        let source = ready
+        ready = ready.ready
+        var link = source.uses
+        while link != null {
+            let p = link.to
+            wasm_supply(p, source.target)
+            p.pending -= 1
+            if wasm_resolved(p) { p.ready = ready; ready = p }
+            link = link.next
+        }
+    }
 }
 
 // The integer verifier checks a strict rank drop on each internal edge
@@ -96,42 +199,92 @@ fn wasm_recursive_rank(f: *Function) -> i64 {
     wasm_rank_limit(law.requires, law.measure.part.value)
 }
 
-// Follow only unique definitions in this basic block. An escaped word
-// might have been overwritten through an alias, even with one Core write.
-fn wasm_invoke_target(slots: *Slot, start: i64, call: *Ins) -> *Function {
-    if slots == null { return null }
+// Follow only unique definitions in this basic block or an unchanged
+// parameter, which dominates every block. Taking an address invalidates
+// either source even if no other Core instruction writes the slot.
+fn wasm_origin(w: *Wasm, slots: *Slot, owner: *WasmStack, start: i64, call: *Ins, word: i64) -> WasmOrigin {
+    var result = zeroed(WasmOrigin)
+    if slots == null { return result }
     var before = call.position
-    var n = call.x
+    var n = word
     while slots[n].writes == 1 && !slots[n].addressable {
+        if call.kind == OP_CALL {
+            if w.callback_steps == 0 { break }
+            w.callback_steps -= 1
+        }
         let d = slots[n].definition
-        if d == null || d.position < start || d.position >= before { return null }
-        if d.kind == OP_FUNCTION { return d.func }
-        if d.kind != OP_COPY { return null }
+        if d == null {
+            var p = owner.parameters
+            while p != null && p.slot != n { p = p.next }
+            result.parameter = p
+            break
+        }
+        if d.position < start || d.position >= before { break }
+        if d.kind == OP_FUNCTION { result.function = d.func; break }
+        if d.kind != OP_COPY { break }
         n = d.x + (n - d.dst)
         before = d.position
     }
-    null
+    result
+}
+
+fn wasm_forward(c: *Compiler, p: *WasmParameter, source: WasmOrigin) {
+    if source.parameter == null {
+        wasm_supply(p, source.function)
+        return
+    }
+    let link = alloc_one(WasmForward, c.mem)
+    link.to = p
+    link.next = source.parameter.uses
+    source.parameter.uses = link
+    p.pending += 1
 }
 
 fn wasm_record_frame(c: *Compiler, w: *Wasm, work: *Arena, f: *Function) {
     let node = wasm_stack_node(w, f)
+    let owner = w.stack + f.label.offset
     let bytes = wasm_frame(w.loc)
     if node.site == null || bytes > node.frame { node.site = f.name; node.frame = bytes }
     let rank = wasm_recursive_rank(f)
     if rank > node.rank { node.rank = rank }
-    var slots: *Slot = null
+    // Optimized allocation already has the real escape information. At
+    // -O0 it also marks debug bindings, so collect fresh facts on demand.
+    var slots = if c.optimize { w.loc.slots } else { null }
     var start = 0
     var i = f.code.first
     while i != null {
         if i.kind == OP_LABEL { start = i.position }
+        if i.kind == OP_FUNCTION { wasm_open_parameters(w.stack + i.func.label.offset) }
+        if i.kind == OP_ASM && i.assembly.child != null {
+            wasm_open_parameters(w.stack + i.assembly.child.label.offset)
+        }
         if i.kind == OP_CALL || i.kind == OP_INVOKE {
             var target = i.func
+            var parameter: *WasmParameter = null
+            var args: *WasmParameter = null
             let site = if i.token != null { i.token } else { f.name }
+            if i.kind == OP_CALL {
+                let dst = w.stack + target.label.offset
+                if dst.parameters != null && (i.y != target.code.inputs || f.code.unstructured ||
+                    f.c_declaration || f.code.c_adapter || recursive_call(f, target)) {
+                    wasm_open_parameters(dst)
+                }
+                args = dst.parameters
+            }
+            if slots == null && !f.code.unstructured && (args != null || i.kind == OP_INVOKE) {
+                slots = analyze_layout(work, f.code, true)
+            }
+            while args != null {
+                if !args.unknown {
+                    let source = wasm_origin(w, slots, owner, start, i, i.x + args.slot)
+                    wasm_forward(c, args, source)
+                }
+                args = args.next
+            }
             if i.kind == OP_INVOKE {
-                // Ignore the extra addressability markers used for debug
-                // bindings. Keep every actual address escape.
-                if slots == null && !f.code.unstructured { slots = analyze_layout(work, f.code, true) }
-                target = wasm_invoke_target(slots, start, i)
+                let source = wasm_origin(w, slots, owner, start, i, i.x)
+                target = source.function
+                parameter = source.parameter
             }
             let callee = if target == null { null } else { wasm_stack_node(w, target) }
             if i.kind == OP_CALL && callee == node {
@@ -140,6 +293,11 @@ fn wasm_record_frame(c: *Compiler, w: *Wasm, work: *Arena, f: *Function) {
                 let edge = alloc_one(WasmCall, c.mem)
                 edge.site = site
                 edge.target = callee
+                if parameter != null {
+                    edge.parameter = parameter
+                    edge.inputs = i.y - 1
+                    edge.outputs = words(i.signature.base)
+                }
                 edge.next = node.calls
                 node.calls = edge
             }
@@ -155,6 +313,7 @@ fn prove_wasm_stack(w: *Wasm, entry: *Function) {
     var n = w.count
     while n < w.count + w.functions && w.stack[n].frame == 0 { n += 1 }
     if n == w.count + w.functions { return }
+    wasm_resolve_parameters(w)
     var node = wasm_stack_node(w, entry)
     node.active = true
     while node != null {
@@ -178,7 +337,12 @@ fn prove_wasm_stack(w: *Wasm, entry: *Function) {
             node = node.parent
             continue
         }
-        let callee = edge.target
+        var callee = edge.target
+        if edge.parameter != null && wasm_resolved(edge.parameter) {
+            let f = edge.parameter.target
+            if !f.c_declaration && !f.code.unstructured && f.code.inputs == edge.inputs &&
+                words(f.result) == edge.outputs { callee = wasm_stack_node(w, f) }
+        }
         if callee == null {
             error(edge.site, "--static-safety could not bound Wasm stack for indirect call")
         }
