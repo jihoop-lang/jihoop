@@ -35,6 +35,11 @@ out/jihoop ci --offline
 만든 뒤 `jihoop ci windows --offline`을 실행합니다. 이 작업은 실행 파일 두 개를
 다시 빌드해 바이트 단위로 비교하고 증명을 확인한 뒤 네이티브 테스트를 실행합니다.
 
+`ci artifacts`는 GNU tar가 있는 환경에서 저장소를 새로 복제한 뒤 실행하세요.
+두 압축 파일 모두 수정 시각과 소유자를 고정합니다. `out/native`에서는 필요한
+실행 파일만 가져오며 하위 경로의 `.git`, `.jihoop`, `out` 디렉터리는 제외합니다.
+소스와 문서 폴더에 따로 둔 다른 파일은 Git이 추적하지 않아도 포함될 수 있습니다.
+
 [터미널 세션 테스트](../../testing/terminal/project.jhp)는 `jihoop-lang/tui`의
 `main` 브랜치를 따릅니다. 작업 폴더마다 `testing/terminal/.jihoop`에 따로
 저장합니다. `tui has no cached Git reference`가 나오면 Git과 네트워크를

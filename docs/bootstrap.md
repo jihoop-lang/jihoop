@@ -35,6 +35,12 @@ the compiler, builds its MSVC peer and runs `jihoop ci windows --offline`.
 This rebuilds both executables, compares the bytes and checks a proof
 before running the native tests.
 
+Run `ci artifacts` in a clean checkout with GNU tar. Both archives use
+fixed timestamps and owners. They include only the required binaries
+from `out/native` and skip `.git`, `.jihoop` and nested `out` directories.
+Other untracked files in the packaged source and documentation directories
+can still be included.
+
 The [terminal tests](../testing/terminal/project.jhp) track the `main` branch
 of `jihoop-lang/tui`. Each checkout keeps its own cache in
 `testing/terminal/.jihoop`. If you see `tui has no cached Git reference`,
