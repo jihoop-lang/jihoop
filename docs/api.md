@@ -225,6 +225,9 @@ A loop asks for one piece at a time and stops immediately on `break`.
 
 ## Match regular expressions
 
+See [Regular expressions](regex.md) for overlapping searches, group iteration,
+replacement templates and callbacks.
+
 The [ticket example](../examples/script/regex.jhp) finds and redacts two
 numbers. The first match starts at byte 7 because each Hangul syllable
 takes three UTF-8 bytes. This loop prints `7 10 #42` and `18 22 #107`.

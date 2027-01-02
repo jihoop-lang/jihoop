@@ -1,6 +1,6 @@
 // Ordered Thompson matching on UTF-8 scalars. Compiled expressions own
 // reusable scratch storage. Cursors can interleave searches on one thread.
-import "arena.jhp" { Arena, alloc_one, alloc_slice, buffer }
+import "arena.jhp" { Arena, alloc_one, alloc_slice, buffer, push as put_byte }
 import "bytes.jhp" { ascii_digit, ascii_space, ascii_lower }
 import "io.jhp" { fatal }
 import "option.jhp" { Option, Some, None }
@@ -12,6 +12,7 @@ import "vec.jhp" as vec
 include "internal/regex_parse.jhp"
 include "internal/regex_program.jhp"
 include "internal/regex_search.jhp"
+include "internal/regex_replace.jhp"
 
 // The message is static. The offset counts bytes from the start of the pattern.
 pub struct RegexError { offset: i64, message: str }
@@ -111,9 +112,25 @@ pub fn full_match(re: *Regex, text: str) -> bool { run_search(re, text, 0, false
 
 // Return the leftmost match. At the same start, try alternatives in pattern order.
 pub fn find(re: *Regex, text: str) -> Option(Match) {
-    let end = search(re, text, 0, false)
+    find_from(re, text, 0)
+}
+
+// Start searching at a byte offset in the original input. This keeps the
+// context of ^ and word boundaries. Never begin inside a valid scalar.
+pub fn find_from(re: *Regex, text: str, start: i64) -> Option(Match) {
+    if !scalar_boundary(text, start) { return None }
+    let end = search(re, text, start, false)
     if end < 0 { return None }
     matched(text, re.best.start, end)
+}
+
+fn scalar_boundary(text: str, at: i64) -> bool {
+    if at < 0 || at > text.len { return false }
+    if at == 0 || at == text.len || (text[at] & 0xc0) != 0x80 { return true }
+    for back in 1..4 {
+        if at >= back && decode_at(text, at - back).width > back { return false }
+    }
+    true
 }
 
 // Group zero is the whole match. Numbered groups follow opening parentheses.
@@ -140,26 +157,41 @@ fn snapshot(mem: *Arena, re: *Regex, text: str, end: i64) -> []Option(Match) {
     if end < 0 { return zeroed([]Option(Match)) }
     let slots = re.best.slots
     let result = alloc_slice(Option(Match), mem, 1 + slots.len / 2)
-    if result.len > 0 { result[0] = matched(text, re.best.start, end) }
-    for i in 1..result.len {
-        let j = (i - 1) * 2
-        if j >= 0 && j + 1 < slots.len {
-            result[i] = matched(text, slots[j], slots[j + 1])
-        }
-    }
+    for i in 0..result.len { result[i] = slot_at(re, text, end, i) }
     result
+}
+
+fn slot_at(re: *Regex, text: str, end: i64, index: i64) -> Option(Match) {
+    if index == 0 { return matched(text, re.best.start, end) }
+    let slots = re.best.slots
+    if index < 1 || index > slots.len / 2 { return None }
+    let j = (index - 1) * 2
+    if j < 0 || j >= slots.len || j + 1 >= slots.len { return None }
+    matched(text, slots[j], slots[j + 1])
 }
 
 pub struct Matches {
     private re: *Regex
     private text: str
     private pos: i64
+    private overlap: bool
 }
 
 // Visit non-overlapping matches. Empty matches advance by one scalar and
 // are allowed at the end. Both the expression and the input must stay alive.
 pub fn find_all(re: *Regex, text: str) -> Matches {
-    Matches { re, text, pos: 0 }
+    Matches { re, text, pos: 0, overlap: false }
+}
+
+// Keep the preferred result at each start, including overlapping starts.
+pub fn find_overlapping(re: *Regex, text: str) -> Matches {
+    Matches { re, text, pos: 0, overlap: true }
+}
+
+pub fn count(re: *Regex, text: str) -> i64 {
+    var n = 0
+    for _ in find_all(re, text) { n += 1 }
+    n
 }
 
 // A successful match either finishes the cursor or moves its start
@@ -177,42 +209,112 @@ verified fn resume(start: i64, end: i64, width: i64, length: i64) -> i64
 
 // Advance one cursor. A for loop walks a copy of its starting position.
 pub fn next(cursor: *Matches) -> Option(Match) {
+    next_match(cursor, false)
+}
+
+fn next_match(cursor: *Matches, capture: bool) -> Option(Match) {
     if cursor == null || cursor.pos < 0 { return None }
     let re = cursor.re
     let text = cursor.text
-    let end = search(re, text, cursor.pos, false)
+    let end = search(re, text, cursor.pos, capture)
     if end < 0 { cursor.pos = -1; return None }
     let start = re.best.start
-    let width = if start == end { decode_at(text, end).width } else { 0 }
-    cursor.pos = resume(start, end, width, text.len)
+    let after = if cursor.overlap { start } else { end }
+    let width = if start == after { decode_at(text, start).width } else { 0 }
+    cursor.pos = resume(start, after, width, text.len)
     matched(text, start, end)
 }
 
-// Copy the text, substituting a literal replacement for every match.
-pub fn replace(mem: *Arena, re: *Regex, text: str, replacement: str) -> str {
-    let out = buffer(mem)
-    var start = 0
-    for hit in find_all(re, text) {
-        if 0 <= start <= hit.start && hit.start <= text.len {
-            append(out, text[start..hit.start])
-        }
-        append(out, replacement)
-        start = hit.end
+// Advance either kind of cursor and save its groups. An exhausted cursor
+// returns an empty slice, just as captures does for a missing match.
+pub fn next_captures(mem: *Arena, cursor: *Matches) -> []Option(Match) {
+    if let Some(hit) = next_match(cursor, true) {
+        return snapshot(mem, cursor.re, cursor.text, hit.end)
     }
-    if 0 <= start <= text.len { append(out, text[start..]) }
+    zeroed([]Option(Match))
+}
+
+pub fn captures_all(mem: *Arena, re: *Regex, text: str) -> [][]Option(Match) {
+    let results = vec.new([]Option(Match), mem)
+    var cursor = find_all(re, text)
+    while true {
+        let groups = next_captures(mem, &cursor)
+        if groups.len == 0 { break }
+        vec.push(results, groups)
+    }
+    vec.view(results)
+}
+
+// Escape arbitrary text for use outside a character class, including in
+// extended mode. A malformed byte matches one replacement scalar.
+pub fn escape(mem: *Arena, text: str) -> str {
+    let out = buffer(mem)
+    var i = 0
+    while i >= 0 && i < text.len {
+        let ch = decode_at(text, i)
+        let c = text[i]
+        if !ch.valid { append(out, "\\uFFFD") }
+        else if ascii_space(c) || c == 0 {
+            let digits: str = "0123456789abcdef"
+            let a = (c as i64) >> 4
+            let b = (c as i64) & 15
+            append(out, "\\x")
+            if 0 <= a < digits.len { put_byte(out, digits[a] as i64) }
+            if 0 <= b < digits.len { put_byte(out, digits[b] as i64) }
+        } else {
+            if c < 128 && !word(c) && c >= 32 && c < 127 { put_byte(out, 92) }
+            let end = i + ch.width
+            if i <= end && end <= text.len { append(out, text[i..end]) }
+        }
+        i += ch.width
+    }
     str(view(out))
+}
+
+// Literal replacements never interpret dollar signs.
+pub fn replace(mem: *Arena, re: *Regex, text: str, replacement: str) -> str {
+    replace_n(mem, re, text, replacement, -1)
+}
+
+pub fn replace_first(mem: *Arena, re: *Regex, text: str, replacement: str) -> str {
+    replace_n(mem, re, text, replacement, 1)
+}
+
+pub fn replace_n(mem: *Arena, re: *Regex, text: str, replacement: str, limit: i64) -> str {
+    replace_using(mem, re, text, limit, fn _ => replacement)
+}
+
+pub fn replace_with(mem: *Arena, re: *Regex, text: str, comptime f: fn(Match) -> str) -> str {
+    replace_using(mem, re, text, -1, f)
+}
+
+// Expand numeric or named groups. Validate the entire template before
+// searching, even if the input has no matches.
+pub fn replace_expand(mem: *Arena, re: *Regex, text: str, template: str) -> Result(str, RegexError) {
+    let parts = replacement_parts(mem, re, template)?
+    Ok(expand_all(mem, re, text, parts))
 }
 
 // Keep empty fields, including both sides of an empty separator. Only the
 // array belongs to mem. Each field borrows its bytes from text.
-pub fn split(mem: *Arena, re: *Regex, text: str) -> []str {
+pub fn split(mem: *Arena, re: *Regex, text: str) -> []str { split_n(mem, re, text, -1) }
+
+// Limit the number of fields. Leave the last field unsplit.
+pub fn split_n(mem: *Arena, re: *Regex, text: str, limit: i64) -> []str {
+    if limit == 0 { return zeroed([]str) }
     let fields = vec.new(str, mem)
     var start = 0
-    for hit in find_all(re, text) {
-        if 0 <= start <= hit.start && hit.start <= text.len {
-            vec.push(fields, str(text[start..hit.start]))
+    var cursor = find_all(re, text)
+    while limit < 0 || fields.len + 1 < limit {
+        match next(&cursor) {
+            None => { break }
+            Some(hit) => {
+                if 0 <= start <= hit.start && hit.start <= text.len {
+                    vec.push(fields, str(text[start..hit.start]))
+                }
+                start = hit.end
+            }
         }
-        start = hit.end
     }
     if 0 <= start <= text.len { vec.push(fields, str(text[start..])) }
     vec.view(fields)
