@@ -1,6 +1,169 @@
 import "../../testing/fixtures.jhp" *
 import libjihoop.platform { os_file_info, OS_SYMLINK }
+import std.build { mkdir }
+import std.directory { open_dir, close_dir }
 import std.string { to_c }
+import std.text { repeat }
+
+// Sort all roots together, visiting each source once through overlapping file and directory arguments.
+pub fn test_recursive(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src/하위 폴더")
+    mkdir(ctx, "tests")
+    mkdir(ctx, "empty")
+    write(ctx, "tests/b.jhp", "let b=2")
+    write(ctx, "src/하위 폴더/값.jhp", "let 값=42")
+    write(ctx, "src/a.jhp", "let a=1")
+    write(ctx, "src/clean.jhp", "let clean = true\n")
+    write(ctx, "main.jhp", "println( 42 )")
+    let clean = os_file_info("src/clean.jhp", false)
+    let expected = exact("main.jhp\nsrc/a.jhp\nsrc/하위 폴더/값.jhp\ntests/b.jhp\n")
+    let child = format(ctx.mem, f"{ctx.tmp}/src/하위 폴더")
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", "--recursive", "tests", "./src//", "src/a.jhp",
+            "main.jhp", "src/하위 폴더/.", "empty", child], 1, expected, exact(""))
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--check", ".", "./src"], 1, expected, exact(""))
+    expect_equal(read(ctx, "src/하위 폴더/값.jhp"), "let 값=42")
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", "src", "tests", "main.jhp"],
+        0, exact(""), exact(""))
+    expect_equal(read(ctx, "src/하위 폴더/값.jhp"), "let 값 = 42\n")
+    expect_equal(read(ctx, "main.jhp"), "println(42)\n")
+    expect_equal(os_file_info("src/clean.jhp", false).inode, clean.inode)
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--check", "."], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--diff", "empty"], 0, exact(""), exact(""))
+}
+
+// Preview a deterministic patch with Unicode paths and no duplicate hunks or writes.
+pub fn test_recursive_diff(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src/자료")
+    write(ctx, "src/자료/한 글.jhp", "let n=2\n")
+    write(ctx, "src/a.jhp", "let n=1\n")
+    let patch: str = "--- a/src/a.jhp\n+++ b/src/a.jhp\n@@ -1 +1 @@\n-let n=1\n+let n = 1\n--- \"a/src/자료/한 글.jhp\"\n+++ \"b/src/자료/한 글.jhp\"\n@@ -1 +1 @@\n-let n=2\n+let n = 2\n"
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--diff", "./src/자료", "src", "./src/a.jhp"],
+        1, exact(patch), exact(""))
+    expect_equal(read(ctx, "src/자료/한 글.jhp"), "let n=2\n")
+    expect_equal(read(ctx, "src/a.jhp"), "let n=1\n")
+}
+
+// Skip dependency, cache, build output and version control trees at every depth.
+pub fn test_recursive_skip(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src/.fixtures")
+    let excluded: [13]str = [".git", ".hg", ".svn", ".jihoop/deps", ".cache", "__pycache__",
+        "deps", "vendor", "node_modules", "out", "build", "dist", "target"]
+    for dir in excluded {
+        mkdir(ctx, format(ctx.mem, f"src/{dir}"))
+        write(ctx, format(ctx.mem, f"src/{dir}/keep.jhp"), "/*")
+    }
+    for name in ["file.jhps", "demo.JHP", "main.jhp.bak", "README"] { write(ctx, format(ctx.mem, f"src/{name}"), "/*") }
+    write(ctx, "src/.fixtures/a.jhp", "println( 42 )")
+    write(ctx, "src/outside.jhp", "let n=42")
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--write", "src"], 0, exact(""), exact(""))
+    expect_equal(read(ctx, "src/.fixtures/a.jhp"), "println(42)\n")
+    expect_equal(read(ctx, "src/outside.jhp"), "let n = 42\n")
+    for dir in excluded { expect_equal(read(ctx, format(ctx.mem, f"src/{dir}/keep.jhp")), "/*") }
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--check", "src/.jihoop/deps"],
+        1, exact(""), includes("excludes directory"))
+}
+
+// Keep names across directory buffer refills, including immediate children of the working directory.
+pub fn test_recursive_many(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let label = repeat(ctx.mem, "한", 24)
+    for i in 100..200 { write(ctx, format(ctx.mem, f"{i}-{label}.jhp"), "let n=42") }
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", "."], 0, exact(""), exact(""))
+    for i in 100..200 { expect_equal(read(ctx, format(ctx.mem, f"{i}-{label}.jhp")), "let n = 42\n") }
+}
+
+// Skip links, cycles and nonregular entries. An explicit path may not pass through a link.
+pub fn test_recursive_links(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src")
+    mkdir(ctx, "outside")
+    write(ctx, "src/local.jhp", "let n=1")
+    write(ctx, "outside/keep.jhp", "let n=2")
+    expect_command(ctx, ["ln", "-s", "../outside", "src/alias"], 0, exact(""), exact(""))
+    expect_command(ctx, ["ln", "-s", "alias/keep.jhp", "src/link.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, ["ln", "-s", ".", "src/loop"], 0, exact(""), exact(""))
+    expect_command(ctx, ["ln", "-s", "missing", "src/broken.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, ["mkfifo", "src/pipe.jhp"], 0, exact(""), exact(""))
+    ctx.timeout_ms = 5000
+    for arg in ["src/alias", "src/alias/.", "src/alias/", "src/alias/keep.jhp", "src/link.jhp"] {
+        expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--write", "src", str(arg)],
+            1, exact(""), includes("symbolic link"))
+    }
+    expect_equal(read(ctx, "src/local.jhp"), "let n=1")
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", "--recursive", "src"],
+        1, exact("src/local.jhp\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", "src"], 0, exact(""), exact(""))
+    expect_equal(read(ctx, "src/local.jhp"), "let n = 1\n")
+    expect_equal(read(ctx, "outside/keep.jhp"), "let n=2")
+    expect_equal(os_file_info("src/link.jhp", false).kind, OS_SYMLINK)
+}
+
+// Inspect every input and check publication guards before changing the first file.
+pub fn test_recursive_guards(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src")
+    write(ctx, "src/a.jhp", "let n=1")
+    write(ctx, "src/z.jhp", "let z=2")
+    write(ctx, "notes.txt", "hello")
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", "src", "absent"],
+        1, exact(""), includes("path not found: absent"))
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", "src", "notes.txt"],
+        1, exact(""), includes("regular .jhp file"))
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", "--recursive", "src", "src/a.jhp/"],
+        1, exact(""), includes("expected a directory"))
+    expect_command(ctx, ["chmod", "444", "src/z.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", "src"],
+        1, exact(""), includes("writable regular file"))
+    expect_command(ctx, ["chmod", "644", "src/z.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, ["ln", "src/z.jhp", "src/y.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", "--recursive", "src"],
+        1, exact("src/a.jhp\nsrc/y.jhp\nsrc/z.jhp\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", "src"],
+        1, exact(""), includes("one link"))
+    expect_equal(read(ctx, "src/a.jhp"), "let n=1")
+    expect_equal(read(ctx, "src/z.jhp"), "let z=2")
+}
+
+// Report an inaccessible subtree before publishing a partial list, even when other roots are readable.
+pub fn test_recursive_access(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "src/private")
+    write(ctx, "src/private/other.jhp", "let y=2")
+    write(ctx, "a.jhp", "let x=1")
+    expect_command(ctx, ["chmod", "000", "src/private"], 0, exact(""), exact(""))
+    let denied = close_dir(open_dir(ctx.mem, "src/private")) != 0
+    let result = output(ctx, [ctx.compiler, "fmt", "--recursive", "--check", "a.jhp", "src"])
+    expect_command(ctx, ["chmod", "700", "src/private"], 0, exact(""), exact(""))
+    expect_equal(result.code, 1)
+    if denied {
+        expect_equal(result.stdout, "")
+        expect_equal(result.stderr, "jihoop: fmt --recursive cannot read directory: src/private\n")
+    } else {
+        expect_equal(result.stdout, "a.jhp\nsrc/private/other.jhp\n")
+        expect_equal(result.stderr, "")
+    }
+}
+
+// Require an explicit recursive mode with paths and never combine tree traversal with stdin.
+pub fn test_recursive_options(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "main.jhp", "let n=42")
+    let usage = includes("usage: jihoop fmt")
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "."], 2, exact(""), usage)
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", "."], 2, exact(""), usage)
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--write"], 2, exact(""), usage)
+    expect_command(ctx, [ctx.compiler, "fmt", "--diff", "--recursive", "-"], 2, exact(""), usage)
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", ".", "--check"], 2, exact(""), usage)
+    expect_command(ctx, [ctx.compiler, "fmt", "--recursive", "--recursive", "--check", "."], 2, exact(""), usage)
+    expect_command(ctx, [ctx.compiler, "fmt", "--write", "--recursive", "--diff", "."], 2, exact(""), usage)
+    expect_equal(read(ctx, "main.jhp"), "let n=42")
+    expect_command(ctx, [ctx.compiler, "help", "fmt"], 0, includes("--recursive"), exact(""))
+    expect_command(ctx, [ctx.compiler, "help", "--ko", "fmt"], 0, includes("하위 디렉터리"), exact(""))
+}
 
 // Preview only changed files, preserving the final newline and original bytes on disk.
 pub fn test_diff(ctx: *Context) {

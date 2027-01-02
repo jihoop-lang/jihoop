@@ -942,7 +942,26 @@ jihoop fmt --write main.jhp
 하나를 받습니다. 예를 들어 `printf 'let n=42\n' | jihoop fmt --diff -`로
 `=` 양쪽에 추가될 공백을 확인하세요. WASI에서도 외부 `diff` 명령 없이 동작합니다.
 
+네이티브 호스트에서 `--recursive`를 추가하면 디렉터리와 파일을 함께 지정할 수
+있습니다. 모드를 하나 선택하고 두 옵션을 모두 경로 앞에 쓰세요. 예를 들어
+CI에서는 첫 번째 명령으로 검사하고, 로컬에서는 두 번째 명령으로 변경 내용을
+확인한 뒤 마지막 명령으로 저장할 수 있습니다.
+
+```sh
+jihoop fmt --check --recursive src tests
+jihoop fmt --diff --recursive src tests project.jhp
+jihoop fmt --write --recursive src tests project.jhp
+```
+
+포매터는 `.jhp` 일반 파일을 모아 경로의 바이트 순서로 처리합니다. 경로가
+겹쳐도 파일을 한 번만 처리합니다. 심볼릭 링크와 `.git`, `.hg`, `.svn`,
+`.jihoop`, `.cache`, `__pycache__`, `deps`, `vendor`, `node_modules`, `out`,
+`build`, `dist`, `target` 디렉터리는 건너뜁니다. 재귀 모드에서 이런 디렉터리나
+링크를 거치는 경로를 직접 지정하면 오류가 납니다. 표준 입력을 사용하거나
+제외된 디렉터리의 파일을 개별적으로 지정하려면 `--recursive`를 빼세요.
+
 네이티브 호스트에서 `--write`는 변경된 파일을 하나씩 교체합니다.
+뒤의 파일에서 오류가 나도 앞에서 교체한 파일은 그대로 유지됩니다.
 쓰기 가능하고 링크 수가 하나인 일반 파일만 지원하며 심볼릭 링크는 거부합니다.
 리눅스와 macOS에서는 유닉스 접근 권한을 보존하고 특수 모드 비트가 있으면
 거부합니다. Windows에서는 읽기 전용 파일과 재분석 지점을 거부합니다. 교체하면

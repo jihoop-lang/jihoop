@@ -1,0 +1,121 @@
+import "../lib/std/directory.jhp" as format_dirs
+import "../lib/std/vec.jhp" as format_vec
+import "../lib/std/sort/generic.jhp" { by as sort_format_paths }
+
+// Never descend into dependency checkouts, version control data, caches
+// or generated output. Also match case variants on desktop filesystems.
+fn skip_format_directory(name: *u8) -> bool {
+    let ignored: [13]*u8 = [".git", ".hg", ".svn", ".jihoop", ".cache", "__pycache__",
+        "deps", "vendor", "node_modules", "out", "build", "dist", "target"]
+    for word in ignored {
+        var i = 0
+        while word[i] != 0 && (word[i] == name[i] ||
+            (desktop_target(HOST_TARGET) && word[i] == ascii_lower(name[i]))) { i += 1 }
+        if word[i] == 0 && name[i] == 0 { return true }
+    }
+    false
+}
+
+// Inspect components before considering the next one. Even a trailing
+// slash or "/." can cause a no-follow stat of a whole path to follow a
+// directory link. Keep ".." in the name and validate the path up to it.
+fn format_path(a: *Arena, input: *u8, expected: i64) -> *u8 {
+    var i = path_root(input)
+    var path = if i == 0 { "." } else { substring(a, input, i) }
+    var kind = DIRECTORY
+    while input[i] != 0 {
+        if path_separator(input[i]) { i += 1; continue }
+        let start = i
+        while input[i] != 0 && !path_separator(input[i]) { i += 1 }
+        let part = substring(a, input + start, i - start)
+        if equal(part, ".") { continue }
+        if HOST_TARGET == WINDOWS && !equal(part, "..") && !windows_component(part, i - start) {
+            fatal(join(a, "fmt --recursive invalid path: ", input))
+        }
+        path = file_at(a, path, part)
+        kind = file_kind(a, path)
+        if kind == 0 { fatal(join(a, "fmt --recursive path not found: ", path)) }
+        if kind == OS_SYMLINK { fatal(join(a, "fmt --recursive refuses a symbolic link: ", path)) }
+        if kind == DIRECTORY && skip_format_directory(part) {
+            fatal(join(a, "fmt --recursive excludes directory: ", path))
+        }
+        if input[i] != 0 && kind != DIRECTORY { fatal(join(a, "expected a directory at ", path)) }
+    }
+    if expected != 0 && kind != expected { fatal(join(a, "fmt --recursive path changed: ", path)) }
+    path
+}
+
+struct FormatTree {
+    files: *format_vec.Vec(*u8), folders: *format_vec.Vec(*u8)
+    seen: *name_map.Map(SourceIdentity, bool)
+}
+
+fn format_path_hash(id: SourceIdentity) -> i64 {
+    if id.inode == 0 { return spelling_hash(id.key) }
+    id.device ^ id.inode ^ (id.inode >> 32)
+}
+
+fn format_candidate(tree: *FormatTree, path: *u8, explicit: bool) {
+    let a = tree.files.mem
+    let info = os_file_info(path, false)
+    if info.status != 0 { fatal(join(a, "fmt --recursive cannot inspect ", path)) }
+    let directory = info.kind == DIRECTORY
+    if !directory && (info.kind != REGULAR_FILE || !has_suffix(path, ".jhp")) {
+        if explicit { fatal(join(a, "fmt --recursive needs a directory or regular .jhp file: ", path)) }
+        return
+    }
+    // Keep only selected paths past the next directory read. Deduplicate
+    // overlapping roots by identity, retaining distinct hard link names.
+    let saved = substring(a, path, length(path))
+    let inode = if directory || info.links == 1 { info.inode } else { 0 }
+    let id = SourceIdentity { key: saved, device: info.device, inode, size_hint: info.size }
+    if !name_map.put(tree.seen, id, true) { return }
+    if directory { format_vec.push(tree.folders, saved) }
+    else { format_vec.push(tree.files, saved) }
+}
+
+fn earlier_format_path(left: *u8, right: *u8) -> bool { compare(left, right) < 0 }
+
+// Finish discovery before producing a diff or writing a file. The queue
+// keeps only one directory open regardless of nesting depth.
+fn format_tree(inputs: **u8, count: i64, mode: *u8) -> i64 {
+    let a = arena()
+    defer release(a)
+    var tree = FormatTree {
+        files: format_vec.new(*u8, a), folders: format_vec.new(*u8, a)
+        seen: name_map.new(SourceIdentity, bool, a, format_path_hash, same_source)
+    }
+    let tmp = arena()
+    defer release(tmp)
+    for i in 0..count {
+        reset_arena(tmp)
+        format_candidate(&tree, format_path(tmp, inputs[i], 0), true)
+    }
+    var i = 0
+    while i < tree.folders.len {
+        reset_arena(tmp)
+        let path = format_path(tmp, tree.folders.data[i], DIRECTORY)
+        i += 1
+        let dir = format_dirs.open_dir(tmp, path)
+        while true {
+            let leaf = format_dirs.next_file(dir)
+            if leaf == null { break }
+            if skip_format_directory(leaf) { continue }
+            format_candidate(&tree, file_at(tmp, path, leaf), false)
+        }
+        if format_dirs.close_dir(dir) != 0 { fatal(join(a, "fmt --recursive cannot read directory: ", path)) }
+    }
+    let files = format_vec.view(tree.files)
+    sort_format_paths(files, earlier_format_path)
+    if equal(mode, "--write") {
+        for path in files { writable_source(a, path, "fmt"); }
+    }
+    // A queued entry or a parent may have become a link during discovery.
+    var status = 0
+    for file in files {
+        reset_arena(tmp)
+        let path = format_path(tmp, file, REGULAR_FILE)
+        if format_file(path, mode) != 0 { status = 1 }
+    }
+    status
+}

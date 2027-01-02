@@ -960,12 +960,31 @@ For example, `printf 'let n=42\n' | jihoop fmt --diff -` shows the spaces
 that would be added around `=`. The formatter runs without an external
 `diff` command, including on WASI.
 
+On native hosts, add `--recursive` to process directories and individual
+files together. Choose a mode explicitly and put both flags before the
+paths. For example, run the first command in CI and preview the patch
+before using the last command locally.
+
+```sh
+jihoop fmt --check --recursive src tests
+jihoop fmt --diff --recursive src tests project.jhp
+jihoop fmt --write --recursive src tests project.jhp
+```
+
+The formatter collects regular `.jhp` files in byte order and handles
+overlapping paths once. It skips symbolic links and directories named
+`.git`, `.hg`, `.svn`, `.jihoop`, `.cache`, `__pycache__`, `deps`,
+`vendor`, `node_modules`, `out`, `build`, `dist` or `target`. A recursive
+argument through a link or one of these directories is an error.
+Omit `--recursive` for stdin or to name a file in an excluded directory.
+
 Use `--write` on native hosts to replace changed files one by one.
-It requires writable regular files with a single link and refuses symbolic
-links. Linux and macOS preserve the Unix access bits and reject special
-mode bits. Windows rejects read-only files and reparse points. The replacement
-has a new file identity. Use the standard output mode if you need to preserve
-extra file metadata.
+If a later file fails to format, earlier replacements remain in place.
+Each destination must be a writable regular file with a single link.
+The formatter refuses symbolic links. Linux and macOS preserve the Unix
+access bits and reject special mode bits. Windows rejects read-only files
+and reparse points. The replacement has a new file identity. Use the
+standard output mode if you need to preserve extra file metadata.
 
 The [formatter](../compiler/format.jhp) uses four spaces per nesting
 level, adjusts operator spacing, trims trailing spaces on line comments
