@@ -6,9 +6,14 @@ struct RangeName {
     unsigned: bool
     x: *RangeName
     y: *RangeName
+    outer: *RangeName
     left: WordRange
     right: WordRange
 }
+
+// A proved sum of two nonnegative snapshots. Unlike an OP_ADD with
+// a constant displacement, it always fits in a signed word.
+const RANGE_SUM = -1
 
 struct RangeCell {
     span: WordRange
@@ -97,6 +102,12 @@ fn range_cell(span: WordRange) -> RangeCell {
     x
 }
 
+fn range_snapshot(span: WordRange, name: *RangeName) -> RangeCell {
+    var x = range_cell(span)
+    x.name = name
+    x
+}
+
 fn range_name(g: *RangeFlow, x: *RangeCell) -> *RangeName {
     if x.name == null { x.name = alloc_one(RangeName, g.mem) }
     x.name
@@ -118,8 +129,9 @@ fn range_upper(x: *RangeCell, limit: *RangeName, strict: bool) {
 fn range_below(x: *RangeCell, limit: *RangeName, strict: bool) -> bool {
     limit != null && ((x.ceiling == limit && (!strict || x.strict)) ||
         (x.other == limit && (!strict || x.other_strict)) ||
-        (range_margin(x.ceiling, 0) && x.ceiling.x == limit) ||
-        (range_margin(x.other, 0) && x.other.x == limit))
+        range_before_base(x.name, limit, strict) ||
+        range_before_base(x.ceiling, limit, strict && !x.strict) ||
+        range_before_base(x.other, limit, strict && !x.other_strict))
 }
 
 // Equality supplies both inclusive directions, without changing either
@@ -327,6 +339,19 @@ fn range_limit(x: *WordRange, op: i64, y: WordRange) -> bool {
     range_normalize(x)
 }
 
+// Width <= length - start is also start <= length - width. Both
+// subtractions fit because the three operands are nonnegative. Keep
+// the width snapshot even when the comparison used a temporary.
+fn range_complement(g: *RangeFlow, rest: *RangeName, width: *RangeName, span: WordRange) -> *RangeName {
+    let other = alloc_one(RangeName, g.mem)
+    other.op = OP_SUB
+    other.x = rest.x
+    other.y = width
+    other.left = rest.left
+    other.right = span
+    other
+}
+
 fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> bool {
     let cond = frame + slot
     if !range_limit(&cond.span, if truth { OP_NE } else { OP_EQ }, exact_range(0)) { return false }
@@ -341,6 +366,15 @@ fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> boo
         if op == OP_LT || op == OP_LE {
             if test.right.low < 0 { return true }
         } else if test.left.low < 0 { return true }
+    }
+    var start: *RangeName = null
+    var other: *RangeName = null
+    if test.y.op == OP_SUB && test.left.low >= 0 && (op == OP_LE || op == OP_LT || op == OP_EQ) {
+        start = test.y.y
+        other = range_complement(g, test.y, test.x, test.left)
+    } else if test.x.op == OP_SUB && test.right.low >= 0 && (op == OP_GE || op == OP_GT || op == OP_EQ) {
+        start = test.x.y
+        other = range_complement(g, test.x, test.y, test.right)
     }
     var j = 0
     while j < g.count {
@@ -357,6 +391,11 @@ fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> boo
             if test.unsigned && !range_limit(&z.span, OP_GE, exact_range(0)) { return false }
             if !range_limit(&z.span, flipped, test.left) { return false }
             range_relation(z, flipped, test.x)
+        }
+        if start != null && z.name == start {
+            let strict = op == OP_LT || op == OP_GT
+            if !range_limit(&z.span, if strict { OP_LT } else { OP_LE }, range_sum(OP_SUB, other.left, other.right)) { return false }
+            range_upper(z, other, strict)
         }
         j += 1
     }
@@ -384,10 +423,48 @@ fn range_margin(bound: *RangeName, step: i64) -> bool {
         bound.right.low <= -step && bound.left.low >= RANGE_MIN - bound.right.low
 }
 
+fn range_before_base(bound: *RangeName, limit: *RangeName, strict: bool) -> bool {
+    if bound == null || bound.x != limit { return false }
+    if bound.op == OP_SUB { return !strict || bound.right.low > 0 }
+    range_margin(bound, 0)
+}
+
 fn range_advance(out: *RangeCell, bound: *RangeName, strict: bool, step: i64) {
     if range_margin(bound, step) {
         range_upper(out, bound.x, strict || bound.right.low < -step)
+    } else if bound != null && bound.op == OP_SUB && step <= bound.right.low {
+        range_upper(out, bound.x, strict || step < bound.right.low)
     }
+}
+
+// The bound start <= length - width proves that start + width fits.
+// Either a strict bound or a shorter step also permits an indexed read.
+fn range_finish(out: *RangeCell, bound: *RangeName, strict: bool, step: *RangeCell) {
+    if bound == null || bound.op != OP_SUB { return }
+    if step.name != bound.y && !range_below(step, bound.y, false) {
+        var delta = 0
+        if !range_distance(step.name, bound.y, &delta) || delta != 0 { return }
+    }
+    let smaller = strict || range_below(step, bound.y, true)
+    range_upper(out, bound.x, smaller)
+    let high = bound.left.high - (smaller as i64)
+    intersect_range(&out.span, word_range(0, high));
+}
+
+fn range_window(g: *RangeFlow, out: *RangeCell, x: *RangeCell, y: *RangeCell) {
+    range_finish(out, x.other, x.other_strict, y)
+    range_finish(out, x.ceiling, x.strict, y)
+    range_finish(out, y.other, y.other_strict, x)
+    range_finish(out, y.ceiling, y.strict, x)
+    if out.ceiling == null { return }
+    range_limit(&out.span, OP_GE, exact_range(x.span.low + y.span.low));
+    if out.name != null { return }
+    let sum = range_name(g, out)
+    sum.op = RANGE_SUM
+    sum.x = range_name(g, x)
+    sum.y = range_name(g, y)
+    sum.left = x.span
+    sum.right = y.span
 }
 
 fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
@@ -407,6 +484,11 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
     if k == OP_SUB {
         var delta = 0
         if range_distance(y.name, x.name, &delta) { return range_cell(exact_range(delta)) }
+        let sum = x.name
+        if sum != null && sum.op == RANGE_SUM {
+            if sum.x == y.name { return range_snapshot(sum.right, sum.y) }
+            if sum.y == y.name { return range_snapshot(sum.left, sum.x) }
+        }
     }
     var out = range_cell(range_operation(i, x.span, y.span))
     // Record a base and displacement modulo a machine word. Reads need
@@ -462,6 +544,10 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
         range_advance(&out, x.other, x.other_strict, y.span.low)
         range_advance(&out, x.ceiling, x.strict, y.span.low)
     }
+    if g.slices && k == OP_ADD && x.span.low >= 0 && y.span.low >= 0 &&
+        (x.ceiling != null || y.ceiling != null) {
+        range_window(g, &out, x, y)
+    }
     // A nonnegative word divided by a positive word cannot increase.
     // A positive word strictly decreases for divisors above one.
     // Shifts mask the count, so a shift by 64 still preserves equality.
@@ -479,16 +565,21 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
     if k == OP_SUB && y.span.low >= 0 && x.span.low >= RANGE_MIN + y.span.high {
         // The snapshot x - y cannot exceed x. If y was bounded by x
         // on this path, subtraction also cannot produce a negative value.
-        if range_below(y, x.name, false) {
-            let below = range_below(y, x.name, true)
+        let below = range_below(y, x.name, true)
+        if below || range_below(y, x.name, false) {
             range_limit(&out.span, if below { OP_GT } else { OP_GE }, exact_range(0));
-            if below && x.span.low > 0 && y.name != null {
-                let delta = range_name(g, &out)
-                delta.op = OP_SUB
-                delta.x = if x.ceiling != null { x.ceiling } else { x.name }
-                delta.y = y.name
-                delta.left = x.span
-            }
+        }
+        if (below && x.span.low > 0 && y.name != null) ||
+            (g.slices && x.span.low >= 0 && y.span.low != y.span.high) {
+            let delta = range_name(g, &out)
+            delta.op = OP_SUB
+            delta.x = range_name(g, x)
+            delta.y = range_name(g, y)
+            // Keep both the actual endpoint for slicing and the stable
+            // outer limit of a narrowing binary search interval.
+            delta.outer = x.ceiling
+            delta.left = x.span
+            delta.right = y.span
         }
         out.ceiling = if x.ceiling != null { x.ceiling } else { range_name(g, x) }
         out.strict = y.span.low > 0 || (x.ceiling != null && x.strict)
@@ -509,7 +600,7 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
     // For 0 <= lo < hi, dividing hi - lo by at least two
     // gives a nonnegative word strictly smaller than the difference.
     // Adding the original lo cannot wrap and yields a valid midpoint.
-    if (k == OP_DIV || k == OP_UDIV) && y.span.low >= 2 &&
+    if (k == OP_DIV || k == OP_UDIV) && y.span.low >= 2 && x.span.low > 0 &&
         x.name != null && x.name.op == OP_SUB {
         let part = range_name(g, &out)
         part.op = OP_DIV
@@ -517,7 +608,7 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
     }
     if k == OP_ADD && y.name != null && y.name.op == OP_DIV && x.name == y.name.x.y {
         out.span = word_range(x.span.low, y.name.x.left.high - 1)
-        out.ceiling = y.name.x.x
+        out.ceiling = if y.name.x.outer != null { y.name.x.outer } else { y.name.x.x }
         out.strict = true
     }
     out
@@ -544,6 +635,19 @@ fn range_via(g: *RangeFlow, frame: *RangeCell, index: *RangeCell, limit: *RangeN
 // Adding a nonnegative signed step to a nonnegative index either fits
 // or produces a negative word. Exclude the latter before ordering them.
 fn range_displaced(index: *RangeCell, limit: *RangeCell, strict: bool) -> bool {
+    var sum = limit.name
+    var extra = 0
+    if sum != null && sum.op == OP_ADD && sum.right.low > 0 && limit.span.low >= 0 {
+        extra = sum.right.low
+        sum = sum.x
+    }
+    if sum != null && sum.op == RANGE_SUM {
+        var gap = 0
+        if range_distance(sum.x, index.name, &gap) && gap >= 0 &&
+            (gap < sum.right.low + extra || (!strict && gap == sum.right.low + extra)) { return true }
+        if range_distance(sum.y, index.name, &gap) && gap >= 0 &&
+            (gap < sum.left.low + extra || (!strict && gap == sum.left.low + extra)) { return true }
+    }
     var step = 0
     if !range_distance(index.name, limit.name, &step) || step < 0 || (step == 0 && strict) { return false }
     limit.span.low >= 0 || index.span.high <= RANGE_MAX - step

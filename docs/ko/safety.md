@@ -200,6 +200,21 @@ fn rising(xs: []i64, i: i64) -> bool {
 }
 ```
 
+다른 슬라이스의 길이로 구간 크기를 정할 수도 있습니다. 시작 위치에
+길이를 더하기 전에 남은 공간을 확인하면 정수 오버플로를 피할 수
+있습니다. 입력 끝에서 길이가 0인 구간도 만들 수 있습니다.
+
+```jihoop check
+fn matches_at(text: str, pattern: str, i: i64) -> bool {
+    if i < 0 || pattern.len > text.len - i { return false }
+    let window = text[i..i + pattern.len]
+    for j in 0..pattern.len {
+        if window[j] != pattern[j] { return false }
+    }
+    true
+}
+```
+
 빌드에 성공하면 출력한 Core에 `bounds`, `index`, `endpoint` 명령이 남지
 않습니다. 여기에는 문자열과 SIMD의 인덱스 검사, 뷰를 만들 때의 길이와
 널 포인터 검사, 클로저가 비어 있는지 확인하는 검사도 포함됩니다.

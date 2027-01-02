@@ -204,6 +204,21 @@ fn rising(xs: []i64, i: i64) -> bool {
 }
 ```
 
+The width can also come from another slice. Check the remaining space
+before adding the two offsets, so a large sum cannot wrap. The view
+keeps the checked width, including zero at the end of the input.
+
+```jihoop check
+fn matches_at(text: str, pattern: str, i: i64) -> bool {
+    if i < 0 || pattern.len > text.len - i { return false }
+    let window = text[i..i + pattern.len]
+    for j in 0..pattern.len {
+        if window[j] != pattern[j] { return false }
+    }
+    true
+}
+```
+
 Successful builds leave no `bounds`, `index` or `endpoint` instructions
 in emitted Core. These also cover text and SIMD indexing, length and null
 checks when constructing views, and checks for empty closures. An export
