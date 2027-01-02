@@ -2,7 +2,7 @@
 // string bytes separately so an escaped NUL never shortens a path or method.
 import "../arena.jhp" *
 import "../bytes.jhp" *
-import "../string.jhp" { append as append_view, from_c }
+import "../string.jhp" { from_c }
 import "../io.jhp" { fatal }
 import "../utf8.jhp" as utf8
 
@@ -155,6 +155,47 @@ fn token(p: *Parser, source: []u8) -> *u8 {
     data
 }
 
+// Find the first byte that cannot be copied verbatim in a JSON string.
+// Decode rejects malformed UTF-8 here. Encoding replaces one byte at a time.
+fn run_end(data: []u8) -> i64 {
+    var i = 0
+    while 0 <= i < data.len {
+        let c = data[i]
+        if c < 128 {
+            if c < 32 || c == '"' || c == 92 { break }
+            i += 1
+            continue
+        }
+        // Validate each UTF-8 sequence in place without building a scalar.
+        // The second-byte limits exclude overlong forms, surrogates and
+        // code points above U+10FFFF. Keep i at the lead byte on failure.
+        if c < 0xc2 || c > 0xf4 || i + 1 >= data.len { break }
+        let b = data[i + 1]
+        if (b & 0xc0) != 0x80 { break }
+        if c < 0xe0 { i += 2; continue }
+        if i + 2 >= data.len || (data[i + 2] & 0xc0) != 0x80 { break }
+        if c < 0xf0 {
+            if (c == 0xe0 && b < 0xa0) || (c == 0xed && b >= 0xa0) { break }
+            i += 3
+            continue
+        }
+        if i + 3 >= data.len || (data[i + 3] & 0xc0) != 0x80 { break }
+        if (c == 0xf0 && b < 0x90) || (c == 0xf4 && b >= 0x90) { break }
+        i += 4
+    }
+    i
+}
+
+// Copy a run and claim the bytes for the next escape or closing quote.
+// The caller writes those extra bytes through the returned pointer.
+fn append_run(b: *Buffer, data: []u8, extra: i64) -> *u8 {
+    reserve(b, data.len + extra)
+    let output = b.data + b.len
+    for i in 0..data.len { output[i] = data[i] }
+    b.len += data.len + extra
+    output + data.len
+}
+
 fn string(p: *Parser, v: *Value, key: bool) -> bool {
     if !take(p, '"') { return invalid(p, "expected a quoted object key") }
     let data = p.data
@@ -162,45 +203,36 @@ fn string(p: *Parser, v: *Value, key: bool) -> bool {
     while true {
         let start = p.pos
         if start < 0 || start >= data.len { return invalid(p, "unterminated string") }
-        var through = start
-        var escaped = false
-        for i in start..data.len {
-            if i < through { continue }
-            let c = data[i]
-            if c < 32 { return invalid_at(p, i, "unescaped control character in string") }
-            if c >= 128 {
-                let scalar = utf8.decode_at(data, i)
-                if !scalar.valid { return invalid_at(p, i, "invalid UTF-8 in string") }
-                through = i + scalar.width
-                continue
-            }
-            if c != '"' && c != 92 { continue }
-            let run = data[start..i]
-            p.pos = i + 1
-            if b == null && c == '"' {
-                v.data = token(p, run)
-                v.size = run.len
-                return true
-            }
-            if b == null {
-                if p.scratch == null { p.scratch = buffer(p.mem) }
-                b = p.scratch
-                b.len = 0
-            }
-            if run.len > 0 { append_view(b, run) }
-            if c == '"' {
-                // Reuse one buffer for short escapes. A large decoded
-                // string can keep the buffer itself without a final copy.
-                if b.len < 128 { v.data = substring(p.mem, b.data, b.len) }
-                else { v.data = as_c_string(b); p.scratch = null }
-                v.size = b.len
-                return true
-            }
-            if !escape(p, b, key) { return false }
-            escaped = true
-            break
+        let i = start + run_end(data[start..])
+        if i < start || i >= data.len { return invalid_at(p, data.len, "unterminated string") }
+        let c = data[i]
+        if c < 32 { return invalid_at(p, i, "unescaped control character in string") }
+        if c >= 128 { return invalid_at(p, i, "invalid UTF-8 in string") }
+        let run = data[start..i]
+        p.pos = i + 1
+        if b == null && c == '"' {
+            v.data = token(p, run)
+            v.size = run.len
+            return true
         }
-        if !escaped { return invalid_at(p, data.len, "unterminated string") }
+        if b == null {
+            if p.scratch == null { p.scratch = buffer(p.mem) }
+            b = p.scratch
+            b.len = 0
+        }
+        if run.len > 0 { append_run(b, run, 0); }
+        if c == '"' {
+            // Reuse one buffer for short escapes. A large decoded
+            // string can keep the buffer itself without a final copy.
+            if b.len < 128 { v.data = substring(p.mem, b.data, b.len) }
+            else { v.data = as_c_string(b); p.scratch = null }
+            v.size = b.len
+            return true
+        }
+        while true {
+            if !escape(p, b, key) { return false }
+            if !take(p, 92) { break }
+        }
     }
 }
 
@@ -425,40 +457,30 @@ pub fn quote_slice(b: *Buffer, data: []u8) -> i64 {
     if b != null { push(b, 34) }
     let digits = "0123456789abcdef"
     var size = data.len + 2
-    var rest = data
-    while rest.len > 0 {
-        // Emit a whole unescaped run in one copy. A valid multibyte
-        // sequence includes its continuation bytes in the same run.
-        var through = 0
-        var i = 0
-        while i < rest.len {
-            if i >= through {
-                let byte = rest[i]
-                if byte >= 128 {
-                    let u = utf8.decode_at(rest, i)
-                    if !u.valid { break }
-                    through = i + u.width
-                } else if byte < 32 || byte == '"' || byte == 92 { break }
-            }
-            i += 1
-        }
-        if i >= rest.len {
-            if b != null { append_view(b, rest) }
-            break
-        }
-        if b != null && i > 0 { append_view(b, rest[..i]) }
-        let c = rest[i]
-        rest = rest[i + 1..]
+    // Keep the pending bytes in data[start..i]. Handle adjacent escapes
+    // here so the scanner only runs on text or malformed UTF-8.
+    var start = 0
+    var i = 0
+    while 0 <= start <= i < data.len {
+        let c = data[i]
         var short = 0
         if c == '"' || c == 92 { short = c as i64 }
-        else if c == 10 { short = 'n' }
+        else if c >= 32 {
+            let n = run_end(data[i..])
+            if n > 0 { i += n; continue }
+        } else if c == 10 { short = 'n' }
         else if c == 13 { short = 'r' }
         else if c == 9 { short = 't' }
         let width = if short != 0 { 2 } else { 6 }
         size += width - 1
         if b != null {
-            reserve(b, width)
-            let out = b.data + b.len
+            // Adjacent escapes need no copy. The opening quote has
+            // already checked the buffer, so check only the space left.
+            let out = if i == start && width <= b.cap - b.len {
+                let at = b.data + b.len
+                b.len += width
+                at
+            } else { append_run(b, data[start..i], width) }
             out[0] = 92
             if short != 0 { out[1] = short as u8 }
             else {
@@ -469,10 +491,14 @@ pub fn quote_slice(b: *Buffer, data: []u8) -> i64 {
                 out[4] = digits[(n >> 4) & 15]
                 out[5] = digits[n & 15]
             }
-            b.len += width
         }
+        i += 1
+        start = i
     }
-    if b != null { push(b, 34) }
+    if b != null && 0 <= start <= data.len {
+        let tail = append_run(b, data[start..], 1)
+        tail[0] = 34
+    }
     size
 }
 
