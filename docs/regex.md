@@ -88,6 +88,14 @@ namespace, use `gc=Lu`, `Script=Greek` or `scx=Hira`. Names and aliases
 ignore ASCII case, whitespace, underscores and hyphens. Write
 `\u{1F600}` for a scalar with up to six hex digits.
 
+Use `\X` for one Unicode 18 extended grapheme cluster. For example, `é`,
+`한`, `🇰🇷`, a joined emoji and CRLF each count as one. A match must start
+at a cluster boundary in the original input. `find_from` skips any
+remaining part of an earlier cluster. Invalid UTF-8 bytes form individual
+clusters. `.` still consumes a single scalar. The same segmentation is
+available incrementally as `std.grapheme.starts_cluster(&state, scalar)`
+with a `zeroed(Segmenter)` and scalars from `std.utf8.decode_at`.
+
 Group names follow Unicode XID_Start and XID_Continue, plus underscore,
 up to 256 UTF-8 bytes. Names compare byte for byte. The pattern
 `(?<도시>\p{Hangul}+) (?<번호>\p{Nd}+)` matches `서울 ٤٢`.
