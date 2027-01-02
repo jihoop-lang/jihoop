@@ -1,0 +1,146 @@
+// Replay qualified completions against the same two public interfaces
+// under different local names. Both builds must replace each whole name.
+import "common.jhp" *
+import "report.jhp" *
+import "../testing/lsp.jhp" as lsp
+import std.arena { arena, release }
+import std.time { monotonic_ns }
+import std.vec
+
+const QUERIES = 256
+const START = 11 // Four spaces, lib100 and a dot in every row.
+const PREFIX = 6 // 작업 followed by four digits, in UTF-16 units.
+
+fn side(alias: i64) -> str { if alias % 2 == 0 { "left" } else { "right" } }
+
+fn label(mem: *Arena, i: i64, suffix: str) -> str = format(mem, f"작업{1000 + i}_{suffix}")
+
+fn library(mem: *Arena, suffix: str) -> str {
+    let lines = vec.new(str, mem)
+    for i in 0..QUERIES {
+        let name = label(mem, i, suffix)
+        vec.push(lines, format(mem, f"pub fn {name}(x: i64) = x\n"))
+    }
+    // The first prefix also matches a private function.
+    vec.push(lines, "fn 작업1000_secret() = 0\n")
+    join(mem, vec.view(lines), "")
+}
+
+fn program(mem: *Arena, aliases: i64) -> str {
+    if aliases <= 0 { fail("expected a module alias") }
+    let lines = vec.new(str, mem)
+    for i in 0..aliases {
+        vec.push(lines, format(mem, f"import \"{side(i)}.jhp\" as lib{100 + i}\r\n"))
+    }
+    vec.push(lines, "fn main() {\r\n")
+    for i in 0..QUERIES {
+        let alias = i % aliases
+        let name = label(mem, i, side(alias))
+        vec.push(lines, format(mem, f"    lib{100 + alias}.{name}(42);\r\n"))
+    }
+    vec.push(lines, "}\r\n")
+    join(mem, vec.view(lines), "")
+}
+
+// An odd stride visits all 256 public names once, in scattered order.
+fn row(i: i64) -> i64 = i * 83 % QUERIES
+
+fn exchange(client: *lsp.Client, compiler: str, file: str, aliases: i64) -> i64 {
+    if aliases <= 0 { fail("expected a module alias") }
+    let mem = arena()
+    defer release(mem)
+    var session = *client.ctx
+    session.mem = mem
+    session.compiler = compiler
+    var trial = *client
+    trial.ctx = &session
+    let start = monotonic_ns()
+    lsp.exchange(&trial)
+    let elapsed = monotonic_ns() - start
+    lsp.counts(&trial, file, [0])
+    expect_equal(trial.replies.len, QUERIES + 3)
+    for i, reply in trial.replies {
+        if i < 2 || i >= QUERIES + 2 { continue }
+        expect_equal(lsp.integer(reply, "id"), i - 1)
+        let items = lsp.field(reply, "result")
+        expect_equal(lsp.count(items), 1)
+        let j = row(i - 2)
+        let expected = label(mem, j, side(j % aliases))
+        let item = lsp.item(items, 0)
+        expect_equal(lsp.text(item, "label"), expected)
+        expect_equal(lsp.integer(item, "kind"), 3)
+        let span = lsp.span(aliases + 1 + j, START, START + lsp.scalars(expected))
+        lsp.replacement(lsp.field(item, "textEdit"), span, expected)
+    }
+    elapsed
+}
+
+fn measure(ctx: *Context, opts: Options, dir: str, aliases: i64) -> Report {
+    let mem = ctx.mem
+    var session = *ctx
+    session.tmp = absolute(ctx, dir)
+    let filename = format(mem, f"aliases-{aliases}.jhp")
+    let path = format(mem, f"{dir}/{filename}")
+    let file = lsp.uri(&session, filename)
+    let source = program(mem, aliases)
+    write(ctx, path, source)
+    let client = lsp.session(&session)
+    session.timeout_ms = ctx.timeout_ms
+    lsp.open(client, file, source)
+    for i in 0..QUERIES {
+        lsp.query(client, i + 1, "completion", file, aliases + 1 + row(i), START + PREFIX)
+    }
+    lsp.request(client, "0", "shutdown", "null")
+    lsp.request(client, "", "exit", "null")
+
+    let compilers = [opts.previous, opts.compiler]
+    var samples = [sample(mem, "previous"), sample(mem, "current")]
+    for trial in -1..opts.repeats {
+        for step in 0..2 {
+            let i = if trial % 2 == 0 { step } else { 1 - step }
+            record(samples[i], trial, exchange(client, compilers[i], file, aliases))
+        }
+    }
+    expect_equal(read(ctx, path), source)
+    let data = report(mem)
+    put(data, "aliases", aliases)
+    put(data, "source_sha256", sha256(ctx, path))
+    put(data, "source_bytes", source.len)
+    milliseconds(data, samples[..])
+    let previous = samples[0].median
+    let current = samples[1].median
+    let count = right(mem, format(mem, aliases), 7)
+    println(f"{count}{fixed(mem, previous, 12, 3)}{fixed(mem, current, 12, 3)}{fixed(mem, previous / current, 12, 2)}x")
+    data
+}
+
+fn compare(ctx: *Context, opts: Options, dir: str) {
+    let mem = ctx.mem
+    let cpu = model(ctx)
+    let data = report(mem)
+    put(data, "model", cpu)
+    put(data, "cpu", opts.cpu)
+    put(data, "repeats", opts.repeats)
+    put(data, "previous_sha256", sha256(ctx, opts.previous))
+    put(data, "current_sha256", sha256(ctx, opts.compiler))
+    put(data, "queries", QUERIES)
+    put(data, "exports_per_module", QUERIES)
+    for name in ["left", "right"] {
+        let path = format(mem, f"{dir}/{name}.jhp")
+        write(ctx, path, library(mem, name))
+        put(data, format(mem, f"{name}_sha256"), sha256(ctx, path))
+    }
+    println(f"{cpu}, CPU {opts.cpu}, median milliseconds for {QUERIES} completions over lsp --stdio")
+    println("aliases    previous     current    previous/current")
+    for n in [1, 8, 128] {
+        if opts.quick && n > 8 { break }
+        put(data, format(mem, f"aliases_{n}"), measure(ctx, opts, dir, n))
+    }
+    save(ctx, opts.json, data)
+}
+
+fn main(argc: i64, argv: **u8) {
+    benchmark(argc, argv, Paired,
+        "jihoop bench/completion.jhp -- PREVIOUS_COMPILER [--current FILE] [--cpu N] [--repeats N] [--quick] [--json FILE]",
+        compare)
+}
