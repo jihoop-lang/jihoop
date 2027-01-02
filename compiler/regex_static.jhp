@@ -3,6 +3,9 @@
 import "../lib/std/regex.jhp" as static_rx
 import "../lib/std/result.jhp" as static_result
 import "../lib/std/option.jhp" as static_option
+import "../lib/std/slice.jhp" { clone as regex_copy }
+
+struct RegexLiteral { image: NamedText, names: []str }
 
 fn static_regex_function(c: *Compiler, f: *Function) -> bool {
     if f == null || f.name == null || f.name.text == null || f.name.text[0] != 's' { return false }
@@ -11,13 +14,16 @@ fn static_regex_function(c: *Compiler, f: *Function) -> bool {
         regex_function(c, f)
 }
 
-fn check_static_fields(c: *Compiler, site: *Token, ty: *Ty, re: *static_rx.Regex) {
+fn check_static_fields(c: *Compiler, site: *Token, ty: *Ty, names: []str) {
     if ty == null || ty.kind != TY_RECORD { return }
     layout(c, ty, site, 0)
     var field = ty.fields
     while field != null {
         if !field.hidden {
-            if let static_option.None = static_rx.group_index(re, str(token_bytes(field.name))) {
+            let key = str(token_bytes(field.name))
+            var present = false
+            for name in names { if name == key { present = true; break } }
+            if !present {
                 error_with_note(site, join(c.mem, "regex has no capture for field ", field.name.text),
                     field.name, "record field declared here")
             }
@@ -37,20 +43,22 @@ fn static_regex_error(c: *Compiler, site: *Token, literal: *Token, issue: static
     error(where, as_c_string(message))
 }
 
-// Run the actual std.regex compiler. Its arena is released immediately.
-// The only artifact carried into Core is ordinary, length-counted data.
-fn static_regex_argument(c: *Compiler, site: *Token, literal: *Token, record: *Ty) -> *Value {
-    if literal == null || literal.kind != TK_STR {
-        error(site, "expected a literal regex pattern or named text constant")
-    }
-    if record != null && site.src.index != null { index_regex_fields(c, literal, record) }
+// Share one immutable image and data label per distinct decoded pattern.
+// Keep only field names for shape checking. The compiler, parser and
+// search storage in the temporary arena can be released immediately.
+fn build_regex_literal(c: *Compiler, site: *Token, literal: *Token) -> *RegexLiteral {
     let temp = arena()
     defer release(temp)
     let re = match static_rx.compile(temp, str(token_bytes(literal))) {
         static_result.Ok(value) => value
         static_result.Err(e) => { static_regex_error(c, site, literal, e); null }
     }
-    if record != null { check_static_fields(c, site, record, re) }
+    let names = alloc_slice(str, c.mem, static_rx.group_count(re))
+    for i in 0..names.len {
+        if let static_option.Some(name) = static_rx.group_name(re, i + 1) {
+            names[i] = str(regex_copy(u8, c.mem, name))
+        }
+    }
     let data = match static_rx.encode(temp, re) {
         static_result.Ok(image) => image
         static_result.Err(e) => { static_regex_error(c, site, literal, e); str("") }
@@ -61,7 +69,32 @@ fn static_regex_argument(c: *Compiler, site: *Token, literal: *Token, record: *T
     string_bytes.append(b, data)
     encoded.text = as_c_string(b)
     encoded.size = data.len
-    text_literal(c, encoded, null)
+    let entry = alloc_one(RegexLiteral, c.mem)
+    entry.image = NamedText { token: encoded, label: alloc_one(Label, c.mem) }
+    entry.names = names
+    entry
+}
+
+fn static_regex_argument(c: *Compiler, site: *Token, literal: *Token, record: *Ty) -> *Value {
+    if literal == null || literal.kind != TK_STR {
+        error(site, "expected a literal regex pattern or named text constant")
+    }
+    if record != null && site.src.index != null { index_regex_fields(c, literal, record) }
+    if c.regex_literals == null {
+        c.regex_literals = name_map.new(*Token, *RegexLiteral, c.mem, text_hash, same_literal)
+    }
+    let entry = match name_map.get(c.regex_literals, literal) {
+        static_option.Some(value) => value
+        static_option.None => {
+            let value = build_regex_literal(c, site, literal)
+            name_map.put(c.regex_literals, literal, value)
+            value
+        }
+    }
+    // Every use checks its own destination type and reports at its own
+    // call site, even when another call has already compiled the pattern.
+    if record != null { check_static_fields(c, site, record, entry.names) }
+    text_literal(c, entry.image.token, entry.image.label)
 }
 
 // An ordinary function pointer could supply unchecked runtime bytes in

@@ -4,7 +4,9 @@
 
 Use a literal or a named text constant for a pattern that ships with the
 program. The compiler checks the pattern, expands repetitions and emits
-an instruction table. This example prints `true` and `서울 42`.
+an instruction table. Equal decoded literals share an image within a
+compilation. Each record type is checked separately. This example prints
+`true` and `서울 42`.
 
 ```jihoop run
 import std.arena { arena, release }
@@ -35,10 +37,11 @@ Pattern offsets count decoded UTF-8 bytes from zero.
   Reuse the matcher in a loop. It has the same search and capture semantics
   as `compile` and returns a pointer directly. A null arena gives a null pointer.
 - `static_extract(T, mem, pattern, text)` loads a matcher and converts the
-  first match to `T`. Every visible field needs a named group, including
-  optional fields. Missing matches, unmatched required groups and invalid
-  values still return `Err` at run time. For repeated conversions, load
-  once with `static_compile` and pass the matcher to `extract` or `extract_full`.
+  first match to `T`. All fields must be public and each needs a named
+  group, including optional fields. Missing matches, unmatched required
+  groups and invalid values still return `Err` at run time. For repeated
+  conversions, load once with `static_compile` and pass the matcher to
+  `extract` or `extract_full`.
 - `const IMAGE = regex.static_pattern(TICKET)` embeds just the table.
   `regex.load(mem, IMAGE)` returns a fresh matcher as a `Result`.
   See the [complete example](../examples/script/regex_static.jhp).
@@ -50,8 +53,9 @@ binding or a pattern computed at run time.
 
 ## Reusing compiled data
 
-`encode(mem, re)` returns a length-counted binary `str` that can contain
-zero bytes. Keep it as bytes. `load` checks instruction bounds, links,
+`encode(mem, re)` returns `Result(str, RegexError)`. The successful
+value is a binary `str` that can contain zero bytes. Keep it as bytes.
+`load` checks instruction bounds, links,
 classes, names and group slots and rebuilds mutable search queues. The
 input bytes can expire after loading. A malformed image returns a
 `RegexError` whose offset is in the image.
