@@ -1236,8 +1236,9 @@ output. For long pages, try `jihoop doc language | less`. Use
 Try `jihoop doc sum` when you know the function you want to use.
 It shows the import, an example, the signature and its source location.
 The local compiler reads public names and comments from the installed
-[standard library](api.md). The examples are plain text. Copy the ones
-you want into a program.
+[standard library](api.md). You can look up a signature even if an unrelated
+function body has a type error. Use `jihoop check` to validate the code.
+The examples are plain text. Copy the ones you want into a program.
 
 ```sh
 jihoop doc std
