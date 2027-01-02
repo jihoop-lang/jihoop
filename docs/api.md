@@ -179,6 +179,13 @@ A loop asks for one piece at a time and stops immediately on `break`.
 - `chars(s)` and `split(s, "")` yield one Unicode scalar at a time.
   A malformed byte makes a one-byte piece. A letter and a combining
   mark are two pieces. A loop directly over `s` visits bytes.
+- To keep a letter and its accents together, import `clusters` from
+  `std.grapheme`. The [example](../examples/script/graphemes.jhp) visits
+  four pieces in `"é한🇰🇷👩🏾‍🚀"`. Each piece borrows the original bytes.
+  `clusters(s)` follows the Unicode 18 default extended grapheme rules
+  in [UAX #29](https://www.unicode.org/reports/tr29/tr29-49.html).
+  A malformed byte forms its own piece. To advance manually, pass
+  `&cursor` to `std.grapheme.next` for a `Some(str)` or `None`.
 - `index_of(s, part)` returns `Some(byteOffset)` or `None`. The empty
   pattern starts at 0. To ask a yes-or-no question, use `contains`,
   `starts_with` or `ends_with`. All three accept an empty pattern.

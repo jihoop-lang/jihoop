@@ -1,0 +1,96 @@
+// Unicode 18.0.0 default extended grapheme clusters (UAX #29, revision 49).
+// All pieces borrow the input bytes. Segmentation does not normalize text.
+import "option.jhp" { Option, Some, None }
+import "utf8.jhp" { decode_at }
+import "internal/ucd.jhp" { hex, run }
+import "internal/break_props.jhp" as prop
+include "internal/grapheme_data.jhp"
+
+// A cursor over the remaining text. A for loop walks its own copy.
+pub struct Clusters { private rest: str }
+
+// Visit extended grapheme clusters. Each malformed UTF-8 byte is a
+// separate piece, so joining the views reproduces the original bytes.
+// > for part in clusters("é🇰🇷") { println(part.len) }
+pub fn clusters(text: str) -> Clusters { Clusters { rest: text } }
+
+fn properties(cp: i64) -> i64 {
+    let syllable = prop.hangul(cp)
+    if syllable != prop.OTHER { return syllable }
+    let row = run(grapheme_runs(), GRAPHEME_RUNS_COUNT, 9, cp)
+    if row == null { return prop.OTHER }
+    hex(row + 6, 2)
+}
+
+// Record just the suffixes needed at the next boundary. Never search
+// backwards across a long run of accents, emoji modifiers or flags.
+struct Boundary {
+    previous: i64
+    linker: bool
+    pictograph: bool
+    joined: bool
+    odd_regional: bool
+}
+
+fn consume(s: *Boundary, p: i64) {
+    let k = p & prop.CLASS
+    s.previous = k
+    if (p & prop.EXTENDER) == 0 { s.linker = (p & prop.LINKER) != 0 }
+    s.joined = s.pictograph && k == prop.ZWJ
+    if k != prop.EXTEND { s.pictograph = (p & prop.PICTOGRAPHIC) != 0 }
+    s.odd_regional = k == prop.REGIONAL && !s.odd_regional
+}
+
+fn control(k: i64) -> bool { k == prop.CR || k == prop.LF || k == prop.CONTROL }
+
+fn joins(s: *Boundary, p: i64) -> bool {
+    let a = s.previous
+    let b = p & prop.CLASS
+    // GB3..GB5. A control wins over Prepend and extending marks.
+    if a == prop.CR && b == prop.LF { return true }
+    if control(a) || control(b) { return false }
+    // GB6..GB8. Conjoining jamo and precomposed Hangul syllables.
+    if a == prop.L && (b == prop.L || b == prop.V || b == prop.LV || b == prop.LVT) { return true }
+    if (a == prop.LV || a == prop.V) && (b == prop.V || b == prop.T) { return true }
+    if (a == prop.LVT || a == prop.T) && b == prop.T { return true }
+    // GB9..GB9c. In Unicode 18 an Indic linker followed by any number
+    // of conjunct extenders can join the following consonant.
+    if b == prop.EXTEND || b == prop.ZWJ || b == prop.SPACING || a == prop.PREPEND { return true }
+    if s.linker && (p & prop.CONSONANT) != 0 { return true }
+    // GB11..GB13. Extended_Pictographic Extend* ZWJ, or an unpaired RI.
+    if s.joined && (p & prop.PICTOGRAPHIC) != 0 { return true }
+    s.odd_regional && b == prop.REGIONAL
+}
+
+fn first_bytes(text: str) -> i64 {
+    if text.len < 2 { return text.len }
+    if text[0] < 128 && text[1] < 128 {
+        if text[0] == 13 && text[1] == 10 { return 2 }
+        return 1
+    }
+    let first = decode_at(text, 0)
+    if !first.valid { return 1 }
+    var state = zeroed(Boundary)
+    consume(&state, properties(first.code))
+    var pos = first.width
+    while pos < text.len {
+        let ch = decode_at(text, pos)
+        if !ch.valid { break }
+        let value = properties(ch.code)
+        if !joins(&state, value) { break }
+        consume(&state, value)
+        pos += ch.width
+    }
+    pos
+}
+
+// Return the next borrowed cluster and advance the cursor. A finished
+// cursor keeps returning None.
+pub fn next(cursor: *Clusters) -> Option(str) {
+    if cursor == null || cursor.rest.len == 0 { return None }
+    let text = cursor.rest
+    let n = first_bytes(text)
+    if n <= 0 || n > text.len { return None }
+    cursor.rest = text[n..]
+    Some(text[..n])
+}

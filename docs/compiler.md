@@ -1216,11 +1216,14 @@ aliases keep their ASCII spelling rules.
 To verify the tables, run the [generator](../scripts/unicode.jhp) with
 the Unicode 18.0.0 UCD directory and its Unicode License v3 file.
 The directory must contain `DerivedCoreProperties.txt`, `UnicodeData.txt`,
-`SpecialCasing.txt`, `CaseFolding.txt` and `DerivedNormalizationProps.txt`.
-With `--check` the generator also checks NFC and NFD against all five
-columns of `NormalizationTest.txt` in that directory. Omit `--check` to
+`SpecialCasing.txt`, `CaseFolding.txt`, `DerivedNormalizationProps.txt`,
+`auxiliary/GraphemeBreakProperty.txt` and `emoji/emoji-data.txt`.
+With `--check` the generator also verifies NFC and NFD against all five
+columns of `NormalizationTest.txt` and compares cluster boundaries with
+`auxiliary/GraphemeBreakTest.txt`. Omit `--check` to
 regenerate the identifier table and the [standard library tables](api.md)
-for casing, folding and normalization. Each set carries the Unicode license.
+for casing, folding, normalization and grapheme boundaries. Each set
+carries the Unicode license.
 
 ```sh
 jihoop scripts/unicode.jhp /usr/share/unicode/ucd /usr/share/licenses/unicode-ucd/license.txt --check

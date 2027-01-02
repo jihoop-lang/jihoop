@@ -184,6 +184,13 @@ for row in lines(results) {
 - `chars(s)`와 `split(s, "")`는 유니코드 스칼라 하나씩 돌려줍니다.
   잘못된 바이트도 하나씩 돌려줍니다. 글자와 결합 기호는 따로 나옵니다.
   `s` 자체에 `for`를 쓰면 바이트 단위로 읽습니다.
+- 자모로 풀어 쓴 한글이나 결합 기호가 붙은 글자를 한 번에 읽으려면
+  `std.grapheme`에서 `clusters`를 가져오세요. [예제](../../examples/script/graphemes.jhp)는
+  `"é한🇰🇷👩🏾‍🚀"`를 네 조각으로 읽습니다. 각 조각은 원본 바이트를 빌립니다.
+  `clusters(s)`는 유니코드 18의 [UAX #29](https://www.unicode.org/reports/tr29/tr29-49.html)에
+  정의된 기본 확장 자소 군집 규칙을 따릅니다. 잘못된 바이트는 하나씩
+  따로 돌려줍니다. 직접 커서를 옮길 때는 `std.grapheme.next`에 `&cursor`를
+  넘기면 `Some(str)`이나 `None`을 받습니다.
 - `index_of(s, part)`는 `Some(byteOffset)`이나 `None`을 돌려줍니다.
   빈 문자열의 시작 위치는 0입니다. 포함 여부나 시작과 끝만 확인하려면
   `contains`, `starts_with`, `ends_with`를 쓰세요. 빈 문자열은 셋 다 참입니다.
