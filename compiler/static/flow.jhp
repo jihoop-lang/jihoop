@@ -117,7 +117,9 @@ fn range_upper(x: *RangeCell, limit: *RangeName, strict: bool) {
 
 fn range_below(x: *RangeCell, limit: *RangeName, strict: bool) -> bool {
     limit != null && ((x.ceiling == limit && (!strict || x.strict)) ||
-        (x.other == limit && (!strict || x.other_strict)))
+        (x.other == limit && (!strict || x.other_strict)) ||
+        (range_margin(x.ceiling, 0) && x.ceiling.x == limit) ||
+        (range_margin(x.other, 0) && x.other.x == limit))
 }
 
 // Equality supplies both inclusive directions, without changing either
@@ -361,6 +363,33 @@ fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> boo
     true
 }
 
+// An address records its original base and total offset modulo 2^64.
+// Subtracting two such words cancels their common base even on wrap.
+fn range_distance(from: *RangeName, to: *RangeName, step: *i64) -> bool {
+    if from == null || to == null { return false }
+    var a = from
+    var b = to
+    var delta = 0
+    if b.op == OP_ADD { delta = b.right.low; b = b.x }
+    if a.op == OP_ADD { delta -= a.right.low; a = a.x }
+    if a != b { return false }
+    *step = delta
+    true
+}
+
+// If the saved upper bound is n - k, adding up to k to the index
+// cannot exceed n. This order requires a non-wrapping subtraction.
+fn range_margin(bound: *RangeName, step: i64) -> bool {
+    bound != null && bound.op == OP_ADD && bound.right.low < 0 &&
+        bound.right.low <= -step && bound.left.low >= RANGE_MIN - bound.right.low
+}
+
+fn range_advance(out: *RangeCell, bound: *RangeName, strict: bool, step: i64) {
+    if range_margin(bound, step) {
+        range_upper(out, bound.x, strict || bound.right.low < -step)
+    }
+}
+
 fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
     let k = i.kind
     let x = frame + i.x
@@ -375,6 +404,10 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
         range_name(g, y)
         return *y
     }
+    if k == OP_SUB {
+        var delta = 0
+        if range_distance(y.name, x.name, &delta) { return range_cell(exact_range(delta)) }
+    }
     var out = range_cell(range_operation(i, x.span, y.span))
     // Record a base and displacement modulo a machine word. Reads need
     // exact equality. Slice bounds also need an ordering proof below.
@@ -385,6 +418,7 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
         let offset = if k == OP_ADD { y.span.low } else { -y.span.low }
         addr.op = OP_ADD
         addr.x = if base.op == OP_ADD { base.x } else { base }
+        addr.left = if base.op == OP_ADD { base.left } else { x.span }
         addr.right = exact_range(if base.op == OP_ADD { base.right.low + offset } else { offset })
     }
     if k == OP_XOR && y.span.low == RANGE_MIN && y.span.high == RANGE_MIN {
@@ -423,6 +457,10 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
     if k == OP_ADD && y.span.low == 1 && y.span.high == 1 && x.span.high < RANGE_MAX {
         if x.other_strict { range_upper(&out, x.other, false) }
         if x.strict { range_upper(&out, x.ceiling, false) }
+    }
+    if k == OP_ADD && y.span.low > 0 && y.span.low == y.span.high && x.ceiling != null {
+        range_advance(&out, x.other, x.other_strict, y.span.low)
+        range_advance(&out, x.ceiling, x.strict, y.span.low)
     }
     // A nonnegative word divided by a positive word cannot increase.
     // A positive word strictly decreases for divisors above one.
@@ -506,13 +544,8 @@ fn range_via(g: *RangeFlow, frame: *RangeCell, index: *RangeCell, limit: *RangeN
 // Adding a nonnegative signed step to a nonnegative index either fits
 // or produces a negative word. Exclude the latter before ordering them.
 fn range_displaced(index: *RangeCell, limit: *RangeCell, strict: bool) -> bool {
-    var from = index.name
-    var to = limit.name
-    if from == null || to == null { return false }
     var step = 0
-    if to.op == OP_ADD { step = to.right.low; to = to.x }
-    if from.op == OP_ADD { step -= from.right.low; from = from.x }
-    if from != to || step < 0 || (step == 0 && strict) { return false }
+    if !range_distance(index.name, limit.name, &step) || step < 0 || (step == 0 && strict) { return false }
     limit.span.low >= 0 || index.span.high <= RANGE_MAX - step
 }
 

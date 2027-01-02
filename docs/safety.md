@@ -191,6 +191,19 @@ fn same_values(xs: []i64, ys: []i64) -> bool {
 }
 ```
 
+For a fixed-width window, compare the start with the last possible
+start. When fewer than two elements remain, the guard below returns
+before slicing. Otherwise the view has exactly two elements, even if
+its end is the end of the input.
+
+```jihoop check
+fn rising(xs: []i64, i: i64) -> bool {
+    if i < 0 || i > xs.len - 2 { return false }
+    let pair = xs[i..i + 2]
+    pair[0] < pair[1]
+}
+```
+
 Successful builds leave no `bounds`, `index` or `endpoint` instructions
 in emitted Core. These also cover text and SIMD indexing, length and null
 checks when constructing views, and checks for empty closures. An export
