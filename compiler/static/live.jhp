@@ -75,7 +75,7 @@ fn range_local_uses(g: *RangeFlow, s: *RangeAccess, first: *Ins, pinned: *i64) -
     if g.observe { s.observed = alloc_array(i64, g.mem, s.width) }
     var i = first
     while i != null {
-        let entry = g.blocks + i.position
+        let entry = g.blocks + (i.range_block as i64)
         let block = entry.live
         s.block = block
         if g.observe {
@@ -91,8 +91,8 @@ fn range_local_uses(g: *RangeFlow, s: *RangeAccess, first: *Ins, pinned: *i64) -
             i = i.next
         }
         if g.observe {
-            if (i.kind == OP_JUMP || i.kind == OP_FALSE) && !g.blocks[i.target.position].loop {
-                let dest = g.blocks[i.target.position].live
+            if (i.kind == OP_JUMP || i.kind == OP_FALSE) && !g.blocks[i.target.range_block as i64].loop {
+                let dest = g.blocks[i.target.range_block as i64].live
                 if dest == null { return false }
                 for j in 0..s.width { dest.read[j] = dest.read[j] | s.observed[j] }
             }
@@ -115,11 +115,11 @@ fn range_live_fixpoint(g: *RangeFlow, tail: *RangeLive, width: i64) -> bool {
             var branch: *RangeLive = null
             var fall: *RangeLive = null
             if i.kind == OP_JUMP || i.kind == OP_FALSE {
-                branch = g.blocks[i.target.position].live
+                branch = g.blocks[i.target.range_block as i64].live
                 if branch == null { return false }
             }
             if i.kind != OP_JUMP && i.kind != OP_RETURN && i.next != null {
-                fall = g.blocks[i.next.position].live
+                fall = g.blocks[i.next.range_block as i64].live
                 if fall == null { return false }
             }
             var j = 0
@@ -192,10 +192,10 @@ fn range_liveness(g: *RangeFlow, body: *Body, usage: *Slot, first: *Ins) -> *Ran
         let block = alloc_one(RangeLive, g.mem)
         block.previous = tail
         tail = block
-        block.start = i.position
+        block.start = i.range_block as i64
         block.read = alloc_array(i64, g.mem, width)
         block.written = alloc_array(i64, g.mem, width)
-        g.blocks[i.position].live = block
+        g.blocks[i.range_block as i64].live = block
         while i != null {
             block.last = i
             let k = i.kind
@@ -222,20 +222,29 @@ fn range_liveness(g: *RangeFlow, body: *Body, usage: *Slot, first: *Ins) -> *Ran
 }
 
 // Calls can refine their inputs or results up to twelve times. The
-// instructions stay fixed for all of infer_ranges. Save only the slot
-// lists and instruction count, never a proof, value or work-arena pointer.
+// instructions stay fixed for all of infer_ranges. Cache the control
+// layout, exposure cuts and original check and back-edge instructions.
+// Values, observations and loop candidates belong to one visit only.
 struct RangeLayouts { mem: *Arena, left: i64 }
 
 struct RangeLayout {
     total: i64
+    entries: i64
+    sites: **Ins
+    points: i64
+    exposed: *u32
+    observe: bool
+    slices: bool
+    conditional: bool
     count: i64
     keep: *i64
     blocks: *RangeLive
 }
 
-fn save_range_layout(cache: *RangeLayouts, g: *RangeFlow, total: i64, tail: *RangeLive) {
+fn save_range_layout(cache: *RangeLayouts, g: *RangeFlow, body: *Body, total: i64, entries: i64, tail: *RangeLive) {
     if total < 32 || g.count == 0 { return }
-    var bytes = size_of(RangeLayout) + 8 * g.count
+    var bytes = size_of(RangeLayout) + 8 * (g.count + g.points)
+    if g.addressed { bytes += (4 * g.slots + 7) & -8 }
     var b = tail
     while b != null && bytes <= cache.left {
         bytes += size_of(RangeLive) + 8 * b.count
@@ -245,6 +254,25 @@ fn save_range_layout(cache: *RangeLayouts, g: *RangeFlow, total: i64, tail: *Ran
     cache.left -= bytes
     let plan = alloc_one(RangeLayout, cache.mem)
     plan.total = total
+    plan.entries = entries
+    plan.observe = g.observe
+    plan.slices = g.slices
+    plan.conditional = g.conditional
+    if g.addressed {
+        plan.exposed = alloc_array(u32, cache.mem, g.slots)
+        copy_array(u32, plan.exposed, g.exposed, g.slots)
+    }
+    if g.points > 0 {
+        plan.sites = alloc_array(*Ins, cache.mem, g.points)
+        var site = body.first
+        while site != null {
+            if bounds_check(site) || integer_division(site) || range_back_edge(site) {
+                plan.sites[plan.points] = site
+                plan.points += 1
+            }
+            site = site.next
+        }
+    }
     plan.count = g.count
     plan.keep = alloc_array(i64, cache.mem, g.count)
     copy_array(i64, plan.keep, g.keep, g.count)
@@ -266,6 +294,12 @@ fn save_range_layout(cache: *RangeLayouts, g: *RangeFlow, total: i64, tail: *Ran
 }
 
 fn restore_range_layout(g: *RangeFlow, plan: *RangeLayout) {
+    g.slices = plan.slices
+    g.observe = plan.observe
+    g.conditional = plan.conditional
+    g.addressed = plan.exposed != null
+    g.exposed = if g.addressed { plan.exposed } else { alloc_array(u32, g.mem, g.slots) }
+    for n in 0..plan.points { range_site(g, plan.sites[n]) }
     g.keep = plan.keep
     g.count = plan.count
     var b = plan.blocks
