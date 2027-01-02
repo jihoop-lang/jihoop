@@ -1,0 +1,179 @@
+// A regex component can include punctuation or non-ASCII names. Replace
+// exactly that component, even if the cursor is in the middle of it.
+fn rx_choices(w: *Server, b: *Buffer, f: *File, start: i64, at: i64, end: i64) -> Choices {
+    let a = b.arena
+    let range = buffer(a)
+    wire.range(range, &f.text, start, end, w.encoding)
+    Choices {
+        output: b, prefix: substring(a, f.text.data + start, at - start),
+        seen: map.new(*u8, bool, a, hash_name, equal), count: 0, limit: COMPLETION_LIMIT,
+        range: as_c_string(range), ranked: true
+    }
+}
+
+fn rx_offer(c: *Choices, name: *u8, detail: *u8, kind: i64, suffix: *u8) {
+    let text = if suffix == null { name } else { join(c.output.arena, name, suffix) }
+    offer_edit(c, name, detail, kind, text)
+}
+
+fn rx_escapes(c: *Choices, inside: bool) {
+    let labels: [29]*u8 = [`\d`, `\D`, `\w`, `\W`, `\s`, `\S`, `\b`, `\B`, `\A`, `\z`, `\X`,
+        `\p{L}`, `\p{Nd}`, `\p{Hangul}`, `\p{Emoji}`, `\P{L}`, `\n`, `\t`, `\r`, `\v`, `\f`,
+        `\0`, `\x41`, `\u{1F600}`, `\\`, `\.`, `\#`, `\-`, `\]`]
+    for label in labels {
+        let description = rx_escape_help(label[1], inside)
+        if description != null { offer(c, label, description, 0) }
+    }
+}
+
+fn rx_key(a: *Arena, name: *u8) -> *u8 {
+    var i = 0
+    while ascii_space(name[i]) || name[i] == '-' || name[i] == '_' { i += 1 }
+    if name[i] == 0 { return "" }
+    var storage = zeroed([64]u8)
+    let n = rx_codes.key(storage[..], str(strings.from_c(name)))
+    if n <= 0 || n > storage.len { return null }
+    strings.to_c(a, storage[..n])
+}
+
+fn rx_property_choice(c: *Choices, prefix: *u8, scope: *u8, name: *u8, key: *u8, suffix: *u8) {
+    if key == null || !has_prefix(key, prefix) || value_or(map.get(c.seen, key), false) { return }
+    let full = if scope == null { name } else { join(c.output.arena, scope, name) }
+    let detail = rx_property_help(rx_unicode.property(str(strings.from_c(full))))
+    if detail == null { return }
+    rx_offer(c, name, detail, facts.ENUM, suffix)
+    if !equal(key, name) { map.put(c.seen, key, true); }
+}
+
+fn rx_properties(w: *Server, b: *Buffer, f: *File, p: PatternPart, at: i64) {
+    let data = f.text.data
+    let a = b.arena
+    var start = p.body
+    var scope: *u8 = null
+    for i in p.body..at {
+        if data[i] != ':' && data[i] != '=' { continue }
+        let key = rx_key(a, substring(a, data + p.body, i - p.body))
+        if key == null { return }
+        scope = join(a, key, "=")
+        start = i + 1
+        break
+    }
+    var c = rx_choices(w, b, f, start, at, p.stop)
+    let prefix = rx_key(a, c.prefix)
+    if prefix == null { return }
+    c.prefix = ""
+    let suffix = if p.end == p.stop { "}" } else { null }
+    // Show familiar spellings first, then the generated aliases. Validate
+    // each qualified choice against the same namespace rules as the parser.
+    let names: [41]*u8 = ["L", "Lu", "Ll", "Lt", "Lm", "Lo", "N", "Nd", "Nl", "No", "M", "Mn", "Mc", "Me",
+        "S", "P", "Z", "Zs", "C", "Letter", "Number", "Decimal_Number", "Hangul", "Han", "Greek",
+        "Hiragana", "Katakana", "Arabic", "Latin", "Cyrillic", "Devanagari", "Emoji", "Emoji_Presentation",
+        "Extended_Pictographic", "White_Space", "Alphabetic", "XID_Start", "XID_Continue", "ASCII", "Assigned", "Any"]
+    for name in names {
+        rx_property_choice(&c, prefix, scope, name, rx_key(a, name), suffix)
+    }
+    if scope == null {
+        let examples: [3]*u8 = ["gc=Lu", "Script=Greek", "scx=Hira"]
+        for example in examples {
+            var i = 0
+            while example[i] != 0 && example[i] != '=' { i += 1 }
+            let key = rx_key(a, substring(a, example, i))
+            rx_property_choice(&c, prefix, null, example, key, suffix)
+        }
+    }
+    var index = 0
+    while true {
+        let alias = rx_unicode.property_alias(index)
+        if alias.len == 0 { break }
+        let name = strings.to_c(a, alias)
+        rx_property_choice(&c, prefix, scope, name, name, suffix)
+        index += 1
+    }
+}
+
+// Do not offer a second binding for an already captured field.
+fn rx_fields(c: *Choices, f: *File, pattern: *Pattern, current: PatternPart, group: bool) -> bool {
+    let owner = type_at(f, pattern.site.start)
+    if owner == null || !valid(f.graph, *owner) { return false }
+    let a = c.output.arena
+    var reader = read_pattern(f, pattern)
+    while reader.pos < reader.end {
+        let part = rx_part(&reader)
+        if part.kind != RX_CAPTURE || part.start == current.start || part.body >= part.stop ||
+            part.stop - part.body > 256 { continue }
+        map.put(c.seen, substring(a, f.text.data + part.body, part.stop - part.body), true)
+    }
+    var e = f.graph.files[owner.file].first
+    while e != null {
+        let r = &e.record
+        e = e.next
+        if !rx_public_field(r, *owner) || value_or(map.get(c.seen, r.name), false) { continue }
+        if group {
+            let label = join(a, "(?<", join(a, r.name, ">)"))
+            offer(c, label, r.detail, facts.FIELD)
+        } else {
+            rx_offer(c, r.name, r.detail, facts.FIELD, if current.stop == current.end { ">" } else { null })
+        }
+    }
+    true
+}
+
+fn rx_groups(c: *Choices, f: *File, pattern: *Pattern, p: PatternPart) {
+    if !p.assertion && !rx_fields(c, f, pattern, p, true) {
+        offer(c, "(?<name>)", "Named capture", 0)
+        offer(c, "(?P<name>)", "Named capture", 0)
+    }
+    offer(c, "(?:)", "Non-capturing group", 0)
+    let labels: [8]*u8 = ["(?i)", "(?m)", "(?s)", "(?x)", "(?i:)", "(?m:)", "(?s:)", "(?x:)"]
+    for label in labels {
+        offer(c, label, rx_flag(label[2]), 0)
+    }
+    if pattern.look {
+        offer(c, "(?=)", rx_look_help(false, false), 0)
+        offer(c, "(?!)", rx_look_help(false, true), 0)
+        offer(c, "(?<=)", rx_look_help(true, false), 0)
+        offer(c, "(?<!)", rx_look_help(true, true), 0)
+    }
+}
+
+fn rx_flags(c: *Choices, data: *u8, p: PatternPart, at: i64) {
+    var clear = false
+    for i in p.body..at { if data[i] == '-' { clear = true } }
+    let labels: [4]*u8 = ["i", "m", "s", "x"]
+    for label in labels {
+        var used = false
+        for i in p.body..p.stop { if data[i] == label[0] { used = true } }
+        if used { continue }
+        let help = rx_flag(label[0])
+        let detail = if clear { join(c.output.arena, "Disable · ", help) } else { help }
+        rx_offer(c, label, detail, 0, if p.end == p.stop && at == p.stop { ")" } else { null })
+    }
+}
+
+fn complete_pattern(w: *Server, b: *Buffer, f: *File, at: i64) -> bool {
+    let pattern = raw_pattern(f, at)
+    if pattern == null || at <= pattern.site.start { return false }
+    let p = rx_part_at(f, pattern, at - 1)
+    push(b, 91)
+    if pattern.site.size == 2 {
+        var c = rx_choices(w, b, f, at, at, at)
+        rx_groups(&c, f, pattern, p)
+        rx_escapes(&c, false)
+    } else if p.kind == RX_PROPERTY && at >= p.body && at <= p.stop {
+        rx_properties(w, b, f, p, at)
+    } else if p.kind == RX_ESCAPE || (p.kind == RX_PROPERTY && at < p.body) {
+        var c = rx_choices(w, b, f, p.start, at, p.end)
+        rx_escapes(&c, p.inside)
+    } else if p.kind == RX_CAPTURE && !p.assertion && p.body != 0 && at >= p.body && at <= p.stop {
+        var c = rx_choices(w, b, f, p.body, at, p.stop)
+        rx_fields(&c, f, pattern, p, false);
+    } else if p.kind == RX_FLAGS && p.stop > p.body && at >= p.body && at <= p.stop {
+        var c = rx_choices(w, b, f, at, at, at)
+        rx_flags(&c, f.text.data, p, at)
+    } else if p.kind == RX_FLAGS && p.stop == p.body && at >= p.start + 2 {
+        var c = rx_choices(w, b, f, p.start, at, p.end)
+        rx_groups(&c, f, pattern, p)
+    }
+    push(b, 93)
+    true
+}
