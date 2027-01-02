@@ -72,6 +72,10 @@ prefix it with `./`. For example, `-o --verified` stops before compilation.
 Write `--verified -o app` to check proofs or `-o ./--verified` to use that
 file name. Use `-o ./-I` for `-I`. Names such as `-Icustom` and `-log` work
 as written. The same rule applies to proof and goal output paths in `check`.
+To save both a proof and its goals, run `check` twice. Use
+`--cubical-proof out/example.jcube` on the first run and
+`--cubical-goals out/example.jgoals` on the second.
+
 When redirecting a source file into `-`, keep the output separate.
 The native compiler rejects the same file even under another hard link.
 The WASI compiler cannot identify a redirected file. Pass its name directly

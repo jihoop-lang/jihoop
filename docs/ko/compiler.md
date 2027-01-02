@@ -74,6 +74,10 @@ out/jihoop run - < examples/learn/switch.jhp
 `-o ./--verified`를 쓰세요. `-I`는 `-o ./-I`로 지정하고 `-Icustom`이나
 `-log`는 그대로 쓸 수 있습니다.
 `check`에서 증명이나 목표를 저장할 경로에도 같은 규칙을 적용합니다.
+증명과 목표를 모두 저장하려면 `check`를 두 번 실행하세요. 첫 번째에는
+`--cubical-proof out/example.jcube`를, 두 번째에는
+`--cubical-goals out/example.jgoals`를 지정합니다.
+
 파일을 `-`의 표준 입력으로 연결할 때는 출력 파일을 따로 지정하세요.
 네이티브 컴파일러는 다른 하드 링크를 통해서도 원본 파일을 덮어쓰지 않습니다.
 WASI 컴파일러에서는 표준 입력에 연결된 파일을 식별할 수 없으므로 원본을
