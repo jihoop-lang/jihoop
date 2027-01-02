@@ -332,6 +332,10 @@ fn offer_modules(c: *Choices, root: *u8) {
     directory.close_dir(dir);
 }
 
+fn after_as(data: *u8, end: i64) -> bool {
+    end >= 2 && data[end - 1] == 's' && data[end - 2] == 'a' && word_start(data, end) == end - 2
+}
+
 fn import_path_choices(w: *Server, c: *Choices, d: *Document, g: *Graph, inner: Group,
     start: i64, left: i64) -> bool {
     let data = d.text.data
@@ -346,7 +350,7 @@ fn import_path_choices(w: *Server, c: *Choices, d: *Document, g: *Graph, inner: 
         }
     } else if inner.close == '}' && inner.before != 0 && left > 0 {
         // A group separates modules with either a comma or a newline.
-        if left != inner.open + 1 && data[left - 1] != ',' {
+        if left != inner.open + 1 && data[left - 1] != ',' && !after_as(data, left) {
             var i = left
             while i < start && data[i] != 10 { i += 1 }
             if i == start { return false }
@@ -357,7 +361,7 @@ fn import_path_choices(w: *Server, c: *Choices, d: *Document, g: *Graph, inner: 
     let std = end - first == 3 && equal_bytes(data + first, "std", 3)
     let runtime = end - first == 9 && equal_bytes(data + first, "libjihoop", 9)
     if (!std && !runtime) || !after_import(w, d, first) { return false }
-    offer_modules(c, if std { g.standard_dir } else { g.runtime_dir })
+    if !after_as(data, left) { offer_modules(c, if std { g.standard_dir } else { g.runtime_dir }) }
     true
 }
 
@@ -366,8 +370,7 @@ fn import_path_choices(w: *Server, c: *Choices, d: *Document, g: *Graph, inner: 
 fn import_members(w: *Server, c: *Choices, d: *Document, f: *File, inner: Group, left: i64) -> bool {
     if f == null || f.paths == null || inner.close != '}' || left <= 0 { return false }
     let pick = left == inner.open + 1 || d.text.data[left - 1] == ','
-    if !pick && !(left >= 2 && word_start(d.text.data, left) == left - 2 &&
-        equal_bytes(d.text.data + left - 2, "as", 2)) { return false }
+    if !pick && !after_as(d.text.data, left) { return false }
     let end = before_path(w, d, inner.open)
     for path in vec.view(f.paths) {
         if path.site.start + path.site.size == end && f.graph.files[path.target.file].module_id != f.module_id {
@@ -448,6 +451,7 @@ struct Group {
 
 struct Cursor {
     inner: Group, call: Group, in_text: bool, in_hole: bool
+    parent_brace_before: i64
 }
 
 // Remember at most one line start per KiB of an unchanged document.
@@ -564,6 +568,7 @@ fn scan_cursor(data: *u8, end: i64, suffix: *Buffer, points: [var]CursorPoint) -
         }
     }
     if depth > 0 { cursor.inner = stack[depth - 1] }
+    if depth == 2 && stack[0].close == '}' { cursor.parent_brace_before = stack[0].before }
     // Parenthesized arithmetic, arrays and subscripts are still part of
     // the current argument. Stop at a nested call, even if it is unknown.
     while depth > 0 {
@@ -725,8 +730,10 @@ fn after_import(w: *Server, d: *Document, at: i64) -> bool {
 }
 
 // An empty selection fails before the compiler can record its target.
-// Recognize a quoted path or dotted import, never a bare package group.
-fn empty_selection(w: *Server, d: *Document, at: i64, inner: Group) -> bool {
+// Recognize a quoted path, a dotted import or a module inside a package
+// group. The package group's own empty braces expect module names.
+fn empty_selection(w: *Server, d: *Document, at: i64, cursor: Cursor) -> bool {
+    let inner = cursor.inner
     if inner.close != '}' || inner.before == 0 || before_path(w, d, at) != inner.open + 1 { return false }
     let data = d.text.data
     var next = at
@@ -736,6 +743,10 @@ fn empty_selection(w: *Server, d: *Document, at: i64, inner: Group) -> bool {
     if ch == 34 || ch == 96 { return after_import(w, d, inner.before - 1) }
     let start = word_start(data, inner.before)
     if start == inner.before { return false }
+    if cursor.parent_brace_before != 0 {
+        let root = word_start(data, cursor.parent_brace_before)
+        if root < cursor.parent_brace_before && after_import(w, d, root) { return true }
+    }
     var left = before_path(w, d, start)
     while access_dot(data, left) {
         let end = before_path(w, d, left - 1)
@@ -757,7 +768,7 @@ fn check_draft(w: *Server, d: *Document, at: i64, cursor: Cursor, suffix: *Buffe
         if cursor.in_hole && !cursor.in_text && close_interpolation(&d.text, at, end, suffix) { end = at }
         else { end = close_groups(d, at, end, suffix) }
     }
-    let empty = empty_selection(w, d, at, cursor.inner)
+    let empty = empty_selection(w, d, at, cursor)
     let limit = document_limit(w, d)
     if (suffix.len == 0 && !empty) || d.text.size + suffix.len + (empty as i64) > limit { return null }
     let text = buffer(suffix.arena)
