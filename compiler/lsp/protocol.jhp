@@ -4,6 +4,7 @@ import "../../lib/std/bytes.jhp" *
 import "../../lib/std/utf8.jhp" as utf8
 import "../../lib/std/sort/generic.jhp" as sort
 import "../../lib/std/io.jhp" { write_all }
+import "../../lib/std/option.jhp" { Option, Some, None }
 pub import "../../lib/std/path.jhp" { file_uri, file_path }
 import "../../lib/std/internal/json.jhp" as json
 
@@ -14,6 +15,7 @@ pub const MAX_SOURCE = 16777216
 // same read. A broken header has no reliable boundary for recovery.
 pub struct Reader {
     data: [16384]u8, pos: i64, count: i64, failed: bool
+    private header: [4096]u8
 }
 
 fn fill(r: *Reader) -> bool {
@@ -37,13 +39,9 @@ fn pending_bytes(r: *Reader) -> [var]u8 {
     chunk[pos..]
 }
 
-fn key(s: *u8, n: i64, name: *u8) -> bool {
-    if length(name) != n { return false }
-    var i = 0
-    while i < n {
-        if ascii_lower(s[i]) != name[i] { return false }
-        i += 1
-    }
+fn key(s: *u8, n: i64, name: str) -> bool {
+    if name.len != n { return false }
+    for i, c in name { if ascii_lower(s[i]) != c { return false } }
     true
 }
 
@@ -86,39 +84,49 @@ fn headers(data: *u8, n: i64) -> i64 {
     size
 }
 
-pub fn receive(a: *Arena, r: *Reader) -> *Buffer {
-    var header = zeroed([4096]u8)
+// A complete payload borrows the reader until the next receive. Copy
+// only frames that span multiple reads. A zero-length body is not EOF.
+pub fn receive(a: *Arena, r: *Reader) -> Option([]u8) {
+    let header = r.header[..]
     var n = 0
     var complete = false
     while !complete {
-        if n >= header.len { r.failed = true; return null }
+        if n >= header.len { r.failed = true; return None }
         let chunk = pending_bytes(r)
         if chunk.len == 0 {
             if n != 0 { r.failed = true }
-            return null
+            return None
         }
         var i = 0
         while i < chunk.len && n < header.len {
-            header[n] = chunk[i]
+            let ch = chunk[i]
+            header[n] = ch
             i += 1
             n += 1
-            if n >= 4 && equal_bytes(&header[n - 4], "\r\n\r\n", 4) { complete = true; break }
+            if ch == 10 && n >= 4 && equal_bytes(&header[n - 4], "\r\n\r\n", 4) { complete = true; break }
         }
         r.pos += i
     }
     let size = headers(&header[0], n)
-    if size < 0 { r.failed = true; return null }
-    let b = buffer(a)
-    reserve(b, size + 1)
-    while b.len < size {
-        let chunk = pending_bytes(r)
-        if chunk.len == 0 { r.failed = true; return null }
-        var take = chunk.len
-        if take > size - b.len { take = size - b.len }
-        append(b, chunk.data, take)
-        r.pos += take
+    if size < 0 { r.failed = true; return None }
+    if size == 0 { return Some(zeroed([]u8)) }
+    let first = pending_bytes(r)
+    if first.len == 0 { r.failed = true; return None }
+    if size <= first.len {
+        r.pos += size
+        return Some(first[..size])
     }
-    b
+    let body = alloc_slice(u8, a, size)
+    var at = 0
+    while at < size {
+        let chunk = pending_bytes(r)
+        if chunk.len == 0 { r.failed = true; return None }
+        let take = if chunk.len < size - at { chunk.len } else { size - at }
+        copy_bytes(body.data + at, chunk.data, take)
+        r.pos += take
+        at += take
+    }
+    Some(body)
 }
 
 pub fn send(b: *Buffer) -> bool {
@@ -126,6 +134,12 @@ pub fn send(b: *Buffer) -> bool {
     append_string(head, "Content-Length: ")
     append_int(head, b.len)
     append_string(head, "\r\n\r\n")
+    // Most responses fit in the header's existing allocation. Send the
+    // entire frame at once without growing the buffer for larger bodies.
+    if b.len <= head.cap - head.len {
+        append(head, b.data, b.len)
+        return write_all(1, head.data, head.len)
+    }
     write_all(1, head.data, head.len) && write_all(1, b.data, b.len)
 }
 
