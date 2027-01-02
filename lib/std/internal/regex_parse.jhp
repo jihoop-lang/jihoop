@@ -6,17 +6,24 @@ const MAX_DEPTH = 64
 const MAX_GROUPS = 32
 const MAX_REPEAT = 1000
 
+const FLAG_I = 1
+const FLAG_M = 2
+const FLAG_S = 4
+const FLAG_X = 8
+
 struct Parser {
     mem: *Arena
     source: str
     pos: i64
     groups: i64
+    flags: i64
     names: [var]str
     error: RegexError
 }
 
-// A range is inclusive. A nonzero shortcut selects one ASCII class.
-struct Range { low: i64, high: i64, shortcut: u8, next: *Range }
+// An inclusive range, an ASCII shortcut, or a Unicode predicate. The
+// sign of the property encodes its complement after case closure.
+struct Range { low: i64, high: i64, shortcut: u8, property: i64, next: *Range }
 
 // Alternatives and concatenations are stored in reverse order. The compiler
 // can walk both iteratively, building each path from its continuation.
@@ -29,6 +36,8 @@ struct Atom {
     min: i64
     max: i64
     lazy: bool
+    flags: i64
+    directive: bool
 }
 
 fn reject(p: *Parser, offset: i64, message: str) {
@@ -48,6 +57,67 @@ fn take(p: *Parser, c: u8) -> bool {
     true
 }
 
+// Whitespace inside a character class stays significant. Escape '#' or
+// put it in a class to match it outside a comment in extended mode.
+fn skip_layout(p: *Parser) {
+    if (p.flags & FLAG_X) == 0 { return }
+    while p.pos < p.source.len {
+        if ascii_space(peek(p)) { p.pos += 1; continue }
+        if !take(p, '#') { break }
+        while p.pos < p.source.len && peek(p) != 10 {
+            let ch = decode_at(p.source, p.pos)
+            if !ch.valid { reject(p, p.pos, "invalid UTF-8 in pattern"); return }
+            p.pos += ch.width
+        }
+    }
+}
+
+fn flag_bit(c: u8) -> i64 {
+    if c == 'i' { return FLAG_I }
+    if c == 'm' { return FLAG_M }
+    if c == 's' { return FLAG_S }
+    if c == 'x' { return FLAG_X }
+    0
+}
+
+// A directive changes the remaining alternatives of its enclosing group.
+// A colon scopes the same change to just the new non-capturing group.
+fn parse_flags(p: *Parser, a: *Atom, start: i64) {
+    var seen = 0
+    var clear = false
+    var after_dash = false
+    while p.pos < p.source.len {
+        if !clear && take(p, '-') { clear = true; continue }
+        let bit = flag_bit(peek(p))
+        if bit == 0 { break }
+        if (seen & bit) != 0 { reject(p, p.pos, "duplicate regex flag"); return }
+        seen = seen | bit
+        if clear {
+            after_dash = true
+            p.flags = p.flags & ~bit
+        } else { p.flags = p.flags | bit }
+        p.pos += 1
+    }
+    if seen == 0 || (clear && !after_dash) { reject(p, start, "expected regex flags"); return }
+    if take(p, ')') { a.directive = true; return }
+    if !take(p, ':') { reject(p, p.pos, "expected ':' or ')' after regex flags") }
+}
+
+fn property_escape(p: *Parser, start: i64, negative: bool) -> i64 {
+    if !take(p, '{') { reject(p, start, "expected '{' after Unicode property escape"); return 0 }
+    let first = p.pos
+    let text = p.source
+    while p.pos < text.len && peek(p) != '}' { p.pos += 1 }
+    let end = p.pos
+    if first < 0 || first >= end || end > text.len || !take(p, '}') {
+        reject(p, start, "expected a Unicode property name and '}'")
+        return 0
+    }
+    let id = ucdre.property(text[first..end])
+    if id == 0 { reject(p, first, "unknown Unicode property") }
+    if negative { -id } else { id }
+}
+
 fn hex_escape(p: *Parser, n: i64) -> i64 {
     var cp = 0
     for _ in 0..n {
@@ -58,6 +128,19 @@ fn hex_escape(p: *Parser, n: i64) -> i64 {
         p.pos += 1
     }
     if 0xd800 <= cp <= 0xdfff { reject(p, p.pos - n, "invalid Unicode scalar") }
+    cp
+}
+
+fn scalar_escape(p: *Parser) -> i64 {
+    if !take(p, '{') { return hex_escape(p, 4) }
+    let start = p.pos
+    var cp = 0
+    while p.pos < p.source.len && peek(p) != '}' && p.error.message.len == 0 {
+        if p.pos - start == 6 { reject(p, start, "expected up to six hexadecimal digits"); return 0 }
+        cp = cp * 16 + hex_escape(p, 1)
+    }
+    if start == p.pos || !take(p, '}') { reject(p, start, "expected a scalar followed by '}'") }
+    if cp > 0x10ffff || 0xd800 <= cp <= 0xdfff { reject(p, start, "invalid Unicode scalar") }
     cp
 }
 
@@ -85,7 +168,8 @@ fn character(p: *Parser) -> Range {
         else if c == 'b' { r.low = 8 }
         else if c == '0' { r.low = 0 }
         else if c == 'x' { r.low = hex_escape(p, 2) }
-        else if c == 'u' { r.low = hex_escape(p, 4) }
+        else if c == 'u' { r.low = scalar_escape(p) }
+        else if k == 'p' { r.property = property_escape(p, start, c == 'P') }
         else if c >= 32 && c < 127 && !ascii_digit(c) && !(k >= 'a' && k <= 'z') {
             r.low = c
         } else { reject(p, start, "unsupported escape") }
@@ -105,7 +189,8 @@ fn character_class(p: *Parser, start: i64) -> Op {
         let right_pos = dash + 1
         if right_pos >= 0 && right_pos < text.len && text[right_pos] != ']' && take(p, '-') {
             let right = character(p)
-            if r.shortcut != 0 || right.shortcut != 0 || right.low < r.low {
+            if r.shortcut != 0 || right.shortcut != 0 || r.property != 0 ||
+                right.property != 0 || right.low < r.low {
                 reject(p, dash, "invalid character range")
             }
             r.high = right.low
@@ -148,7 +233,9 @@ fn repetition(p: *Parser, a: *Atom) {
         if !take(p, '}') { reject(p, start, "unclosed repetition") }
         if a.max >= 0 && a.max < a.min { reject(p, start, "reversed repeat bounds") }
     } else { return }
+    skip_layout(p)
     a.lazy = take(p, '?')
+    skip_layout(p)
     if quantifier(peek(p)) { reject(p, p.pos, "multiple repetition operators") }
 }
 
@@ -167,16 +254,32 @@ fn weight(a: *Atom) -> i64 {
     a.min * unit + 1
 }
 
-// Group names are ASCII identifiers, unique throughout the expression.
+// Follow Jihoop's identifier rules so named captures can map directly
+// to record fields. Names compare by their original UTF-8 bytes.
+fn name_end(text: str, start: i64) -> i64 {
+    var pos = start
+    while pos >= 0 && pos < text.len {
+        let c = text[pos]
+        if c < 128 {
+            if !word(c) || (pos == start && ascii_digit(c)) { break }
+            pos += 1
+        } else {
+            let ch = decode_at(text, pos)
+            let kind = if pos == start { ucdre.property("XID_Start") } else { ucdre.property("XID_Continue") }
+            if !ch.valid || !ucdre.contains(kind, ch.code) { break }
+            pos += ch.width
+        }
+    }
+    pos
+}
+
 // Save a private copy since the source may be released after compilation.
 fn capture_name(p: *Parser) -> str {
     let start = p.pos
     let text = p.source
-    while p.pos < text.len && word(peek(p)) {
-        if p.pos == start && ascii_digit(peek(p)) { break }
-        p.pos += 1
-    }
-    let end = p.pos
+    let end = name_end(text, start)
+    p.pos = end
+    if end - start > 256 { reject(p, start, "capture name exceeds 256 bytes"); return "" }
     if start < 0 || start >= end || end > text.len || !take(p, '>') {
         reject(p, start, "expected a capture name followed by '>'")
         return ""
@@ -196,6 +299,7 @@ fn capture_name(p: *Parser) -> str {
 fn atom(p: *Parser, a: *Atom, depth: i64) {
     let start = p.pos
     var assertion = false
+    a.flags = p.flags
     if take(p, '(') {
         if depth >= MAX_DEPTH { reject(p, start, "groups nested too deeply"); return }
         var capture = true
@@ -203,7 +307,11 @@ fn atom(p: *Parser, a: *Atom, depth: i64) {
         if take(p, '?') {
             if take(p, ':') { capture = false }
             else if take(p, '<') || (take(p, 'P') && take(p, '<')) { name = capture_name(p) }
-            else { reject(p, start, "unsupported group syntax"); return }
+            else if flag_bit(peek(p)) != 0 || peek(p) == '-' {
+                capture = false
+                parse_flags(p, a, start)
+                if a.directive || p.error.message.len > 0 { return }
+            } else { reject(p, start, "unsupported group syntax"); return }
         }
         if capture {
             p.groups += 1
@@ -213,6 +321,7 @@ fn atom(p: *Parser, a: *Atom, depth: i64) {
             if name.len > 0 && 0 < a.group < names.len { names[a.group] = name }
         }
         a.body = expression(p, depth + 1)
+        p.flags = a.flags
         if !take(p, ')') { reject(p, start, "unclosed group"); return }
     } else if take(p, '[') { a.op = character_class(p, start) }
     else if take(p, '.') { a.op = Dot }
@@ -224,13 +333,15 @@ fn atom(p: *Parser, a: *Atom, depth: i64) {
         let text = p.source
         let escape = start + 1
         if peek(p) == 92 && escape >= 0 && escape < text.len &&
-            (text[escape] == 'b' || text[escape] == 'B') {
-            a.op = Boundary(text[escape] == 'b')
+            (text[escape] == 'b' || text[escape] == 'B' || text[escape] == 'A' || text[escape] == 'z') {
+            if text[escape] == 'A' { a.op = StartText }
+            else if text[escape] == 'z' { a.op = EndText }
+            else { a.op = Boundary(text[escape] == 'b') }
             p.pos += 2
             assertion = true
         } else {
             let r = character(p)
-            if r.shortcut == 0 { a.op = Literal(r.low) }
+            if r.shortcut == 0 && r.property == 0 { a.op = Literal(r.low) }
             else {
                 let head = alloc_one(Range, p.mem)
                 *head = r
@@ -238,13 +349,16 @@ fn atom(p: *Parser, a: *Atom, depth: i64) {
             }
         }
     }
+    skip_layout(p)
     if assertion && quantifier(peek(p)) { reject(p, p.pos, "cannot repeat an assertion"); return }
     repetition(p, a)
 }
 
 fn expression(p: *Parser, depth: i64) -> *Branch {
     var branch = alloc_one(Branch, p.mem)
-    while p.error.message.len == 0 && p.pos < p.source.len && peek(p) != ')' {
+    while p.error.message.len == 0 {
+        skip_layout(p)
+        if p.pos >= p.source.len || peek(p) == ')' || p.error.message.len > 0 { break }
         let start = p.pos
         if take(p, '|') {
             let next_branch = alloc_one(Branch, p.mem)
@@ -255,6 +369,7 @@ fn expression(p: *Parser, depth: i64) -> *Branch {
             let a = alloc_one(Atom, p.mem)
             atom(p, a, depth)
             if p.error.message.len != 0 { break }
+            if a.directive { continue }
             a.prior = branch.last
             branch.last = a
             branch.size += weight(a)

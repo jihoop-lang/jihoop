@@ -61,3 +61,34 @@ Use braces to separate a name from a following letter or digit. Missing
 optional groups expand to empty text. Unknown groups and malformed
 references report the dollar sign's byte offset in the template, even
 when the input has no matches.
+
+## Flags and Unicode
+
+Use `(?im)` for the rest of the enclosing group, `(?i:abc)` for a single
+group or `(?i-s:abc)` to set and clear flags together. An inner group
+restores the surrounding flags when it ends.
+
+| Flag | Effect |
+| --- | --- |
+| `i` | Unicode 18 simple case folding, including literals, ranges and properties |
+| `m` | `^` also after LF and `$` also before LF |
+| `s` | Dot also matches LF |
+| `x` | Ignore ASCII whitespace and `#` comments through LF outside character classes |
+
+`\A` and `\z` always refer to the beginning and end of the input. In
+extended mode write `\#` or `[#]` for a literal number sign and `[ ]`
+for a space. `(?i)Σ` matches `ς` and `σ`. One scalar always folds to one
+scalar, so `(?i)ß` does not match `ss`. The shortcuts `\d`, `\w`, `\s`
+and boundaries `\b`, `\B` stay ASCII in all modes.
+
+Use `\p{L}` for a letter, `\p{Nd}` for a decimal digit, `\p{Hangul}` for
+the Hangul script or `\p{Emoji}` for the Emoji property. Negate with
+`\P`. These work in classes too. Try `[\p{L}\p{Nd}_]+`. To select a
+namespace, use `gc=Lu`, `Script=Greek` or `scx=Hira`. Names and aliases
+ignore ASCII case, whitespace, underscores and hyphens. Write
+`\u{1F600}` for a scalar with up to six hex digits.
+
+Group names follow Unicode XID_Start and XID_Continue, plus underscore,
+up to 256 UTF-8 bytes. Names compare byte for byte. The pattern
+`(?<도시>\p{Hangul}+) (?<번호>\p{Nd}+)` matches `서울 ٤٢`.
+The template `$번호-${도시}` gives `٤٢-서울`.

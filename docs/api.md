@@ -275,7 +275,7 @@ every matcher. `compile` combines these two steps in a single arena.
   and an empty capture gives `Some` with equal offsets. A repeated group
   retains its last capture.
 - Use `(?<id>\d+)` or `(?P<id>\d+)` to name a group. Names are unique
-  ASCII identifiers. Named and unnamed groups share numbering. Look up
+  UTF-8 identifiers of up to 256 bytes. Named and unnamed groups share numbering. Look up
   `named(re, groups, "id")` in a result from `captures` or `full_captures`.
   It returns `None` for an unknown or absent group. Inspect the pattern with
   `group_count(re)` (excluding slot zero), `group_index(re, name)` and
@@ -292,6 +292,10 @@ characters (letters, digits and underscore). Uppercase escapes negate
 them. `\b` and `\B` test ASCII word boundaries and their complement.
 Use `*`, `+`, `?`, `{n}`, `{n,}` or `{n,m}` for greedy repetition. Append
 `?` for a lazy match. Backreferences and lookaround are unsupported.
+
+Use Unicode 18 properties such as `\p{Hangul}` and `\p{L}` or their
+complements, such as `\P{Nd}`. See [flags and Unicode](regex.md#flags-and-unicode)
+for simple case folding, multiline and extended patterns.
 
 For a fixed pattern, a single search takes time linear in the input
 length. Iterating starts a new search after each match. Compilation
