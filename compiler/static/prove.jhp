@@ -48,7 +48,7 @@ fn range_layout(g: *RangeFlow, body: *Body) -> *Slot {
     var n = 0
     while n < g.slots {
         let u = usage + n
-        let shared = u.grouped || g.exposed[n] || u.writes != 1 || (u.begin & 1) == 0 ||
+        let shared = u.grouped || g.exposed[n] != 0 || u.writes != 1 || (u.begin & 1) == 0 ||
             u.begin != u.end
         if n < body.inputs || u.pointer_read || (u.reads > 0 && shared) {
             g.keep[g.count] = n
@@ -148,20 +148,47 @@ fn range_trace(g: *RangeFlow, body: *Body, frame: *RangeCell, limit: i64) -> *In
     i
 }
 
-// At a cut crossed by no backward edge, none of the operations
-// before the cut can execute again. Discard the entire unfinished loop,
-// including any inner loops that might run with different inputs.
-fn range_prefix(g: *RangeFlow, body: *Body, stop: *Ins) -> i64 {
-    var last = 0
-    var cut = 0
+// Once we reach a cut crossed by no backward edge, earlier operations
+// cannot run again. Overlapping and nested loops share the same cut.
+struct RangeCut { start: i64, end: i64 }
+
+fn advance_cut(cut: *RangeCut, g: *RangeFlow, pos: i64) {
+    if cut.end <= pos { cut.start = pos }
+    let end = g.blocks[pos].last_back
+    if cut.end < end { cut.end = end }
+}
+
+// A later address cannot expose a local to an earlier call. Within
+// a loop, however, any iteration may already have taken the address.
+// Record the first possible cut plus one, reserving zero for unexposed
+// slots. The instruction budget keeps these positions within u32.
+fn range_exposures(g: *RangeFlow, body: *Body) {
+    var cut = zeroed(RangeCut)
     var i = body.first
-    while i != null && i.position <= stop.position {
-        if last <= i.position { cut = i.position }
-        let end = g.blocks[i.position].last_back
-        if last < end { last = end }
+    while i != null {
+        advance_cut(&cut, g, i.position)
+        if i.kind == OP_ADDR {
+            var j = 0
+            while j < i.y {
+                let n = i.x + j
+                if g.exposed[n] == 0 { g.exposed[n] = (cut.start + 1) as u32 }
+                j += 1
+            }
+        }
         i = i.next
     }
-    cut
+}
+
+// Discard the entire unfinished loop, including any inner loops that
+// might run with different inputs.
+fn range_prefix(g: *RangeFlow, body: *Body, stop: *Ins) -> i64 {
+    var cut = zeroed(RangeCut)
+    var i = body.first
+    while i != null && i.position <= stop.position {
+        advance_cut(&cut, g, i.position)
+        i = i.next
+    }
+    cut.start
 }
 
 fn range_restore_reads(cache: *RangeReads, saved: *RangeReads, keep: bool) {
@@ -268,7 +295,7 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena, cache: *RangeLayouts) -> b
     flow.slots = if body.slots == 0 { 1 } else { body.slots }
     flow.blocks = alloc_array(RangeBlock, a, total)
     flow.results = alloc_array(bool, a, total)
-    flow.exposed = alloc_array(bool, a, flow.slots)
+    flow.exposed = alloc_array(u32, a, flow.slots)
     var loop = false
     var checks = false
     var loads = 0
@@ -283,14 +310,7 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena, cache: *RangeLayouts) -> b
             t.next = flow.thresholds
             flow.thresholds = t
         }
-        if i.kind == OP_ADDR {
-            flow.addressed = true
-            var j = 0
-            while j < i.y {
-                flow.exposed[i.x + j] = true
-                j += 1
-            }
-        }
+        if i.kind == OP_ADDR { flow.addressed = true }
         if (i.kind == OP_JUMP || i.kind == OP_FALSE) && i.target.position <= i.position {
             loop = true
             flow.blocks[i.target.position].loop = true
@@ -299,6 +319,7 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena, cache: *RangeLayouts) -> b
         i = i.next
     }
     flow.observe = checks && loads > 1
+    if flow.addressed { range_exposures(&flow, body) }
     var usage: *Slot = null
     if plan == null { usage = range_layout(&flow, body) }
     else { restore_range_layout(&flow, plan) }

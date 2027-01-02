@@ -141,6 +141,10 @@ test. For a mutable field, save the slice in a local variable and
 check that snapshot before indexing it. If a proof fails, the program
 may still be safe. The diagnostic identifies the condition to establish.
 
+A call before the first use of `&i` can preserve a checked local index
+`i`. In a loop, consider earlier iterations too. A pointer saved at the
+bottom of one iteration can change the index at the top of the next.
+
 At a join in a large function, the compiler retains ranges for values
 that later paths can read. A temporary used by just one condition need
 not occupy space at every subsequent branch. Loop analysis follows
