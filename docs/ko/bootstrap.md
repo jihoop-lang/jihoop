@@ -35,8 +35,11 @@ out/jihoop ci --offline
 만든 뒤 `jihoop ci windows --offline`을 실행합니다. 이 작업은 실행 파일 두 개를
 다시 빌드해 바이트 단위로 비교하고 증명을 확인한 뒤 네이티브 테스트를 실행합니다.
 
-터미널 세션 테스트는 Git으로 가져온 TUI의 고정 버전을 사용합니다.
-네트워크에 연결되어 있을 때 위의 `fetch` 명령을 한 번 실행하세요.
+[터미널 세션 테스트](../../testing/terminal/project.jhp)는 `jihoop-lang/tui`의
+`main` 브랜치를 따릅니다. 작업 폴더마다 `testing/terminal/.jihoop`에 따로
+저장합니다. `tui has no cached Git reference`가 나오면 Git과 네트워크를
+사용할 수 있는 환경에서 저장소 루트로 이동하세요. `out/jihoop -C testing/terminal fetch`를
+실행한 뒤 `out/jihoop ci --offline`을 다시 실행하세요.
 컴파일러와 증명 검사기 자체는 외부 패키지 없이 빌드됩니다.
 
 ## 오프라인 빌드

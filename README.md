@@ -517,7 +517,7 @@ to compare a local build. Both suites check every timed result.
 | `./bootstrap/stage1` | Verify the bundled seed and build `out/jihoop` from source. |
 | `out/jihoop check --timings examples/verified_common_prefix.jhp` | [Time each phase](docs/compiler.md#time-a-check) while proving [where two slices first differ](docs/verified-workflows.md#find-the-first-difference). |
 | `out/jihoop fmt --diff --recursive examples/learn` | [Preview formatting changes](docs/compiler.md#format-source) in a directory. A clean tree prints nothing. |
-| `out/jihoop -C testing/terminal fetch` | Fetch the locked terminal test helpers once with Git. |
+| `out/jihoop -C testing/terminal fetch` | Cache the terminal test helpers with Git before the first full test run in each checkout. |
 | `out/jihoop ci --offline` | Check the compiler and checker, run native tests at both optimization levels and exercise the package example. |
 | `out/jihoop test --show tasks/starter` | Inspect the native project test before running it. |
 | `out/jihoop ci playground` | Build the manuals and preview, run the browser worker and test both WASI tools. Requires Git and Node.js. |

@@ -35,9 +35,12 @@ the compiler, builds its MSVC peer and runs `jihoop ci windows --offline`.
 This rebuilds both executables, compares the bytes and checks a proof
 before running the native tests.
 
-The terminal session tests use a pinned TUI library. Run the `fetch`
-command above once with Git and network access. The compiler and checker
-themselves build without external packages.
+The [terminal tests](../testing/terminal/project.jhp) track the `main` branch
+of `jihoop-lang/tui`. Each checkout keeps its own cache in
+`testing/terminal/.jihoop`. If you see `tui has no cached Git reference`,
+run `out/jihoop -C testing/terminal fetch` from the repository root with Git
+and network access. Then retry `out/jihoop ci --offline`. The compiler and
+checker themselves build without external packages.
 
 ## Offline build
 

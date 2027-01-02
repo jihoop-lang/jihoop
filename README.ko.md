@@ -136,6 +136,8 @@ jihoop search --ko 커널
 | `out/jihoop check --timings examples/verified_common_prefix.jhp` | [두 슬라이스가 처음으로 다른 위치](docs/ko/verified-workflows.md#처음으로-다른-위치-찾기)를 증명하면서 [단계별 검사 시간](docs/ko/compiler.md#검사-시간-측정하기)을 봅니다. |
 | `out/jihoop fmt --diff --recursive examples/learn` | 디렉터리 전체의 [서식 변경 내역](docs/ko/compiler.md#소스-서식-정리)을 미리 봅니다. 고칠 부분이 없으면 아무것도 출력하지 않습니다. |
 | `out/jihoop test --offline --report-junit out/hello.xml programs/hello` | 인사 예제의 테스트 결과를 [CI용 JUnit XML](docs/ko/testing.md#ci용-junit-xml)로 저장합니다. |
+| `out/jihoop -C testing/terminal fetch` | 새 작업 폴더에서 전체 검사를 처음 실행하기 전에 Git으로 터미널 테스트용 `tui`를 가져옵니다. |
+| `out/jihoop ci --offline` | 컴파일러와 증명 검사기를 검사하고 두 최적화 단계에서 [네이티브 테스트와 패키지 예제](docs/ko/bootstrap.md#네이티브-작업-실행하기)를 실행합니다. |
 
 기본 설정으로 빌드한 `examples/hello.jhp`는 리눅스 x86-64에서 818바이트,
 AArch64에서 828바이트입니다. 다섯 호스트 타깃에서 인사 예제와 증명 검사기,
