@@ -67,6 +67,10 @@ In `run`, `check`, `build` and `emit-core`, replace the filename with `-e CODE`
 or `-`. With `-e` the program can read standard input. With `-` the compiler
 reads it through the end of the stream. The source name in diagnostics and
 `argv[0]` is `<eval>` or `<stdin>`. For `build`, supply `-o` too.
+An output path that looks like a compiler option needs an explicit path
+prefix. For example, `-o --verified` stops before compilation. Write
+`--verified -o app` to check proofs or `-o ./--verified` to use that file
+name. The same rule applies to proof and goal output paths in `check`.
 When redirecting a source file into `-`, keep the output separate.
 The native compiler rejects the same file even under another hard link.
 The WASI compiler cannot identify a redirected file. Pass its name directly
