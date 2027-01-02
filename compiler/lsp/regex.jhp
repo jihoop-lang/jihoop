@@ -37,3 +37,75 @@ fn pattern_hints(b: *Buffer, w: *Server, f: *File) {
         if count >= 128 { break }
     }
 }
+
+// The checker sorts the literal spans after all template instantiations.
+// Use byte offsets here and leave UTF position conversion to wire.
+fn raw_pattern(f: *File, at: i64) -> *Pattern {
+    if f == null || f.patterns == null { return null }
+    let items = vec.view(f.patterns)
+    var lo = 0
+    var hi = items.len
+    while lo < hi {
+        let i = lo + (hi - lo) / 2
+        if i < 0 || i >= items.len { return null }
+        let p = &items[i]
+        if at < p.site.start { hi = i }
+        else if at >= p.site.start + p.site.size { lo = i + 1 }
+        else {
+            // Overlong patterns get a diagnostic but no extra scans.
+            if p.site.size > 16384 + 2 || f.text.data[p.site.start] != 96 { return null }
+            return p
+        }
+    }
+    null
+}
+
+include "regex_parts.jhp"
+
+// Fall back to regexp, then string for clients with smaller legends.
+fn rx_region(h: *Highlights, out: *TokenWriter, first: i64, last: i64, kind: i64, flags: i64) -> bool {
+    if kind <= 0 || kind > SEM_REGEXP { return false }
+    var role = Role { kind, modifiers: flags }
+    if h.legend.types[kind] == 0 {
+        role.kind = if h.legend.types[SEM_REGEXP] != 0 { SEM_REGEXP } else { SEM_STRING }
+        role.modifiers = 0
+    }
+    send_region(h, out, first, last, role)
+}
+
+fn send_pattern(h: *Highlights, out: *TokenWriter, f: *File, pattern: *Pattern) -> bool {
+    var r = read_pattern(f, pattern)
+    if !rx_region(h, out, r.pos - 1, r.pos, SEM_STRING, 0) { return false }
+    while r.pos < r.end && r.pos < h.end {
+        let p = rx_part(&r)
+        if p.end <= h.start { continue }
+        var kind = SEM_OPERATOR
+        if p.kind == RX_LITERAL { kind = SEM_REGEXP }
+        else if p.kind == RX_COMMENT { kind = SEM_COMMENT }
+        else if p.kind == RX_ESCAPE || p.kind == RX_PROPERTY { kind = SEM_KEYWORD }
+        if p.stop <= p.body {
+            if !rx_region(h, out, p.start, p.end, kind, 0) { return false }
+            continue
+        }
+        if !rx_region(h, out, p.start, p.body, kind, 0) { return false }
+        if p.kind == RX_COUNT {
+            var first = p.body
+            for i in p.body..p.stop {
+                if r.data[i] == ',' {
+                    if !rx_region(h, out, first, i, SEM_NUMBER, 0) ||
+                        !rx_region(h, out, i, i + 1, SEM_OPERATOR, 0) { return false }
+                    first = i + 1
+                }
+            }
+            if !rx_region(h, out, first, p.stop, SEM_NUMBER, 0) { return false }
+        } else {
+            var body = SEM_KEYWORD
+            var flags = 0
+            if p.kind == RX_CAPTURE { body = SEM_PROPERTY; flags = h.legend.declaration }
+            if p.kind == RX_PROPERTY { body = SEM_TYPE; flags = h.legend.library }
+            if !rx_region(h, out, p.body, p.stop, body, flags) { return false }
+        }
+        if !rx_region(h, out, p.stop, p.end, kind, 0) { return false }
+    }
+    rx_region(h, out, r.end, r.end + 1, SEM_STRING, 0)
+}

@@ -1,0 +1,161 @@
+// This is a tolerant scanner for editing partial patterns. Validation
+// belongs to the standard library parser in the isolated checker.
+const RX_LITERAL = 0
+const RX_OPERATOR = 1
+const RX_ESCAPE = 2
+const RX_PROPERTY = 3
+const RX_FLAGS = 4
+const RX_CAPTURE = 5
+const RX_COUNT = 6
+const RX_COMMENT = 7
+
+struct PatternReader {
+    data: *u8, pos: i64, end: i64
+    inside: bool, extended: bool
+    depth: i64, prior: [64]bool, groups: i64
+}
+
+// body..stop is the editable name, property, flags or counts. All
+// positions refer to the source, excluding the surrounding backticks.
+struct PatternPart {
+    kind: i64, start: i64, end: i64, body: i64, stop: i64
+    group: i64, inside: bool
+}
+
+fn read_pattern(f: *File, p: *Pattern) -> PatternReader {
+    var r = zeroed(PatternReader)
+    r.data = f.text.data
+    r.pos = p.site.start + 1
+    r.end = p.site.start + p.site.size - 1
+    r
+}
+
+fn rx_take(r: *PatternReader, c: u8) -> bool {
+    if r.pos >= r.end || r.data[r.pos] != c { return false }
+    r.pos += 1
+    true
+}
+
+fn rx_escape(r: *PatternReader, part: *PatternPart) {
+    part.kind = RX_ESCAPE
+    if r.pos >= r.end { return }
+    let ch = r.data[r.pos]
+    r.pos += utf8.decode(r.data + r.pos, r.end - r.pos).width
+    if (ch == 'p' || ch == 'P') && rx_take(r, '{') {
+        part.kind = RX_PROPERTY
+        part.body = r.pos
+        while r.pos < r.end {
+            let c = r.data[r.pos]
+            if !name_byte(c) && !ascii_space(c) && c != '-' && c != ':' && c != '=' { break }
+            r.pos += 1
+        }
+        part.stop = r.pos
+        rx_take(r, '}');
+    } else if ch == 'u' || ch == 'x' {
+        let braces = ch == 'u' && rx_take(r, '{')
+        let digits = if braces { 6 } else if ch == 'u' { 4 } else { 2 }
+        let limit = r.pos + digits
+        while r.pos < r.end && r.pos < limit {
+            let c = ascii_lower(r.data[r.pos])
+            if !ascii_digit(c) && (c < 'a' || c > 'f') { break }
+            r.pos += 1
+        }
+        if braces { rx_take(r, '}'); }
+    }
+}
+
+fn rx_flag(c: u8) -> *u8 {
+    if c == 'i' { return "Unicode simple case folding" }
+    if c == 'm' { return "Allow ^ and $ at line boundaries" }
+    if c == 's' { return "Allow . to match a line feed" }
+    if c == 'x' { return "Ignore whitespace and # comments outside character classes" }
+    null
+}
+
+fn rx_group(r: *PatternReader, part: *PatternPart) {
+    let outer = r.extended
+    var capture = true
+    if rx_take(r, '?') {
+        capture = false
+        if rx_take(r, '<') || (rx_take(r, 'P') && rx_take(r, '<')) {
+            capture = true
+            part.body = r.pos
+            while r.pos < r.end && name_byte(r.data[r.pos]) { r.pos += 1 }
+            part.stop = r.pos
+            rx_take(r, '>');
+        } else if !rx_take(r, ':') {
+            part.kind = RX_FLAGS
+            part.body = r.pos
+            var clear = false
+            while r.pos < r.end {
+                let c = r.data[r.pos]
+                if c == '-' { clear = true }
+                else if rx_flag(c) == null { break }
+                else if c == 'x' { r.extended = !clear }
+                r.pos += 1
+            }
+            part.stop = r.pos
+            if rx_take(r, ')') { return }
+            rx_take(r, ':');
+        }
+    }
+    if capture {
+        r.groups += 1
+        part.kind = RX_CAPTURE
+        part.group = r.groups
+    }
+    let depth = r.depth
+    if depth >= 0 && depth < r.prior.len { r.prior[depth] = outer }
+    r.depth += 1
+}
+
+fn rx_special(r: *PatternReader, c: u8) -> bool {
+    if c == 92 || c == ']' { return true }
+    if r.inside { return c == '-' }
+    c == '(' || c == ')' || c == '[' || c == '{' || c == '}' || c == '.' || c == '|' ||
+        c == '^' || c == '$' || c == '+' || c == '*' || c == '?' || (c == '#' && r.extended)
+}
+
+fn rx_part(r: *PatternReader) -> PatternPart {
+    var p = zeroed(PatternPart)
+    p.start = r.pos
+    p.inside = r.inside
+    p.kind = RX_OPERATOR
+    let c = r.data[r.pos]
+    r.pos += 1
+    if !rx_special(r, c) {
+        p.kind = RX_LITERAL
+        while r.pos < r.end && !rx_special(r, r.data[r.pos]) { r.pos += 1 }
+    } else if c == 92 { rx_escape(r, &p) }
+    else if r.inside {
+        if c == ']' { r.inside = false }
+    } else if c == '[' {
+        r.inside = true
+        rx_take(r, '^');
+    } else if c == '#' {
+        p.kind = RX_COMMENT
+        while r.pos < r.end && r.data[r.pos] != 10 { r.pos += 1 }
+    } else if c == '(' { rx_group(r, &p) }
+    else if c == ')' && r.depth > 0 {
+        r.depth -= 1
+        let depth = r.depth
+        if depth >= 0 && depth < r.prior.len { r.extended = r.prior[depth] }
+    } else if c == '{' {
+        p.kind = RX_COUNT
+        p.body = r.pos
+        while r.pos < r.end && (ascii_digit(r.data[r.pos]) || r.data[r.pos] == ',') { r.pos += 1 }
+        p.stop = r.pos
+        if rx_take(r, '}') { rx_take(r, '?'); }
+    } else if c == '+' || c == '*' || c == '?' { rx_take(r, '?'); }
+    p.end = r.pos
+    p
+}
+
+fn rx_part_at(f: *File, p: *Pattern, at: i64) -> PatternPart {
+    var reader = read_pattern(f, p)
+    while reader.pos <= at && reader.pos < reader.end {
+        let part = rx_part(&reader)
+        if at < part.end { return part }
+    }
+    zeroed(PatternPart)
+}
