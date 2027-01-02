@@ -230,6 +230,31 @@ A returned span is final, and later calls give the same result.
 `stream_group(s, index)` and `stream_named(s, name)` read final captures.
 To recover the matching bytes, retain the corresponding input yourself.
 
+### Emit every non-overlapping match
+
+Run [the ticket stream](../examples/script/regex_stream.jhp) with
+`jihoop examples/script/regex_stream.jhp`. The first ticket spans bytes
+7 through 9. Its `id` starts at 8. The second ticket is delivered at EOF.
+
+1. Create `s` with `stream_all(mem, re, replay_bytes)`.
+2. Call `feed_all(s, chunk, show)` for each byte slice.
+3. Call `finish_all(s, show)` once to deliver any remaining matches.
+
+Both calls return `Result(i64, RegexError)` with the number of matches
+delivered during that call. The callback `show(hit: regex.Span, groups:
+*regex.Stream)` receives a final span and a temporary capture view.
+Read `stream_group` or `stream_named` inside the callback. Keep the
+returned spans if needed. The chunk can expire after `feed_all` returns.
+Repeated calls to `finish_all` deliver zero results.
+
+The replay limit counts bytes after a provisional match. For example,
+`a.*z|a` may need the entire suffix after the first `a` if a `z` never
+arrives. The stream reserves the limit plus four decoder bytes. If the
+limit is exceeded it stops and returns an error at the offending scalar's
+absolute byte offset. Earlier callbacks remain valid. Time spent replaying
+depends on how much of the window is revisited. For a complete input,
+`indexed` avoids repeatedly examining long failed alternatives.
+
 ## Match many rules
 
 `compile_set(mem, patterns)` combines a nonempty `[]str` into a single

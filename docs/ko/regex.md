@@ -223,6 +223,31 @@ if let Ok(re) = regex.compile(mem, `#(?<id>\d+)`) {
 `stream_group(s, index)`와 `stream_named(s, name)`으로 확정된 그룹의 위치를
 조회하세요. 실제 문자열이 필요하면 해당 입력을 보관해 두세요.
 
+### 겹치지 않는 모든 일치 결과 받기
+
+`jihoop examples/script/regex_stream.jhp`로
+[티켓 스트림 예제](../../examples/script/regex_stream.jhp)를 실행해 보세요.
+첫 티켓은 7번 바이트부터 9번 바이트까지이고 `id`는 8번에서 시작합니다.
+두 번째 티켓은 입력이 끝날 때 전달됩니다.
+
+1. `stream_all(mem, re, replay_bytes)`로 `s`를 만듭니다.
+2. 바이트 조각마다 `feed_all(s, chunk, show)`를 호출합니다.
+3. `finish_all(s, show)`로 남은 결과를 받습니다.
+
+두 호출은 그동안 전달한 결과 수를 `Result(i64, RegexError)`로 돌려줍니다.
+콜백 `show(hit: regex.Span, groups: *regex.Stream)`은 확정된 범위와
+임시 캡처 뷰를 받습니다. 콜백 안에서 `stream_group`이나 `stream_named`를
+호출하고 필요하다면 반환된 범위를 보관하세요. 입력 조각은 `feed_all`이
+돌아오면 해제할 수 있습니다. `finish_all`을 다시 호출하면 결과 수는 0입니다.
+
+다시 읽기 한도는 잠정적인 일치 이후의 바이트 수를 셉니다. 예를 들어
+`a.*z|a`는 `z`가 끝내 오지 않으면 첫 `a` 뒤의 입력 전체가 필요할 수 있습니다.
+스트림은 한도에 디코더용 4바이트를 더한 공간을 확보합니다. 한도를 넘으면
+검색을 중단하고 해당 스칼라의 절대 바이트 위치와 함께 오류를 돌려줍니다.
+이미 전달한 결과는 유효합니다. 처리 시간은 같은 구간을 다시 읽는 양에
+따라 달라집니다. 입력 전체를 가지고 있다면 `indexed`로 반복되는 긴 검색을
+줄일 수 있습니다.
+
 ## 여러 규칙 검사하기
 
 `compile_set(mem, patterns)`는 비어 있지 않은 `[]str`을 명령 그래프 하나로

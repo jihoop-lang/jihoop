@@ -1,0 +1,163 @@
+import std.arena { Arena, arena, release, reset_arena }
+import std.option { Option, Some, None }
+import std.regex
+import std.result { Ok, Err, Result }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+
+fn compile(mem: *Arena, pattern: str) -> *regex.Regex {
+    match regex.compile(mem, pattern) {
+        Ok(re) => re
+        Err(e) => { fail(e.message); null }
+    }
+}
+
+fn stream(mem: *Arena, re: *regex.Regex, limit: i64) -> *regex.AllStream {
+    match regex.stream_all(mem, re, limit) {
+        Ok(s) => s
+        Err(e) => { fail(e.message); null }
+    }
+}
+
+fn span(hit: Option(regex.Match)) -> Option(regex.Span) {
+    match hit {
+        Some(m) => Some(regex.Span { start: m.start, end: m.end })
+        None => None
+    }
+}
+
+fn count(result: Result(i64, regex.RegexError)) -> i64 {
+    match result {
+        Ok(n) => n
+        Err(e) => { fail(e.message); -1 }
+    }
+}
+
+struct Check { hits: [][]Option(regex.Match), pos: i64 }
+
+fn compare(c: *Check, hit: regex.Span, s: *regex.Stream) {
+    let hits = c.hits
+    let i = c.pos
+    if i < 0 || i >= hits.len { fail("extra result"); return }
+    let row = hits[i]
+    for j, group in row {
+        let expected = span(group)
+        expect_equal(regex.stream_group(s, j), expected)
+        if j == 0 { expect_equal(Some(hit), expected) }
+    }
+    expect_equal(regex.stream_group(s, row.len), None)
+    c.pos += 1
+}
+
+fn feed(c: *Check, s: *regex.AllStream, bytes: []u8) {
+    let before = c.pos
+    let n = count(regex.feed_all(s, bytes, fn(hit, groups) => compare(c, hit, groups)))
+    expect_equal(c.pos - before, n)
+}
+
+fn finish(c: *Check, s: *regex.AllStream) {
+    let before = c.pos
+    let n = count(regex.finish_all(s, fn(hit, groups) => compare(c, hit, groups)))
+    expect_equal(c.pos - before, n)
+    expect_equal(c.pos, c.hits.len)
+    expect_equal(count(regex.finish_all(s, fn(hit, groups) => compare(c, hit, groups))), 0)
+}
+
+// Compare every cut, including empty chunks, skipped empty matches,
+// trailing malformed bytes, multiline anchors and grapheme clusters.
+pub fn test_splits(ctx: *Context) {
+    let tmp = arena()
+    defer release(tmp)
+    for p in ["", "()", "^$", "a*", "a.*z|(a)", "(.+?)", "(ab|a)", "(a|ab)", "(?:a?)*",
+        `(?m)^(\w*)$`, `(\b)|(\B)`, `\A.|\z`, `(\X)+?`, `(?:.(\X)|())`, `(\p{L}+)|(\d+)`,
+        `(?i)(K|ſ)`, "(�*)", `(?s:.*)z|(?<g>\X)`, `a.*z|(\b)|b`] {
+        let re = compile(ctx.mem, p)
+        for value in ["", "a", "aaa", "ababaz", "\r\na\n", "aa\nab a", "서울 42", "x👩🏾‍🚀👩‍💻",
+            "éá", "🇰🇷🇰🇷🇰", "SKſK", "ab\x80\xed\xa0\x80\xc0a\xf0\x9f", "a\0xyz"] {
+            let text = str(value)
+            let expected = regex.captures_all(ctx.mem, re, text)
+            for cut in 0..=text.len {
+                if cut < 0 || cut > text.len { fail("invalid cut"); return }
+                var check = Check { hits: expected, pos: 0 }
+                let s = stream(tmp, re, text.len)
+                feed(&check, s, text[..cut])
+                feed(&check, s, "")
+                feed(&check, s, text[cut..])
+                finish(&check, s)
+                reset_arena(tmp)
+            }
+        }
+    }
+}
+
+// Reuse and overwrite the caller's byte after every call. The 8-byte
+// ring wraps hundreds of times, including inside multibyte characters.
+pub fn test_window(ctx: *Context) {
+    let text = repeat(ctx.mem, "가42👩‍💻11\xff\r\n", 300)
+    for pattern in [`(?<n>\d+)`, `(\X)`, `(\w*)`, `(�)|(\p{L}+)`, `(?m)^|$`] {
+        let re = compile(ctx.mem, pattern)
+        let s = stream(ctx.mem, re, 4)
+        var check = Check { hits: regex.captures_all(ctx.mem, re, text), pos: 0 }
+        for byte in text {
+            var data = [byte]
+            feed(&check, s, data[..])
+            data[0] = 0
+        }
+        finish(&check, s)
+    }
+}
+
+// Earlier matches can be emitted before the final chunk. A later
+// alternative still needs the complete prefix before the choice settles.
+pub fn test_priority(ctx: *Context) {
+    let re = compile(ctx.mem, `(?<id>\d+)|a.*z|a`)
+    let s = stream(ctx.mem, re, 32)
+    let input: str = "42 a37a"
+    var check = Check { hits: regex.captures_all(ctx.mem, re, input), pos: 0 }
+    let c = &check
+    let n = count(regex.feed_all(s, input, fn(hit, groups) => {
+        compare(c, hit, groups)
+        expect_equal(regex.stream_named(groups, "id"), Some(regex.Span { start: 0, end: 2 }))
+    }))
+    expect_equal(n, 1)
+    finish(c, s)
+    expect_equal(c.pos, 4)
+    let longer: str = "a37az9"
+    var second = Check { hits: regex.captures_all(ctx.mem, re, longer), pos: 0 }
+    let other = stream(ctx.mem, re, 32)
+    feed(&second, other, "a37a")
+    expect_equal(second.pos, 0)
+    feed(&second, other, "z9")
+    finish(&second, other)
+    expect_equal(second.pos, 2)
+}
+
+fn ignore(hit: regex.Span, groups: *regex.Stream) {}
+
+// Never silently lose an unresolved suffix. The error is sticky and
+// previously emitted results remain final. Reentrant calls are rejected.
+pub fn test_limits(ctx: *Context) {
+    let re = compile(ctx.mem, "a.*z|a|b")
+    let s = stream(ctx.mem, re, 3)
+    expect_equal(count(regex.feed_all(s, "baa", fn(hit, groups) => {
+        expect_equal(hit.start, 0)
+        if let Ok(_) = regex.feed_all(s, "x", ignore) { fail("callback reentry") }
+    })), 1)
+    let err = regex.feed_all(s, "aaaaa", ignore)
+    match err {
+        Err(e) => { expect_equal(e.offset, 5); expect_equal(e.message, "regex stream replay limit reached") }
+        Ok(_) => { fail("missing replay limit") }
+    }
+    expect_equal(regex.finish_all(s, ignore), err)
+    expect_equal(regex.feed_all(s, "z", ignore), err)
+    let small = stream(ctx.mem, compile(ctx.mem, "a"), 0)
+    expect_equal(count(regex.feed_all(small, "aa", ignore)), 1)
+    expect_equal(count(regex.finish_all(small, ignore)), 1)
+    if let Ok(_) = regex.feed_all(small, "a", ignore) { fail("closed stream") }
+    if let Ok(_) = regex.stream_all(null, re, 0) { fail("missing arena") }
+    if let Ok(_) = regex.stream_all(ctx.mem, null, 0) { fail("missing pattern") }
+    if let Ok(_) = regex.stream_all(ctx.mem, re, -1) { fail("negative replay limit") }
+    if let Ok(_) = regex.stream_all(ctx.mem, re, 1073741824) { fail("oversized replay window") }
+    if let Ok(_) = regex.finish_all(null, ignore) { fail("missing stream") }
+}

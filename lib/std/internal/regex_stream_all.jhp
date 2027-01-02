@@ -1,0 +1,105 @@
+// The byte ring covers the unresolved suffix and at most one more
+// scalar. All offsets are absolute. A chunk can expire when feed_all
+// returns, including when it ends in the middle of a scalar.
+fn replay_byte(s: *AllStream, pos: i64) -> u8 {
+    let ring = s.ring
+    if pos < 0 || ring.len < 4 { fatal("invalid regex replay position") }
+    let i = pos % ring.len
+    if i < 0 || i >= ring.len { fatal("invalid regex replay position") }
+    ring[i]
+}
+
+fn store_byte(s: *AllStream, byte: u8) {
+    let ring = s.ring
+    if ring.len < 4 { fatal("invalid regex replay window") }
+    let i = s.written % ring.len
+    if i < 0 || i >= ring.len { fatal("invalid regex replay position") }
+    ring[i] = byte
+    s.written += 1
+}
+
+fn replay_scalar(s: *AllStream, pos: i64) -> Scalar {
+    if pos >= s.written { return zeroed(Scalar) }
+    let first = replay_byte(s, pos)
+    if first < 128 { return Scalar { code: first as i64, width: 1, valid: true } }
+    let remaining = s.written - pos
+    let n = if remaining > 4 { 4 } else { remaining }
+    var bytes = zeroed([4]u8)
+    if n < 1 || n > bytes.len { fatal("invalid regex replay scalar") }
+    for i in 0..n { bytes[i] = replay_byte(s, pos + i) }
+    decode_at(bytes[..n], 0)
+}
+
+// A nonempty result restarts just before this scalar. An empty match
+// skips it, including in the grapheme segmenter. An empty match at EOF
+// finishes the cursor. Keep this checkpoint while higher-priority paths
+// are live. Each better acceptance discards the old checkpoint.
+fn stream_checkpoint(s: *AllStream, ch: Scalar, pos: i64, prev: i64, before: Segmenter) {
+    let scan = &s.current.scan
+    if scan.re.best.start == pos {
+        s.resume = if ch.width == 0 { -1 } else { pos + ch.width }
+        s.previous = ch.code
+        s.segments = scan.segments
+    } else {
+        s.resume = pos
+        s.previous = prev
+        s.segments = before
+    }
+}
+
+fn stream_fault(s: *AllStream, pos: i64, message: str) -> Result(i64, RegexError) {
+    s.failure = RegexError { offset: pos, message }
+    Err(s.failure)
+}
+
+fn leave_stream(s: *AllStream) { s.busy = false }
+
+fn consume_all(s: *AllStream, chunk: []u8, last: bool,
+    comptime emit: fn(Span, *Stream)) -> Result(i64, RegexError) {
+    if s == null || s.current == null || s.current.scan.re == null {
+        return Err(RegexError { offset: 0, message: "missing regex stream" })
+    }
+    if s.busy { return Err(RegexError { offset: s.written, message: "regex stream is in a callback" }) }
+    if s.failure.message.len > 0 { return Err(s.failure) }
+    if s.closed {
+        if last { return Ok(0) }
+        return Err(RegexError { offset: s.written, message: "regex stream already finished" })
+    }
+    if chunk.len > 9223372036854775807 - s.written {
+        return stream_fault(s, s.written, "regex stream offset overflow")
+    }
+    s.busy = true
+    defer leave_stream(s)
+    let scan = &s.current.scan
+    var read = 0
+    var count = 0
+    while true {
+        let pos = scan.here.pos
+        var width = if pos == s.written { 1 } else { utf8_width(replay_byte(s, pos)) }
+        while s.written - pos < width && read >= 0 && read < chunk.len {
+            let byte = chunk[read]
+            store_byte(s, byte)
+            read += 1
+            if s.written - pos == 1 { width = utf8_width(byte) }
+        }
+        if !last && s.written - pos < width { break }
+        let ch = replay_scalar(s, pos)
+        let prev = scan.here.previous
+        let before = scan.segments
+        scan_scalar(scan, ch)
+        if scan.best == pos { stream_checkpoint(s, ch, pos, prev, before) }
+        if !scan.done {
+            if scan.best >= 0 && scan.here.pos - s.resume > s.ring.len - 4 {
+                return stream_fault(s, pos, "regex stream replay limit reached")
+            }
+            continue
+        }
+        if scan.best < 0 { s.closed = true; break }
+        emit(Span { start: scan.re.best.start, end: scan.best }, s.current)
+        count += 1
+        if s.resume < 0 { s.closed = true; break }
+        *scan = start_scan(scan.re, s.resume, s.previous, true, false)
+        scan.segments = s.segments
+    }
+    Ok(count)
+}
