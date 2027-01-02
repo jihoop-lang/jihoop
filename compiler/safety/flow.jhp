@@ -2,13 +2,13 @@
 // arenas exchanged on every trip around a loop). Keep those separate,
 // widening a changing scalar or offset to unknown. Sparse snapshots retain
 // only words that can be read again, including loop-carried values.
-struct LifeBinding { slot: i64, value: *LifeWord, next: *LifeBinding }
+struct LifeBinding { slot: i64, value: *LifeWord }
 struct LifePathKey { hash: i64, significant: i64 }
 struct LifePath {
     start: *Ins
     key: LifePathKey
     facts: LifeFacts
-    saved: *LifeBinding
+    saved: [var]LifeBinding
     owed: *LifeDebt
     effects: *LifeEffect
     stores: *LifeStore
@@ -223,23 +223,27 @@ fn life_significant(v: *LifeWord) -> bool {
             (v.kind == LIFE_FUNCTION && life_manages_memory(v.function))))
 }
 
-// The same slots may be assigned in different orders on two paths.
-// Combine their contributions by addition. Scalar widening leaves this
-// key unchanged, and a match still needs a structural comparison below.
-fn life_key(s: *LifeScan, pos: i64) -> LifePathKey {
-    var key = zeroed(LifePathKey)
+// Gather the live slots while computing the key. The order can differ
+// between paths, so only add contributions from significant words.
+// Widening preserves this key. A hit still needs a structural comparison.
+fn life_live_slots(s: *LifeScan, pos: i64, key: *LifePathKey) -> i64 {
+    if s.live_slots == null { s.live_slots = alloc_array(i64, s.mem, s.width) }
+    var count = 0
     var n = 0
     while n < s.state.count {
         let j = s.state.touched[n]
         let v = s.state.words[j]
-        if life_live(s, j, pos) && life_significant(v) {
+        n += 1
+        if v == null || !life_live(s, j, pos) { continue }
+        s.live_slots[count] = j
+        count += 1
+        if key != null && life_significant(v) {
             let part = (v.kind * 16777619 + v.owner) * 16777619 + v.object
             key.hash += (j + 1) * part
             key.significant += 1
         }
-        n += 1
     }
-    key
+    count
 }
 
 fn life_live(s: *LifeScan, slot: i64, pos: i64) -> bool {
@@ -454,19 +458,19 @@ fn life_matches(s: *LifeScan, p: *LifePath) -> bool {
     if p.facts != s.state.facts { return false }
     if !life_same_debts(s.state.owed, p.owed) || !life_same_effects(s.state.effects, p.effects) ||
         !life_same_stores(s.state.stores, p.stores) { return false }
-    var v = p.saved
     var matched = 0
-    while v != null {
+    for v in p.saved {
         let next = s.state.words[v.slot]
-        if !life_compatible(v.value, next) { return false }
-        // A branch can select the end pointer on just one path.
-        // Keep both positions until that use. A loop head must
-        // still widen a moving cursor to reach a fixed point.
-        if !(p.start.kind == OP_LABEL && p.start.target != null) && life_address(v.value) &&
-            (v.value.offset != next.offset || v.value.dynamic != next.dynamic ||
-            v.value.extent != next.extent) { return false }
+        if v.value != next {
+            if !life_compatible(v.value, next) { return false }
+            // A branch can select the end pointer on just one path.
+            // Keep both positions until that use. A loop head must
+            // still widen a moving cursor to reach a fixed point.
+            if !(p.start.kind == OP_LABEL && p.start.target != null) && life_address(v.value) &&
+                (v.value.offset != next.offset || v.value.dynamic != next.dynamic ||
+                v.value.extent != next.extent) { return false }
+        }
         if life_significant(next) { matched += 1 }
-        v = v.next
     }
     // Each saved binding names a distinct live slot. Even a hash collision
     // cannot hide an incoming resource in a slot absent from the snapshot.
@@ -475,8 +479,9 @@ fn life_matches(s: *LifeScan, p: *LifePath) -> bool {
 
 fn life_widen(s: *LifeScan, p: *LifePath) -> bool {
     var changed = false
-    var b = p.saved
-    while b != null {
+    let saved = p.saved
+    for n in 0..saved.len {
+        let b = &saved[n]
         let prev = b.value
         let fresh = s.state.words[b.slot]
         if prev != null && prev != fresh {
@@ -492,31 +497,26 @@ fn life_widen(s: *LifeScan, p: *LifePath) -> bool {
                 changed = true
             }
         }
-        b = b.next
     }
     changed
 }
 
-fn life_snapshot(s: *LifeScan, start: *Ins) -> *LifePath {
+// Copy the live bindings before another edge reuses the slot list.
+// Each path can independently widen its entries after a loop back edge.
+fn life_snapshot(s: *LifeScan, start: *Ins, count: i64) -> *LifePath {
     let p = alloc_one(LifePath, s.mem)
     p.start = start
     p.facts = s.state.facts
     p.owed = s.state.owed
     p.effects = s.state.effects
     p.stores = s.state.stores
-    var n = s.state.count
-    while n > 0 {
-        n -= 1
-        let j = s.state.touched[n]
-        let word = s.state.words[j]
-        if word != null && life_live(s, j, start.position) {
-            let binding = alloc_one(LifeBinding, s.mem)
-            binding.slot = j
-            binding.value = word
-            binding.next = p.saved
-            p.saved = binding
-        }
+    if count == 0 { return p }
+    let saved = alloc_slice(LifeBinding, s.mem, count)
+    for n in 0..saved.len {
+        let j = s.live_slots[n]
+        saved[n] = LifeBinding { slot: j, value: s.state.words[j] }
     }
+    p.saved = saved
     p
 }
 
@@ -531,10 +531,8 @@ fn life_restore(s: *LifeScan, p: *LifePath) {
         s.state.words[slot] = null
         s.state.marked[slot] = false
     }
-    var b = p.saved
-    while b != null {
+    for b in p.saved {
         life_set_word(s, b.slot, b.value)
-        b = b.next
     }
 }
 
@@ -635,13 +633,14 @@ fn life_follow(s: *LifeScan, start: *Ins) {
         life_previous_stores(s, start)
     }
     if s.path_count == s.path_capacity { life_grow_paths(s) }
-    let key = life_key(s, start.position)
+    var key = zeroed(LifePathKey)
+    let count = life_live_slots(s, start.position, &key)
     let hash = life_path_hash(start.position, key, s.state.facts)
     let slot = &s.paths[hash & (s.path_capacity - 1)]
     var p = *slot
     while p != null && (p.start != start || p.key != key || !life_matches(s, p)) { p = p.next }
     if p == null {
-        p = life_snapshot(s, start)
+        p = life_snapshot(s, start, count)
         p.key = key
         p.next = *slot
         *slot = p
