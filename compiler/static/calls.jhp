@@ -18,6 +18,7 @@ struct RangeSummary {
     calls: *RangeUse
     after: *WordRange
     observed: *WordRange
+    refines: bool
     dirty: bool
     sampled: bool
     // A one-word result can have a caller-relative upper bound.
@@ -116,14 +117,12 @@ fn range_call(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> bool {
     }
     // A normal return can refine only the snapshots passed by value.
     // Later writes through a pointer invalidate any exposed copies.
-    if !s.stops && i.y == s.inputs {
+    if s.refines && !s.stops && i.y == s.inputs {
         var j = 0
         while j < s.inputs {
             let arg = frame + i.x + j
-            var span = arg.span
-            let a = s.after[j]
-            if arg.name != null && (a.low > span.low || a.high < span.high ||
-                (a.nonzero && !span.nonzero) || (a.not_minus_one && !span.not_minus_one)) {
+            let a = s.after + j
+            if arg.name != null && range_refines(a, &arg.span) {
                 // A predicate that must be true (or false) on return
                 // carries its original comparison back to the caller.
                 if a.nonzero && !range_assume(g, frame, i.x + j, true) { return true }
@@ -131,7 +130,7 @@ fn range_call(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> bool {
                 var n = 0
                 while n < g.count {
                     let word = frame + g.keep[n]
-                    if word.name == arg.name { intersect_range(&word.span, a); }
+                    if word.name == arg.name { intersect_range(&word.span, *a); }
                     n += 1
                 }
             }
@@ -315,6 +314,24 @@ fn range_open_edges(a: *Arena, body: *Body, targets: *RangeSummary, all: bool) {
     }
 }
 
+// Returning can narrow a caller only if the postcondition is stronger
+// than some argument passed at this site. The recorded interval contains
+// every visit, including paths later discarded during fixpoint iteration.
+fn range_refines(a: *WordRange, span: *WordRange) -> bool {
+    a.low > span.low || a.high < span.high || (a.nonzero && !span.nonzero) ||
+        (a.not_minus_one && !span.not_minus_one)
+}
+
+fn range_tighter_at(s: *RangeSummary, use: *RangeUse) -> bool {
+    if s.open || !use.seen { return true }
+    var j = 0
+    while j < s.inputs {
+        if range_refines(s.after + j, use.args + j) { return true }
+        j += 1
+    }
+    false
+}
+
 // Revisit a caller only when its callee proves a stronger result or
 // postcondition. Keep all unchanged call sites when combining inputs.
 fn update_ranges(s: *RangeSummary) -> bool {
@@ -346,6 +363,7 @@ fn update_ranges(s: *RangeSummary) -> bool {
         }
     }
     var notify = false
+    var after = false
     if s.sampled {
         if s.returned {
             if !s.tail && s.bound != 0 && (s.upper == 0 || (s.upper == s.bound && !s.strict && s.below)) {
@@ -354,18 +372,27 @@ fn update_ranges(s: *RangeSummary) -> bool {
                 notify = true
             }
             if range_strengthen(s.result, s.outgoing, s.outputs) { notify = true }
-            if !s.tail && range_strengthen(s.after, s.observed, s.inputs) { notify = true }
+            if !s.tail && s.inputs > 0 {
+                let guarded = s.after[0].nonzero
+                after = range_strengthen(s.after, s.observed, s.inputs)
+                // A newly proved predicate can rule out the short-circuit
+                // edge before the ordinary argument sample is taken.
+                if after {
+                    s.refines = true
+                    if !guarded && s.after[0].nonzero { notify = true }
+                }
+            }
         } else if !s.tail && !s.stops { s.stops = true; notify = true }
         s.sampled = false
     }
-    if notify {
+    if notify || after {
         var use = s.uses
         while use != null {
-            use.caller.dirty = true
+            if !use.caller.dirty && (notify || range_tighter_at(s, use)) { use.caller.dirty = true }
             use = use.next
         }
     }
-    notify || s.dirty
+    notify || after || s.dirty
 }
 
 fn range_private(f: *Function) -> bool {
