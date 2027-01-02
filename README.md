@@ -1,4 +1,4 @@
-# jihoop 0.34.0
+# jihoop 0.35.0
 
 > Recovery release line: [design, compatibility and verification guide](RECOVERY.md). The established `.jhp` language is the supported source language. The preserved pure-functional Lambda edition lives in [jihoop-lambda](https://github.com/jihoop-lang/jihoop-lambda).
 
@@ -220,7 +220,7 @@ x86-64 Linux to AArch64 Linux. Run
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
 Build a user program for Jihoox with
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`.
-Jihoop 0.34.0 produces JX64 executables, retaining the format introduced in 0.29.0. The `v0.28.0` source tag produces
+Jihoop 0.35.0 produces JX64 executables, retaining the format introduced in 0.29.0. The `v0.28.0` source tag produces
 ELF for Jihoox. Build the matching compiler with `./bootstrap/stage1`
 and use the library from the same checkout.
 At the Jihoox prompt, try `kernel.inspect("/bin/jihoop").format` to

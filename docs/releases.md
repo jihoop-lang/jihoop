@@ -1,5 +1,52 @@
 # Release notes
 
+## 0.35.0
+
+[Install Jihoop](https://jihoop-lang.github.io/jihoop/#install) to get the
+compiler, standard library and manual together. The [GitHub release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.35.0)
+provides five standalone compilers and their checksums. Use the matching
+0.35.0 libraries with these compilers.
+
+### Try a pattern before changing a validation rule
+
+```sh
+jihoop regex example '#[0-9]{2}'
+jihoop regex compare '#[0-9]{2,4}' '#[0-9]{3,5}'
+```
+
+The first command prints `"#00"`. The second finds the shortest ticket the
+new rule would reject (`#00`) and the shortest one it would add (`#00000`).
+It exits with status 1 because the rules differ. [Compare full matches](regex-analysis.md),
+lint a replacement template or export a certificate with `jihoop regex prove`.
+For supported patterns, `--cubical` generates a proof about the resulting
+automata. The proof relies on the translation from patterns to automata.
+
+### Use the new standard library modules
+
+- **Search Unicode text.** [`std.regex`](regex.md) supports named captures,
+  overlapping matches, replacement callbacks, pattern sets, tokenization and
+  byte streams. Match Unicode 18 properties with `\p{Hangul}`, consume a grapheme
+  with `\X` and [match NFC spellings](regex-nfc.md) with original byte offsets.
+  [Lookaround](regex-lookaround.md) uses a separate whole-input API.
+- **Read a record.** [`static_extract`](regex-static.md) checks literal patterns
+  and capture names at build time. [Convert captures](regex-extract.md) to
+  numbers, dates and optional fields at runtime. The [editor](compiler.md#edit-a-regular-expression)
+  can complete names and navigate to the corresponding field.
+- **Handle dates and large integers.** [`std.date`](api.md#dates-and-times)
+  parses Gregorian dates and timestamps with UTC offsets.
+  [`std.bigint`](api.md#arbitrary-precision-integers) supports signed and
+  unsigned arithmetic. Use `json.as_bigint` to read a large JSON integer
+  directly from its decimal digits.
+
+On x86-64 or AArch64 Linux, try the [typed ticket example](../examples/script/regex_extract.jhp)
+from a `v0.35.0` checkout.
+
+```sh
+./bootstrap/stage1
+out/jihoop examples/script/regex_extract.jhp
+out/jihoop doc regex
+```
+
 ## 0.34.0
 
 [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install) to get the

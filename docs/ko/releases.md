@@ -1,5 +1,52 @@
 # 릴리스 노트
 
+## 0.35.0
+
+[설치 프로그램](https://jihoop-lang.github.io/jihoop/?lang=ko#install)으로
+컴파일러와 표준 라이브러리, 설명서를 함께 받을 수 있습니다.
+[GitHub 릴리스](https://github.com/jihoop-lang/jihoop/releases/tag/v0.35.0)에는
+컴파일러 단독 파일 다섯 개와 체크섬이 있습니다. 이 파일로 표준 라이브러리를
+사용하려면 같은 0.35.0 버전을 준비하세요.
+
+### 검사 규칙을 바꾸기 전에 패턴 비교하기
+
+```sh
+jihoop regex example --ko '#[0-9]{2}'
+jihoop regex compare --ko '#[0-9]{2,4}' '#[0-9]{3,5}'
+```
+
+첫 명령은 `"#00"`을 출력합니다. 두 번째 명령은 새 규칙에서 거부되는
+가장 짧은 티켓 번호 `#00`과 새로 허용되는 가장 짧은 번호 `#00000`을 찾습니다.
+두 규칙이 다르므로 종료 코드는 1입니다. [전체 입력 일치를 비교](regex-analysis.md)하거나
+치환 템플릿을 검사하고 `jihoop regex prove`로 증명서를 내보낼 수 있습니다.
+지원하는 패턴에 `--cubical`을 사용하면 변환된 오토마타에 관한 증명을 생성합니다.
+이 증명은 패턴에서 오토마타로의 변환이 정확하다고 가정합니다.
+
+### 새 표준 라이브러리 모듈 사용하기
+
+- **유니코드 텍스트를 검색하세요.** [`std.regex`](regex.md)는 이름 있는 캡처,
+  겹치는 검색, 콜백 치환, 패턴 집합, 토큰 분리와 바이트 스트림을 지원합니다.
+  `\p{Hangul}`로 유니코드 18 속성을, `\X`로 문자소 하나를 찾으세요.
+  [NFC 정규화 검색](regex-nfc.md)은 원본 바이트 위치를 돌려줍니다.
+  [전후방 탐색](regex-lookaround.md)은 전체 입력을 받는 별도 API로 제공합니다.
+- **구조체로 읽으세요.** [`static_extract`](regex-static.md)는 빌드할 때
+  리터럴 패턴과 캡처 이름을 검사합니다. 실행할 때는 [캡처한 값](regex-extract.md)을
+  숫자, 날짜와 선택 필드로 변환합니다. [편집기](compiler.md#정규식-편집)에서
+  이름을 자동 완성하고 대응하는 필드 선언으로 이동할 수 있습니다.
+- **날짜와 큰 정수를 다루세요.** [`std.date`](api.md#날짜와-시각)로 그레고리력
+  날짜와 UTC 오프셋이 있는 시각을 읽으세요. [`std.bigint`](api.md#임의-정밀도-정수)는
+  부호 있는 정수와 부호 없는 정수의 연산을 지원합니다. `json.as_bigint`로
+  JSON에 적힌 큰 정수를 십진수 그대로 읽을 수 있습니다.
+
+x86-64 또는 AArch64 Linux에서는 `v0.35.0`을 체크아웃한 뒤
+[티켓을 구조체로 읽는 예제](../../examples/script/regex_extract.jhp)를 실행해 보세요.
+
+```sh
+./bootstrap/stage1
+out/jihoop examples/script/regex_extract.jhp
+out/jihoop doc --ko regex
+```
+
 ## 0.34.0
 
 [설치 프로그램](https://jihoop-lang.github.io/jihoop/?lang=ko#install)을 사용하면
