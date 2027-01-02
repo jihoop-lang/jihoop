@@ -15,6 +15,9 @@ struct RangeName {
 // a constant displacement, it always fits in a signed word.
 const RANGE_SUM = -1
 
+// A sum used only to compare addresses, with no order or sign facts.
+const RANGE_ADDRESS = -2
+
 struct RangeCell {
     span: WordRange
     name: *RangeName
@@ -45,6 +48,7 @@ struct RangeRead {
     offset: i64
     width: i64
     packed: bool
+    indexed: bool
     slot: i64
     value: *RangeName
 }
@@ -55,6 +59,8 @@ struct RangeRead {
 struct RangeReads {
     entries: [8]RangeRead
     count: i64
+    local_start: i64
+    local_end: i64
 }
 
 struct RangeFlow {
@@ -616,6 +622,21 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
         out.ceiling = if y.name.x.outer != null { y.name.x.outer } else { y.name.x.x }
         out.strict = true
     }
+    if g.observe && out.name == null {
+        // A scaled index, a slice base plus a varying displacement, and
+        // the final Wasm pointer mask can all reappear at the next read.
+        if (k == OP_MUL || k == OP_AND) && y.span.low == y.span.high {
+            let word = range_name(g, &out)
+            word.op = k
+            word.x = range_name(g, x)
+            word.right = y.span
+        } else if k == OP_ADD && y.span.low != y.span.high {
+            let sum = range_name(g, &out)
+            sum.op = RANGE_ADDRESS
+            sum.x = range_name(g, x)
+            sum.y = range_name(g, y)
+        }
+    }
     out
 }
 
@@ -672,8 +693,48 @@ fn range_safe_index(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> bool {
 }
 
 fn range_observable(i: *Ins) -> bool {
-    if i.kind == OP_LOAD { return scalar_width(i.y) || i.y == 16 }
+    if i.kind == OP_LOAD || (i.kind == OP_EXTRACT && i.dynamic != null) {
+        return scalar_width(i.y) || i.y == 16
+    }
     i.kind == OP_EXTRACT && packed_transfer(i)
+}
+
+// A dynamic local extraction reads an offset from the frame. Its
+// underlying array can occupy many words regardless of the read width.
+fn range_read_input(i: *Ins) -> i64 {
+    if i.kind == OP_LOAD { return i.x }
+    if i.dynamic != null { return i.dynamic.slot }
+    i.x / 8
+}
+
+// A nested array address adds one scaled index to its outer offset.
+// Compare this dimension in constant time before following the rest.
+fn same_read_index(a: *RangeName, b: *RangeName) -> bool {
+    if a == b { return true }
+    a.op == OP_MUL && b.op == OP_MUL && a.x == b.x && a.right.low == b.right.low
+}
+
+// Compare the actual operations and immutable inputs, including the
+// byte stride and mask. Follow only one unmatched operand at each step
+// and leave longer or unrelated expressions for the symbolic checker.
+fn same_read_base(first: *RangeName, second: *RangeName) -> bool {
+    var a = first
+    var b = second
+    for depth in 0..6 {
+        if a == null || b == null { return false }
+        if a == b { return true }
+        if a.op != b.op { return false }
+        if a.op == OP_MUL || a.op == OP_AND || a.op == OP_ADD {
+            if a.right.low != b.right.low { return false }
+            a = a.x
+            b = b.x
+        } else if a.op == RANGE_ADDRESS || a.op == RANGE_SUM {
+            if same_read_index(a.x, b.x) { a = a.y; b = b.y }
+            else if a.y == b.y { a = a.x; b = b.x }
+            else { return false }
+        } else { return false }
+    }
+    false
 }
 
 // A descriptor's length is its second full word. Keep narrower reads
@@ -682,12 +743,22 @@ fn range_observable(i: *Ins) -> bool {
 fn range_load(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     if !g.observe || !range_observable(i) { return }
     let packed = i.kind == OP_EXTRACT
-    let addr = range_name(g, frame + (if packed { i.x / 8 } else { i.x }))
+    let indexed = packed && i.dynamic != null
+    let addr = range_name(g, frame + range_read_input(i))
     let displaced = !packed && addr.op == OP_ADD
     let base = if displaced { addr.x } else { addr }
-    let start = if packed { i.x % 8 } else if displaced { addr.right.low } else { 0 }
+    let start = if indexed { i.x } else if packed { i.x % 8 } else if displaced { addr.right.low } else { 0 }
     let width = if i.y < 8 { i.y } else { 8 }
     let cache = if width == 8 { &g.reads } else { &g.narrow }
+    if cache.count == 0 { cache.local_end = 0 }
+    if indexed {
+        // Remember a conservative envelope of the arrays in this set.
+        // Direct slot writes can change even an unaddressed local.
+        let array = i.dynamic
+        if cache.local_end == 0 || array.start < cache.local_start { cache.local_start = array.start }
+        let end = array.start + array.span
+        if cache.local_end < end { cache.local_end = end }
+    }
     var j = 0
     while j * 8 < i.y {
         let slot = i.dst + j
@@ -696,15 +767,15 @@ fn range_load(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
         var n = 0
         while n < cache.count && n < cache.entries.len {
             let prior = cache.entries[n]
-            if prior.base == base && prior.offset == offset && prior.width == width &&
-                prior.packed == packed && frame[prior.slot].name == prior.value {
+            if prior.offset == offset && prior.width == width && prior.packed == packed && prior.indexed == indexed &&
+                frame[prior.slot].name == prior.value && same_read_base(prior.base, base) {
                 frame[slot] = frame[prior.slot]
                 break
             }
             n += 1
         }
         let value = range_name(g, frame + slot)
-        cache.entries[cache.count & 7] = RangeRead { base, offset, width, packed, slot, value }
+        cache.entries[cache.count & 7] = RangeRead { base, offset, width, packed, indexed, slot, value }
         cache.count += 1
         j += 1
     }
@@ -715,10 +786,21 @@ fn range_forget_reads(g: *RangeFlow) {
     g.narrow.count = 0
 }
 
+fn range_overwrites(cache: *RangeReads, start: i64, end: i64) -> bool {
+    cache.count != 0 && start < cache.local_end && cache.local_start < end
+}
+
 fn range_forget_writes(g: *RangeFlow, i: *Ins) {
-    if !g.addressed || (g.reads.count == 0 && g.narrow.count == 0) { return }
+    if g.reads.count == 0 && g.narrow.count == 0 { return }
+    if !g.addressed && g.reads.local_end == 0 && g.narrow.local_end == 0 { return }
     var start = 0
     let count = guard_writes(i, &start)
+    if count == 0 { return }
+    if range_overwrites(&g.reads, start, start + count) || range_overwrites(&g.narrow, start, start + count) {
+        range_forget_reads(g)
+        return
+    }
+    if !g.addressed { return }
     var j = 0
     while j < count {
         if g.exposed[start + j] != 0 { range_forget_reads(g); return }

@@ -244,6 +244,22 @@ the minimum signed dividend, so the compiler rejects it. If all callers
 pass `42` as the dividend, excluding zero is enough. The backends omit
 the extra AArch64 division guards and the Wasm signed remainder guard.
 
+The check can refer directly to the same array or slice element.
+
+```jihoop check
+fn ratio(a: []i64, i: i64, n: i64) -> i64 {
+    if i < 0 || i >= a.len { return 0 }
+    if a[i] <= 0 { return 0 }
+    n / a[i]
+}
+fn main() -> i64 = ratio([2, 4][..], 1, 168)
+```
+
+The compiler remembers recent reads with the same address and width.
+A write through another view can change the divisor. If you need the
+original value after a write or call, save it in a local and check that
+local before dividing.
+
 ### Wasm stack and host boundaries
 
 Default Wasm builds isolate the 8 MiB linear-memory stack and link each

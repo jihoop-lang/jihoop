@@ -729,3 +729,81 @@ fn main(arg: i64) -> i64 {
             1, exact(""), includes("error:"))
     }
 }
+
+// Fresh address arithmetic must still refer to the checked element,
+// including the byte stride, field offset and Wasm pointer mask.
+pub fn test_repeated_index(ctx: *Context) {
+    let sample = `struct Pair { n: i64, d: i64 }
+pub fn ratio(xs: []Pair, i: i64) -> i64 {
+    if i < 0 || i >= xs.len { return 0 }
+    let k = i
+    if xs[k].d <= 0 { return 0 }
+    xs[i].n / xs[i].d
+}
+pub fn follow(ys: []i64, i: i64) -> i64 {
+    if i < 0 || i >= ys.len { return 0 }
+    if ys[i] >= 0 && ys[i] < ys.len { return ys[ys[i]] }
+    0
+}`
+    for layout in ["[]", "[8]"] {
+        let source = replace(ctx.mem, sample, "[]", str(layout))
+        for target in ["x86_64", "wasm32"] {
+            jihoop(ctx, ["check", ctx.opt, "--lib", "--target", str(target), "--static-safety", "-e", source])
+            let wrong = replace(ctx.mem, source, "/ xs[i].d", "/ xs[i].n")
+            expect_command(ctx, [ctx.compiler, "check", ctx.opt, "--lib", "--target", str(target),
+                    "--static-safety", "-e", wrong], 1, exact(""), includes("divisor is nonzero"))
+        }
+    }
+}
+
+// Repeated reads inside a loop with compact flow state. A write on
+// the same path must invalidate the observation even for a local array.
+pub fn test_indexed_loop(ctx: *Context) {
+    let source = replace(ctx.mem, `fn main(arg: i64) -> i64 {
+    var x = 0
+    // choices
+    var a = zeroed([21]i64)
+    var b = zeroed([21]i64)
+    var ratios = zeroed([21]i64)
+    for j in 0..=a.len {
+        if j == 0 { continue }
+        a[j - 1] = 84
+        b[j - 1] = 2
+        if b[j - 1] > 0 { ratios[j - 1] = a[j - 1] / b[j - 1] }
+    }
+    ratios[20]
+}`, "// choices", choices(ctx, 70))
+    accepts(ctx, source)
+    jihoop(ctx, ["check", ctx.opt, "--target", "wasm32", "--static-safety", "-e", source])
+    for change in ["b[j - 1] = 0", "b = zeroed([21]i64)", "let p = &b[j - 1]; *p = 0", "b[20] = 0"] {
+        let bad = replace(ctx.mem, source, "ratios[j - 1] =", format(ctx.mem, f"{str(change)}; ratios[j - 1] ="))
+        jihoop(ctx, ["check", ctx.opt, "--runtime-checks", "-e", bad])
+        rejects(ctx, bad)
+    }
+}
+
+// Compare all dimensions and refuse a different element, a changed
+// view or an intervening write through a possible alias.
+pub fn test_indexed_writes(ctx: *Context) {
+    let source = `pub fn pick(xs: [4][8]i64, r: i64, c: i64, other: i64) -> i64 {
+    if r < 0 || r >= 4 || c < 0 || c >= 8 || other < 0 || other >= 4 { return 0 }
+    if xs[r][c] > 0 { return 84 / xs[r][c] }
+    0
+}
+pub fn quotient(first: []i64, second: [var]i64, i: i64) -> i64 {
+    var a = first
+    if i <= 0 || i >= a.len || i >= second.len { return 0 }
+    if a[i] > 0 { return 84 / a[i] }
+    0
+}`
+    jihoop(ctx, ["check", ctx.opt, "--lib", "--static-safety", "-e", source])
+    for bad in [replace(ctx.mem, source, "84 / xs[r]", "84 / xs[other]"),
+        replace(ctx.mem, source, "84 / xs[r][c]", "84 / xs[r][other]"),
+        replace(ctx.mem, source, "84 / a[i]", "84 / a[i - 1]"),
+        replace(ctx.mem, source, "return 84 / a", "a = second; return 84 / a"),
+        replace(ctx.mem, source, "return 84 / a", "second[i] = 0; return 84 / a")] {
+        jihoop(ctx, ["check", ctx.opt, "--lib", "--runtime-checks", "-e", bad])
+        expect_command(ctx, [ctx.compiler, "check", ctx.opt, "--lib", "--static-safety", "-e", bad],
+            1, exact(""), includes("divisor is nonzero"))
+    }
+}
