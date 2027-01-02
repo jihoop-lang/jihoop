@@ -1,0 +1,97 @@
+import std.arena { Arena, arena, release }
+import std.bytes { ascii_space }
+import std.option { Some, None }
+import std.regex
+import std.result { Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { join, repeat }
+
+fn compile(mem: *Arena, pattern: str) -> *regex.Regex {
+    match regex.compile(mem, pattern) {
+        Ok(re) => re
+        Err(e) => { fail(e.message); null }
+    }
+}
+
+// A second, impossible alternative forces the ordinary ordered search to
+// start at a fork. The first branch and all capture numbers stay the same.
+fn compare(pattern: str, text: str) {
+    let mem = arena()
+    defer release(mem)
+    let fast = compile(mem, pattern)
+    let slow = compile(mem, join(mem, ["(?:", pattern, `)|\z.`], ""))
+    for at in 0..=text.len {
+        expect_equal(regex.find_from(fast, text, at), regex.find_from(slow, text, at))
+    }
+    expect_equal(regex.is_match(fast, text), regex.is_match(slow, text))
+    expect_equal(regex.full_match(fast, text), regex.full_match(slow, text))
+    expect_equal(regex.full_captures(mem, fast, text), regex.full_captures(mem, slow, text))
+    expect_equal(regex.captures_all(mem, fast, text), regex.captures_all(mem, slow, text))
+    var a = regex.find_overlapping(fast, text)
+    var b = regex.find_overlapping(slow, text)
+    while true {
+        let next = regex.next(&a)
+        expect_equal(next, regex.next(&b))
+        if let None = next { break }
+    }
+}
+
+// A byte jump must preserve previous-word and line context and every
+// intervening grapheme boundary. Folded and invalid bytes stay searchable.
+pub fn test_differential(ctx: *Context) {
+    for pattern in ["a", "a(b)a", "(?:aaa)+?b", "(a)(b?)(a)", "", "()",
+                    `a(?:.*q|b)`, `\Aabc`, `(?m)^\w*`, `(?m)^$`, `\b서울\b`, `\Baba\b`,
+                    `(?im)^abc`, `(?i:k)`, `é(?i:s)`, `(?i)[a-z]+`, `[^A-Z]+`,
+                    `a�.??`, "�", "\0", "가\0", `🇦\X`, `👩\X`, `\p{L}\X`,
+                    `(?m)^(\X)`, `[a-z][0-9]`, `\u{d}\X`, `a\X`, `abc.*(xyz)?$`] {
+        for text in ["", "a", "aaaaababa", "ababa", "서울", "b서울c서울a", "b서울b 서울!",
+                     "abc\n\nABC\n", "\r\naba\nabc", "xabcxyz", "éſK", "aÿb가\0",
+                     "\xffa\xc2x", "a�", "a\x80", "a\xed\xa0\x80", "🇧🇦🇦🇦🇨", "👩‍👩x", "áb"] {
+            compare(pattern, text)
+        }
+    }
+}
+
+// Every bit of both ASCII mask words, including sign bits and negation.
+pub fn test_ascii(ctx: *Context) {
+    let mem = ctx.mem
+    let folded = compile(mem, "(?i)[A-Z_0-9]")
+    let property = compile(mem, `[\p{L}\p{Nd}_]`)
+    let negated = compile(mem, `[^\w]`)
+    let space = compile(mem, `\s`)
+    let edges = compile(mem, `[\0\x3f\x40\x7f]`)
+    for cp in 0..128 {
+        let one = [cp as u8]
+        let source = str(one)
+        let word = 65 <= cp <= 90 || 97 <= cp <= 122 || 48 <= cp <= 57 || cp == 95
+        expect_equal(regex.full_match(folded, source), word)
+        expect_equal(regex.full_match(property, source), word)
+        expect_equal(regex.full_match(negated, source), !word)
+        expect_equal(regex.full_match(space, source), ascii_space(cp as u8))
+        expect_equal(regex.full_match(edges, source), cp == 0 || cp == 63 || cp == 64 || cp == 127)
+    }
+    expect(regex.full_match(folded, "K"))
+    expect(regex.full_match(property, "가"))
+    expect(regex.full_match(negated, "가"))
+}
+
+// Once a higher-priority path has consumed a prefix it must keep running
+// even if the next possible new start is far ahead.
+pub fn test_priority(ctx: *Context) {
+    let re = compile(ctx.mem, `(?<marker>ticket:)(.*done|.)`)
+    let gap = repeat(ctx.mem, "한", 8192)
+    let text = join(ctx.mem, [gap, "ticket:!", gap, "ticket:!done"], "")
+    if let Some(hit) = regex.find(re, text) {
+        expect_equal(hit.start, gap.len)
+        expect_equal(hit.end, text.len)
+    } else { fail("lost an active start") }
+    expect_equal(regex.count(re, text), 1)
+    let plain = compile(ctx.mem, `a{1000}b`)
+    let haystack = repeat(ctx.mem, "a", 262144)
+    expect(!regex.is_match(plain, haystack))
+    let found = join(ctx.mem, [haystack, "b"], "")
+    if let Some(hit) = regex.find(plain, found) {
+        expect_equal(hit.start, haystack.len - 1000)
+    } else { fail("missed a long prefix") }
+}

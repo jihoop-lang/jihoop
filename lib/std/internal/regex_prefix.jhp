@@ -1,0 +1,105 @@
+// Keep the skip logic independent of match priority. We may move a fresh
+// start only when no earlier thread is waiting to consume another scalar.
+import "../text.jhp" { index_of as locate_prefix }
+
+struct AsciiClass { low: i64, high: i64, folded: bool }
+struct SearchPlan {
+    prefix: str
+    exact: bool
+    absolute: bool
+    line: bool
+    ascii: *Step
+}
+
+// Repeated classes share their range list. Compute the mask only once,
+// before publishing the immutable program. A single plain range already
+// needs only a comparison. The slow path handles non-ASCII scalars.
+fn cache_ascii(mem: *Arena, head: *Range, folded: bool) {
+    if head == null || head.ascii != null { return }
+    if !folded && head.next == null && head.property == 0 && head.shortcut == 0 { return }
+    let mask = alloc_one(AsciiClass, mem)
+    mask.folded = folded
+    for cp in 0..128 {
+        if !class_ranges(head, cp, folded) { continue }
+        let bit = 1 << (cp & 63)
+        if cp < 64 { mask.low = mask.low | bit } else { mask.high = mask.high | bit }
+    }
+    head.ascii = mask
+}
+
+// Only follow the mandatory straight-line part of the program. The step
+// budget also bounds cycles in an image. A malformed byte can match U+FFFD,
+// so a byte search must stop before the first such literal.
+fn search_plan(mem: *Arena, entry: *Step, steps: []Step) -> SearchPlan {
+    for pc in steps {
+        if let Class(head, _) = pc.op { cache_ascii(mem, head, (pc.flags & FLAG_I) != 0) }
+    }
+    var plan = zeroed(SearchPlan)
+    var text: *Buffer = null
+    var pc = entry
+    var guarded = false
+    for _ in 0..steps.len {
+        match pc.op {
+            Save(_) => {}
+            StartText => { guarded = true; if text == null { plan.absolute = true } }
+            Begin => {
+                guarded = true
+                if text == null {
+                    if (pc.flags & FLAG_M) == 0 { plan.absolute = true } else { plan.line = true }
+                }
+            }
+            Boundary(_) => { guarded = true }
+            Literal(cp) => {
+                if cp == 0xfffd || (pc.flags & FLAG_I) != 0 {
+                    if text == null { plan.ascii = pc }
+                    break
+                }
+                if text == null { text = buffer(mem) }
+                put_scalar(text, cp)
+            }
+            Class(_, _) => { if text == null { plan.ascii = pc }; break }
+            Accept => { plan.exact = !guarded; break }
+            _ => { break }
+        }
+        pc = pc.first
+    }
+    if text != null { plan.prefix = str(view(text)) }
+    plan
+}
+
+fn locate_at(text: str, prefix: str, from: i64) -> i64 {
+    if from < 0 || from > text.len { return -1 }
+    if let Some(offset) = locate_prefix(str(text[from..]), prefix) { return from + offset }
+    -1
+}
+
+fn candidate(text: str, plan: *SearchPlan, first: i64) -> i64 {
+    if plan.line && first > 0 && first <= text.len && text[first - 1] != 10 {
+        let newline = locate_at(text, "\n", first)
+        return if newline < 0 { -1 } else { newline + 1 }
+    }
+    if plan.prefix.len > 0 { return locate_at(text, plan.prefix, first) }
+    let test = plan.ascii
+    if test == null { return first }
+    // Stop at any non-ASCII byte. Leave decoding, folding and malformed
+    // sequences to the same scalar loop used by the streaming matcher.
+    var at = first
+    while at >= 0 && at < text.len {
+        let cp = text[at] as i64
+        if cp >= 128 || consumes(test, cp) { break }
+        at += 1
+    }
+    at
+}
+
+fn literal_match(re: *Regex, text: str, start: i64, prefix: str, full: bool) -> i64 {
+    if full {
+        if text != prefix { return -1 }
+        re.best.start = 0
+        return text.len
+    }
+    let at = locate_at(text, prefix, start)
+    if at < 0 { return -1 }
+    re.best.start = at
+    at + prefix.len
+}

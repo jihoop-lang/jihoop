@@ -41,6 +41,13 @@ separate scratch arena for the results if you want to reset it between
 matches. Saved groups remain valid across searches until their arena or
 the original input expires.
 
+A single search takes linear time in the input length for a fixed
+pattern. A required literal prefix lets the matcher skip bytes while
+no older candidate is active. Character classes share ASCII lookup
+masks. Empty matches, malformed UTF-8 and grapheme boundaries keep
+the usual semantics. Successive searches can still revisit long
+suffixes, for example with `a.*z|a` on a long run of `a`.
+
 ## Reuse a cache for repeated yes or no questions
 
 When you only need to know whether an input matches, `lazy_dfa` can save
