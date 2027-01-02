@@ -4,6 +4,8 @@ import "arena.jhp" { Arena, alloc_one, alloc_slice, buffer, push as put_byte }
 import "bytes.jhp" { ascii_digit, ascii_space, ascii_lower }
 import "io.jhp" { fatal }
 import "internal/regex_unicode.jhp" as ucdre
+import "internal/normalize.jhp" as normal
+import "internal/ucd.jhp" { scalar as put_scalar }
 import "option.jhp" { Option, Some, None }
 import "result.jhp" { Result, Ok, Err }
 import "string.jhp" { append, view }
@@ -15,6 +17,7 @@ import "internal/regex_tokens.jhp" as token_iter
 pub import "internal/regex_tokens.jhp" { Token, Tokens }
 
 include "internal/regex_parse.jhp"
+include "internal/regex_nfc.jhp"
 include "internal/regex_program.jhp"
 include "internal/regex_search.jhp"
 include "internal/regex_replace.jhp"
@@ -155,8 +158,8 @@ pub fn named(re: *Regex, groups: []Option(Match), name: str) -> Option(Match) {
     None
 }
 
-fn snapshot(mem: *Arena, re: *Regex, text: str, end: i64) -> []Option(Match) {
-    if end < 0 { return zeroed([]Option(Match)) }
+fn snapshot(mem: *Arena, re: *Regex, text: str, end: i64) -> [var]Option(Match) {
+    if end < 0 { return zeroed([var]Option(Match)) }
     let slots = re.best.slots
     let result = alloc_slice(Option(Match), mem, 1 + slots.len / 2)
     for i in 0..result.len { result[i] = slot_at(re, text, end, i) }
@@ -178,17 +181,18 @@ pub struct Matches {
     private pos: i64
     private overlap: bool
     private segments: Segmenter
+    private nfc: *NfcText
 }
 
 // Visit non-overlapping matches. Empty matches advance by one scalar and
 // are allowed at the end. Both the expression and the input must stay alive.
 pub fn find_all(re: *Regex, text: str) -> Matches {
-    Matches { re, text, pos: 0, overlap: false, segments: zeroed(Segmenter) }
+    Matches { re, text, pos: 0, overlap: false, segments: zeroed(Segmenter), nfc: null }
 }
 
 // Keep the preferred result at each start, including overlapping starts.
 pub fn find_overlapping(re: *Regex, text: str) -> Matches {
-    Matches { re, text, pos: 0, overlap: true, segments: zeroed(Segmenter) }
+    Matches { re, text, pos: 0, overlap: true, segments: zeroed(Segmenter), nfc: null }
 }
 
 pub fn count(re: *Regex, text: str) -> i64 {
@@ -212,7 +216,7 @@ verified fn resume(start: i64, end: i64, width: i64, length: i64) -> i64
 
 // Advance one cursor. A for loop walks a copy of its starting position.
 pub fn next(cursor: *Matches) -> Option(Match) {
-    next_match(cursor, false)
+    project_for_user(cursor, next_visible(cursor, false))
 }
 
 fn next_match(cursor: *Matches, capture: bool) -> Option(Match) {
@@ -235,8 +239,8 @@ fn next_match(cursor: *Matches, capture: bool) -> Option(Match) {
 // Advance either kind of cursor and save its groups. An exhausted cursor
 // returns an empty slice, just as captures does for a missing match.
 pub fn next_captures(mem: *Arena, cursor: *Matches) -> []Option(Match) {
-    if let Some(hit) = next_match(cursor, true) {
-        return snapshot(mem, cursor.re, cursor.text, hit.end)
+    if let Some(hit) = next_visible(cursor, true) {
+        return cursor_snapshot(mem, cursor, hit.end)
     }
     zeroed([]Option(Match))
 }
@@ -250,6 +254,70 @@ pub fn captures_all(mem: *Arena, re: *Regex, text: str) -> [][]Option(Match) {
         vec.push(results, groups)
     }
     vec.view(results)
+}
+
+// Parse first, then NFC-normalize literal runs. Character classes,
+// capture names and syntax always retain their original meaning.
+pub fn prepare_nfc(mem: *Arena, pattern: str) -> Result(*Program, RegexError) {
+    if mem == null { return Err(RegexError { offset: 0, message: "missing arena" }) }
+    var p = zeroed(Parser)
+    let expr = parse_regex(&p, mem, pattern)?
+    normalize_pattern(&p, expr)
+    if p.error.message.len > 0 { return Err(p.error) }
+    Ok(program(mem, expr, p.groups, p.names))
+}
+
+// Use with an NFC search to normalize both sides.
+pub fn compile_nfc(mem: *Arena, pattern: str) -> Result(*Regex, RegexError) {
+    let code = prepare_nfc(mem, pattern)?
+    Ok(matcher(mem, code))
+}
+
+// Reuse a normalized view and its source map for multiple searches.
+// Both the original text and the arena must outlive every derived cursor.
+pub struct NfcText { private mapped: normal.MappedText }
+
+pub fn nfc_text(mem: *Arena, text: str) -> *NfcText {
+    if mem == null { return null }
+    let input = alloc_one(NfcText, mem)
+    input.mapped = normal.mapped_nfc(mem, text)
+    input
+}
+
+// Search the prepared NFC text. Match offsets and views refer to the
+// original input. Split or reordered scalars share one source span.
+pub fn scan_nfc(re: *Regex, input: *NfcText) -> Matches {
+    if input == null { return find_all(null, "") }
+    var cursor = find_all(re, input.mapped.text)
+    cursor.nfc = input
+    cursor
+}
+
+pub fn find_all_nfc(mem: *Arena, re: *Regex, text: str) -> Matches {
+    scan_nfc(re, nfc_text(mem, text))
+}
+
+pub fn find_nfc(mem: *Arena, re: *Regex, text: str) -> Option(Match) {
+    var cursor = find_all_nfc(mem, re, text)
+    next(&cursor)
+}
+
+pub fn captures_nfc(mem: *Arena, re: *Regex, text: str) -> []Option(Match) {
+    var cursor = find_all_nfc(mem, re, text)
+    next_captures(mem, &cursor)
+}
+
+pub fn full_captures_nfc(mem: *Arena, re: *Regex, text: str) -> []Option(Match) {
+    var cursor = find_all_nfc(mem, re, text)
+    let end = run_search(cursor.re, cursor.text, 0, true, true)
+    cursor_snapshot(mem, &cursor, end)
+}
+
+pub fn full_match_nfc(mem: *Arena, re: *Regex, text: str) -> bool {
+    if mem == null { return false }
+    let out = normal.normalize_if_needed(mem, text, true)
+    if out == null { return full_match(re, text) }
+    full_match(re, str(view(out)))
 }
 
 // Streams retain offsets, never a reference to a chunk. The pending

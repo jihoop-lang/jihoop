@@ -1,0 +1,133 @@
+// Normalize the parsed literals so syntax, brackets, capture names and
+// diagnostic offsets keep their exact spelling in the original pattern.
+fn literal_code(a: *Atom) -> i64 {
+    if a == null || a.body != null { return -1 }
+    match a.op { Literal(cp) => cp, _ => -1 }
+}
+
+// Atoms point backwards. Collect one literal run in logical order and
+// replace it only when its NFC spelling differs. If a single repeated
+// atom expands, keep the entire expansion inside its quantifier.
+fn nfc_literals(p: *Parser, tail: *Atom, prior: *Atom, count: i64) -> bool {
+    let points = alloc_slice(i64, p.mem, count)
+    var atom = tail
+    for i in 0..points.len {
+        points[points.len - i - 1] = literal_code(atom)
+        atom = atom.prior
+    }
+    let bytes = buffer(p.mem)
+    for cp in points { put_scalar(bytes, cp) }
+    let out = normal.normalize_if_needed(p.mem, view(bytes), true)
+    if out == null || view(out) == view(bytes) { return false }
+    let text = view(out)
+    tail.prior = prior
+    let ch = decode_at(text, 0)
+    if ch.width == text.len { tail.op = Literal(ch.code); return true }
+    let body = alloc_one(Branch, p.mem)
+    var pos = 0
+    while pos < text.len {
+        let value = decode_at(text, pos)
+        let item = alloc_one(Atom, p.mem)
+        item.op = Literal(value.code)
+        item.flags = tail.flags
+        item.min = 1
+        item.max = 1
+        item.prior = body.last
+        body.last = item
+        body.size += 1
+        pos += value.width
+    }
+    tail.body = body
+    true
+}
+
+// Group and quantifier boundaries are significant. Do not compose across
+// either, including when a grouping construct is non-capturing. Recheck
+// expansion limits before any compiler storage uses the resulting sizes.
+fn normalize_pattern(p: *Parser, expr: *Branch) {
+    var total = 0
+    var branch = expr
+    while branch != null {
+        var a = branch.last
+        var cost = 0
+        while a != null {
+            var prior = a.prior
+            if a.body != null {
+                normalize_pattern(p, a.body)
+                if p.error.message.len > 0 { return }
+            } else if literal_code(a) >= 0 {
+                var count = 1
+                var ascii = literal_code(a) < 128
+                if a.min == 1 && a.max == 1 {
+                    while prior != null && prior.flags == a.flags && prior.min == 1 && prior.max == 1 {
+                        let cp = literal_code(prior)
+                        if cp < 0 { break }
+                        ascii = ascii && cp < 128
+                        count += 1
+                        prior = prior.prior
+                    }
+                }
+                // weight(a) below includes the entire rewritten run or
+                // the final atom of an unchanged run.
+                if ascii || !nfc_literals(p, a, prior, count) { cost += count - 1 }
+            }
+            cost += weight(a)
+            a = prior
+        }
+        branch.size = cost
+        total += cost
+        if branch.prior != null { total += 1 }
+        if total >= MAX_STEPS { reject(p, p.pos, "expanded NFC pattern too large"); return }
+        branch = branch.prior
+    }
+    // Restore the cumulative size for each prefix of alternatives.
+    branch = expr
+    while branch != null {
+        let cost = branch.size
+        branch.size = total
+        total -= cost + 1
+        branch = branch.prior
+    }
+}
+
+// Keep searches in normalized coordinates. Move past an entire shared
+// source span before the next search so a match beginning inside it
+// cannot hide a later, disjoint match.
+fn next_visible(cursor: *Matches, capture: bool) -> Option(Match) {
+    let result = next_match(cursor, capture)
+    if cursor == null || cursor.nfc == null || cursor.pos < 0 { return result }
+    if let Some(hit) = result {
+        let map = &cursor.nfc.mapped
+        let prior = cursor.pos
+        if hit.start == hit.end {
+            let at = normal.next_boundary(map, hit.start)
+            if at > hit.start {
+                cursor.pos = resume(at, at, decode_at(cursor.text, at).width, cursor.text.len)
+            }
+        }
+        cursor.pos = normal.next_boundary(map, cursor.pos)
+        if cursor.re.code.clusters && cursor.pos > prior {
+            move_segments(&cursor.segments, cursor.text, prior, cursor.pos)
+        }
+    }
+    result
+}
+
+fn project_for_user(cursor: *Matches, result: Option(Match)) -> Option(Match) {
+    if cursor == null || cursor.nfc == null { return result }
+    if let Some(hit) = result {
+        let map = &cursor.nfc.mapped
+        let start = normal.source_offset(map, hit.start, hit.start == hit.end)
+        let end = normal.source_offset(map, hit.end, true)
+        return matched(map.source, start, end)
+    }
+    None
+}
+
+fn cursor_snapshot(mem: *Arena, cursor: *Matches, end: i64) -> []Option(Match) {
+    let groups = snapshot(mem, cursor.re, cursor.text, end)
+    if cursor.nfc != null {
+        for i in 0..groups.len { groups[i] = project_for_user(cursor, groups[i]) }
+    }
+    groups
+}

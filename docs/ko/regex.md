@@ -1,6 +1,7 @@
 # 정규식
 
 [English](../regex.md) · [패턴과 일치 결과](api.md#정규식으로-찾기)
+[정규화 검색](regex-nfc.md)은 유니코드 표기가 달라도 원본의 바이트 범위를 유지합니다.
 [정규식 비교](regex-analysis.md)에서 전체 일치 언어를 비교하거나 가장 짧은 예를 만드는 방법을 확인하세요.
 
 `jihoop examples/script/regex_rewrite.jhp`로 [날짜를 읽고 순서를 바꾸는 예제](../../examples/script/regex_rewrite.jhp)를

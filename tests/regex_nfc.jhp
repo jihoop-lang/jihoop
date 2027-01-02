@@ -1,0 +1,178 @@
+import std.arena { Arena }
+import std.option { Option, Some, None }
+import std.regex
+import std.result { Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+
+fn compiled(mem: *Arena, pattern: str) -> *regex.Regex {
+    match regex.compile_nfc(mem, pattern) {
+        Ok(re) => re
+        Err(e) => { fail(format(mem, f"{pattern} at {e.offset}: {e.message}")); null }
+    }
+}
+
+fn hit(start: i64, end: i64, text: str) -> Option(regex.Match) {
+    Some(regex.Match { start, end, text })
+}
+
+// Normalize escaped literals and Hangul jamo, keeping input byte ranges.
+pub fn test_offsets(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `(?<word>\u1112\u1161\u11ab글)|(?<accent>e\u{301})`)
+    let text: str = "A한글!éé"
+    expect_equal(regex.find_nfc(mem, re, text), hit(1, 13, "한글"))
+    expect_equal(regex.find(re, text), hit(17, 19, "é"))
+    expect(regex.full_match_nfc(mem, re, "한글"))
+    expect(regex.full_match_nfc(mem, re, "한글"))
+    expect(!regex.full_match_nfc(mem, re, "ㅎㅏㄴ글"))
+    var cursor = regex.find_all_nfc(mem, re, text)
+    let groups = regex.next_captures(mem, &cursor)
+    expect_equal(regex.named(re, groups, "word"), hit(1, 13, "한글"))
+    expect_equal(regex.named(re, groups, "accent"), None)
+    var copy = cursor
+    expect_equal(regex.next(&cursor), hit(14, 17, "é"))
+    expect_equal(regex.next(&cursor), hit(17, 19, "é"))
+    expect_equal(regex.next(&cursor), None)
+    expect_equal(regex.named(re, regex.next_captures(mem, &copy), "accent"), hit(14, 17, "é"))
+    expect_equal(regex.named(re, groups, "word"), hit(1, 13, "한글"))
+}
+
+// Preserve class members, group boundaries, flags, repetition scope and names.
+pub fn test_syntax(ctx: *Context) {
+    let mem = ctx.mem
+    let literal = compiled(mem, "é|한")
+    expect(regex.full_match(literal, "é"))
+    expect(regex.full_match(literal, "한"))
+    let cls = compiled(mem, "[é]")
+    expect(regex.full_match_nfc(mem, cls, "e"))
+    expect(!regex.full_match_nfc(mem, cls, "é"))
+    expect(!regex.full_match_nfc(mem, compiled(mem, "(e)́"), "é"))
+    expect(!regex.full_match_nfc(mem, compiled(mem, "é+"), "é"))
+    expect(regex.full_match_nfc(mem, compiled(mem, "(?:é)+"), "éé"))
+    expect(regex.full_match_nfc(mem, compiled(mem, "(?i:한é)"), "한É"))
+    expect(regex.full_match_nfc(mem, compiled(mem, `(?x)e   \u0301 \+`), "é+"))
+    let named = compiled(mem, "(?<é>é)(x)?")
+    let groups = regex.captures_nfc(mem, named, "zé")
+    expect_equal(regex.named(named, groups, "é"), hit(1, 4, "é"))
+    expect_equal(regex.group_index(named, "é"), None)
+    let first = compiled(mem, "é|(?<long>éa)")
+    expect_equal(regex.find_nfc(mem, first, "éa"), hit(0, 3, "é"))
+    expect_equal(regex.named(first, regex.full_captures_nfc(mem, first, "éa"), "long"),
+        hit(0, 4, "éa"))
+    expect_equal(regex.full_captures_nfc(mem, first, "éb").len, 0)
+}
+
+// An excluded scalar can expand under NFC. Its pieces share one source span.
+pub fn test_shared(ctx: *Context) {
+    let mem = ctx.mem
+    let split = compiled(mem, "(क)()(़)")
+    let groups = regex.captures_nfc(mem, split, "क़")
+    expect_equal(groups.len, 4)
+    if groups.len != 4 { return }
+    expect_equal(groups[0], hit(0, 3, "क़"))
+    expect_equal(groups[1], hit(0, 3, "क़"))
+    expect_equal(groups[2], hit(3, 3, ""))
+    expect_equal(groups[3], hit(0, 3, "क़"))
+    let after = compiled(mem, "क|़x|x")
+    var cursor = regex.find_all_nfc(mem, after, "क़x")
+    expect_equal(regex.next(&cursor), hit(0, 3, "क़"))
+    expect_equal(regex.next(&cursor), hit(3, 4, "x"))
+    expect_equal(regex.next(&cursor), None)
+    // Both x + U+0344 and its first output scalar occupy three bytes.
+    let any = compiled(mem, ".")
+    var shifted = regex.find_all_nfc(mem, any, "x\xcd\x84!")
+    expect_equal(regex.next(&shifted), hit(0, 3, "x\xcd\x84"))
+    expect_equal(regex.next(&shifted), hit(3, 4, "!"))
+    expect_equal(regex.next(&shifted), None)
+    expect_equal(regex.find_nfc(mem, compiled(mem, "́"), "x\xcd\x84"), hit(0, 3, "x\xcd\x84"))
+    let twice = compiled(mem, `\u0344{2}`)
+    expect(regex.full_match_nfc(mem, twice, "\xcd\x84\xcd\x84"))
+    expect(!regex.full_match_nfc(mem, twice, "\xcd\x84"))
+}
+
+// Reordered marks share a contiguous interval, leaving adjacent text separate.
+pub fn test_reorder(ctx: *Context) {
+    let mem = ctx.mem
+    let any = compiled(mem, ".")
+    var cursor = regex.find_all_nfc(mem, any, "q̀̕Ḍ̇é́")
+    expect_equal(regex.next(&cursor), hit(0, 1, "q"))
+    expect_equal(regex.next(&cursor), hit(1, 5, "̀̕"))
+    expect_equal(regex.next(&cursor), hit(5, 10, "Ḍ̇"))
+    expect_equal(regex.next(&cursor), hit(10, 13, "é"))
+    expect_equal(regex.next(&cursor), hit(13, 15, "́"))
+    expect_equal(regex.next(&cursor), None)
+    let marks = repeat(mem, "\xcc\x81\xcc\xa7", 8193)
+    var long = regex.find_all_nfc(mem, any, marks)
+    expect_equal(regex.next(&long), hit(0, marks.len, marks))
+    expect_equal(regex.next(&long), None)
+}
+
+// Empty results advance to the next unshared source boundary, even at EOF.
+pub fn test_empty(ctx: *Context) {
+    let mem = ctx.mem
+    let empty = compiled(mem, "")
+    var cursor = regex.find_all_nfc(mem, empty, "한क़x")
+    for pos in [0, 9, 12, 13] { expect_equal(regex.next(&cursor), hit(pos, pos, "")) }
+    expect_equal(regex.next(&cursor), None)
+    expect_equal(regex.next(&cursor), None)
+    expect_equal(regex.find_nfc(mem, empty, ""), hit(0, 0, ""))
+    expect_equal(regex.find_nfc(mem, compiled(mem, "$"), "é"), hit(3, 3, ""))
+}
+
+// Reuse the same view across matchers. Keep cluster context after skipping an edit.
+pub fn test_view(ctx: *Context) {
+    let mem = ctx.mem
+    let source = regex.nfc_text(mem, "क़🇰🇷é")
+    let first = compiled(mem, `क|\X`)
+    var a = regex.scan_nfc(first, source)
+    var b = regex.scan_nfc(compiled(mem, "é"), source)
+    expect_equal(regex.next(&a), hit(0, 3, "क़"))
+    expect_equal(regex.next(&b), hit(11, 14, "é"))
+    expect_equal(regex.next(&a), hit(3, 11, "🇰🇷"))
+    expect_equal(regex.next(&a), hit(11, 14, "é"))
+    expect_equal(regex.next(&a), None)
+    var total = 0
+    let input = repeat(mem, "한", 4096)
+    for m in regex.find_all_nfc(mem, compiled(mem, "한"), input) {
+        expect_equal(m.start, total)
+        total = m.end
+    }
+    expect_equal(total, input.len)
+}
+
+// Malformed bytes and embedded NUL survive projection into borrowed captures.
+pub fn test_bytes(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `(é)\0(�)(한)`)
+    let line: str = "é\0\xff한"
+    let groups = regex.full_captures_nfc(mem, re, line)
+    expect_equal(groups.len, 4)
+    if groups.len != 4 { return }
+    expect_equal(groups[0], hit(0, line.len, line))
+    expect_equal(groups[1], hit(0, 3, "é"))
+    expect_equal(groups[2], hit(4, 5, "\xff"))
+    expect_equal(groups[3], hit(5, 14, "한"))
+    expect(!regex.full_match_nfc(mem, re, "e\xff́\0\xff한"))
+    expect_equal(regex.find_nfc(mem, null, line), None)
+    expect_equal(regex.find_nfc(null, re, line), None)
+}
+
+// Diagnose malformed patterns before normalization and recheck expanded code size.
+pub fn test_budget(ctx: *Context) {
+    let mem = ctx.mem
+    match regex.compile_nfc(mem, "é(") {
+        Ok(_) => fail("unclosed group")
+        Err(e) => expect_equal(e.offset, 3)
+    }
+    match regex.compile_nfc(mem, `(?:\u0344{1000}){5}`) {
+        Ok(_) => fail("oversized normalized program")
+        Err(e) => expect_equal(e.message, "expanded NFC pattern too large")
+    }
+    if let Ok(_) = regex.compile_nfc(null, "x") { fail("missing arena") }
+    if let Ok(_) = regex.compile_nfc(mem, "é\xff") { fail("malformed pattern") }
+    if let Ok(code) = regex.prepare_nfc(mem, "é|한") {
+        expect(regex.full_match_nfc(mem, regex.matcher(mem, code), "한"))
+    } else { fail("valid NFC alternation") }
+}

@@ -1,7 +1,8 @@
 // Canonical decomposition, stable ordering and composition from UAX #15.
 // Preserve malformed bytes as boundaries between valid UTF-8 runs.
 import "../arena.jhp" { Arena, Buffer, buffer, reserve, reserve_array, push }
-import "../string.jhp" { append }
+import "../string.jhp" { append, view }
+import "../vec.jhp" as vec
 import "../utf8.jhp" { decode_at }
 import "ucd.jhp" { hex, run, scalar }
 include "normal_data.jhp"
@@ -88,22 +89,27 @@ fn combine(a: i64, b: i64) -> i64 {
     hex(row, 5)
 }
 
-struct Mark { code: u32, cc: u8 }
-struct Sequence {
+// Regular text normalization uses a byte in the existing mark padding.
+// Only mapped NFC carries the original source span through reordering.
+struct Mark(T) { code: u32, cc: u8, source: T }
+struct Sequence(T) {
     out: *Buffer
     compose: bool
     starter: i64
-    marks: *Mark
+    marks: *Mark(T)
     count: i64
     cap: i64
     unordered: bool
-    temp: *Mark
+    temp: *Mark(T)
     space: i64
+    source: T
+    origin: T
+    trace: *Trace
 }
 
 // The common case is already ordered. Use a stable counting sort for
 // disordered sequences so that long runs of combining marks stay linear.
-fn order(s: *Sequence) {
+fn order(comptime T: type, s: *Sequence(T)) {
     var offsets = zeroed([256]i64)
     var i = 0
     while i < s.count {
@@ -138,7 +144,7 @@ fn order(s: *Sequence) {
 
 // Resolve marks before considering the next starter. A mark that was
 // absorbed into the starter no longer blocks a later composition.
-fn finish(s: *Sequence, next: i64, may_join: bool) {
+fn finish(comptime T: type, s: *Sequence(T), next: i64, may_join: bool) {
     if s.unordered { order(s) }
     var kept = s.count
     s.count = 0
@@ -153,7 +159,11 @@ fn finish(s: *Sequence, next: i64, may_join: bool) {
             i += 1
             if last < cc {
                 let joined = combine(s.starter, mark.code as i64)
-                if joined >= 0 { s.starter = joined; continue }
+                if joined >= 0 {
+                    if comptime T == Span { s.origin = covering(s.origin, mark.source) }
+                    s.starter = joined
+                    continue
+                }
             }
             s.marks[kept] = mark
             kept += 1
@@ -161,19 +171,30 @@ fn finish(s: *Sequence, next: i64, may_join: bool) {
         }
         if kept == 0 && may_join {
             let joined = combine(s.starter, next)
-            if joined >= 0 { s.starter = joined; return }
+            if joined >= 0 {
+                if comptime T == Span { s.origin = covering(s.origin, s.source) }
+                s.starter = joined
+                return
+            }
         }
     }
-    if s.starter >= 0 { scalar(s.out, s.starter) }
+    if s.starter >= 0 {
+        let before = s.out.len
+        scalar(s.out, s.starter)
+        if comptime T == Span { record(s.trace, before, s.out.len, s.origin) }
+    }
     var i = 0
     while i < kept {
+        let before = s.out.len
         scalar(s.out, s.marks[i].code as i64)
+        if comptime T == Span { record(s.trace, before, s.out.len, s.marks[i].source) }
         i += 1
     }
     s.starter = next
+    if comptime T == Span { s.origin = s.source }
 }
 
-fn decompose(s: *Sequence, cp: i64) {
+fn decompose(comptime T: type, s: *Sequence(T), cp: i64) {
     if syllable(cp) {
         // In NFC the only possible further composition is LV plus T.
         if s.compose { finish(s, cp, false); return }
@@ -195,31 +216,38 @@ fn decompose(s: *Sequence, cp: i64) {
     if cc == 0 { finish(s, cp, (info & CHECK_NFC) != 0); return }
     if s.count > 0 && s.marks[s.count - 1].cc as i64 > cc { s.unordered = true }
     reserve_array(s.out.arena, &s.marks, s.count, &s.cap, s.count + 1)
-    s.marks[s.count] = Mark { code: cp as u32, cc: cc as u8 }
+    s.marks[s.count] = Mark(T) { code: cp as u32, cc: cc as u8, source: s.source }
     s.count += 1
 }
 
-// A null result means the caller can reuse the original bytes.
-pub fn normalize_if_needed(mem: *Arena, text: []u8, compose: bool) -> *Buffer {
-    if !needs_work(text, compose) { return null }
+fn normalize_to(comptime T: type, mem: *Arena, text: []u8, compose: bool, trace: *Trace) -> *Buffer {
     let out = buffer(mem)
     reserve(out, text.len)
-    var s = zeroed(Sequence)
+    var s = zeroed(Sequence(T))
+    s.trace = trace
     s.starter = -1
     s.out = out
     s.compose = compose
     var i = 0
     while (i as u64) < (text.len as u64) {
         let ch = decode_at(text, i)
+        if comptime T == Span { s.source = Span { start: i, end: i + ch.width } }
         if ch.valid { decompose(&s, ch.code) }
         else {
             finish(&s, -1, false)
             push(out, text[i] as i64)
+            if comptime T == Span { trace.covered = i + 1 }
         }
         i += ch.width
     }
     finish(&s, -1, false)
     out
+}
+
+// A null result means the caller can reuse the original bytes.
+pub fn normalize_if_needed(mem: *Arena, text: []u8, compose: bool) -> *Buffer {
+    if !needs_work(text, compose) { return null }
+    normalize_to(u8, mem, text, compose, null)
 }
 
 pub fn normalized(mem: *Arena, text: []u8, compose: bool) -> *Buffer {
@@ -228,4 +256,105 @@ pub fn normalized(mem: *Arena, text: []u8, compose: bool) -> *Buffer {
     let out = buffer(mem)
     append(out, text)
     out
+}
+
+struct Span { start: i64, end: i64 }
+struct Edit { output: Span, source: Span }
+struct Trace { input: str, covered: i64, edits: *vec.Vec(Edit) }
+
+pub struct MappedText {
+    text: str
+    source: str
+    private edits: []Edit
+}
+
+fn covering(a: Span, b: Span) -> Span {
+    let start = if a.start < b.start { a.start } else { b.start }
+    let end = if a.end > b.end { a.end } else { b.end }
+    Span { start, end }
+}
+
+// Aligned scalars with unchanged widths need no entry. A split source
+// scalar, reordered marks, or a composition spanning an unabsorbed mark
+// gives overlapping source spans. Coalesce just those spans so a result
+// can always borrow a contiguous piece of the original text. Every edit
+// enters and leaves the stack at most once.
+fn record(t: *Trace, before: i64, after: i64, source: Span) {
+    var prefix = t.covered
+    let width = after - before
+    // Equal byte counts alone are insufficient: x plus U+0344 becomes
+    // U+1E8D and U+0301. Its first output scalar covers two source scalars
+    // in three bytes, then the second shares the last source scalar.
+    if source.start == prefix && source.end - source.start == width &&
+        (width == 1 || decode_at(t.input, prefix).width == width) {
+        t.covered = source.end
+        return
+    }
+    var first = before
+    var start = if source.start < prefix { source.start } else { prefix }
+    let end = if source.end > prefix { source.end } else { prefix }
+    let edits = t.edits
+    while start < prefix {
+        let rows = vec.view(edits)
+        let i = rows.len - 1
+        if i < 0 || i >= rows.len || rows[i].source.end <= start {
+            // The first part of a split scalar may have had the source
+            // width and therefore lived in an implicit linear gap.
+            first -= prefix - start
+            break
+        }
+        first = rows[i].output.start
+        prefix = rows[i].source.start
+        edits.len = i
+        if start > prefix { start = prefix }
+    }
+    vec.push(edits, Edit { output: Span { start: first, end: after }, source: Span { start, end } })
+    t.covered = end
+}
+
+// Both byte views borrow their storage. Inputs passing the quick check
+// keep the original view and need neither a copy nor a table.
+pub fn mapped_nfc(mem: *Arena, source: str) -> MappedText {
+    if !needs_work(source, true) {
+        return MappedText { source, text: source, edits: zeroed([]Edit) }
+    }
+    var trace = Trace { input: source, covered: 0, edits: vec.new(Edit, mem) }
+    let out = normalize_to(Span, mem, source, true, &trace)
+    MappedText { source, text: str(view(out)), edits: vec.view(trace.edits) }
+}
+
+fn preceding(map: *MappedText, pos: i64) -> i64 {
+    let edits = map.edits
+    var lo = 0
+    var hi = edits.len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if mid >= 0 && mid < edits.len && edits[mid].output.start <= pos { lo = mid + 1 }
+        else { hi = mid }
+    }
+    lo - 1
+}
+
+// Positions outside an indivisible edit are exact. Round an interior
+// position left for the start, right for the end or for an empty match.
+pub fn source_offset(map: *MappedText, pos: i64, right: bool) -> i64 {
+    if map == null || pos < 0 || pos > map.text.len { return -1 }
+    let edits = map.edits
+    let i = preceding(map, pos)
+    if i < 0 || i >= edits.len { return pos }
+    let edit = edits[i]
+    if pos >= edit.output.end { return edit.source.end + (pos - edit.output.end) }
+    if right && pos > edit.output.start { return edit.source.end }
+    edit.source.start
+}
+
+// A non-overlapping iterator must skip the rest of the same source span.
+pub fn next_boundary(map: *MappedText, pos: i64) -> i64 {
+    if map == null || pos < 0 || pos > map.text.len { return -1 }
+    let edits = map.edits
+    let i = preceding(map, pos)
+    if i < 0 || i >= edits.len { return pos }
+    let out = edits[i].output
+    if out.start < pos && pos < out.end { return out.end }
+    pos
 }
