@@ -1,0 +1,278 @@
+// Whole-input predicates for terminal use and CI. Counterexamples are
+// JSON strings even in human-readable output, so empty and NUL differ.
+import "../lib/std/arena.jhp" { Arena, buffer, append_int }
+import "../lib/std/bytes.jhp" { equal, has_prefix }
+import "../lib/std/file.jhp" as file
+import "../lib/std/io.jhp" { put, put_int, write_all }
+import "../lib/std/json.jhp" as json
+import "../lib/std/option.jhp" { Option, Some, None }
+import "../lib/std/regex.jhp" as regex
+import "../lib/std/result.jhp" { Ok, Err }
+import "../lib/std/string.jhp" { append, view, to_c }
+import "../lib/std/vec.jhp" as vec
+
+type Action = Example | Compare | Prove | Verify
+
+struct Options {
+    action: Action
+    relation: regex.Relation
+    ko: bool
+    json_output: bool
+}
+
+pub fn syntax(fd: i64, ko: bool) -> i64 {
+    put(fd, "jihoop regex example [--json] [--] PATTERN\n")
+    put(fd, "jihoop regex compare [--full] [--json] [--] LEFT RIGHT\n")
+    put(fd, "jihoop regex prove [--equivalent | --subset | --disjoint] [--] LEFT RIGHT\n")
+    put(fd, "jihoop regex verify [--equivalent | --subset | --disjoint] [--] LEFT RIGHT FILE\n")
+    if ko {
+        put(fd, "전체 입력으로 비교합니다. prove는 JSON 증명서를 출력하고 verify는 파일이나 표준 입력(-)을 검사합니다.\n")
+        put(fd, "종료 코드  0 성공, 1 반례, 빈 언어 또는 검증 실패, 2 오류 또는 판정 보류\n")
+    } else {
+        put(fd, "Use full matches. prove emits a JSON certificate. verify reads a file or stdin (-).\n")
+        put(fd, "Exit codes  0 success, 1 refuted, empty or certificate rejected, 2 error or inconclusive\n")
+    }
+    if fd == 1 { 0 } else { 2 }
+}
+
+fn emit(mem: *Arena, fd: i64, text: str) { put(fd, to_c(mem, text)) }
+
+fn inconclusive(mem: *Arena, opts: Options, reason: str) -> i64 {
+    if opts.json_output {
+        put(2, `{"error":"unknown","message":`)
+        emit(mem, 2, json.encode_string(mem, reason))
+        put(2, "}\n")
+    } else {
+        put(2, if opts.ko { "판정 보류  " } else { "Inconclusive  " })
+        emit(mem, 2, reason)
+        put(2, "\n")
+    }
+    2
+}
+
+fn parse(mem: *Arena, opts: Options, text: str, left: bool) -> *regex.Regex {
+    match regex.compile(mem, text) {
+        Ok(re) => re
+        Err(issue) => {
+            if opts.json_output {
+                if opts.action == Example { put(2, `{"error":"pattern","offset":`) }
+                else { put(2, if left { `{"error":"left","offset":` } else { `{"error":"right","offset":` }) }
+                put_int(2, issue.offset)
+                put(2, `,"message":`)
+                emit(mem, 2, json.encode_string(mem, issue.message))
+                put(2, "}\n")
+            } else {
+                if opts.action == Example { put(2, if opts.ko { "패턴, 바이트 " } else { "Pattern, byte " }) }
+                else if opts.ko { put(2, if left { "왼쪽 패턴, 바이트 " } else { "오른쪽 패턴, 바이트 " }) }
+                else { put(2, if left { "Left pattern, byte " } else { "Right pattern, byte " }) }
+                put_int(2, issue.offset)
+                put(2, "  ")
+                emit(mem, 2, issue.message)
+                put(2, "\n")
+            }
+            null
+        }
+    }
+}
+
+fn example(mem: *Arena, opts: Options, re: *regex.Regex) -> i64 {
+    match regex.shortest_example(mem, re) {
+        Err(reason) => inconclusive(mem, opts, reason)
+        Ok(found) => {
+            if opts.json_output { put(1, `{"example":`) }
+            if let Some(text) = found {
+                emit(mem, 1, json.encode_string(mem, text))
+                put(1, if opts.json_output { "}\n" } else { "\n" })
+                return 0
+            }
+            if opts.json_output { put(1, "null}\n") }
+            else { put(1, if opts.ko { "빈 언어입니다.\n" } else { "Empty language\n" }) }
+            1
+        }
+    }
+}
+
+fn report(mem: *Arena, verdict: regex.Decision, label: *u8, json_output: bool) {
+    if let regex.Refuted(word) = verdict {
+        if !json_output { put(1, label) }
+        emit(mem, 1, json.encode_string(mem, word))
+        if !json_output { put(1, "\n") }
+    } else if json_output { put(1, "null") }
+}
+
+fn compare(mem: *Arena, opts: Options, a: *regex.Regex, b: *regex.Regex) -> i64 {
+    let left = regex.subset(mem, a, b)
+    if let regex.Unknown(reason) = left { return inconclusive(mem, opts, reason) }
+    let right = regex.subset(mem, b, a)
+    if let regex.Unknown(reason) = right { return inconclusive(mem, opts, reason) }
+    let same = left == regex.Holds && right == regex.Holds
+    if opts.json_output {
+        put(1, `{"equivalent":`)
+        put(1, if same { "true" } else { "false" })
+        put(1, `,"left_only":`)
+    } else if opts.ko { put(1, if same { "동치입니다.\n" } else { "동치가 아닙니다.\n" }) }
+    else { put(1, if same { "Equivalent\n" } else { "Not equivalent\n" }) }
+    report(mem, left, if opts.ko { "왼쪽 패턴만 허용    " } else { "Left pattern only   " }, opts.json_output)
+    if opts.json_output { put(1, `,"right_only":`) }
+    report(mem, right, if opts.ko { "오른쪽 패턴만 허용  " } else { "Right pattern only  " }, opts.json_output)
+    if opts.json_output { put(1, "}\n") }
+    if same { 0 } else { 1 }
+}
+
+fn name(relation: regex.Relation) -> str {
+    match relation {
+        regex.Equivalent => "equivalent"
+        regex.Subset => "subset"
+        regex.Disjoint => "disjoint"
+    }
+}
+
+struct Goal {
+    left: str
+    right: str
+    a: *regex.Regex
+    b: *regex.Regex
+}
+
+fn prove(mem: *Arena, opts: Options, goal: Goal) -> i64 {
+    match regex.prove(mem, opts.relation, goal.a, goal.b) {
+        Err(reason) => {
+            match reason {
+                regex.Unknown(text) => inconclusive(mem, opts, text)
+                regex.Refuted(text) => {
+                    put(2, if opts.ko { "반례  " } else { "Counterexample  " })
+                    emit(mem, 2, json.encode_string(mem, text))
+                    put(2, "\n")
+                    1
+                }
+                regex.Holds => inconclusive(mem, opts, "missing regex certificate")
+            }
+        }
+        Ok(edges) => {
+            let out = buffer(mem)
+            append(out, `{"version":1,"relation":`)
+            append(out, json.encode_string(mem, name(opts.relation)))
+            append(out, `,"left":`)
+            append(out, json.encode_string(mem, goal.left))
+            append(out, `,"right":`)
+            append(out, json.encode_string(mem, goal.right))
+            append(out, `,"tree":[`)
+            for i, edge in edges {
+                if i > 0 { append(out, ",") }
+                append(out, "[")
+                append_int(out, edge.parent)
+                append(out, ",")
+                append_int(out, edge.scalar)
+                append(out, "]")
+            }
+            append(out, "]}\n")
+            if !write_all(1, out.data, out.len) {
+                put(2, if opts.ko { "증명서를 쓸 수 없습니다.\n" } else { "Cannot write certificate\n" })
+                return 2
+            }
+            0
+        }
+    }
+}
+
+// The caller supplies the proposition independently of the file. Reject a
+// stale certificate before exploring its tree. JSON Pointer rejects repeated
+// keys. Every edge must contain exactly two integer tokens.
+fn certificate(mem: *Arena, doc: str, relation: regex.Relation, goal: Goal) -> Option([]regex.ProofEdge) {
+    let root = json.decode(mem, doc)
+    var fields = 0
+    for _ in json.children(root) { fields += 1 }
+    if fields != 5 { return None }
+    if json.as_int(json.pointer(root, "/version"))? != 1 ||
+        json.as_string(json.pointer(root, "/relation"))? != name(relation) ||
+        json.as_string(json.pointer(root, "/left"))? != goal.left ||
+        json.as_string(json.pointer(root, "/right"))? != goal.right { return None }
+    let tree = json.pointer(root, "/tree")
+    if tree == null || tree.kind != json.ARRAY { return None }
+    let edges = vec.new(regex.ProofEdge, mem)
+    for edge in json.children(tree) {
+        if json.at(edge, 2) != null { return None }
+        let parent = json.as_int(json.at(edge, 0))?
+        let scalar = json.as_int(json.at(edge, 1))?
+        vec.push(edges, regex.ProofEdge { parent, scalar })
+    }
+    let result: []regex.ProofEdge = vec.view(edges)
+    Some(result)
+}
+
+fn verify(mem: *Arena, opts: Options, goal: Goal, path: *u8) -> i64 {
+    let input = if equal(path, "-") { file.read_stream(mem, 0, 1048576) }
+    else { file.read(mem, path, 1048576) }
+    if input == null {
+        put(2, if opts.ko { "증명서를 읽을 수 없습니다. 최대 크기는 1 MiB입니다.\n" }
+            else { "Cannot read certificate (limit 1 MiB)\n" })
+        return 2
+    }
+    if let Some(tree) = certificate(mem, str(view(input)), opts.relation, goal) {
+        match regex.verify(opts.relation, goal.a, goal.b, tree) {
+            Err(reason) => { return inconclusive(mem, opts, reason) }
+            Ok(valid) => {
+                if valid {
+                    put(1, if opts.ko { "검증 성공\n" } else { "Verified\n" })
+                    return 0
+                }
+            }
+        }
+    }
+    put(2, if opts.ko { "증명서 검증 실패\n" } else { "Certificate rejected\n" })
+    1
+}
+
+// Consume only flags before the first pattern. A literal -- ends options.
+pub fn command(mem: *Arena, argc: i64, argv: **u8) -> i64 {
+    if argc < 3 { return syntax(2, false) }
+    var opts = zeroed(Options)
+    if equal(argv[2], "example") { opts.action = Example }
+    else if equal(argv[2], "compare") { opts.action = Compare }
+    else if equal(argv[2], "prove") { opts.action = Prove }
+    else if equal(argv[2], "verify") { opts.action = Verify }
+    else { return syntax(2, false) }
+    opts.relation = regex.Equivalent
+    let proving = opts.action == Prove || opts.action == Verify
+    var relation = false
+    var full = false
+    var locale = false
+    var i = 3
+    while i < argc {
+        let arg = argv[i]
+        if !has_prefix(arg, "--") { break }
+        i += 1
+        if equal(arg, "--") { break }
+        if equal(arg, "--help") && i == argc { return syntax(1, opts.ko) }
+        if !locale && (equal(arg, "--ko") || equal(arg, "--en")) {
+            locale = true
+            opts.ko = equal(arg, "--ko")
+        } else if !full && equal(arg, "--full") { full = true }
+        else if !proving && !opts.json_output && equal(arg, "--json") {
+            opts.json_output = true
+        } else if proving && !relation {
+            relation = true
+            if equal(arg, "--equivalent") { opts.relation = regex.Equivalent }
+            else if equal(arg, "--subset") { opts.relation = regex.Subset }
+            else if equal(arg, "--disjoint") { opts.relation = regex.Disjoint }
+            else { return syntax(2, opts.ko) }
+        } else { return syntax(2, opts.ko) }
+    }
+    let n = if opts.action == Verify { 3 } else if opts.action == Example { 1 } else { 2 }
+    if argc - i != n { return syntax(2, opts.ko) }
+    let first = argv[i]
+    if first == null { return syntax(2, opts.ko) }
+    let left = str(first)
+    let a = parse(mem, opts, left, true)
+    if a == null { return 2 }
+    if opts.action == Example { return example(mem, opts, a) }
+    let second = argv[i + 1]
+    if second == null { return syntax(2, opts.ko) }
+    let right = str(second)
+    let b = parse(mem, opts, right, false)
+    if b == null { return 2 }
+    let goal = Goal { left, right, a, b }
+    if opts.action == Compare { return compare(mem, opts, a, b) }
+    if opts.action == Prove { return prove(mem, opts, goal) }
+    verify(mem, opts, goal, argv[i + 2])
+}

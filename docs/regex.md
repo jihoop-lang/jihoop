@@ -1,6 +1,7 @@
 # Regular expressions
 
 [한국어](ko/regex.md) · [Patterns and matches](api.md#match-regular-expressions)
+See [Regex language analysis](regex-analysis.md) to compare full matches or generate a shortest example.
 
 Run `jihoop examples/script/regex_rewrite.jhp` to [read and rearrange dates](../examples/script/regex_rewrite.jhp).
 The first day, `02`, starts at byte 15 in the original input. All matches

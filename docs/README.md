@@ -72,6 +72,8 @@ The [libmath guide](https://jihoop-lang.github.io/libmath/docs/) lives with its 
 ## Compiler and tools
 
 - [Library reference](api.md) lists module imports, declarations and their source locations.
+- [Regular expressions](regex.md) covers Unicode search, capture templates, streaming and tokenization.
+- [Compare regex languages](regex-analysis.md) explains shortest counterexamples and replayable certificates.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Compiling C](c.md) covers header imports, calls in both directions and static libraries.

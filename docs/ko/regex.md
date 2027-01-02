@@ -1,6 +1,7 @@
 # 정규식
 
 [English](../regex.md) · [패턴과 일치 결과](api.md#정규식으로-찾기)
+[정규식 비교](regex-analysis.md)에서 전체 일치 언어를 비교하거나 가장 짧은 예를 만드는 방법을 확인하세요.
 
 `jihoop examples/script/regex_rewrite.jhp`로 [날짜를 읽고 순서를 바꾸는 예제](../../examples/script/regex_rewrite.jhp)를
 실행하세요. 첫 번째 날짜의 일 부분인 `02`는 원본의 15번 바이트에서 시작합니다.
