@@ -11,7 +11,7 @@
 | `out/jihoop help --ko` | 첫 수업과 실습 명령을 한눈에 봅니다. `-h`로도 짧은 목록을 볼 수 있습니다. |
 | `out/jihoop help --ko run` | 파일이나 한 줄짜리 코드를 실행하는 법을 봅니다. `jihoop run --ko --help`로도 확인할 수 있습니다. |
 | `out/jihoop help --ko JH1002` | 오류 코드를 찾아봅니다. `jihoop help sum`으로 라이브러리 함수를, `jihoop help --ko start`로 첫 프로그램을 볼 수 있습니다. |
-| `out/jihoop --help` | 증명 옵션과 타깃 이름을 포함한 전체 사용법을 봅니다. |
+| `out/jihoop --help --ko` | 증명 옵션과 타깃 이름을 포함한 전체 사용법을 한국어로 봅니다. `--ko --help`로도 볼 수 있습니다. |
 | `out/jihoop --version` | 컴파일러 버전을 출력합니다. |
 | `out/jihoop lsp` | 표준 입출력으로 [언어 서버](#언어-서버)를 실행합니다. |
 | `out/jihoop doc` | 문서를 읽는 순서로 나열합니다. |
