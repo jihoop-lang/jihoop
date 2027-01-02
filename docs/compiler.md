@@ -487,6 +487,10 @@ in the source. It also completes commands and paths for `:load` and
 `:save`. If several names match, it extends their common prefix or
 lists the choices.
 
+Try a Korean alias for the standard library. Enter
+`import std as 표준`, then type `표준.input.read_line_i` on the next line.
+Press **Tab** to complete `표준.input.read_line_into`.
+
 **Left** and **Right** move by one grapheme cluster. **Backspace** erases
 the cluster before the cursor. **Delete** and **Ctrl+D** erase the next
 one. For example, a Hangul syllable typed as separate jamo and an emoji
@@ -1246,6 +1250,10 @@ public names and inspect one declaration. If a name like `get` belongs to
 several modules, `jihoop doc get` lists the choices. Manual pages take
 priority. Use `jihoop doc println` for built-in output and
 `jihoop doc std.io.println` for the function that takes a single string.
+Try `jihoop doc --ko println` for a Korean explanation with the same
+example. This also works for `print`, `format` and `.len` (or `len`).
+In `jihoop repl --ko`, type `:doc .len` to see what `.len` counts.
+
 Lookups ignore the current project. Use `JIHOOP_LIB` to choose another
 installation, or preopen a directory containing `lib/` on WASI.
 `--ko` keeps the source comments and signatures in the original language.
