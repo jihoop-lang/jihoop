@@ -22,6 +22,13 @@ struct RangeLive {
 struct RangeAccess {
     block: *RangeLive
     usage: *Slot
+    observed: *i64
+    width: i64
+}
+
+fn clear_observed(s: *RangeAccess) {
+    var j = 0
+    while j < s.width { s.observed[j] = 0; j += 1 }
 }
 
 fn range_read_words(s: *RangeAccess, first: i64, count: i64, grouped: bool, i: *Ins, l: *Loop) {
@@ -45,15 +52,55 @@ fn range_block_uses(g: *RangeFlow, s: *RangeAccess, i: *Ins) {
     } else { read_operands(s, i, null, false, range_read_words) }
     var first = 0
     let count = guard_writes(i, &first)
+    let snapshot = g.observe && range_observable(i)
+    if g.observe && range_memory_write(i) { clear_observed(s) }
     var n = 0
     while n < count {
         let j = s.usage[first + n].scratch - 1
         if j >= 0 {
             let k = j >> 6
-            s.block.written[k] = s.block.written[k] | (1 << (j & 63))
+            let bit = 1 << (j & 63)
+            s.block.written[k] = s.block.written[k] | bit
+            if snapshot { s.observed[k] = s.observed[k] | bit }
         }
         n += 1
     }
+}
+
+// Cache entries can reference a load even without a later explicit
+// operand. Overestimate all such loads along forward paths. The range
+// interpreter discards observations at every loop header and on writes.
+// Ignoring evictions and infeasible paths only retains extra slots.
+fn range_local_uses(g: *RangeFlow, s: *RangeAccess, first: *Ins, pinned: *i64) -> bool {
+    if g.observe { s.observed = alloc_array(i64, g.mem, s.width) }
+    var i = first
+    while i != null {
+        let entry = g.blocks + i.position
+        let block = entry.live
+        s.block = block
+        if g.observe {
+            if entry.loop { clear_observed(s) }
+            for j in 0..s.width {
+                s.observed[j] = s.observed[j] | block.read[j]
+                block.read[j] = s.observed[j] | pinned[j]
+            }
+        } else { copy_array(i64, block.read, pinned, s.width) }
+        while true {
+            range_block_uses(g, s, i)
+            if i == block.last { break }
+            i = i.next
+        }
+        if g.observe {
+            if (i.kind == OP_JUMP || i.kind == OP_FALSE) && !g.blocks[i.target.position].loop {
+                let dest = g.blocks[i.target.position].live
+                if dest == null { return false }
+                for j in 0..s.width { dest.read[j] = dest.read[j] | s.observed[j] }
+            }
+            if i.kind == OP_JUMP || i.kind == OP_RETURN { clear_observed(s) }
+        }
+        i = i.next
+    }
+    true
 }
 
 // Propagate both successors even if one branch may later be proven
@@ -120,17 +167,18 @@ fn range_live_list(g: *RangeFlow, block: *RangeLive, scratch: *i64) {
 
 fn range_liveness(g: *RangeFlow, body: *Body, usage: *Slot, first: *Ins) -> *RangeLive {
     let width = (g.count + 63) >> 6
-    // Inputs feed return summaries. Keep exposed words and observed
-    // loads even if all their explicit uses precede the next branch.
+    // Inputs feed return summaries. Keep exposed words even if all
+    // their explicit uses precede the next branch.
     let pinned = alloc_array(i64, g.mem, width)
     var access = zeroed(RangeAccess)
     access.usage = usage
+    access.width = width
     var j = 0
     for word in 0..width {
         var bits = 0
         while j < g.count && (j >> 6) == word {
             let n = g.keep[j]
-            if n < body.inputs || g.exposed[n] || usage[n].pointer_read { bits = bits | (1 << (j & 63)) }
+            if n < body.inputs || g.exposed[n] { bits = bits | (1 << (j & 63)) }
             j += 1
         }
         pinned[word] = bits
@@ -147,18 +195,15 @@ fn range_liveness(g: *RangeFlow, body: *Body, usage: *Slot, first: *Ins) -> *Ran
         block.start = i.position
         block.read = alloc_array(i64, g.mem, width)
         block.written = alloc_array(i64, g.mem, width)
-        copy_array(i64, block.read, pinned, width)
-        access.block = block
         g.blocks[i.position].live = block
         while i != null {
-            range_block_uses(g, &access, i)
             block.last = i
             let k = i.kind
             i = i.next
             if k == OP_JUMP || k == OP_FALSE || k == OP_RETURN || (i != null && i.kind == OP_LABEL) { break }
         }
     }
-    if i == null && range_live_fixpoint(g, tail, width) {
+    if i == null && range_local_uses(g, &access, first, pinned) && range_live_fixpoint(g, tail, width) {
         let scratch = alloc_array(i64, g.mem, g.count)
         var cells = 3 * g.count
         var block = tail
