@@ -1,0 +1,254 @@
+import std.arena { Arena, arena, release }
+import std.bigint { BigInt, BigUint, to_string }
+import std.date { Date, DateTime, format_datetime }
+import std.option { Option, Some, None }
+import std.regex
+import std.result { Result, Ok, Err }
+import std.task { Context }
+import std.text { chars }
+import std.testing { expect, expect_equal, expect_command, exact, includes, fail }
+
+fn compiled(mem: *Arena, pattern: str) -> *regex.Regex {
+    match regex.compile(mem, pattern) {
+        Ok(re) => re
+        Err(e) => {
+            fail(format(mem, f"{pattern} at {e.offset}: {e.message}"))
+            null
+        }
+    }
+}
+
+fn success(comptime T: type, result: Result(T, regex.ExtractError)) -> T {
+    match result {
+        Ok(row) => row
+        Err(e) => { fail(e.message); zeroed(T) }
+    }
+}
+
+fn failure(comptime T: type, result: Result(T, regex.ExtractError)) -> regex.ExtractError {
+    match result {
+        Ok(_) => { fail("expected a conversion failure"); zeroed(regex.ExtractError) }
+        Err(e) => { expect(e.message.len > 0); e }
+    }
+}
+
+struct User { active: bool, 이름: str, age: i64, phone: Option(str) }
+struct Value(T) { value: T }
+
+// Select fields by exact name, including Korean names and out-of-order groups.
+pub fn test_record(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `(?<이름>\p{L}+) age=(?<age>\d+) active=(?<active>true|false)(?: phone=(?<phone>\d+))?`)
+    let user = success(regex.extract(User, mem, re, "📌 지후 age=23 active=true!"))
+    expect_equal(user, User { active: true, 이름: "지후", age: 23, phone: None })
+    let full = success(regex.extract_full(User, mem, re, "Ada age=42 active=false phone=007"))
+    expect_equal(full, User { active: false, 이름: "Ada", age: 42, phone: Some("007") })
+    let miss = failure(regex.extract_full(User, mem, re, "📌 지후 age=23 active=true!"))
+    expect_equal(miss.kind, regex.ExtractNoMatch)
+    expect_equal(miss.field, "")
+    expect(miss.start == -1 && miss.end == -1 && miss.group == -1)
+    let other = compiled(mem, `(prefix)(?<value>1|12)(?<ignored>x?)`)
+    expect_equal(success(regex.extract(Value(i64), mem, other, "prefix12")).value, 1)
+    expect_equal(success(regex.extract_full(Value(i64), mem, other, "prefix12")).value, 12)
+}
+
+// Distinguish a missing declaration, a skipped group and a captured empty string.
+pub fn test_optional(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `^(?:!(?<value>\d*))?$`)
+    expect_equal(success(regex.extract(Value(Option(i64)), mem, re, "")).value, None)
+    expect_equal(success(regex.extract(Value(Option(i64)), mem, re, "!42")).value, Some(42))
+    expect_equal(success(regex.extract(Value(Option(str)), mem, re, "!")).value, Some(str("")))
+    let empty = failure(regex.extract(Value(Option(i64)), mem, re, "!"))
+    expect_equal(empty.kind, regex.InvalidCapture)
+    expect(empty.start == 1 && empty.end == 1)
+    let skipped = failure(regex.extract(Value(i64), mem, re, ""))
+    expect_equal(skipped.kind, regex.AbsentCapture)
+    expect(skipped.field == "value" && skipped.group == 1 && skipped.start == -1 && skipped.end == -1)
+    let missing = failure(regex.extract(Value(Option(i64)), mem, compiled(mem, "(?<Value>x)"), "x"))
+    expect_equal(missing.kind, regex.UnknownGroup)
+    expect(missing.field == "value" && missing.group == -1)
+    let repeated = compiled(mem, `(?<value>\d)+`)
+    expect_equal(success(regex.extract(Value(i64), mem, repeated, "123")).value, 3)
+}
+
+fn number(comptime T: type, mem: *Arena, re: *regex.Regex, text: str) -> T {
+    success(regex.extract_full(Value(T), mem, re, text)).value
+}
+
+fn overflows(comptime T: type, mem: *Arena, re: *regex.Regex, text: str) {
+    let e = failure(regex.extract_full(Value(T), mem, re, text))
+    expect_equal(e.kind, regex.CaptureOverflow)
+    expect(e.start == 0 && e.end == text.len && e.group == 1 && e.field == "value")
+}
+
+// Narrow every integer width exactly, reject overflow and round decimal floats once.
+pub fn test_numbers(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, "(?<value>.+)")
+    expect_equal(number(i8, mem, re, "-128"), -128i8)
+    expect_equal(number(i16, mem, re, "-32768"), -32768i16)
+    expect_equal(number(i32, mem, re, "-2147483648"), -2147483648i32)
+    expect_equal(number(i64, mem, re, "-9223372036854775808"), -9223372036854775808)
+    expect_equal(number(u8, mem, re, " +255 "), 255u8)
+    expect_equal(number(u16, mem, re, "65535"), 65535u16)
+    expect_equal(number(u32, mem, re, "4294967295"), 4294967295u32)
+    expect_equal(number(u64, mem, re, "18446744073709551615"), 18446744073709551615u64)
+    expect_equal(number(f32, mem, re, "1.000000059604644775390626"), 1.0000001f32)
+    expect_equal(number(f64, mem, re, "-2.25e2"), -225.0)
+    overflows(i8, mem, re, "-129")
+    overflows(i16, mem, re, "32768")
+    overflows(i32, mem, re, "-2147483649")
+    overflows(i64, mem, re, "9223372036854775808")
+    overflows(u8, mem, re, "256")
+    overflows(u16, mem, re, "65536")
+    overflows(u32, mem, re, "4294967296")
+    overflows(u64, mem, re, "18446744073709551616")
+    overflows(f32, mem, re, "1e40")
+    overflows(Option(f64), mem, re, "1e309")
+}
+
+struct Entry { day: Date, instant: Option(DateTime), delta: BigInt, amount: BigUint }
+
+// Parse Gregorian dates, explicit UTC offsets and values outside machine ranges.
+pub fn test_calendar_and_bigint(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `(?<day>\S+) (?<delta>\S+) (?<amount>\S+)(?: (?<instant>\S+))?`)
+    let row = success(regex.extract_full(Entry, mem, re,
+            "2024-02-29 -18446744073709551616 340282366920938463463374607431768211456 2024-02-29T12:30:00+09:00"))
+    expect_equal(row.day, Date { year: 2024, month: 2, day: 29 })
+    expect_equal(to_string(mem, row.delta), "-18446744073709551616")
+    expect_equal(to_string(mem, row.amount), "340282366920938463463374607431768211456")
+    match row.instant {
+        Some(t) => expect_equal(format_datetime(mem, t), "2024-02-29T12:30:00+09:00")
+        None => fail("missing time")
+    }
+    let e = failure(regex.extract_full(Entry, mem, re, "2023-02-29 -3 4"))
+    expect(e.kind == regex.InvalidCapture && e.field == "day" && e.start == 0 && e.end == 10)
+    let negative = failure(regex.extract(Entry, mem, re, "2024-01-01 3 -0"))
+    expect(negative.kind == regex.InvalidCapture && negative.field == "amount")
+}
+
+struct Pair { second: bool, first: i64 }
+
+// Report the first invalid field in record order with its original byte range.
+pub fn test_error_order(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `(?<first>\w+) (?<second>\w+)`)
+    let e = failure(regex.extract(Pair, mem, re, "서울 bad TRUE"))
+    expect_equal(e.kind, regex.InvalidCapture)
+    expect(e.field == "second" && e.group == 2 && e.start == 11 && e.end == 15)
+    let any = compiled(mem, "(?<value>.*)")
+    for text in ["-0", "wrong", "2\0", "１２"] {
+        expect_equal(failure(regex.extract_full(Value(u64), mem, any, text)).kind, regex.InvalidCapture)
+    }
+    expect_equal(failure(regex.extract_full(Value(f64), mem, any, "inf")).kind, regex.InvalidCapture)
+    expect_equal(failure(regex.extract_full(Value(bool), mem, any, "1")).kind, regex.InvalidCapture)
+    expect_equal(failure(regex.extract(Value(str), null, any, "x")).kind, regex.InvalidExtractInput)
+    expect_equal(failure(regex.extract(Value(str), mem, null, "x")).kind, regex.InvalidExtractInput)
+}
+
+// Convert old snapshots after another search, reject truncated input and recognize no match.
+pub fn test_saved(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `#(?<value>\d+)`)
+    let groups = regex.captures_all(mem, re, "서울 #42, Busan #107")
+    expect_equal(groups.len, 2)
+    if groups.len != 2 { return }
+    expect(regex.full_match(re, "#0"))
+    expect_equal(success(regex.extract_captures(Value(i64), mem, re, groups[0])).value, 42)
+    let number = success(regex.extract_captures(Value(regex.Match), mem, re, groups[1])).value
+    expect_equal(number, regex.Match { start: 19, end: 22, text: "107" })
+    let first = groups[0]
+    if first.len > 0 {
+        expect_equal(failure(regex.extract_captures(Value(i64), mem, re, first[..1])).kind, regex.InvalidExtractInput)
+    }
+    let none = regex.captures(mem, re, "no ticket")
+    expect_equal(failure(regex.extract_captures(Value(i64), mem, re, none)).kind, regex.ExtractNoMatch)
+}
+
+// Advance past a bad value, stop permanently at exhaustion and preserve empty-match progress.
+pub fn test_cursor(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `(?<value>\d+)`)
+    var cursor = regex.find_all(re, "1 256 3")
+    expect_equal(failure(regex.next_extract(Value(u8), null, &cursor)).kind, regex.InvalidExtractInput)
+    expect_equal(success(regex.next_extract(Value(u8), mem, &cursor)).value, 1u8)
+    let bad = failure(regex.next_extract(Value(u8), mem, &cursor))
+    expect(bad.kind == regex.CaptureOverflow && bad.start == 2 && bad.end == 5)
+    expect_equal(success(regex.next_extract(Value(u8), mem, &cursor)).value, 3u8)
+    for _ in 0..2 { expect_equal(failure(regex.next_extract(Value(u8), mem, &cursor)).kind, regex.ExtractNoMatch) }
+    var empty = regex.find_all(compiled(mem, "(?<value>)"), "가😀")
+    for offset in [0, 3, 7] {
+        let hit = success(regex.next_extract(Value(regex.Match), mem, &empty)).value
+        expect(hit.start == offset && hit.end == offset && hit.text == "")
+    }
+    expect_equal(failure(regex.next_extract(Value(str), mem, &empty)).kind, regex.ExtractNoMatch)
+}
+
+struct Retained { text: str, raw: Option(regex.Match) }
+
+fn from_buffer(mem: *Arena) -> Retained {
+    let scratch = arena()
+    defer release(scratch)
+    let re = compiled(scratch, "(?<text>..)(?<raw>..)")
+    var bytes = [97u8, 0u8, 255u8, 98u8]
+    let row = success(regex.extract_full(Retained, mem, re, str(bytes)))
+    for i in 0..bytes.len { bytes[i] = 0 }
+    return row
+}
+
+// Text survives a caller's local array and matcher, including NUL and malformed UTF-8 bytes.
+pub fn test_retained(ctx: *Context) {
+    let row = from_buffer(ctx.mem)
+    expect_equal(row.text, "a\0")
+    expect_equal(row.raw, Some(regex.Match { start: 2, end: 4, text: "\xffb" }))
+}
+
+// Reject unsupported field types, private storage and non-record targets when specializing.
+pub fn test_type_errors(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.regex
+struct Raw { data: *u8 }
+println(regex.extract(Raw, null, null, ""))`],
+        1, exact(""), includes("unsupported regex capture type *u8"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.regex
+struct Record { private secret: i64 }
+println(regex.extract(Record, null, null, ""))`],
+        1, exact(""), includes("private field secret"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.regex
+println(regex.extract(bool, null, null, ""))`],
+        1, exact(""), includes("record_fields requires a pointer to a Jihoop struct"))
+}
+
+struct Wide(T) {
+    a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T
+    i: T, j: T, k: T, l: T, m: T, n: T, o: T, p: T
+    q: T, r: T, s: T, t: T, u: T, v: T, w: T, x: T
+    y: T, z: T, A: T, B: T, C: T, D: T, E: T, F: T
+}
+
+// Check the full group limit with fields that contain addresses.
+pub fn test_limit(ctx: *Context) {
+    let mem = ctx.mem
+    let names: str = "abcdefghijklmnopqrstuvwxyzABCDEF"
+    var pattern: str = ""
+    for letter in chars(names) {
+        pattern = format(mem, f"{pattern}(?<{letter}>.)")
+    }
+    let re = compiled(mem, pattern)
+    let row = success(regex.extract_full(Wide(regex.Match), mem, re, names))
+    expect_equal(row.a, regex.Match { start: 0, end: 1, text: "a" })
+    expect_equal(row.z, regex.Match { start: 25, end: 26, text: "z" })
+    expect_equal(row.F, regex.Match { start: 31, end: 32, text: "F" })
+}
+
+// Preserve original decomposed bytes and offsets through direct cursor conversion.
+pub fn test_normalized(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, "(?<value>한)")
+    var cursor = regex.find_all_nfc(mem, re, "a한한")
+    let first = success(regex.next_extract(Value(regex.Match), mem, &cursor))
+    expect_equal(first.value, regex.Match { text: "한", start: 1, end: 10 })
+    let second = success(regex.next_extract(Value(regex.Match), mem, &cursor))
+    expect_equal(second.value, regex.Match { text: "한", start: 10, end: 13 })
+}

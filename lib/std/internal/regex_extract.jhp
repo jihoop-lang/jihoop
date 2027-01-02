@@ -1,0 +1,185 @@
+// A record is filled in declaration order. The generated visits pass an
+// ordinary field pointer, so no layout calculation or type tag is needed.
+import "../arena.jhp" { ARENA_ALLOC_LIMIT }
+import "../bigint.jhp" as regex_bigint
+import "../date.jhp" as regex_date
+import "../input.jhp" as regex_input
+import "../slice.jhp" as regex_slice
+
+struct CaptureField {
+    mem: *Arena
+    name: str
+    index: i64
+    hit: Option(Match)
+}
+
+fn extract_failure(kind: ExtractKind, message: str) -> ExtractError {
+    ExtractError { kind, field: "", group: -1, start: -1, end: -1, message }
+}
+
+fn field_failure(f: *CaptureField, kind: ExtractKind, message: str) -> ExtractError {
+    var problem = extract_failure(kind, message)
+    problem.field = f.name
+    problem.group = f.index
+    if let Some(hit) = f.hit {
+        problem.start = hit.start
+        problem.end = hit.end
+    }
+    problem
+}
+
+fn converted(comptime T: type, comptime E: type, f: *CaptureField,
+    parsed: Result(T, E), message: str) -> Result(T, ExtractError) {
+    match parsed {
+        Ok(value) => Ok(value)
+        Err(e) => {
+            let overflow = if comptime E == regex_input.InputError { e == regex_input.IntegerOutOfRange }
+            else if comptime E == regex_input.FloatError { e == regex_input.FloatOutOfRange }
+            else if comptime E == regex_bigint.BigError { e == regex_bigint.TooLarge }
+            else { false }
+            if overflow { return Err(field_failure(f, CaptureOverflow, "captured value out of range")) }
+            Err(field_failure(f, InvalidCapture, message))
+        }
+    }
+}
+
+// Parse in the widest type of the requested sign. Converting back detects
+// every truncation without shifting by the width of a machine integer.
+fn capture_integer(comptime T: type, comptime N: type, f: *CaptureField,
+    parsed: Result(N, regex_input.InputError)) -> Result(T, ExtractError) {
+    let n = converted(f, parsed, "expected a decimal integer")?
+    let narrowed = n as T
+    if (narrowed as N) != n {
+        return Err(field_failure(f, CaptureOverflow, "captured integer out of range"))
+    }
+    Ok(narrowed)
+}
+
+// A typed record may outlive the source buffer, its matcher and any
+// saved groups. Keep text fields with the big integers in the result arena.
+fn capture_copy(f: *CaptureField, text: str) -> Result(str, ExtractError) {
+    if text.len == 0 { return Ok("") }
+    if text.len > ARENA_ALLOC_LIMIT {
+        return Err(field_failure(f, CaptureOverflow, "capture exceeds the arena allocation limit"))
+    }
+    Ok(str(regex_slice.clone(u8, f.mem, text)))
+}
+
+fn capture_value(comptime T: type, f: *CaptureField, hit: Match) -> Result(T, ExtractError) {
+    let s = hit.text
+    if comptime T == str { capture_copy(f, s) }
+    else if comptime T == Match {
+        Ok(Match { start: hit.start, end: hit.end, text: capture_copy(f, s)? })
+    }
+    else if comptime T == bool {
+        if s == "true" { return Ok(true) }
+        if s == "false" { return Ok(false) }
+        Err(field_failure(f, InvalidCapture, "expected true or false"))
+    }
+    else if comptime T == i8 { capture_integer(T, f, regex_input.parse_int(s)) }
+    else if comptime T == i16 { capture_integer(T, f, regex_input.parse_int(s)) }
+    else if comptime T == i32 { capture_integer(T, f, regex_input.parse_int(s)) }
+    else if comptime T == i64 { capture_integer(T, f, regex_input.parse_int(s)) }
+    else if comptime T == u8 { capture_integer(T, f, regex_input.parse_uint(s)) }
+    else if comptime T == u16 { capture_integer(T, f, regex_input.parse_uint(s)) }
+    else if comptime T == u32 { capture_integer(T, f, regex_input.parse_uint(s)) }
+    else if comptime T == u64 { capture_integer(T, f, regex_input.parse_uint(s)) }
+    else if comptime T == f32 { converted(f, regex_input.parse_f32(s), "expected a decimal number") }
+    else if comptime T == f64 { converted(f, regex_input.parse_f64(s), "expected a decimal number") }
+    else if comptime T == regex_date.Date { converted(f, regex_date.parse_date(s), "expected a Gregorian date") }
+    else if comptime T == regex_date.DateTime {
+        converted(f, regex_date.parse_datetime(s), "expected a date and time with a UTC offset")
+    }
+    else if comptime T == regex_bigint.BigInt {
+        converted(f, regex_bigint.parse(f.mem, s), "expected a decimal integer")
+    }
+    else if comptime T == regex_bigint.BigUint {
+        converted(f, regex_bigint.parse_uint(f.mem, s), "expected an unsigned decimal integer")
+    }
+    else { comptime_error(T, "unsupported regex capture type") }
+}
+
+// An optional group may be absent. A participating empty string is still
+// a real value and must be converted, even for an Option field.
+fn optional_capture(comptime T: type, f: *CaptureField) -> Result(Option(T), ExtractError) {
+    if let Some(hit) = f.hit { return Ok(Some(capture_value(T, f, hit)?)) }
+    Ok(None)
+}
+
+fn capture_field(comptime T: type, f: *CaptureField) -> Result(T, ExtractError) {
+    if comptime T == Option(str) { optional_capture(str, f) }
+    else if comptime T == Option(Match) { optional_capture(Match, f) }
+    else if comptime T == Option(bool) { optional_capture(bool, f) }
+    else if comptime T == Option(i8) { optional_capture(i8, f) }
+    else if comptime T == Option(i16) { optional_capture(i16, f) }
+    else if comptime T == Option(i32) { optional_capture(i32, f) }
+    else if comptime T == Option(i64) { optional_capture(i64, f) }
+    else if comptime T == Option(u8) { optional_capture(u8, f) }
+    else if comptime T == Option(u16) { optional_capture(u16, f) }
+    else if comptime T == Option(u32) { optional_capture(u32, f) }
+    else if comptime T == Option(u64) { optional_capture(u64, f) }
+    else if comptime T == Option(f32) { optional_capture(f32, f) }
+    else if comptime T == Option(f64) { optional_capture(f64, f) }
+    else if comptime T == Option(regex_date.Date) { optional_capture(regex_date.Date, f) }
+    else if comptime T == Option(regex_date.DateTime) { optional_capture(regex_date.DateTime, f) }
+    else if comptime T == Option(regex_bigint.BigInt) { optional_capture(regex_bigint.BigInt, f) }
+    else if comptime T == Option(regex_bigint.BigUint) { optional_capture(regex_bigint.BigUint, f) }
+    else {
+        if let Some(hit) = f.hit { return capture_value(T, f, hit) }
+        Err(field_failure(f, AbsentCapture, "required capture did not participate"))
+    }
+}
+
+struct CaptureSource {
+    mem: *Arena
+    re: *Regex
+    text: str
+    end: i64
+    saved: []Option(Match)
+    cursor: *Matches
+    error: Option(ExtractError)
+}
+
+// Keep lookup and conversion outside the expanded record loop. Large
+// structs still produce just one call per field and one final result.
+fn read_capture(comptime T: type, src: *CaptureSource, name: str) -> Result(T, ExtractError) {
+    var f = CaptureField { mem: src.mem, name, index: -1, hit: None }
+    match group_index(src.re, name) {
+        None => return Err(field_failure(&f, UnknownGroup, "no group with this field name"))
+        Some(i) => {
+            f.index = i
+            let saved = src.saved
+            if saved.len == 0 {
+                f.hit = project_for_user(src.cursor, slot_at(src.re, src.text, src.end, i))
+            }
+            else if i >= 0 && i < saved.len { f.hit = saved[i] }
+            else { return Err(field_failure(&f, InvalidExtractInput, "missing capture slot")) }
+        }
+    }
+    capture_field(T, &f)
+}
+
+fn fill_capture(comptime T: type, src: *CaptureSource, name: str, field: *T) {
+    if let Some(_) = src.error { return }
+    match read_capture(T, src, name) {
+        Ok(v) => { *field = v }
+        Err(e) => { src.error = Some(e) }
+    }
+}
+
+fn extract_record(comptime T: type, mem: *Arena, re: *Regex, text: str,
+    end: i64, saved: []Option(Match), cursor: *Matches) -> Result(T, ExtractError) {
+    if end < 0 { return Err(extract_failure(ExtractNoMatch, "no match")) }
+    var row = zeroed(T)
+    var source = CaptureSource { mem, re, text, end, saved, cursor, error: None }
+    for name, field in record_fields(&row) { fill_capture(&source, name, field) }
+    if let Some(e) = source.error { return Err(e) }
+    Ok(row)
+}
+
+fn extract_text(comptime T: type, mem: *Arena, re: *Regex, text: str, full: bool) -> Result(T, ExtractError) {
+    if mem == null || re == null || re.code == null {
+        return Err(extract_failure(InvalidExtractInput, "expected an arena and a matcher"))
+    }
+    extract_record(T, mem, re, text, run_search(re, text, 0, true, full), zeroed([]Option(Match)), null)
+}

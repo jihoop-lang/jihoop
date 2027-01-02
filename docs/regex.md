@@ -1,6 +1,7 @@
 # Regular expressions
 
 [한국어](ko/regex.md) · [Patterns and matches](api.md#match-regular-expressions)
+[Typed captures](regex-extract.md) turns named groups into record fields.
 [Canonical matching](regex-nfc.md) keeps original byte spans for canonically equivalent spellings.
 See [Regex language analysis](regex-analysis.md) to compare full matches or generate a shortest example.
 
