@@ -106,34 +106,81 @@ fn maximal_suffix(pattern: str, rest: str, reverse: bool) -> Factor {
     Factor { suffix, period }
 }
 
-// Keep the two borrowed views at the match site so a split cursor can
-// advance without reconstructing the end offset from separate lengths.
-struct Match { before: str, after: str, found: bool }
-
-fn locate(text: str, pattern: str) -> Match {
-    if pattern.len == 0 { return Match { before: text[..0], after: text, found: true } }
-    if pattern.len > text.len { return zeroed(Match) }
+// Return a byte offset, or -1 when no match exists.
+fn locate(text: str, pattern: str) -> i64 {
+    if pattern.len == 0 { return 0 }
+    if pattern.len > text.len { return -1 }
     if pattern.len == 1 {
         let ch = pattern[0]
-        for pos in 0..text.len {
-            if text[pos] == ch { return Match { before: text[..pos], after: text[pos + 1..], found: true } }
+        // Skip whole groups without reading past the end. Search the
+        // first group that might contain ch in byte order.
+        var pos = 0
+        while pos >= 0 && pos <= text.len - 8 {
+            let group = text[pos..pos + 8]
+            if group[0] == ch || group[1] == ch || group[2] == ch || group[3] == ch ||
+                group[4] == ch || group[5] == ch || group[6] == ch || group[7] == ch { break }
+            pos += 8
         }
-        return zeroed(Match)
+        for i in pos..text.len {
+            if text[i] == ch { return i }
+        }
+        return -1
     }
+    // Two bytes cover common separators such as CRLF and "::".
+    if pattern.len == 2 {
+        let first = pattern[0]
+        let second = pattern[1]
+        for pos in 0..text.len - 1 {
+            if text[pos] == first && text[pos + 1] == second { return pos }
+        }
+        return -1
+    }
+    // Near matches in a split cursor need no preprocessing.
     if pattern.len <= 8 {
         for pos in 0..text.len {
             if pattern.len > text.len - pos { break }
-            if text[pos] == pattern[0] && text[pos..pos + pattern.len] == pattern {
-                return Match { before: text[..pos], after: text[pos + pattern.len..], found: true }
+            if pos == 16 { return locate_many(text, pattern, pos) }
+            let next = pos + pattern.len
+            if text[pos] == pattern[0] && text[pos..next] == pattern {
+                return pos
             }
         }
-        return zeroed(Match)
+        return -1
     }
+    if text[..pattern.len] == pattern { return 0 }
+    locate_many(text, pattern, 1)
+}
+
+// Use the last byte in the window to rule out starts. If that byte
+// occurs nowhere in the pattern, every overlapping start fails too.
+// Two bytes can share a bit, which only costs a shorter advance.
+fn locate_many(text: str, pattern: str, start: i64) -> i64 {
+    let width = pattern.len
+    let stop = text.len - width
+    if width < 1 || start > stop { return -1 }
+    let last = width - 1
+    let end = pattern[last]
+    let first = pattern[0]
+    var pos = start
+    var seen = 0
+    for c in pattern { seen = seen | (1 << (c as i64 & 63)) }
+    while 0 <= pos <= stop {
+        let edge = text[pos + last]
+        if edge == end && text[pos] == first {
+            if text[pos..pos + width] == pattern { return pos }
+            // Only bounded patterns can afford another full comparison
+            // at every byte. On a long near-match resume with two-way
+            // search at the next untested start to keep total work linear.
+            if width > 8 { break }
+        }
+        if (seen & (1 << (edge as i64 & 63))) == 0 { pos += width } else { pos += 1 }
+    }
+    if pos >= stop { return -1 }
     let rest = pattern[1..]
     let left = maximal_suffix(pattern, rest, false)
     let right = maximal_suffix(pattern, rest, true)
     let factor = if left.suffix.len <= right.suffix.len { left } else { right }
-    two_way(text, pattern, factor.suffix, factor.period)
+    two_way(text, pattern, factor.suffix, factor.period, pos + 1)
 }
 
 fn repeats_at(pattern: str, cut: i64, period: i64) -> bool {
@@ -141,7 +188,7 @@ fn repeats_at(pattern: str, cut: i64, period: i64) -> bool {
         pattern[..cut] == pattern[period..period + cut]
 }
 
-fn two_way(text: str, pattern: str, suffix: str, period: i64) -> Match {
+fn two_way(text: str, pattern: str, suffix: str, period: i64, start: i64) -> i64 {
     let last = text.len - pattern.len
     let cut = pattern.len - suffix.len
     var jump = period
@@ -152,7 +199,7 @@ fn two_way(text: str, pattern: str, suffix: str, period: i64) -> Match {
         jump = suffix.len + 1
         if cut > jump { jump = cut }
     }
-    var pos = 0
+    var pos = start
     var known = 0
     // A mismatch on the right rules out each intervening start. A
     // complete right half lets us remember the overlap after a shift.
@@ -171,30 +218,41 @@ fn two_way(text: str, pattern: str, suffix: str, period: i64) -> Match {
             if at < known { break }
             if pattern[at] != window[at] { equal = false; break }
         }
-        if equal { return Match { before: text[..pos], after: text[pos + pattern.len..], found: true } }
+        if equal { return pos }
         pos += jump
         known = overlap
     }
-    zeroed(Match)
+    -1
 }
 
 // Return the first byte offset, or None if the pattern is absent.
 // > println(index_of("go go", "go"), index_of("go", "stop"))
 pub fn index_of(text: str, pattern: str) -> Option(i64) {
     let hit = locate(text, pattern)
-    if !hit.found { return None }
-    Some(hit.before.len)
+    if hit < 0 { return None }
+    Some(hit)
 }
 
 // An empty pattern is present even in empty text.
 // > println(contains("14,28", ","))
-pub fn contains(text: str, pattern: str) -> bool { locate(text, pattern).found }
+pub fn contains(text: str, pattern: str) -> bool { locate(text, pattern) >= 0 }
 
 // Count the non-overlapping matches that replace would visit. The empty
 // pattern matches every character boundary, including both endpoints.
 pub fn count(text: str, pattern: str) -> i64 {
-    var n = if pattern.len == 0 { 1 } else { -1 }
-    for _ in split(text, pattern) { n += 1 }
+    if pattern.len == 0 {
+        var n = 1
+        for _ in chars(text) { n += 1 }
+        return n
+    }
+    var rest = text
+    var n = 0
+    while rest.len >= pattern.len {
+        let hit = locate(rest, pattern)
+        if hit < 0 || hit > rest.len - pattern.len { break }
+        rest = rest[hit + pattern.len..]
+        n += 1
+    }
     n
 }
 
@@ -357,13 +415,14 @@ pub fn next(cursor: *Parts) -> Option(str) {
 }
 
 fn next_field(cursor: *Parts, text: str) -> Option(str) {
-    let hit = locate(text, cursor.separator)
-    if !hit.found {
+    let separator = cursor.separator
+    let hit = locate(text, separator)
+    if hit < 0 || hit > text.len - separator.len {
         cursor.mode = 0
         return Some(text)
     }
-    cursor.rest = hit.after
-    let field = hit.before
+    cursor.rest = text[hit + separator.len..]
+    let field = text[..hit]
     if cursor.mode == LINES && field.len > 0 && field[field.len - 1] == '\r' {
         return Some(field[..field.len - 1])
     }
