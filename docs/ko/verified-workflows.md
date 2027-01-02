@@ -83,6 +83,32 @@ out/jihoop check --trust-summary examples/count_equivalence.jhp
 소스를 Core와 목표로 옮기는 과정에서는 여전히 컴파일러를 신뢰합니다.
 [최적화한 Core 프로그램](optimization.md)의 동작은 별도로 검사합니다.
 
+## 처음으로 다른 위치 찾기
+
+[공통 접두 구간 예제](../../examples/verified_common_prefix.jhp)에서는
+읽기 전용 슬라이스 두 개를 비교합니다. 두 슬라이스의 길이가 다르거나
+일부가 겹쳐도 됩니다.
+`common_prefix`는 앞에서부터 값이 같은 구간의 길이 `i`와 더 짧은 입력의
+길이 `end`를 `[i, end]`로 반환합니다. 반복문은 `i` 앞의 값이 모두 같다는
+불변식을 유지합니다. 계약의 마지막 `forall`은 `end` 미만인 위치만 다루며
+그 범위에 `i`가 있으면 두 값이 달라야 한다고 명시합니다. 덕분에 입력
+범위를 벗어나지 않고 더 긴 공통 접두 구간이 없음을 증명합니다.
+
+예제를 실행하고 앞에서 빌드한 검사기로 증명을 다시 확인해 보세요.
+
+```sh
+out/jihoop run examples/verified_common_prefix.jhp
+out/jihoop check --vc-core out/prefix.jvir examples/verified_common_prefix.jhp
+out/jihoop check --vc-proof out/prefix.jvc examples/verified_common_prefix.jhp
+out/jproof out/prefix.jvc out/prefix.jvir
+```
+
+실행하면 `[2, 3]`과 `1 -1 0`이 차례로 나옵니다. 첫 번째 비교에서 서로
+다른 두 값은 부호 있는 64비트 정수의 최댓값과 최솟값입니다. `compare`는
+`i < end`로 두 값을 안전하게 읽을 수 있음을 증명하고, 오버플로를 피하려고
+두 값을 직접 비교합니다. `i == end`이면 길이로 순서를 정합니다. 앞부분이
+같으면 짧은 쪽이 먼저 오고, 빈 입력 두 개는 서로 같습니다.
+
 ## 필요한 성질로 예제 찾기
 
 | 증명하거나 확인할 성질 | 예제 |

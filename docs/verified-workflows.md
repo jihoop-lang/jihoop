@@ -82,6 +82,31 @@ The last command reports the rules each theorem uses. This comparison
 still relies on the compiler to translate source into Core and goals.
 Checking an [optimized Core program](optimization.md) is a separate step.
 
+## Find the first difference
+
+The [common prefix example](../examples/verified_common_prefix.jhp)
+compares two read-only slices. They can overlap or have different lengths.
+`common_prefix` returns `[i, end]`, where `i` is the number of matching
+initial words and `end` is the shorter length. The loop maintains
+equality before `i`. The final `forall` ranges over positions below
+`end` and requires a mismatch at `i` if it lies in that range. This
+proves the prefix is maximal without reading past either input.
+
+Run the example and replay its proof with the checker built above.
+
+```sh
+out/jihoop run examples/verified_common_prefix.jhp
+out/jihoop check --vc-core out/prefix.jvir examples/verified_common_prefix.jhp
+out/jihoop check --vc-proof out/prefix.jvc examples/verified_common_prefix.jhp
+out/jproof out/prefix.jvc out/prefix.jvir
+```
+
+The program prints `[2, 3]` and then `1 -1 0`. The first comparison
+reaches the largest and smallest signed words. `compare` uses `i < end`
+to justify both reads and compares the words directly to avoid overflow.
+When `i == end`, lengths decide the order. A proper prefix comes first
+and two empty inputs compare equal.
+
 ## Pick the property you need
 
 | Goal | Working example |
