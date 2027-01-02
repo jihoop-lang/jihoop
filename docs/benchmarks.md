@@ -2,6 +2,56 @@
 
 ## Editor requests, dispatch and safety checks
 
+### Compiler and editor at `4030b9d1`
+
+On 2 January 2027 we compared two stage 1 compilers on x86-64 Linux,
+pinned to CPU 2 of an AMD EPYC 9V74. We discarded one warmup pair,
+then alternated which version went first. The table shows the median
+of each column and how often `4030b9d1` finished sooner within a pair.
+
+The [compiler check](../bench/results/checked-programs/compiler-4030b9d1.json)
+times the entire `check --offline` process over the same `f7860135`
+source tree and standard library. The [editor runs](../bench/results/checked-programs/editor-4030b9d1.json)
+include server startup, opening a file, processing the requests and
+reading the replies. Each navigation case checks 1,024 replies.
+
+| Input | Pairs | `f7860135` (ms) | `4030b9d1` (ms) | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Compiler source | 11 | 5,700.190 | 2,611.031 | 11/11 |
+| One edit | 7 | 25.022 | 25.080 | 5/7 |
+| 257 edits in one batch | 7 | 44.345 | 25.198 | 7/7 |
+| 2,049 edits in one batch | 7 | 1,287.587 | 53.710 | 7/7 |
+| 12,001 edits in one batch | 7 | 33,379.716 | 152.705 | 7/7 |
+| Go to definition, 64 uses | 7 | 27.440 | 26.210 | 4/7 |
+| Go to definition, 65,536 uses | 7 | 693.150 | 288.157 | 7/7 |
+| Go to definition, 8,192 uses on one line | 7 | 813.756 | 76.067 | 7/7 |
+
+A single edit took about 25 ms with either build. The 12,001-edit
+case renames one Korean identifier throughout a file with CRLF line
+endings, in a single request. The size of the batch matters.
+
+To reproduce, run these commands from the `4030b9d1` checkout. Choose
+an available CPU on your machine.
+
+```sh
+for rev in f7860135 4030b9d1; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+old=out/perf/f7860135/out/jihoop
+tested=out/perf/4030b9d1/out/jihoop
+"$tested" build --offline bench/editor.jhp -o out/editor-current
+"$tested" build --offline bench/names.jhp -o out/check-current
+out/editor-current "$old" --current "$tested" --cpu 2 --repeats 7 \
+  --json out/editor-4030b9d1.json
+JIHOOP_LIB="$PWD/out/perf/f7860135/lib" out/check-current "$old" --current "$tested" \
+  --cpu 2 --repeats 11 --source out/perf/f7860135/compiler/main.jhp --json out/compiler-4030b9d1.json
+```
+
+### Earlier measurements
+
 **Checking Jihoop itself** used the same `f7860135` compiler source
 and standard library for both builds. The [nine-trial median](../bench/results/checked-programs/compiler-cpu2.json)
 for `check --offline` fell from 6.378 s at `f7860135` to 4.243 s at

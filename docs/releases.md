@@ -1,5 +1,40 @@
 # Release notes
 
+## Unreleased
+
+To try these changes on x86-64 or AArch64 Linux, build the compiler
+from the repository root and use it in the current shell.
+
+```sh
+./bootstrap/stage1
+export PATH="$PWD/out:$PATH"
+```
+
+- **Check a draft and review fixes.** Pipe the unsaved file into
+  `jihoop check --stdin-file src/main.jhp` to keep the project's import
+  paths and proof requirements. For a saved file, [preview a patch](compiler.md#preview-and-apply-fixes)
+  with `jihoop fix src/main.jhp`. The [editor action](compiler.md#fix-all-in-the-current-file)
+  checks the current document before offering the edits.
+- **Edit Unicode text.** The [interactive prompt](compiler.md#interactive-prompt)
+  moves and erases a whole grapheme at a time, including Hangul jamo
+  and joined emoji. Use [`std.grapheme.clusters`](../examples/script/graphemes.jhp)
+  to walk the same boundaries without copying the input.
+- **Check more bounds across helpers.** The compiler tracks bounds through
+  [nested loops and chains of calls](optimization.md#bounds-checks).
+  Try `jihoop check --timings examples/verified_common_prefix.jhp` to see
+  the cost of proving [where two slices first differ](verified-workflows.md#find-the-first-difference).
+- **Run project checks.** Use `jihoop fmt --check --recursive src tests`
+  on native hosts. Save [JUnit XML and JSON](testing.md#save-test-results)
+  in the same test run with `--report-junit tests.xml --report-json results.json`.
+- **Use the standard library.** Build an index for repeated
+  [JSON lookups](api.md#decode-json) with `json.collect`. On [WASI](targets.md#webassembly),
+  `std.time` uses the host's clock and timer services. The Node runner
+  provides them. The browser playground has no timer support yet.
+
+The [benchmarks](benchmarks.md) include raw measurements for editor
+requests, compiler checks, dense integer `match`, text search and JSON,
+including small inputs where a change took longer.
+
 ## 0.33.0 — recovery line
 
 Jihoop resumes the established `.jhp` systems and proof language from

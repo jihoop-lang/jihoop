@@ -2,6 +2,56 @@
 
 ## 편집기 요청, 분기 실행과 안전성 검사
 
+### `4030b9d1`에서의 컴파일러와 편집기 성능
+
+2027년 1월 2일 x86-64 Linux에서 두 1단계 컴파일러를 AMD EPYC 9V74의
+CPU 2에 고정했습니다. 한 쌍을 예열에 쓴 뒤 어느 쪽을 먼저 실행할지 번갈아
+바꿨습니다. 표에는 각 버전의 중앙값과 같은 쌍에서 `4030b9d1`이 더 빨리
+끝난 횟수를 실었습니다.
+
+[컴파일러 검사](../../bench/results/checked-programs/compiler-4030b9d1.json)는
+같은 `f7860135` 소스와 표준 라이브러리를 대상으로 `check --offline`
+프로세스 전체 시간을 잰 결과입니다. [편집기 측정](../../bench/results/checked-programs/editor-4030b9d1.json)에는
+서버 시작, 파일 열기, 요청 처리와 응답 읽기가 포함됩니다.
+정의로 이동하는 각 항목에서는 응답 1,024개를 확인합니다.
+
+| 입력 | 측정 쌍 | `f7860135` (ms) | `4030b9d1` (ms) | 시간이 줄어든 쌍 |
+| --- | ---: | ---: | ---: | ---: |
+| 컴파일러 소스 | 11 | 5,700.190 | 2,611.031 | 11/11 |
+| 편집 1건 | 7 | 25.022 | 25.080 | 5/7 |
+| 편집 257건 일괄 적용 | 7 | 44.345 | 25.198 | 7/7 |
+| 편집 2,049건 일괄 적용 | 7 | 1,287.587 | 53.710 | 7/7 |
+| 편집 12,001건 일괄 적용 | 7 | 33,379.716 | 152.705 | 7/7 |
+| 정의로 이동, 사용처 64곳 | 7 | 27.440 | 26.210 | 4/7 |
+| 정의로 이동, 사용처 65,536곳 | 7 | 693.150 | 288.157 | 7/7 |
+| 정의로 이동, 한 줄에 사용처 8,192곳 | 7 | 813.756 | 76.067 | 7/7 |
+
+편집 1건은 양쪽 모두 약 25ms가 걸렸습니다. 편집 12,001건은 CRLF 줄바꿈을
+쓰는 파일에서 한글 식별자 하나가 등장하는 모든 위치를 요청 하나로 바꾸는
+경우입니다. 한 번에 바꾸는 위치 수에 따라 효과가 달라집니다.
+
+재현하려면 `4030b9d1`에서 아래 명령을 실행하세요. CPU 번호는 실행 환경에
+맞게 바꾸세요.
+
+```sh
+for rev in f7860135 4030b9d1; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+old=out/perf/f7860135/out/jihoop
+tested=out/perf/4030b9d1/out/jihoop
+"$tested" build --offline bench/editor.jhp -o out/editor-current
+"$tested" build --offline bench/names.jhp -o out/check-current
+out/editor-current "$old" --current "$tested" --cpu 2 --repeats 7 \
+  --json out/editor-4030b9d1.json
+JIHOOP_LIB="$PWD/out/perf/f7860135/lib" out/check-current "$old" --current "$tested" \
+  --cpu 2 --repeats 11 --source out/perf/f7860135/compiler/main.jhp --json out/compiler-4030b9d1.json
+```
+
+### 이전 측정
+
 **컴파일러 자체를 검사할 때**는 원본 `f7860135`의 컴파일러 소스와 표준
 라이브러리를 두 빌드에 똑같이 사용했습니다. `check --offline`의
 [9회 측정 중앙값](../../bench/results/checked-programs/compiler-cpu2.json)은

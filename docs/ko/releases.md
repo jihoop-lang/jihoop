@@ -1,5 +1,40 @@
 # 릴리스 노트
 
+## 개발 버전
+
+x86-64 또는 AArch64 Linux에서 아래 변경을 확인하려면 저장소 루트에서
+컴파일러를 빌드하고 현재 셸의 경로에 추가하세요.
+
+```sh
+./bootstrap/stage1
+export PATH="$PWD/out:$PATH"
+```
+
+- **저장 전 코드를 검사하세요.** `jihoop check --stdin-file src/main.jhp`의
+  표준 입력으로 코드를 보내면 프로젝트의 import 경로와 증명 조건을 유지합니다.
+  저장한 파일은 `jihoop fix src/main.jhp`로 [패치를 미리 볼 수 있습니다](compiler.md#수정-제안-미리-보고-적용하기).
+  [편집기의 모두 수정](compiler.md#현재-파일의-오류-모두-수정)도 현재 문서를 검사한 뒤 수정안을 제시합니다.
+- **한글과 이모지를 한 글자씩 편집하세요.** [대화형 입력](compiler.md#대화형-입력)에서
+  자모를 조합한 글자나 이어진 이모지를 한 번에 건너뛰거나 지울 수 있습니다.
+  [`std.grapheme.clusters`](../../examples/script/graphemes.jhp)는 입력을 복사하지 않고
+  같은 단위로 문자열을 순회합니다.
+- **여러 함수를 거쳐도 범위를 추적합니다.** 컴파일러가 [중첩 루프와 함수 호출](optimization.md#범위-검사)을
+  따라 값의 범위를 확인합니다. `jihoop check --timings examples/verified_common_prefix.jhp`로
+  [두 슬라이스가 처음으로 다른 위치](verified-workflows.md#처음으로-다른-위치-찾기)를
+  증명할 때 단계별로 걸리는 시간을 확인하세요.
+- **프로젝트의 서식과 테스트 결과를 확인하세요.** 네이티브 환경에서
+  `jihoop fmt --check --recursive src tests`로 하위 디렉터리까지 검사합니다.
+  테스트할 때 `--report-junit tests.xml --report-json results.json`을
+  함께 쓰면 [JUnit XML과 JSON](testing.md#테스트-결과-저장하기)을 한 번에 저장합니다.
+- **표준 라이브러리를 활용하세요.** [JSON 원소를 반복해서 조회](api.md#json-읽기)할 때는
+  `json.collect`로 색인을 만들 수 있습니다. [WASI](targets.md#webassembly)에서
+  `std.time`은 호스트의 시계와 타이머를 사용합니다. Node 실행기에서 사용할 수
+  있으며 브라우저 플레이그라운드는 아직 지원하지 않습니다.
+
+[벤치마크](benchmarks.md)에서 편집기 요청, 컴파일러 검사, 연속된 정수 키를
+쓰는 `match`, 텍스트 검색과 JSON 처리 시간을 비교할 수 있습니다.
+작은 입력에서 시간이 더 걸린 경우도 포함해 측정값과 재현 명령을 실었습니다.
+
 ## 0.33.0 — 복구 계열
 
 Jihoop은 `v0.29.0`과 이후 호환 유지보수 커밋 네 개를 기반으로 기존
