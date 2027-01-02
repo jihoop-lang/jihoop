@@ -1219,6 +1219,10 @@ jihoop doc --ko std.slice.get
 WASI에서는 `lib/`가 있는 디렉터리를 미리 여세요. `--ko`를 써도 소스 주석과
 함수 선언은 원문으로 나옵니다.
 
+`jihoop doc --ko std.number.checked_dvi`처럼 철자를 잘못 입력하면
+표준 오류로 `jihoop doc --ko std.number.checked_div`를 제안하고 종료 상태 1을
+반환합니다. `doc`과 `help`는 비슷한 공개 이름이 하나일 때만 명령을 제안합니다.
+
 `jihoop search sum types`는 줄이 바뀌어도 하나의 구절을 그대로 검색합니다. ASCII
 영문자는 대소문자를 구분하지 않습니다. `|>` 같은 기호와 `-O3` 같은 컴파일러 옵션도
 검색됩니다. 일치하는 페이지는 여는 명령과 함께 한 번씩 나타납니다. 본문보다

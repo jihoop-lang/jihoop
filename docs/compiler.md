@@ -1245,6 +1245,11 @@ Lookups ignore the current project. Use `JIHOOP_LIB` to choose another
 installation, or preopen a directory containing `lib/` on WASI.
 `--ko` keeps the source comments and signatures in the original language.
 
+For a typo such as `jihoop doc std.number.checked_dvi`, the compiler
+suggests `jihoop doc std.number.checked_div` on standard error and returns
+status 1. Both `doc` and `help` suggest a command only when a single
+public path matches the correction.
+
 `jihoop search sum types` searches for one literal phrase, including
 across line wraps. ASCII letters match either case. Symbols such as
 `|>` and compiler options such as `-O3` work too. Each matching page
