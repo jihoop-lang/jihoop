@@ -28,6 +28,70 @@ fn span(value: *json.Value, line: i64, column: i64, offset: i64, length: i64) {
     expect_equal(json.integer(json.field(value, "length")), length)
 }
 
+// Keep the source location in bytes even when the displayed prefix is
+// clipped, contains tabs, or needs one replacement per invalid byte.
+fn excerpt(ctx: *Context, prefix: str, suffix: str, shown: str, indent: str) {
+    let source = format(ctx.mem, f"{prefix}missing{suffix}\r\n")
+    let result = feed(ctx, [ctx.compiler, "check", "--diagnostics-json", "-"], source)
+    expect_equal(result.code, 1)
+    span(json.decode(ctx.mem, result.stdout), 1, prefix.len + 1, prefix.len, 7)
+    let header = format(ctx.mem, f"<stdin>:1:{prefix.len + 1}: error: unknown name missing")
+    expect_equal(result.stderr, format(ctx.mem, f"{header}\n  | {shown}\n  | {indent}^ [JH1010]\n"))
+}
+
+// Measure the sanitized display of Korean, accents, flags, emoji and tabs.
+pub fn test_caret_clusters(ctx: *Context) {
+    let widths = [4, 2, 1, 1, 2, 2, 2, 2, 2]
+    for i, text in ["한글", "한", "e᪰", "a⃐", "🇰🇷", "👍🏽", "☝🏿", "✈️", "1️⃣"] {
+        let prefix = format(ctx.mem, f"\t/*{text}*/")
+        let spaces = repeat(ctx.mem, " ", 4 + widths[i])
+        excerpt(ctx, prefix, "", format(ctx.mem, f"{prefix}missing"), format(ctx.mem, f"\t{spaces}"))
+    }
+    // The joiner is still displayed as '?', separating two wide emoji.
+    excerpt(ctx, "/*👩‍💻*/", "", "/*👩?💻*/missing", repeat(ctx.mem, " ", 9))
+    let controls: str = "\x00\x1b\xc2\x9f\xd8\x9c\xe2\x80\xae\xe2\x81\xa6\xef\xbb\xbf"
+    excerpt(ctx, format(ctx.mem, f"/*{controls}*/"), "", "/*???????*/missing", repeat(ctx.mem, " ", 11))
+    excerpt(ctx, "/*\x80\xc0\xed\xa0\x80*/", "", "/*?????*/missing", repeat(ctx.mem, " ", 9))
+}
+
+// A cut at any byte inside a cluster must discard the complete cluster.
+pub fn test_caret_edges(ctx: *Context) {
+    let lead = repeat(ctx.mem, "a", 24)
+    for item in ["e᪰", "한", "🇰🇷", "👍🏽", "✈️", "👩‍💻"] {
+        let text = str(item)
+        for cut in 1..text.len {
+            let tail = repeat(ctx.mem, "b", 78 - text.len + cut)
+            let prefix = format(ctx.mem, f"/*{lead}{text}{tail}*/")
+            excerpt(ctx, prefix, "", format(ctx.mem, f"...{tail}*/missing"), repeat(ctx.mem, " ", tail.len + 5))
+            let pad = repeat(ctx.mem, "a", 150 - cut)
+            let suffix = format(ctx.mem, f" /*{pad}{text}*/")
+            excerpt(ctx, "", suffix, format(ctx.mem, f"missing /*{pad}..."), "")
+        }
+    }
+    // Keep a complete pair exactly at either boundary.
+    let tail = repeat(ctx.mem, "b", 70)
+    let prefix = format(ctx.mem, f"/*{lead}🇰🇷{tail}*/")
+    excerpt(ctx, prefix, "", format(ctx.mem, f"...🇰🇷{tail}*/missing"), repeat(ctx.mem, " ", 77))
+    let pad = repeat(ctx.mem, "a", 142)
+    excerpt(ctx, "", format(ctx.mem, f" /*{pad}🇰🇷*/"), format(ctx.mem, f"missing /*{pad}🇰🇷..."), "")
+}
+
+// A single oversized cluster cannot force a scan or display of the full line.
+pub fn test_caret_budget(ctx: *Context) {
+    let marks = repeat(ctx.mem, "᪰", 8192)
+    let left = format(ctx.mem, f"/*e{marks}*/")
+    let right = format(ctx.mem, f"/*a{marks}*/")
+    excerpt(ctx, left, right, "...*/missing/*...", "     ")
+    let flags = repeat(ctx.mem, "🇰🇷", 4096)
+    excerpt(ctx, format(ctx.mem, f"/*{flags}*/"), "", "...*/missing", "     ")
+    // The rejected variation selector is part of the omitted cluster.
+    let source = format(ctx.mem, f"let e{marks}\xef\xb8\x8f = 1")
+    let result = feed(ctx, [ctx.compiler, "check", "-"], source)
+    expect_equal(result.code, 1)
+    expect(contains(result.stderr, "invalid identifier character U+FE0F"))
+    expect(ends_with(result.stderr, "\n  | ... = 1\n  | ^\n"))
+}
+
 // Apply exactly the replacement and byte range that a client received.
 fn repaired(ctx: *Context, source: str, result: *json.Value, expected: str) {
     let fix = json.field(result, "fix")
