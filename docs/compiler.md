@@ -121,6 +121,11 @@ the child exits. If the host restricts this, use `build` and run the saved binar
 failures with status 1 and usage errors with status 2. A successful
 `run` passes through the program's own status.
 
+If you mistype a long option for `check`, `run`, `build` or `emit-core`,
+the compiler suggests a spelling when it finds a single close match for
+that command. For example, `jihoop check --verfiied hello.jhp` suggests
+`--verified` and exits with status 2. Correct the command and run it again.
+
 `check --lib` accepts a standalone library or the entry in a project.
 It checks ordinary function bodies, constants and proofs. A declared
 entry point still needs a valid signature. The checker visits every member

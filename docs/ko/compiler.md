@@ -122,6 +122,11 @@ out/jihoop check --stdin-file examples/packages/src/main.jhp < examples/packages
 `build`로 저장한 바이너리를 실행하세요. 소스나 입출력 오류의 종료 상태는 1, 사용법
 오류는 2입니다. `run`이 성공하면 실행한 프로그램의 종료 상태를 그대로 전달합니다.
 
+`check`, `run`, `build`, `emit-core`에서 긴 옵션 이름을 잘못 입력하면
+그 명령에서 쓸 수 있는 비슷한 옵션이 하나일 때 올바른 철자를 알려 줍니다.
+예를 들어 `jihoop check --ko --verfiied hello.jhp`는 `--verified`를 제안하고
+종료 상태 2를 반환합니다. 옵션을 고쳐서 다시 실행하세요.
+
 `check --lib`는 단일 라이브러리나 프로젝트 진입점을 받습니다. 일반 함수 본문,
 상수와 증명을 검사합니다. 진입점을 선언했다면 시그니처가 유효해야 합니다.
 매개변수화된 모듈의 멤버는 모두 검사합니다. 제네릭 런타임 함수의 본문은
