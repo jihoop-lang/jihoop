@@ -253,13 +253,18 @@ match regex.compile(mem, `#\d+`) {
 
 [`std.regex`](../../lib/std/regex.jhp)는 패턴을 아레나에 한 번 컴파일합니다.
 문법 오류가 있으면 0부터 센 바이트 위치 `offset`과 설명 `message`를 돌려줍니다.
-컴파일한 정규식은 검색에 필요한 메모리를 재사용합니다. 정규식을 쓰는 동안
-아레나를 유지하고 여러 스레드에서 동시에 검색할 때는 스레드마다 따로 컴파일하세요.
+컴파일한 정규식은 검색에 필요한 메모리를 재사용합니다. 동시에 검색하려면
+`prepare(mem, pattern)`으로 한 번 컴파일한 뒤 각 스레드에서
+`matcher(local_mem, program)`으로 검색기를 따로 만드세요. 모든 검색기가
+끝날 때까지 프로그램의 아레나를 유지하세요. `compile`은 한 아레나에서 두 단계를 수행합니다.
 
 - `is_match(re, text)`는 입력 어디든 일치하는 부분이 있는지 확인합니다.
   `^`와 `$`는 전체 입력의 처음과 끝을 뜻합니다. `find(re, text)`의 반환 타입은
   `Option(Match)`입니다. 가장 왼쪽에서 시작하는 결과를 고르고 시작 위치가
   같으면 패턴에 적힌 순서를 따릅니다.
+- `full_match(re, text)`는 입력 전체와 일치하는 경로가 있는지 검사합니다.
+  `a|ab`로 `ab`를 검색하면 `find`는 `a`를 반환하고 `full_match`는 `ab`로 성공합니다.
+  `full_captures(mem, re, text)`는 전체가 일치한 경로의 그룹을 저장합니다.
 - `find_all(re, text)`는 서로 겹치지 않는 결과를 차례로 돌려줍니다.
   `hit.text`는 원본의 `text[hit.start..hit.end]`를 빌립니다. 빈 문자열이
   일치하면 유니코드 스칼라 하나만큼 전진합니다. 입력의 끝에서도 한 번 일치할 수
@@ -268,6 +273,12 @@ match regex.compile(mem, `#\d+`) {
   일치하면 0번에 전체 결과를 담고 여는 괄호 순서대로 그룹 번호를 붙입니다.
   한 번도 일치하지 않은 그룹은 `None`이고 빈 문자열을 캡처하면 시작 위치와
   끝 위치가 같은 `Some`입니다. 반복한 그룹에는 마지막 캡처가 남습니다.
+- `(?<id>\d+)` 또는 `(?P<id>\d+)`처럼 그룹에 중복 없는 ASCII 식별자를 붙이세요.
+  이름이 있는 그룹도 여는 괄호 순서대로 번호를 받습니다. `captures`나
+  `full_captures`의 결과에서 `named(re, groups, "id")`로 그룹을 찾습니다.
+  이름이 없거나 그룹이 일치하지 않으면 `None`입니다. `group_count(re)`는 0번을
+  제외한 그룹 수를 반환합니다. `group_index(re, name)`과 `group_name(re, index)`는
+  각각 번호와 이름을 `Option`으로 반환합니다.
 - `replace(mem, re, text, replacement)`는 일치하는 부분을 모두 `replacement`
   그대로 바꿔 `mem`에 복사합니다. `split(mem, re, text)`는 빈 필드까지
   포함한 목록을 `mem`에 저장하고 각 필드의 바이트는 원본에서 빌립니다.

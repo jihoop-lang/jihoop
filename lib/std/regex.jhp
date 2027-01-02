@@ -16,8 +16,22 @@ include "internal/regex_search.jhp"
 // The message is static. The offset counts bytes from the start of the pattern.
 pub struct RegexError { offset: i64, message: str }
 
-pub struct Regex {
+// Prepare one immutable program, then create a matcher in each worker.
+// The arena holding the program must outlive every matcher.
+pub struct Program {
     private entry: *Step
+    private steps: []Step
+    private groups: i64
+    private names: []str
+    private tests: i64
+    private forks: i64
+}
+
+pub struct Regex {
+    private code: *Program
+    private entry: *Step
+    private seen: [var]i64
+    private epoch: i64
     private current: Queue
     private following: Queue
     private stack: Queue
@@ -26,7 +40,7 @@ pub struct Regex {
 }
 
 // Compile once and reuse until mem is reset. The pattern itself can expire.
-// Use separate compiled expressions on concurrent threads.
+// Use prepare and matcher to share the program across threads.
 // > import std.arena { arena, release }
 // > import std.result { Ok }
 // > import std.regex { is_match }
@@ -34,6 +48,14 @@ pub struct Regex {
 // > if let Ok(re) = compile(mem, "[0-9]+") { println(is_match(re, "score 42")) }
 // > release(mem)
 pub fn compile(mem: *Arena, pattern: str) -> Result(*Regex, RegexError) {
+    match prepare(mem, pattern) {
+        Err(e) => Err(e)
+        Ok(code) => Ok(matcher(mem, code))
+    }
+}
+
+// Parse and compile without allocating mutable search queues.
+pub fn prepare(mem: *Arena, pattern: str) -> Result(*Program, RegexError) {
     if mem == null { return Err(RegexError { offset: 0, message: "missing arena" }) }
     if pattern.len > MAX_PATTERN {
         return Err(RegexError { offset: MAX_PATTERN, message: "pattern too long" })
@@ -44,7 +66,32 @@ pub fn compile(mem: *Arena, pattern: str) -> Result(*Regex, RegexError) {
     let expr = expression(&p, 0)
     if p.error.message.len != 0 { return Err(p.error) }
     if p.pos < pattern.len { return Err(RegexError { offset: p.pos, message: "unmatched ')'" }) }
-    Ok(program(mem, expr, p.groups))
+    Ok(program(mem, expr, p.groups, p.names))
+}
+
+// Allocate independent, reusable search storage for this program.
+pub fn matcher(mem: *Arena, code: *Program) -> *Regex { new_matcher(mem, code) }
+
+// Number of capturing parentheses, excluding the implicit group zero.
+pub fn group_count(re: *Regex) -> i64 {
+    if re == null || re.code == null { return 0 }
+    re.code.groups
+}
+
+pub fn group_name(re: *Regex, index: i64) -> Option(str) {
+    if re == null || re.code == null { return None }
+    let names = re.code.names
+    if index <= 0 || index >= names.len || names[index].len == 0 { return None }
+    Some(names[index])
+}
+
+pub fn group_index(re: *Regex, name: str) -> Option(i64) {
+    if re == null || re.code == null || name.len == 0 { return None }
+    let names = re.code.names
+    for i in 1..names.len {
+        if names[i] == name { return Some(i) }
+    }
+    None
 }
 
 // Byte range [start, end) and the corresponding borrowed view.
@@ -58,6 +105,10 @@ fn matched(text: str, start: i64, end: i64) -> Option(Match) {
 // Test for a match anywhere. Use ^ and $ to anchor the whole input.
 pub fn is_match(re: *Regex, text: str) -> bool { search(re, text, 0, false) >= 0 }
 
+// Require a path that consumes the entire input, even if a higher-priority
+// alternative would accept a shorter prefix.
+pub fn full_match(re: *Regex, text: str) -> bool { run_search(re, text, 0, false, true) >= 0 }
+
 // Return the leftmost match. At the same start, try alternatives in pattern order.
 pub fn find(re: *Regex, text: str) -> Option(Match) {
     let end = search(re, text, 0, false)
@@ -69,7 +120,23 @@ pub fn find(re: *Regex, text: str) -> Option(Match) {
 // An absent group is None, an empty group is Some. No match yields an empty list.
 // Only the list belongs to mem. The text views still borrow the input.
 pub fn captures(mem: *Arena, re: *Regex, text: str) -> []Option(Match) {
-    let end = search(re, text, 0, true)
+    snapshot(mem, re, text, search(re, text, 0, true))
+}
+
+// Like captures, but require a path that consumes the whole input.
+pub fn full_captures(mem: *Arena, re: *Regex, text: str) -> []Option(Match) {
+    snapshot(mem, re, text, run_search(re, text, 0, true, true))
+}
+
+// Look up a participating group in a saved result from the same expression.
+pub fn named(re: *Regex, groups: []Option(Match), name: str) -> Option(Match) {
+    if let Some(i) = group_index(re, name) {
+        if i >= 0 && i < groups.len { return groups[i] }
+    }
+    None
+}
+
+fn snapshot(mem: *Arena, re: *Regex, text: str, end: i64) -> []Option(Match) {
     if end < 0 { return zeroed([]Option(Match)) }
     let slots = re.best.slots
     let result = alloc_slice(Option(Match), mem, 1 + slots.len / 2)

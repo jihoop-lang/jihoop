@@ -248,12 +248,17 @@ match regex.compile(mem, `#\d+`) {
 
 [`std.regex`](../lib/std/regex.jhp) compiles a pattern once in an arena.
 A syntax error reports a zero-based byte `offset` and a `message`.
-The expression owns reusable work space. Keep its arena alive and use a
-separate expression on each concurrent thread.
+The expression owns reusable work space. Keep its arena alive. For concurrent
+searches, compile once with `prepare(mem, pattern)` and create one
+`matcher(local_mem, program)` per worker. The immutable program must outlive
+every matcher. `compile` combines these two steps in a single arena.
 
 - `is_match(re, text)` searches anywhere. Use `^` and `$` for the start
   and end of the entire input. `find(re, text)` returns `Option(Match)`.
   The earliest start wins, then alternatives in pattern order.
+- `full_match(re, text)` requires a path that consumes the whole input.
+  For `a|ab` on `ab`, `find` returns `a` and `full_match` succeeds via `ab`.
+  `full_captures(mem, re, text)` saves the groups of that full match.
 - `find_all(re, text)` visits non-overlapping matches. Each `hit.text`
   borrows `text[hit.start..hit.end]`. An empty match advances by one
   Unicode scalar. The final boundary can match once. A malformed input
@@ -263,6 +268,12 @@ separate expression on each concurrent thread.
   opening parenthesis. A group that never participated gives `None`,
   and an empty capture gives `Some` with equal offsets. A repeated group
   retains its last capture.
+- Use `(?<id>\d+)` or `(?P<id>\d+)` to name a group. Names are unique
+  ASCII identifiers. Named and unnamed groups share numbering. Look up
+  `named(re, groups, "id")` in a result from `captures` or `full_captures`.
+  It returns `None` for an unknown or absent group. Inspect the pattern with
+  `group_count(re)` (excluding slot zero), `group_index(re, name)` and
+  `group_name(re, index)`. The two lookups return options.
 - `replace(mem, re, text, replacement)` copies the result into `mem`
   and inserts the replacement literally for every match.
   `split(mem, re, text)` stores the list in `mem`, borrowing the fields
