@@ -1,0 +1,64 @@
+// Workers share immutable instructions, names and class tables. Search
+// queues, cache states and the arena holding saved captures are per worker.
+import std.arena { arena, release, reset_arena }
+import std.atomic { load_acquire, store_release }
+import std.option { Some, None }
+import std.regex
+import std.result { Ok, Err }
+import std.thread
+
+struct Work {
+    program: *regex.Program
+    gate: *i64
+    input: str
+    expected: str
+    completed: i64
+}
+
+fn run(work: *Work) {
+    let local = arena()
+    defer release(local)
+    let output = arena()
+    defer release(output)
+    let re = regex.matcher(local, work.program)
+    let cached = regex.lazy_dfa(local, work.program)
+    while load_acquire(work.gate) == 0 {}
+    for _ in 0..1024 {
+        reset_arena(output)
+        if !regex.dfa_full_match(cached, work.input) || regex.dfa_is_match(cached, "--") { return }
+        let groups = regex.full_captures(output, re, work.input)
+        match regex.named(re, groups, "team") {
+            None => { return }
+            Some(hit) => { if hit.text != work.expected || hit.start != 0 { return } }
+        }
+        if regex.is_match(re, "no number") || !regex.is_match(re, work.input) { return }
+        work.completed += 1
+    }
+}
+
+fn main() -> i64 {
+    let shared = arena()
+    defer release(shared)
+    let program = match regex.prepare(shared, `(?<team>[\p{L}_]+)-(?<id>[0-9]+)`) {
+        Ok(p) => p
+        Err(_) => { return 1 }
+    }
+    let inputs: [4]str = ["서울-42", "Busan-107", "東京-9", "é_A-123"]
+    let teams: [4]str = ["서울", "Busan", "東京", "é_A"]
+    var jobs = zeroed([4]Work)
+    var threads = zeroed([4]thread.Thread)
+    var gate = 0
+    var started = 0
+    for i in 0..jobs.len {
+        jobs[i] = Work { program, gate: &gate, input: inputs[i], expected: teams[i], completed: 0 }
+        if thread.spawn(&threads[i], &jobs[i], run) <= 0 { break }
+        started += 1
+    }
+    store_release(&gate, 1)
+    var completed = 0
+    for i in 0..threads.len {
+        if i >= started { break }
+        if thread.join(&threads[i]) == 0 && jobs[i].completed == 1024 { completed += 1 }
+    }
+    if completed == jobs.len { 0 } else { 2 }
+}
