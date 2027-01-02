@@ -1,0 +1,485 @@
+// Decide whole-input predicates using the reachable part of the product
+// of two powerset automata. An NFA state here is a program counter only.
+// Save instructions and branch priorities cannot change full acceptance.
+import "../arena.jhp" as automata_memory
+import "../hashmap.jhp" as automata_map
+import "../slice.jhp" as automata_slice
+import "../sort/generic.jhp" as automata_sort
+import "../utf8.jhp" as automata_utf8
+
+// Cap both storage and work. A narrow graph can have very wide frontiers,
+// and a tiny pattern can require exponentially many distinct subsets.
+const MAX_STATES = 16384
+const MAX_TRANSITIONS = 1048576
+const MAX_POINTERS = 2097152
+const MAX_VISITS = 16777216
+const MAX_CUTS = 262144
+const MAX_RANGES = 1048576
+
+// Each instruction and each candidate range consumes work. Reject an
+// invalid charge without increasing the remaining budget.
+verified fn charge(remaining: i64, cost: i64) -> i64
+    ensures result == -1 || (0 <= result && result < remaining && result + cost == remaining)
+    ensures cost <= 0 || cost > remaining || result == remaining - cost
+{
+    if cost <= 0 || cost > remaining { return -1 }
+    remaining - cost
+}
+
+verified fn contradicts(relation: Relation, left: bool, right: bool) -> bool
+    ensures (relation != Equivalent || result == (left != right)) &&
+    (relation != Subset || result == (left && !right)) &&
+    (relation != Disjoint || result == (left && right))
+{
+    match relation {
+        Equivalent => left != right
+        Subset => left && !right
+        Disjoint => left && right
+    }
+}
+
+// A side with no pending instructions stays empty under every extension.
+// Collapse a pair to the dead sink if none of the remaining combinations
+// of acceptance bits can contradict the requested relation.
+verified fn settled(relation: Relation, left: bool, right: bool) -> bool
+    ensures !result || (!contradicts(relation, left, right) &&
+    !contradicts(relation, left, false) && !contradicts(relation, false, right) &&
+    !contradicts(relation, false, false))
+{
+    match relation {
+        Equivalent => !left && !right
+        Subset => !left
+        Disjoint => !left || !right
+    }
+}
+
+fn witness(decision: Decision) -> Result(Option(str), str) {
+    match decision {
+        Unknown(reason) => Err(reason)
+        Holds => Ok(None)
+        Refuted(text) => Ok(Some(text))
+    }
+}
+
+fn product_example(mem: *Arena, language: Language) -> Result(Option(str), str) {
+    witness(decide_language(mem, language.relation, language.left, language.right, null))
+}
+
+// Repetitions share predicates. Enumerate the extra boundaries of a
+// Unicode property or a case-closed range just once per comparison.
+struct Predicate { low: i64, high: i64, id: i64, folded: bool }
+
+fn predicate_hash(p: Predicate) -> i64 {
+    (p.low * 1000003 + p.high) * 100003 + p.id * 2 + (if p.folded { 1 } else { 0 })
+}
+
+struct Alphabet {
+    cuts: *vec.Vec(i64)
+    expanded: *automata_map.Map(Predicate, bool)
+    tests: *vec.Vec(Step)
+    test_cost: i64
+    words: bool
+    shortcuts: bool
+    lines: bool
+    start: bool
+    ranges: i64
+}
+
+// Keep one copy of each test for the small-alphabet fast path below.
+fn classify(alphabet: *Alphabet, pc: Step, cost: i64) {
+    if alphabet.tests.len > 62 { return }
+    for prior in vec.view(alphabet.tests) {
+        if prior.flags == pc.flags && prior.op == pc.op { return }
+    }
+    alphabet.test_cost += cost
+    vec.push(alphabet.tests, pc)
+}
+
+// A representative is the first scalar of a half-open interval on which
+// every consuming predicate and every right context test is constant.
+fn cut(alphabet: *Alphabet, cp: i64) {
+    if cp < 0 || cp > 0x10ffff || 0xd800 <= cp <= 0xdfff { return }
+    if alphabet.cuts.len <= MAX_CUTS { vec.push(alphabet.cuts, cp) }
+}
+
+fn interval(alphabet: *Alphabet, low: i64, high: i64, property: i64, folded: bool) {
+    if !folded && property == 0 {
+        cut(alphabet, low)
+        cut(alphabet, high + 1)
+        return
+    }
+    let id = if property < 0 { -property } else { property }
+    let key = Predicate { low, high, id, folded }
+    if !automata_map.put(alphabet.expanded, key, true) { return }
+    if id != 0 { ucdre.property_boundaries(id, folded, fn cp => cut(alphabet, cp)) }
+    else { ucdre.case_boundaries(low, high, fn cp => cut(alphabet, cp)) }
+}
+
+
+fn prepare_side(mem: *Arena, alphabet: *Alphabet, re: *Regex) -> Result(Side, str) {
+    if re == null || re.entry == null || re.code == null { return Err("missing regex") }
+    let steps = re.code.steps
+    let n = steps.len
+    let cost = alloc_slice(i64, mem, n)
+    for i in 0..steps.len {
+        let pc = steps[i]
+        let folded = (pc.flags & FLAG_I) != 0
+        if i >= cost.len || pc.id != i { return Err("invalid regex program") }
+        cost[i] = 1
+        match pc.op {
+            Literal(cp) => {
+                interval(alphabet, cp, cp, 0, folded)
+                classify(alphabet, pc, 1)
+            }
+            Dot => {
+                if (pc.flags & FLAG_S) == 0 { interval(alphabet, 10, 10, 0, false) }
+                classify(alphabet, pc, 1)
+            }
+            Class(head, _) => {
+                var r = head
+                while r != null {
+                    alphabet.ranges += 1
+                    if alphabet.ranges > MAX_RANGES { return Err("regex range limit reached") }
+                    cost[i] += 1
+                    if r.shortcut != 0 { alphabet.shortcuts = true }
+                    else { interval(alphabet, r.low, r.high, r.property, folded) }
+                    r = r.next
+                }
+                classify(alphabet, pc, cost[i])
+            }
+            Begin => {
+                alphabet.start = true
+                if (pc.flags & FLAG_M) != 0 { alphabet.lines = true }
+            }
+            End => { if (pc.flags & FLAG_M) != 0 { alphabet.lines = true } }
+            StartText => { alphabet.start = true }
+            EndText => {}
+            Boundary(_) => { alphabet.words = true }
+            Save(_) => {}
+            Fork => {}
+            Accept => {}
+            _ => { return Err("unsupported assertion or variable-width atom in regex analysis") }
+        }
+        if alphabet.cuts.len > MAX_CUTS { return Err("regex alphabet limit reached") }
+    }
+    Ok(Side { epoch: 0, cost, pending: step_set(mem, n), next: step_set(mem, n) })
+}
+
+// A single Unicode property can produce thousands of intervals but often
+// only two distinct transitions. Within a bounded prepass, merge intervals
+// whose truth vectors agree for every test, including word and line context.
+// A hash collision cannot merge symbols since the full bitset is the key.
+fn compact_alphabet(alphabet: *Alphabet, points: [var]i64) -> []i64 {
+    let tests = vec.view(alphabet.tests)
+    if tests.len > 62 || points.len < 32 || alphabet.test_cost * points.len > 524288 { return points }
+    let seen = automata_map.new(u64, bool, alphabet.cuts.mem,
+        fn k => ((k * 0x9e3779b97f4a7c15u64) >> 32) as i64, fn(a, b) => a == b)
+    var count = 0
+    for cp in points {
+        var bits = 0u64
+        if alphabet.words && word_code(cp) { bits = 1u64 }
+        if alphabet.lines && cp == 10 { bits = bits | 2u64 }
+        for i in 0..tests.len {
+            if consumes(&tests[i], cp) { bits = bits | (4u64 << i) }
+        }
+        if automata_map.put(seen, bits, true) && 0 <= count < points.len {
+            points[count] = cp
+            count += 1
+        }
+    }
+    if count < 1 || count > points.len { fatal("invalid regex partition") }
+    points[..count]
+}
+
+fn representatives(alphabet: *Alphabet) -> []i64 {
+    cut(alphabet, 0)
+    // Surrogates never occur in the input. Start a fresh interval on
+    // the far side even if a class has an endpoint inside the gap.
+    cut(alphabet, 0xe000)
+    if alphabet.lines { interval(alphabet, 10, 10, 0, false) }
+    if alphabet.words || alphabet.shortcuts {
+        for cp in 1..=128 {
+            if word_code(cp) != word_code(cp - 1) ||
+                shortcut('d', cp) != shortcut('d', cp - 1) ||
+                shortcut('s', cp) != shortcut('s', cp - 1) {
+                cut(alphabet, cp)
+            }
+        }
+    }
+    let points = vec.view(alphabet.cuts)
+    automata_sort.by(points, fn(a, b) => a < b)
+    var n = 0
+    var last = -1
+    for cp in points {
+        if cp != last && 0 <= n < points.len {
+            points[n] = cp
+            last = cp
+            n += 1
+        }
+    }
+    if n < 1 || n > points.len { fatal("invalid regex alphabet") }
+    compact_alphabet(alphabet, points[..n])
+}
+
+struct StepSet { marks: [var]i64, items: *vec.Vec(*Step) }
+
+fn step_set(mem: *Arena, n: i64) -> StepSet {
+    StepSet { marks: alloc_slice(i64, mem, n), items: vec.new(*Step, mem) }
+}
+
+fn enqueue(set: *StepSet, epoch: i64, pc: *Step) {
+    let id = pc.id
+    let marks = set.marks
+    if id < 0 || id >= marks.len { fatal("invalid regex instruction") }
+    if marks[id] == epoch { return }
+    marks[id] = epoch
+    vec.push(set.items, pc)
+}
+
+struct Side {
+    epoch: i64
+    cost: []i64
+    pending: StepSet
+    next: StepSet
+}
+
+// The current subset precedes all zero-width transitions at this position.
+// Delay closure until the next scalar (or EOF = -1) is known. This handles
+// boundaries in the middle of nullable loops and at either end of the word.
+fn advance_side(side: *Side, fuel: *i64, source: []*Step, prior: i64, cp: i64) -> Result(bool, str) {
+    side.epoch += 1
+    let epoch = side.epoch
+    let pending = &side.pending
+    let target = &side.next
+    vec.clear(pending.items)
+    vec.clear(target.items)
+    for pc in source { enqueue(pending, epoch, pc) }
+    let costs = side.cost
+    var i = 0
+    while i < pending.items.len {
+        let items = vec.view(pending.items)
+        if i < 0 || i >= items.len { return Err("invalid regex work queue") }
+        let pc = items[i]
+        i += 1
+        let id = pc.id
+        if id < 0 || id >= costs.len { return Err("invalid regex instruction") }
+        *fuel = charge(*fuel, costs[id])
+        if *fuel < 0 { return Err("regex analysis work limit reached") }
+        var follow = false
+        match pc.op {
+            Fork => { enqueue(pending, epoch, pc.alternate); follow = true }
+            Save(_) => { follow = true }
+            StartText => { follow = prior < 0 }
+            EndText => { follow = cp < 0 }
+            Begin => { follow = prior < 0 || ((pc.flags & FLAG_M) != 0 && prior == 10) }
+            End => { follow = cp < 0 || ((pc.flags & FLAG_M) != 0 && cp == 10) }
+            Boundary(positive) => {
+                follow = (word_code(prior) != word_code(cp)) == positive
+            }
+            Accept => { if cp < 0 { return Ok(true) } }
+            _ => {
+                if cp >= 0 && consumes(pc, cp) { enqueue(target, epoch, pc.first) }
+            }
+        }
+        if follow { enqueue(pending, epoch, pc.first) }
+    }
+    Ok(false)
+}
+
+// A set is keyed by the sorted, duplicate-free list of its instruction
+// numbers. The temporary arrays can be reused immediately after interning.
+fn ordered(side: *Side) -> []*Step {
+    let items = vec.view(side.next.items)
+    if items.len > 1 { automata_sort.by(items, fn(a, b) => a.id < b.id) }
+    items
+}
+
+struct Residual { left: []*Step, right: []*Step, prior: i64 }
+
+fn residual_hash(key: Residual) -> i64 {
+    var h = key.prior as u64
+    for pc in key.left { h = (h * 1099511628211u64) ^ (pc.id as u64) }
+    h = (h * 1099511628211u64) ^ 0xffffu64
+    for pc in key.right { h = (h * 1099511628211u64) ^ (pc.id as u64) }
+    h as i64
+}
+
+fn residual_equal(a: Residual, b: Residual) -> bool {
+    a.prior == b.prior && a.left == b.left && a.right == b.right
+}
+
+struct Node { key: Residual, via: ProofEdge }
+
+struct Product {
+    mem: *Arena
+    relation: Relation
+    points: []i64
+    words: bool
+    lines: bool
+    left: Side
+    right: Side
+    nodes: *vec.Vec(Node)
+    known: *automata_map.Map(Residual, bool)
+    fuel: i64
+    pointers: i64
+    transitions: i64
+}
+
+fn remember(g: *Product, key: Residual, via: ProofEdge) -> Result(bool, str) {
+    if let Some(_) = automata_map.get(g.known, key) { return Ok(false) }
+    if g.nodes.len >= MAX_STATES { return Err("regex state limit reached") }
+    g.pointers += key.left.len + key.right.len
+    if g.pointers > MAX_POINTERS { return Err("regex subset storage limit reached") }
+    let copy = Residual {
+        left: automata_slice.clone(g.mem, key.left),
+        right: automata_slice.clone(g.mem, key.right),
+        prior: key.prior
+    }
+    automata_map.put(g.known, copy, true)
+    vec.push(g.nodes, Node { key: copy, via })
+    Ok(true)
+}
+
+fn product(mem: *Arena, relation: Relation, a: *Regex, b: *Regex) -> Result(*Product, str) {
+    let g = alloc_one(Product, mem)
+    g.mem = mem
+    g.relation = relation
+    g.nodes = vec.new(Node, mem)
+    g.known = automata_map.new(Residual, bool, mem, residual_hash, residual_equal)
+    g.fuel = MAX_VISITS
+    var alphabet = zeroed(Alphabet)
+    alphabet.cuts = vec.new(i64, mem)
+    alphabet.tests = vec.new(Step, mem)
+    alphabet.expanded = automata_map.new(Predicate, bool, mem, predicate_hash, fn(a, b) => a == b)
+    g.left = prepare_side(mem, &alphabet, a)?
+    g.right = prepare_side(mem, &alphabet, b)?
+    g.points = representatives(&alphabet)
+    if alphabet.cuts.len > MAX_CUTS { return Err("regex alphabet limit reached") }
+    g.words = alphabet.words
+    g.lines = alphabet.lines
+    let left = [a.entry]
+    let right = [b.entry]
+    let initial = Residual { left: left[..], right: right[..], prior: if alphabet.start { -1 } else { 0 } }
+    remember(g, initial, ProofEdge { parent: -1, scalar: -1 })?
+    Ok(g)
+}
+
+fn transition(g: *Product, key: Residual, cp: i64) -> Result(Residual, str) {
+    g.transitions += 1
+    if g.transitions > MAX_TRANSITIONS { return Err("regex transition limit reached") }
+    advance_side(&g.left, &g.fuel, key.left, key.prior, cp)?
+    advance_side(&g.right, &g.fuel, key.right, key.prior, cp)?
+    if settled(g.relation, g.left.next.items.len > 0, g.right.next.items.len > 0) {
+        return Ok(zeroed(Residual))
+    }
+    // Canonical representatives of the only relevant left contexts.
+    let prior = if g.lines && cp == 10 { 10 } else if g.words && word_code(cp) { 65 } else { 0 }
+    Ok(Residual { left: ordered(&g.left), right: ordered(&g.right), prior })
+}
+
+fn violating(g: *Product, key: Residual) -> Result(bool, str) {
+    let left = advance_side(&g.left, &g.fuel, key.left, key.prior, -1)?
+    let right = advance_side(&g.right, &g.fuel, key.right, key.prior, -1)?
+    Ok(contradicts(g.relation, left, right))
+}
+
+// Follow decreasing parent indices iteratively, including the root with
+// its empty path. Encode only complete scalars in the caller's arena.
+fn path_word(mem: *Arena, g: *Product, node: i64) -> str {
+    let path = vec.new(i64, g.mem)
+    let nodes = vec.view(g.nodes)
+    var i = node
+    while i > 0 && i < nodes.len {
+        let edge = nodes[i].via
+        vec.push(path, edge.scalar)
+        i = edge.parent
+    }
+    let text = buffer(mem)
+    var storage = zeroed([4]u8)
+    let cps = vec.view(path)
+    automata_slice.reverse(cps)
+    for cp in cps {
+        let n = automata_utf8.encode(cp, &storage)
+        if n < 1 || n > 4 { fatal("invalid regex witness") }
+        append(text, storage[..n])
+    }
+    str(view(text))
+}
+
+// Breadth first, with interval representatives in scalar order. Reaching
+// the same key a second time cannot improve a shortest witness because the
+// entire future language depends only on this key.
+fn explore(g: *Product) -> Result(i64, str) {
+    var i = 0
+    while i < g.nodes.len {
+        let nodes = vec.view(g.nodes)
+        if i < 0 || i >= nodes.len { return Err("invalid regex queue") }
+        let key = nodes[i].key
+        if violating(g, key)? { return Ok(i) }
+        for cp in g.points {
+            let next = transition(g, key, cp)?
+            remember(g, next, ProofEdge { parent: i, scalar: cp })?
+        }
+        i += 1
+    }
+    Ok(-1)
+}
+
+fn decide_language(mem: *Arena, relation: Relation, a: *Regex, b: *Regex, proof: *[]ProofEdge) -> Decision {
+    if mem == null { return Unknown("missing arena") }
+    let temp = automata_memory.arena()
+    defer automata_memory.release(temp)
+    match product(temp, relation, a, b) {
+        Err(message) => Unknown(message)
+        Ok(g) => {
+            match explore(g) {
+                Err(message) => Unknown(message)
+                Ok(bad) => {
+                    if bad >= 0 { return Refuted(path_word(mem, g, bad)) }
+                    if proof != null {
+                        let nodes = vec.view(g.nodes)
+                        let edges = alloc_slice(ProofEdge, mem, nodes.len - 1)
+                        for i in 0..edges.len {
+                            if i + 1 < nodes.len { edges[i] = nodes[i + 1].via }
+                        }
+                        *proof = edges
+                    }
+                    Holds
+                }
+            }
+        }
+    }
+}
+
+// Reconstruct the proposed finite invariant from the supplied tree. Do not
+// trust its reachability, state count, numbering, or any claimed verdict.
+// All reachable states are covered if it contains the root and is closed
+// under every transition. Only then can absence of a bad state certify it.
+fn replay_language(relation: Relation, a: *Regex, b: *Regex, edges: []ProofEdge) -> Result(bool, str) {
+    if edges.len >= MAX_STATES { return Err("regex state limit reached") }
+    let temp = automata_memory.arena()
+    defer automata_memory.release(temp)
+    let g = product(temp, relation, a, b)?
+    for edge in edges {
+        let nodes = vec.view(g.nodes)
+        let index = edge.parent
+        if index < 0 || index >= nodes.len { return Ok(false) }
+        let cp = edge.scalar
+        if cp < 0 || cp > 0x10ffff || 0xd800 <= cp <= 0xdfff { return Ok(false) }
+        let next = transition(g, nodes[index].key, cp)?
+        let fresh = remember(g, next, edge)?
+        if !fresh { return Ok(false) }
+    }
+    // Reaching each tree edge once fits within the producer's budget. Give
+    // the full closure check its own budget equal to the original search.
+    g.fuel = MAX_VISITS
+    g.transitions = 0
+    for node in vec.view(g.nodes) {
+        if violating(g, node.key)? { return Ok(false) }
+        for cp in g.points {
+            let next = transition(g, node.key, cp)?
+            if let None = automata_map.get(g.known, next) { return Ok(false) }
+        }
+    }
+    Ok(true)
+}

@@ -1,0 +1,274 @@
+import std.arena { Arena, arena, release }
+import std.option { Option, Some, None }
+import std.regex
+import std.regex { Holds, Refuted, Unknown, Equivalent, Subset, Disjoint, ProofEdge }
+import std.result { Result, Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+import std.vec
+
+fn parse(mem: *Arena, pattern: str) -> *regex.Regex {
+    match regex.compile(mem, pattern) {
+        Ok(re) => re
+        Err(error) => {
+            fail(format(mem, f"{pattern} at {error.offset}: {error.message}"))
+            null
+        }
+    }
+}
+
+fn example(value: Result(Option(str), str)) -> Option(str) {
+    match value {
+        Ok(word) => word
+        Err(reason) => { fail(reason); None }
+    }
+}
+
+// Full languages ignore priority, group names, greed and the chosen captures.
+pub fn test_language(ctx: *Context) {
+    let mem = ctx.mem
+    let a = parse(mem, "a|ab")
+    let b = parse(mem, "(?<both>ab|a)")
+    expect(regex.find(a, "ab") != regex.find(b, "ab"))
+    expect_equal(regex.equivalent(mem, a, b), Holds)
+    expect_equal(example(regex.counterexample(mem, a, b)), None)
+    let empty_loop = parse(mem, "(?:(a|aa)*)*?")
+    expect_equal(regex.equivalent(mem, empty_loop, parse(mem, "a*")), Holds)
+    expect_equal(regex.subset(mem, parse(mem, "ab"), a), Holds)
+    expect_equal(regex.subset(mem, a, parse(mem, "ac*")), Refuted("ab"))
+    expect_equal(regex.disjoint(mem, empty_loop, parse(mem, "b+")), Holds)
+    expect_equal(regex.disjoint(mem, a, empty_loop), Refuted("a"))
+}
+
+// Obtain shortest witnesses in both directions and use the resulting products.
+pub fn test_tickets(ctx: *Context) {
+    let mem = ctx.mem
+    let old = parse(mem, `#\d{2,4}`)
+    let new = parse(mem, "#[0-9]{3,5}")
+    expect_equal(regex.subset(mem, old, new), Refuted("#00"))
+    expect_equal(regex.subset(mem, new, old), Refuted("#00000"))
+    expect_equal(example(regex.counterexample(mem, new, old)), Some("#00"))
+    let shared = regex.intersect(old, new)
+    let removed = regex.difference(old, new)
+    expect_equal(example(regex.shortest_example(mem, shared)), Some("#000"))
+    expect_equal(example(regex.shortest_example(mem, removed)), Some("#00"))
+    expect(regex.accepts(shared, "#2000"))
+    expect(!regex.accepts(shared, "#20000"))
+    expect(regex.accepts(removed, "#42"))
+    expect(!regex.accepts(removed, "#107"))
+    expect(!regex.accepts(removed, "id=#42"))
+}
+
+// Distinguish the empty language from a language containing the empty word.
+pub fn test_empty(ctx: *Context) {
+    let mem = ctx.mem
+    let never = parse(mem, "$a")
+    let epsilon = parse(mem, "")
+    expect_equal(regex.subset(mem, never, epsilon), Holds)
+    expect_equal(regex.disjoint(mem, never, never), Holds)
+    expect_equal(regex.equivalent(mem, never, epsilon), Refuted(""))
+    expect_equal(example(regex.shortest_example(mem, never)), None)
+    expect_equal(example(regex.shortest_example(mem, epsilon)), Some(""))
+    expect_equal(example(regex.shortest_example(mem, parse(mem, "a*"))), Some(""))
+    expect_equal(example(regex.shortest_example(mem, regex.difference(epsilon, epsilon))), None)
+    expect_equal(example(regex.counterexample(mem, never, epsilon)), Some(""))
+}
+
+// Compare assertions using both adjacent scalars, including virtual EOF.
+pub fn test_context(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(regex.equivalent(mem, parse(mem, "^a*$"), parse(mem, "a*")), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `\b.\b`), parse(mem, `\w`)), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `\B.\B`), parse(mem, `[^\w\n]`)), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `\B`), parse(mem, "")), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `\b`), parse(mem, "a^")), Holds)
+    expect_equal(regex.subset(mem, parse(mem, `\s`), parse(mem, ".")), Refuted("\n"))
+    expect_equal(regex.subset(mem, parse(mem, `\d`), parse(mem, `\w`)), Holds)
+    let mixed = parse(mem, `(?:\w| )\b한`)
+    expect_equal(regex.equivalent(mem, mixed, parse(mem, `\w한`)), Holds)
+    expect_equal(example(regex.shortest_example(mem, mixed)), Some("0한"))
+}
+
+// Use scalar length, retain NUL and avoid sampling invalid surrogate points.
+pub fn test_scalars(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(example(regex.shortest_example(mem, parse(mem, "aa|😀"))), Some("😀"))
+    expect_equal(example(regex.shortest_example(mem, parse(mem, "b|a|가"))), Some("a"))
+    expect_equal(example(regex.shortest_example(mem, parse(mem, "."))), Some("\0"))
+    let no_low = parse(mem, `[^\0-\ud7ff]`)
+    expect_equal(example(regex.shortest_example(mem, no_low)), Some("\xee\x80\x80"))
+    let max_only = parse(mem, "[^\0-\xf4\x8f\xbf\xbe]")
+    expect_equal(example(regex.shortest_example(mem, max_only)), Some("\xf4\x8f\xbf\xbf"))
+    let emoji = parse(mem, "[😀-🙏]+")
+    expect_equal(regex.subset(mem, emoji, parse(mem, "[😀-😃]+")), Refuted("😄"))
+    let all = parse(mem, `[\s\S]`)
+    expect_equal(regex.equivalent(mem, all, parse(mem, "[\0-\xf4\x8f\xbf\xbf]")), Holds)
+    expect_equal(regex.equivalent(mem, all, parse(mem, `[\d\D]`)), Holds)
+}
+
+// An emitted tree covers every transition. Tampering or a false goal fails.
+pub fn test_certificate(ctx: *Context) {
+    let mem = ctx.mem
+    let a = parse(mem, "a(?:ba)*")
+    let b = parse(mem, "[ab]+")
+    match regex.prove(mem, Subset, a, b) {
+        Err(_) => fail("missing subset certificate")
+        Ok(tree) => {
+            expect_equal(regex.verify(Subset, a, b, tree), Ok(true))
+            expect_equal(regex.verify(Equivalent, a, b, tree), Ok(false))
+            expect_equal(regex.verify(Disjoint, a, b, tree), Ok(false))
+            if tree.len < 2 { fail("short certificate"); return }
+            expect_equal(regex.verify(Subset, a, b, tree[..tree.len - 1]), Ok(false))
+            expect_equal(regex.verify(Subset, a, b, [tree[0], tree[0]]), Ok(false))
+        }
+    }
+    match regex.prove(mem, Equivalent, a, b) {
+        Err(why) => expect_equal(why, Refuted("b"))
+        Ok(_) => fail("derived a false equivalence")
+    }
+    for invalid in [
+        ProofEdge { parent: -1, scalar: 65 },
+        ProofEdge { parent: 1, scalar: 65 },
+        ProofEdge { parent: 0, scalar: -1 },
+        ProofEdge { parent: 0, scalar: 0xd800 },
+        ProofEdge { parent: 0, scalar: 0x110000 }
+    ] {
+        expect_equal(regex.verify(Subset, a, b, [invalid]), Ok(false))
+    }
+}
+
+// The analysis arena owns only the returned word and tree, never NFA storage.
+pub fn test_lifetime(ctx: *Context) {
+    let mem = arena()
+    let a = parse(mem, "가{1000}")
+    let b = parse(mem, "나+")
+    let verdict = regex.equivalent(ctx.mem, a, b)
+    let word = example(regex.shortest_example(ctx.mem, a))
+    release(mem)
+    expect_equal(verdict, Refuted("나"))
+    expect_equal(word, Some(repeat(ctx.mem, "가", 1000)))
+}
+
+// A finite budget must yield Unknown, never a false positive or a missing word.
+pub fn test_limits(ctx: *Context) {
+    let mem = ctx.mem
+    let many = parse(mem, "[ab]*a[ab]{15}")
+    let all = parse(mem, "[ab]*")
+    match regex.subset(mem, many, all) {
+        Unknown(reason) => expect(reason.len > 0)
+        _ => fail("expected a bounded analysis")
+    }
+    if let Err(reason) = regex.shortest_example(mem, regex.difference(many, all)) {
+        expect(reason.len > 0)
+    } else { fail("confused an exhausted search with the empty language") }
+    expect_equal(regex.equivalent(mem, null, all), Unknown("missing regex"))
+    expect_equal(regex.disjoint(null, all, all), Unknown("missing arena"))
+    expect(!regex.accepts(regex.difference(all, null), "a"))
+    expect(regex.full_match(many, "aaaaaaaaaaaaaaaa"))
+    expect_equal(regex.equivalent(mem, all, all), Holds)
+}
+
+// Compare with the actual matcher on every word of these finite languages.
+// All candidate words have at most three scalars in the sorted alphabet.
+pub fn test_enumeration(ctx: *Context) {
+    let mem = ctx.mem
+    let words = vec.new(str, mem)
+    vec.push(words, str(""))
+    var first = 0
+    for _ in 0..3 {
+        let prior = vec.view(words)
+        for i in first..prior.len {
+            let prefix = prior[i]
+            for last in ["a", "b", "한"] { vec.push(words, format(mem, f"{prefix}{last}")) }
+        }
+        first = prior.len
+    }
+    expect_equal(words.len, 40)
+    let patterns = ["", "$a", "a|ab", "a(?:b|한)?", "a??한?", "[ab]{1,2}한?",
+        "(?:a|b|한){0,3}", "(?:a|){2}b", "^(?:a|한b?)$", `\b[a한]\B[ab]`, `[a한]\b한`, "한"]
+    let expressions = vec.new(*regex.Regex, mem)
+    for pattern in patterns { vec.push(expressions, parse(mem, str(pattern))) }
+    for a in vec.view(expressions) {
+        for b in vec.view(expressions) {
+            var difference = regex.Decision.Holds
+            var mismatch = regex.Decision.Holds
+            var overlap = regex.Decision.Holds
+            for text in vec.view(words) {
+                let left = regex.full_match(a, text)
+                let right = regex.full_match(b, text)
+                if left && !right && difference == Holds { difference = Refuted(text) }
+                if left != right && mismatch == Holds { mismatch = Refuted(text) }
+                if left && right && overlap == Holds { overlap = Refuted(text) }
+            }
+            expect_equal(regex.subset(mem, a, b), difference)
+            expect_equal(regex.equivalent(mem, a, b), mismatch)
+            expect_equal(regex.disjoint(mem, a, b), overlap)
+        }
+    }
+}
+
+// Preserve scoped flags and the distinction between line and text anchors.
+pub fn test_flags(ctx: *Context) {
+    let mem = ctx.mem
+    let all = parse(mem, `(?s:.)`)
+    expect_equal(regex.equivalent(mem, all, parse(mem, `[\d\D]`)), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `(?m:a$\n^b)`), parse(mem, `a\nb`)), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `(?m:a\z\n\Ab)`), parse(mem, "a^")), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `(?ms:.*^b)`), parse(mem, `(?s:.*\n)?b`)), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `(?ms:a$.*)`), parse(mem, `a(?s:\n.*)?`)), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `(?x: a [ ] b )`), parse(mem, "a b")), Holds)
+    let folded = parse(mem, `(?i:k)(?-i:s)`)
+    expect_equal(regex.equivalent(mem, folded, parse(mem, "[kKK]s")), Holds)
+    expect_equal(regex.subset(mem, folded, parse(mem, "[kK]s")), Refuted("Ks"))
+    expect_equal(regex.equivalent(mem, parse(mem, "(?i:[Σ])"), parse(mem, "[σςΣ]")), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `(?i:\w)`), parse(mem, `\w`)), Holds)
+}
+
+// Unicode predicates and their complements contribute exact interval cuts.
+pub fn test_properties(ctx: *Context) {
+    let mem = ctx.mem
+    let letter = parse(mem, `\p{L}`)
+    let number = parse(mem, `\p{Nd}`)
+    expect_equal(regex.disjoint(mem, letter, number), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `\P{L}`), parse(mem, `[^\p{L}]`)), Holds)
+    expect_equal(regex.subset(mem, parse(mem, "[가-힣]"), parse(mem, `\p{Hangul}`)), Holds)
+    expect_equal(regex.subset(mem, number, parse(mem, `\d`)), Refuted("٠"))
+    expect_equal(regex.subset(mem, parse(mem, `(?i:\p{Lu})`), parse(mem, `\p{Lu}`)), Refuted("a"))
+    expect_equal(regex.equivalent(mem, parse(mem, `(?i:\P{Ll})`), parse(mem, `(?i:[^\p{Ll}])`)), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `(?i:[A-Z])`), parse(mem, "[A-Za-zſK]")), Holds)
+    expect_equal(regex.equivalent(mem, parse(mem, `\p{Emoji}`), parse(mem, `[\p{Emoji}]`)), Holds)
+    expect_equal(regex.disjoint(mem, parse(mem, `\p{Script_Extensions=Hiragana}`), parse(mem, "ー")), Refuted("ー"))
+}
+
+// Hundreds of intervals that induce the same transitions share one symbol.
+// Above the small bitset capacity, fall back to the exact interval partition.
+pub fn test_partition(ctx: *Context) {
+    let mem = ctx.mem
+    let long = parse(mem, `\p{L}{1000}`)
+    let word = parse(mem, `\p{L}+`)
+    expect_equal(regex.subset(mem, long, word), Holds)
+    expect_equal(example(regex.shortest_example(mem, long)), Some(repeat(mem, "A", 1000)))
+    let alphabet: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    let short = parse(mem, alphabet)
+    let other = parse(mem, format(mem, f"{alphabet}!"))
+    expect_equal(example(regex.shortest_example(mem, short)), Some(alphabet))
+    expect_equal(regex.subset(mem, short, other), Refuted(alphabet))
+    expect_equal(regex.disjoint(mem, long, short), Holds)
+}
+
+// A variable-width atom remains usable at run time without an unsound proof.
+pub fn test_unsupported(ctx: *Context) {
+    let mem = ctx.mem
+    let cluster = parse(mem, `\X`)
+    let single = parse(mem, ".")
+    let composed = regex.difference(cluster, single)
+    expect(regex.accepts(composed, "é"))
+    match regex.equivalent(mem, cluster, single) {
+        Unknown(reason) => expect(reason.len != 0)
+        _ => fail("grapheme context was discarded")
+    }
+    if let Ok(_) = regex.shortest_example(mem, composed) { fail("unjustified witness search") }
+    let empty = zeroed([]ProofEdge)
+    if let Ok(_) = regex.verify(Subset, single, cluster, empty) { fail("unjustified proof check") }
+}
