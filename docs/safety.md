@@ -196,6 +196,21 @@ a finite bound after frame layout. This works with `check`, `emit-core`
 and `build`. Unbounded recursion or an unresolved indirect call can
 prevent that proof. See [Wasm code generation](optimization.md#webassembly-code-generation).
 
+The compiler can follow an unchanged callback through several direct
+calls when every caller passes the same function. For example, the
+stack bound for `apply` below includes the frame of `inc`.
+
+```jihoop
+fn inc(x: i64) -> i64 = x + 1
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
+fn main(argc: i64) -> i64 = apply(inc, argc)
+```
+
+If another caller passes a different function, or if `apply` itself
+is passed as a callback, the compiler cannot use that argument to prove
+the stack bound. A callback loaded from mutable storage can also leave
+the target unresolved. The default linked stack still works in these cases.
+
 Raw storage validity, native stack capacity and host resources remain
 outside these proofs. Branches written by the program and error handling
 for WASI argument queries and memory growth still run. The platform can
