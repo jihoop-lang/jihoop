@@ -214,8 +214,11 @@ if let Ok(code) = regex.prepare(mem, `#\d+`) {
 점진적으로 적용하려면 `zeroed(Segmenter)`로 상태를 만들고 `std.utf8.decode_at`으로
 읽은 스칼라를 `std.grapheme.starts_cluster(&state, scalar)`에 넘기세요.
 
-그룹 이름은 유니코드 XID_Start와 XID_Continue에 밑줄을 더한 규칙을 따르며
-UTF-8로 256바이트까지 허용합니다. 이름은 바이트 그대로 비교합니다.
+그룹 이름은 Jihoop 식별자 규칙을 따릅니다. 첫 글자는 `XID_Start` 또는
+`_`로, 나머지는 `XID_Continue`로 쓰세요. 폭이 0인 결합 문자(ZWJ)처럼
+기본적으로 무시되는 문자는 이름에서 제외합니다. 속성 이스케이프는 유니코드
+속성 전체를 그대로 사용합니다. 이름은 UTF-8로 256바이트까지 허용하며
+바이트 그대로 비교합니다.
 `(?<도시>\p{Hangul}+) (?<번호>\p{Nd}+)`로 `서울 ٤٢`를 찾고
 `$번호-${도시}`로 치환하면 `٤٢-서울`이 됩니다.
 

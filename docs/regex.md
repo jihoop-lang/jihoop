@@ -223,8 +223,11 @@ clusters. `.` still consumes a single scalar. The same segmentation is
 available incrementally as `std.grapheme.starts_cluster(&state, scalar)`
 with a `zeroed(Segmenter)` and scalars from `std.utf8.decode_at`.
 
-Group names follow Unicode XID_Start and XID_Continue, plus underscore,
-up to 256 UTF-8 bytes. Names compare byte for byte. The pattern
+Group names follow Jihoop's identifier rules. Use `XID_Start` or `_` for
+the first scalar and `XID_Continue` for the rest. Default-ignorable
+characters such as zero-width joiners are excluded from names. Property
+escapes still match the complete Unicode sets. Names are limited to 256
+UTF-8 bytes and compare byte for byte. The pattern
 `(?<도시>\p{Hangul}+) (?<번호>\p{Nd}+)` matches `서울 ٤٢`.
 The template `$번호-${도시}` gives `٤٢-서울`.
 
