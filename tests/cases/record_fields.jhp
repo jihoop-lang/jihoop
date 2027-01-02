@@ -1,0 +1,139 @@
+import "../../testing/fixtures.jhp" *
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", source], 1, exact(""), includes(message))
+}
+
+// Specialize the body once per field and keep the names local to the loop.
+pub fn test_types(ctx: *Context) {
+    let code: str = `struct Row(T) { mark: u8, flag: bool, 이름: str, id: T }
+fn set(comptime T: type, p: *T) {
+    if comptime T == bool { *p = true }
+    else if comptime T == i64 { *p = 42 }
+    else if comptime T == str { *p = "Ada" }
+    else if comptime T == u8 { *p = 255 }
+    else { comptime_error(T, "no conversion for") }
+}
+fn visit(row) {
+    let name = 10
+    let p = 20
+    for name, p in record_fields(row) {
+        set(p)
+        println(name, name.len, *p)
+    }
+    println(name, p)
+}
+var row = zeroed(Row(i64))
+visit(&row)
+println(row.mark, row.flag, row.이름, row.id)`
+    let expected: str = "mark 4 255\nflag 4 true\n이름 6 Ada\nid 2 42\n10 20\n255 true Ada 42\n"
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", mode, "-e", code], 0, exact(expected), exact(""))
+    }
+}
+
+// Evaluate the source once, even for an empty struct. Honor break, continue and defer.
+pub fn test_control(ctx: *Context) {
+    let code: str = `struct Row { a: i64, b: i64, c: i64, d: i64 }
+struct Empty {}
+fn once(row) = { println("source"); row }
+fn note(key: str) { println(key) }
+var row = zeroed(Row)
+var other = zeroed(Row)
+var current = &row
+for name, p in record_fields(once(current)) {
+    defer note(name)
+    current = &other
+    if name == "b" { continue }
+    *p += 2
+    if name == "c" { break }
+}
+var empty = zeroed(Empty)
+for p in record_fields(once(&empty)) { println(*p) }
+println(row.a, row.b, row.c, row.d, other.c)`
+    let expected: str = "source\na\nb\nc\nsource\n2 0 2 0 0\n"
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", mode, "-e", code], 0, exact(expected), exact(""))
+    }
+}
+
+// Ordinary functions, local values and compile-time callbacks keep their original meaning.
+pub fn test_shadow(ctx: *Context) {
+    let code: str = `fn record_fields(n: i64) = [n, n + 1]
+fn comptime_error(x: i64) { println(x) }
+fn pair(n: i64) = [n * 2, n * 3]
+fn visit(comptime record_fields: fn(i64) -> [2]i64) {
+    for x in record_fields(4) { println(x) }
+}
+for x in record_fields(10) { comptime_error(x) }
+visit(pair)
+let record_fields: fn(i64) -> [2]i64 = pair
+for x in record_fields(5) { println(x) }`
+    expect_command(ctx, [ctx.compiler, "run", "-e", code], 0, exact("10\n11\n8\n12\n10\n15\n"), exact(""))
+}
+
+// Private fields belong to their defining module, including in generic code.
+pub fn test_visibility(ctx: *Context) {
+    let lib: str = `module A {
+    pub struct Row(T) { private hidden: T }
+    pub fn init(row: *Row(i64)) { for p in record_fields(row) { *p = 5 } }
+}
+var row = zeroed(A.Row(i64))
+A.init(&row)
+`
+    expect_command(ctx, [ctx.compiler, "check", "-e", lib], 0, exact(""), exact(""))
+    let outside: str = `fn touch(row) { for p in record_fields(row) { *p = 0 } }
+touch(&row)`
+    reject(ctx, format(ctx.mem, f"{lib}{outside}"), "private field hidden")
+}
+
+// Reject non-record inputs, immutable storage, escaping addresses and unchecked proof contexts.
+pub fn test_safety(ctx: *Context) {
+    for invalid in [
+        "struct R { x: i64 }\nfor p in record_fields(zeroed(R)) { println(*p) }",
+        "var n = 1\nfor p in record_fields(&n) { println(*p) }",
+        "union R { x: i64, y: bool }\nvar r = zeroed(R)\nfor p in record_fields(&r) { println(*p) }"
+    ] {
+        reject(ctx, invalid, "record_fields requires a pointer to a Jihoop struct")
+    }
+    reject(ctx, `struct R { x: i64 }
+let r = zeroed(R)
+for p in record_fields(&r) { *p = 1 }`, "expected a writable place")
+    reject(ctx, `struct R { x: i64 }
+fn escape() -> *i64 { var row = zeroed(R); for p in record_fields(&row) { return p }; null }
+println(*escape())`, "cannot return a pointer to local storage")
+    reject(ctx, `struct R { x: i64 }
+fn keep(n: i64) -> i64 ensures result == n {
+    var row = zeroed(R)
+    for p in record_fields(&row) { *p = n }
+    n
+}
+println(keep(42))`, "record_fields is unavailable in a verified function")
+}
+
+// Nested visitors cannot multiply the number of empty blocks without bound.
+pub fn test_limit(ctx: *Context) {
+    reject(ctx, `struct Row { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64 }
+var row = zeroed(Row)
+for a in record_fields(&row) {
+    for b in record_fields(&row) {
+        for c in record_fields(&row) {
+            for d in record_fields(&row) {}
+        }
+    }
+}`, "too many record_fields expansions in one function")
+}
+
+// Show the concrete type only for a rejected specialization. Keep diagnostics on one line.
+pub fn test_diagnostic(ctx: *Context) {
+    reject(ctx, `fn supported(comptime T: type, value: T) {
+    if comptime T != i64 { comptime_error(T, "unsupported value type") }
+}
+supported(42)
+supported(true)`, "unsupported value type bool")
+    reject(ctx, `comptime_error(i64, "bad")`, "comptime_error requires a generic function")
+    reject(ctx, `fn bad(comptime T: type) { comptime_error(T, 42) }
+bad(i64)`, "expected a nonempty diagnostic string")
+    reject(ctx, `fn bad(comptime T: type) { comptime_error(T, "first\nsecond") }
+bad(i64)`, "expected a UTF-8 diagnostic without control characters")
+}

@@ -1755,6 +1755,42 @@ fn main() {
 [정수 읽기](api.md#숫자나-글자를-한-줄씩-입력받기)에서는 이 기능으로 길이가
 있는 문자열과 C 문자열을 모두 처리합니다.
 
+### 구조체의 필드 순회하기
+
+`for` 문에서 `record_fields`에 쓰기 가능한 구조체의 포인터를 넘기세요.
+반복할 때마다 필드 이름을 `str`로, 필드 주소를 그 필드 타입의 포인터로
+받습니다. 아래 프로그램은 선언 순서대로 `id 42`와 `active true`를 출력합니다.
+
+```jihoop run
+struct Row { id: i64, active: bool }
+
+fn fill(comptime T: type, p: *T) {
+    if comptime T == i64 { *p = 42 }
+    else if comptime T == bool { *p = true }
+    else { comptime_error(T, "unsupported field type") }
+}
+
+var row = zeroed(Row)
+for name, field in record_fields(&row) {
+    fill(field)
+    println(name, *field)
+}
+```
+
+포인터 식은 한 번만 실행합니다. 컴파일러가 각 필드에 맞춰 반복문 본문을
+따로 검사하고 코드를 만듭니다. 빈 구조체라면 본문을 건너뜁니다.
+포인터만 필요하면 `for field in record_fields(&row)`로 쓰세요.
+비공개 필드와 포인터 수명, `break`, `continue`, `defer`에는 평소와 같은
+규칙이 적용됩니다. 일반 함수에서 Jihoop 구조체에 쓸 수 있습니다.
+공용체, C에서 가져온 레코드, 검증 함수에는 쓸 수 없습니다. 컴파일러가
+한 함수에서 펼치는 필드는 중첩 반복문을 포함해 최대 4,096개입니다.
+
+`active`의 타입을 `u8`로 바꿔 진단을 확인해 보세요. 제네릭 함수 안의
+`comptime_error(T, "unsupported field type")`는 컴파일러가 이 분기를
+선택하면 컴파일을 중단합니다. 메시지 끝에 구체적인 타입인 `u8`이 붙습니다.
+제어 문자가 없는 한 줄짜리 UTF-8 문자열을 쓰세요. 빈 문자열은 쓸 수 없습니다.
+컴파일러가 이 타입을 선택한 호출 위치도 알려 줍니다.
+
 ## 값 또는 오류 반환하기
 
 [Result](../../lib/std/result.jhp)는 `type Result(T, E) = Ok(T) | Err(E)`를

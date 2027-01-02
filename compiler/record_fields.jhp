@@ -1,0 +1,93 @@
+// Give ordinary bindings priority, including captured locals in a lambda.
+// Neither contextual form reserves a new keyword or module-level name.
+fn unbound_form(c: *Compiler, site: *Token, name: *u8) -> bool {
+    spelled(site, name) && spelled(site.next, "(") && value_local(c, site) == null &&
+        bound_function(c, site) == null && visible_name(site) == null
+}
+
+// A generic can explain why a selected specialization is unsupported.
+// The regular diagnostic includes the chain of calls that selected it.
+fn comptime_error_statement(c: *Compiler) {
+    let site = take(c)
+    if c.bindings == null { error(site, "comptime_error requires a generic function") }
+    expect(c, "(")
+    let ty = concrete_type(c)
+    expect(c, ",")
+    let message = take(c)
+    if message.kind != TK_STR || message.size == 0 {
+        error(message, "expected a nonempty diagnostic string")
+    }
+    if message.size > DIAGNOSTIC_TEXT_LIMIT { error(message, "diagnostic string too long") }
+    var i = 0
+    while i < message.size {
+        let ch = utf8.decode(message.text + i, message.size - i)
+        if !ch.valid || source_control(ch.code) || ch.code == 9 {
+            error(message, "expected a UTF-8 diagnostic without control characters")
+        }
+        i += ch.width
+    }
+    expect(c, ")")
+    report(site, join(c.mem, message.text, " "), ty.name)
+}
+
+// Lower one statically typed block for each declared field. The pointer
+// expression is evaluated once, even for an empty struct. Use the same
+// field offsets, access checks and pointer operations as &record.field.
+fn record_field_loop(c: *Compiler, key: *Token, item: *Token) {
+    let site = take(c)
+    let body = c.body
+    if body.func != null && body.func.contract_item != null {
+        error(site, "record_fields is unavailable in a verified function")
+    }
+    expect(c, "(")
+    let source = expr(c, 1)
+    expect(c, ")")
+    if source.ty.kind != TY_PTR || source.ty.base.kind != TY_RECORD ||
+        source.ty.base.overlap || source.ty.base.c_record != null {
+        error(site, "record_fields requires a pointer to a Jihoop struct")
+    }
+    let record = deref(c, source, site)
+    let start = c.tok
+    if !spelled(start, "{") || start.close == null { error(start, "expected a record_fields loop body") }
+    if record.ty.fields == null {
+        c.prev = start.close
+        c.tok = c.prev.next
+        return
+    }
+    // Bound nested expansion, even for a body with no instructions.
+    body.field_expansions += record.ty.count
+    if body.field_expansions > 4096 { error(site, "too many record_fields expansions in one function") }
+    let saved = body.locals
+    let loop = alloc_one(Loop, c.mem)
+    loop.outer = body.loops
+    loop.cleanups = body.cleanups
+    loop.after = label(c)
+    body.loops = loop
+    c.depth += 1
+    if c.depth > 128 { error(site, "expression nesting too deep") }
+    var field = record.ty.fields
+    while field != null {
+        if !field_visible(field, site) { report(site, "private field ", field.name.text) }
+        c.prev = site
+        c.tok = start
+        if key != null {
+            let name = text_literal(c, field.name, null)
+            push_local(c, key, c.str_ty, name.pos, false)
+            if key.src.index != null { index_local(key, c.str_ty, false, start, start.close) }
+        }
+        let ptr = pointer(c, field.ty)
+        let pos = address(c, field_place(c, record, field), site)
+        push_local(c, item, ptr, pos, false)
+        if item.src.index != null { index_local(item, ptr, false, start, start.close) }
+        // A continue jumps forward to the next field. A break skips
+        // all remaining fields. Both run the usual deferred cleanups.
+        loop.before = label(c)
+        block(c, null)
+        add_ins(c, loop.before)
+        restore_locals(body, saved)
+        field = field.next
+    }
+    c.depth -= 1
+    add_ins(c, loop.after)
+    body.loops = loop.outer
+}

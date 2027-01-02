@@ -1770,6 +1770,42 @@ one type leaves the other block unchecked.
 [Parsing an integer](api.md#read-a-number-or-a-line) uses this feature
 to handle both a text view with a known length and a C string.
 
+### Visit the fields of a struct
+
+Pass a pointer to a writable struct to `record_fields` in a `for` loop.
+Each iteration binds a field name as `str` and a pointer of the field's
+own type. This example prints `id 42` and `active true` in declaration order.
+
+```jihoop run
+struct Row { id: i64, active: bool }
+
+fn fill(comptime T: type, p: *T) {
+    if comptime T == i64 { *p = 42 }
+    else if comptime T == bool { *p = true }
+    else { comptime_error(T, "unsupported field type") }
+}
+
+var row = zeroed(Row)
+for name, field in record_fields(&row) {
+    fill(field)
+    println(name, *field)
+}
+```
+
+The pointer expression runs once. The compiler checks and emits the body
+separately for each field. An empty struct skips the body. For just the
+pointer, write `for field in record_fields(&row)`. The usual rules for
+private fields, pointer lifetimes, `break`, `continue` and `defer` apply.
+This form supports Jihoop structs in ordinary functions. It excludes
+unions, imported C records and verified functions. Each function can
+expand at most 4,096 field visits, counting nested loops.
+
+Change `active` to `u8` to try the diagnostic. In a generic function,
+`comptime_error(T, "unsupported field type")` stops compilation when the
+compiler selects that branch. The message ends with the concrete type,
+here `u8`. Use a nonempty, single-line UTF-8 string without control
+characters. The compiler also reports the calls that selected the type.
+
 ## Returning a value or an error
 
 [Result](../lib/std/result.jhp) defines `type Result(T, E) = Ok(T) | Err(E)`.
