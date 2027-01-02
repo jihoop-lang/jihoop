@@ -1,0 +1,181 @@
+// On a miss, compute one transition of the same powerset construction as
+// language analysis. Exact scalar keys avoid building a Unicode partition.
+// ASCII edges use a direct table, other scalars use a sparse per-state map.
+const DFA_STATES = 1024
+const DFA_EDGES = 16384
+const DFA_POINTERS = 65536
+
+struct DfaKey { steps: []*Step, prior: i64, full: bool }
+
+struct DfaState {
+    key: DfaKey
+    ascii: [128]*DfaState
+    wide: *automata_map.Map(i64, *DfaState)
+    end: *DfaState
+}
+
+struct DfaGraph {
+    side: Side
+    words: bool
+    lines: bool
+    initial: i64
+    states: *automata_map.Map(DfaKey, *DfaState)
+    search: *DfaState
+    full: *DfaState
+    yes: *DfaState
+    no: *DfaState
+    fuel: i64
+    pointers: i64
+}
+
+fn new_dfa(mem: *Arena, code: *Program) -> *Dfa {
+    if mem == null || code == null || code.entry == null { return null }
+    let d = alloc_one(Dfa, mem)
+    d.mem = mem
+    d.code = code
+    d
+}
+
+fn dfa_hash(key: DfaKey) -> i64 {
+    let seed = if key.full { key.prior + 128 } else { key.prior }
+    hash_steps(seed as u64, key.steps) as i64
+}
+
+// An unsupported operation disables caching before the first transition.
+// No ordinary matcher queues or capture slots are reserved on the DFA path.
+fn initialize_dfa(d: *Dfa) {
+    var context = zeroed(Alphabet)
+    match prepare_side(d.mem, &context, d.code) {
+        Err(reason) => { d.stats.reason = reason }
+        Ok(side) => {
+            let g = alloc_one(DfaGraph, d.mem)
+            g.side = side
+            g.words = context.words
+            g.lines = context.lines
+            g.initial = if context.start { -1 } else { 0 }
+            g.states = automata_map.new(DfaKey, *DfaState, d.mem, dfa_hash, fn(a, b) => a == b)
+            g.yes = alloc_one(DfaState, d.mem)
+            g.no = alloc_one(DfaState, d.mem)
+            g.fuel = MAX_VISITS
+            d.graph = g
+        }
+    }
+}
+
+fn intern_dfa(d: *Dfa, key: DfaKey) -> *DfaState {
+    let g = d.graph
+    if let Some(found) = automata_map.get(g.states, key) { return found }
+    if d.stats.states >= DFA_STATES { d.stats.reason = "DFA state limit reached"; return null }
+    if key.steps.len > DFA_POINTERS - g.pointers {
+        d.stats.reason = "DFA subset storage limit reached"
+        return null
+    }
+    let state = alloc_one(DfaState, d.mem)
+    state.key = DfaKey { steps: clone(d.mem, key.steps), prior: key.prior, full: key.full }
+    automata_map.put(g.states, state.key, state)
+    d.stats.states += 1
+    g.pointers += key.steps.len
+    state
+}
+
+fn initial_dfa(d: *Dfa, full: bool) -> *DfaState {
+    let g = d.graph
+    let start = if full { g.full } else { g.search }
+    if start != null { return start }
+    let entry = [d.code.entry]
+    let state = intern_dfa(d, DfaKey { steps: entry[..], prior: g.initial, full })
+    if full { g.full = state } else { g.search = state }
+    state
+}
+
+// For a search, an accepting path is enough regardless of priority. Before
+// examining the next input boundary add a fresh start, retaining the prior
+// scalar class so ^, $ and word assertions see the original context.
+fn target_dfa(d: *Dfa, key: DfaKey, cp: i64) -> *DfaState {
+    let g = d.graph
+    let side = &g.side
+    match advance_side(side, &g.fuel, key.steps, key.prior, cp, key.full) {
+        Err(reason) => { d.stats.reason = reason; return null }
+        Ok(accepted) => { if accepted { return g.yes } }
+    }
+    if cp < 0 { return g.no }
+    if !key.full { enqueue(&side.next, side.epoch, d.code.entry) }
+    if side.next.items.len == 0 { return g.no }
+    let prior = left_context(g.words, g.lines, cp)
+    intern_dfa(d, DfaKey { steps: ordered(side), prior, full: key.full })
+}
+
+fn extend_dfa(d: *Dfa, state: *DfaState, cp: i64) -> *DfaState {
+    if d.stats.transitions >= DFA_EDGES {
+        d.stats.reason = "DFA transition limit reached"
+        return null
+    }
+    let target = target_dfa(d, state.key, cp)
+    if target == null { return null }
+    if cp < 0 { state.end = target }
+    else if cp < 128 { state.ascii[cp] = target }
+    else {
+        if state.wide == null {
+            state.wide = automata_map.new(i64, *DfaState, d.mem,
+                fn k => (((k as u64) * 0x9e3779b97f4a7c15u64) >> 32) as i64, fn(a, b) => a == b)
+        }
+        automata_map.put(state.wide, cp, target);
+    }
+    d.stats.transitions += 1
+    target
+}
+
+verified fn cache_total(total: i64, extra: i64) -> i64
+    ensures total < 0 || result >= total
+    ensures extra < 0 || total < 0 || total > 9223372036854775807 - extra || result == total + extra
+{
+    if total < 0 || extra < 0 || total > 9223372036854775807 - extra { return 9223372036854775807 }
+    total + extra
+}
+
+// Retry from byte zero. Continuing from an arbitrary prefix could lose a
+// partially matched path or change a boundary assertion. Once disabled, the
+// cache never grows again, including on subsequent queries.
+fn fallback_dfa(d: *Dfa, text: str, full: bool) -> bool {
+    d.stats.fallbacks = cache_total(d.stats.fallbacks, 1)
+    if d.fallback == null { d.fallback = matcher(d.mem, d.code) }
+    if full { full_match(d.fallback, text) } else { is_match(d.fallback, text) }
+}
+
+fn cached_match(d: *Dfa, text: str, full: bool) -> bool {
+    if d == null || d.code == null { return false }
+    if d.graph == null && d.stats.reason.len == 0 { initialize_dfa(d) }
+    if d.stats.reason.len != 0 { return fallback_dfa(d, text, full) }
+    let g = d.graph
+    var state = initial_dfa(d, full)
+    if state == null { return fallback_dfa(d, text, full) }
+    var pos = 0
+    var hits = 0
+    while true {
+        var cp = -1
+        var next: *DfaState = null
+        if 0 <= pos < text.len {
+            let first = text[pos] as i64
+            if first < 128 {
+                cp = first
+                next = state.ascii[first]
+                pos += 1
+            } else {
+                let ch = decode_at(text, pos)
+                cp = ch.code
+                pos += ch.width
+                if state.wide != null {
+                    if let Some(found) = automata_map.get(state.wide, cp) { next = found }
+                }
+            }
+        } else { next = state.end }
+        if next == null { next = extend_dfa(d, state, cp) }
+        else { hits += 1 }
+        if next == null || next == g.yes || next == g.no {
+            d.stats.hits = cache_total(d.stats.hits, hits)
+            if next == null { return fallback_dfa(d, text, full) }
+            return next == g.yes
+        }
+        state = next
+    }
+}

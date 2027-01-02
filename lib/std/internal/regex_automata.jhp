@@ -87,7 +87,7 @@ struct Alphabet {
 
 // Keep one copy of each test for the small-alphabet fast path below.
 fn classify(alphabet: *Alphabet, pc: Step, cost: i64) {
-    if alphabet.tests.len > 62 { return }
+    if alphabet.tests == null || alphabet.tests.len > 62 { return }
     for prior in vec.view(alphabet.tests) {
         if prior.flags == pc.flags && prior.op == pc.op { return }
     }
@@ -103,6 +103,9 @@ fn cut(alphabet: *Alphabet, cp: i64) {
 }
 
 fn interval(alphabet: *Alphabet, low: i64, high: i64, property: i64, folded: bool) {
+    // A lazy matcher requests exact input scalars as it encounters them.
+    // Only language analysis needs a partition covering the entire alphabet.
+    if alphabet.cuts == null { return }
     if !folded && property == 0 {
         cut(alphabet, low)
         cut(alphabet, high + 1)
@@ -115,10 +118,9 @@ fn interval(alphabet: *Alphabet, low: i64, high: i64, property: i64, folded: boo
     else { ucdre.case_boundaries(low, high, fn cp => cut(alphabet, cp)) }
 }
 
-
-fn prepare_side(mem: *Arena, alphabet: *Alphabet, re: *Regex) -> Result(Side, str) {
-    if re == null || re.entry == null || re.code == null { return Err("missing regex") }
-    let steps = re.code.steps
+fn prepare_side(mem: *Arena, alphabet: *Alphabet, code: *Program) -> Result(Side, str) {
+    if code == null || code.entry == null { return Err("missing regex") }
+    let steps = code.steps
     let n = steps.len
     let cost = alloc_slice(i64, mem, n)
     for i in 0..steps.len {
@@ -160,7 +162,7 @@ fn prepare_side(mem: *Arena, alphabet: *Alphabet, re: *Regex) -> Result(Side, st
             Accept => {}
             _ => { return Err("unsupported assertion or variable-width atom in regex analysis") }
         }
-        if alphabet.cuts.len > MAX_CUTS { return Err("regex alphabet limit reached") }
+        if alphabet.cuts != null && alphabet.cuts.len > MAX_CUTS { return Err("regex alphabet limit reached") }
     }
     Ok(Side { epoch: 0, cost, pending: step_set(mem, n), next: step_set(mem, n) })
 }
@@ -246,7 +248,7 @@ struct Side {
 // The current subset precedes all zero-width transitions at this position.
 // Delay closure until the next scalar (or EOF = -1) is known. This handles
 // boundaries in the middle of nullable loops and at either end of the word.
-fn advance_side(side: *Side, fuel: *i64, source: []*Step, prior: i64, cp: i64) -> Result(bool, str) {
+fn advance_side(side: *Side, fuel: *i64, source: []*Step, prior: i64, cp: i64, full: bool) -> Result(bool, str) {
     side.epoch += 1
     let epoch = side.epoch
     let pending = &side.pending
@@ -276,7 +278,7 @@ fn advance_side(side: *Side, fuel: *i64, source: []*Step, prior: i64, cp: i64) -
             Boundary(positive) => {
                 follow = (word_code(prior) != word_code(cp)) == positive
             }
-            Accept => { if cp < 0 { return Ok(true) } }
+            Accept => { if !full || cp < 0 { return Ok(true) } }
             _ => {
                 if cp >= 0 && consumes(pc, cp) { enqueue(target, epoch, pc.first) }
             }
@@ -294,14 +296,22 @@ fn ordered(side: *Side) -> []*Step {
     items
 }
 
+// Only word and line assertions can distinguish preceding input scalars.
+fn left_context(words: bool, lines: bool, cp: i64) -> i64 {
+    if lines && cp == 10 { 10 } else if words && word_code(cp) { 65 } else { 0 }
+}
+
+fn hash_steps(initial: u64, steps: []*Step) -> u64 {
+    var h = initial
+    for pc in steps { h = (h * 1099511628211u64) ^ (pc.id as u64) }
+    h
+}
+
 struct Residual { left: []*Step, right: []*Step, prior: i64 }
 
 fn residual_hash(key: Residual) -> i64 {
-    var h = key.prior as u64
-    for pc in key.left { h = (h * 1099511628211u64) ^ (pc.id as u64) }
-    h = (h * 1099511628211u64) ^ 0xffffu64
-    for pc in key.right { h = (h * 1099511628211u64) ^ (pc.id as u64) }
-    h as i64
+    let h = hash_steps(key.prior as u64, key.left)
+    hash_steps((h * 1099511628211u64) ^ 0xffffu64, key.right) as i64
 }
 
 fn residual_equal(a: Residual, b: Residual) -> bool {
@@ -341,6 +351,7 @@ fn remember(g: *Product, key: Residual, via: ProofEdge) -> Result(bool, str) {
 }
 
 fn product(mem: *Arena, relation: Relation, a: *Regex, b: *Regex) -> Result(*Product, str) {
+    if a == null || b == null { return Err("missing regex") }
     let g = alloc_one(Product, mem)
     g.mem = mem
     g.relation = relation
@@ -351,8 +362,8 @@ fn product(mem: *Arena, relation: Relation, a: *Regex, b: *Regex) -> Result(*Pro
     alphabet.cuts = vec.new(i64, mem)
     alphabet.tests = vec.new(Step, mem)
     alphabet.expanded = automata_map.new(Predicate, bool, mem, predicate_hash, fn(a, b) => a == b)
-    g.left = prepare_side(mem, &alphabet, a)?
-    g.right = prepare_side(mem, &alphabet, b)?
+    g.left = prepare_side(mem, &alphabet, a.code)?
+    g.right = prepare_side(mem, &alphabet, b.code)?
     g.points = representatives(&alphabet)
     if alphabet.cuts.len > MAX_CUTS { return Err("regex alphabet limit reached") }
     g.words = alphabet.words
@@ -367,19 +378,18 @@ fn product(mem: *Arena, relation: Relation, a: *Regex, b: *Regex) -> Result(*Pro
 fn transition(g: *Product, key: Residual, cp: i64) -> Result(Residual, str) {
     g.transitions += 1
     if g.transitions > MAX_TRANSITIONS { return Err("regex transition limit reached") }
-    advance_side(&g.left, &g.fuel, key.left, key.prior, cp)?
-    advance_side(&g.right, &g.fuel, key.right, key.prior, cp)?
+    advance_side(&g.left, &g.fuel, key.left, key.prior, cp, true)?
+    advance_side(&g.right, &g.fuel, key.right, key.prior, cp, true)?
     if settled(g.relation, g.left.next.items.len > 0, g.right.next.items.len > 0) {
         return Ok(zeroed(Residual))
     }
-    // Canonical representatives of the only relevant left contexts.
-    let prior = if g.lines && cp == 10 { 10 } else if g.words && word_code(cp) { 65 } else { 0 }
+    let prior = left_context(g.words, g.lines, cp)
     Ok(Residual { left: ordered(&g.left), right: ordered(&g.right), prior })
 }
 
 fn violating(g: *Product, key: Residual) -> Result(bool, str) {
-    let left = advance_side(&g.left, &g.fuel, key.left, key.prior, -1)?
-    let right = advance_side(&g.right, &g.fuel, key.right, key.prior, -1)?
+    let left = advance_side(&g.left, &g.fuel, key.left, key.prior, -1, true)?
+    let right = advance_side(&g.right, &g.fuel, key.right, key.prior, -1, true)?
     Ok(contradicts(g.relation, left, right))
 }
 

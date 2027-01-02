@@ -1,0 +1,186 @@
+import std.arena { Arena, arena, release, buffer }
+import std.regex
+import std.result { Ok, Err }
+import std.string { append, view }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+import std.utf8 { encode }
+import std.vec
+
+fn prepared(mem: *Arena, pattern: str) -> *regex.Program {
+    match regex.prepare(mem, pattern) {
+        Ok(code) => code
+        Err(e) => {
+            fail(format(mem, f"{pattern} at {e.offset}: {e.message}"))
+            null
+        }
+    }
+}
+
+fn compare(mem: *Arena, pattern: str, re: *regex.Regex, d: *regex.Dfa, text: str) {
+    if regex.dfa_is_match(d, text) != regex.is_match(re, text) {
+        fail(format(mem, f"search differs for {pattern} on {text}"))
+    }
+    if regex.dfa_full_match(d, text) != regex.full_match(re, text) {
+        fail(format(mem, f"full match differs for {pattern} on {text}"))
+    }
+}
+
+// Compare with the ordered engine for every input up to four scalars drawn
+// from ASCII, non-ASCII, malformed bytes, word and line boundaries and NUL.
+pub fn test_differential(ctx: *Context) {
+    let mem = ctx.mem
+    let words = vec.new(str, mem)
+    vec.push(words, str(""))
+    var first = 0
+    for _ in 0..4 {
+        let prior = vec.view(words)
+        for i in first..prior.len {
+            let prefix = prior[i]
+            for suffix in ["a", "_", "한", "\xff", "\0", "\n"] {
+                vec.push(words, format(mem, f"{prefix}{suffix}"))
+            }
+        }
+        first = prior.len
+    }
+    expect_equal(words.len, 1555)
+    for pattern in ["", "a", "a|aa", "aa|a", "[^a]{1,3}?", "[a한]+", "(?:a|_)*한?",
+        "(?:|a?)*b", "(?:(a|aa)*)*한", "(?<n>a*)_(?:한|�)", `\A.\z`, `\b\w+\b`,
+        `\B`, `\b`, `(?m)^_$`, `(?m:^a$)|\A한`, `(?m).$\n^.`, `(?s:\A.*\z)`,
+        `(?i:A)+`, `(?i:[_A-Z])\B`, `(\0|\s|\S)\B한`, `\p{L}+`, `\P{L}\p{Hangul}`,
+        "�{1,3}", "a^|$한"] {
+        let source = str(pattern)
+        let re = regex.matcher(mem, prepared(mem, source))
+        let d = regex.lazy_dfa(mem, re)
+        for text in vec.view(words) { compare(mem, source, re, d, text) }
+        let stats = regex.dfa_stats(d)
+        expect(stats.hits > 0 && stats.transitions > 0 && stats.fallbacks == 0)
+    }
+}
+
+// A cache uses the program, independent of the matcher and all prior texts.
+pub fn test_reuse(ctx: *Context) {
+    let mem = ctx.mem
+    let code = prepared(mem, `(?i)\btask\s+\d+\b`)
+    let temp = arena()
+    let re = regex.matcher(temp, code)
+    let cached = regex.lazy_dfa(mem, re)
+    let other = regex.lazy_dfa(mem, code)
+    expect_equal(regex.dfa_stats(cached), zeroed(regex.DfaStats))
+    expect(regex.dfa_is_match(cached, repeat(temp, "TASK 42", 1)))
+    expect(regex.dfa_full_match(cached, "TASK 42"))
+    release(temp)
+    let before = regex.dfa_stats(cached)
+    expect(regex.dfa_is_match(cached, "TASK 42"))
+    expect(regex.dfa_full_match(cached, "TASK 42"))
+    let after = regex.dfa_stats(cached)
+    expect_equal(after.states, before.states)
+    expect_equal(after.transitions, before.transitions)
+    expect_equal(after.hits, before.hits + 16)
+    expect_equal(regex.dfa_stats(other), zeroed(regex.DfaStats))
+    expect(regex.dfa_is_match(other, "한Task 5!"))
+    expect(!regex.dfa_full_match(other, "한Task 5!"))
+    expect(!regex.dfa_is_match(other, "xTask 5"))
+}
+
+// The sparse edge table distinguishes all scalars and decodes errors one byte at a time.
+pub fn test_wide(ctx: *Context) {
+    let mem = ctx.mem
+    for pattern in [`(?i:[Σk]+)`, `\p{Emoji}\p{L}*`, `(?m)^한+$`, "[가-힣]+",
+        `\u{fffd}+`, `\p{Script_Extensions=Hiragana}`, `\w\b.\b\w`] {
+        let source = str(pattern)
+        let code = prepared(mem, source)
+        let re = regex.matcher(mem, code)
+        let d = regex.lazy_dfa(mem, code)
+        for _ in 0..2 {
+            for text in ["σΣςkKK", "😀서울", "가\n한한\n힣", "한한", "\xff", "\xed\xa0\x80",
+                "�", "x\xc2", "ab\0d", "x😀y", "ー", "か", "👨‍👩‍👧", "한국\n"] {
+                compare(mem, source, re, d, str(text))
+            }
+        }
+        expect_equal(regex.dfa_stats(d).fallbacks, 0)
+    }
+}
+
+// Unsupported atoms switch to an independent ordinary matcher on first use.
+pub fn test_fallback(ctx: *Context) {
+    let mem = ctx.mem
+    let code = prepared(mem, `\X`)
+    let d = regex.lazy_dfa(mem, code)
+    expect(regex.dfa_is_match(d, "é"))
+    expect(regex.dfa_full_match(d, "🇰🇷"))
+    expect(!regex.dfa_full_match(d, "ab"))
+    let stats = regex.dfa_stats(d)
+    expect(stats.reason.len > 0)
+    expect_equal(stats.states, 0)
+    expect_equal(stats.transitions, 0)
+    expect_equal(stats.fallbacks, 3)
+    expect(regex.lazy_dfa(null, code) == null)
+    expect(regex.lazy_dfa(mem, null) == null)
+    expect(!regex.dfa_is_match(null, "hello"))
+    expect(!regex.dfa_full_match(null, ""))
+    expect_equal(regex.dfa_stats(null), zeroed(regex.DfaStats))
+}
+
+// Crossing the state bound retries the complete input. Further calls allocate
+// no new states or transitions and preserve the full/search distinction.
+pub fn test_states(ctx: *Context) {
+    let mem = ctx.mem
+    let d = regex.lazy_dfa(mem, prepared(mem, "a{1000}a{100}"))
+    let text = repeat(mem, "a", 1100)
+    expect(regex.dfa_full_match(d, text))
+    let before = regex.dfa_stats(d)
+    expect_equal(before.reason, "DFA state limit reached")
+    expect_equal(before.states, 1024)
+    expect_equal(before.fallbacks, 1)
+    let longer = format(mem, f"x{text}y")
+    expect(regex.dfa_is_match(d, longer))
+    expect(!regex.dfa_full_match(d, longer))
+    let after = regex.dfa_stats(d)
+    expect_equal(after.transitions, before.transitions)
+    expect_equal(after.states, before.states)
+    expect_equal(after.fallbacks, 3)
+}
+
+fn distinct(mem: *Arena, limit: i64) -> str {
+    let text = buffer(mem)
+    var bytes = zeroed([4]u8)
+    for cp in 128..limit {
+        let n = encode(cp, &bytes)
+        if n < 1 || n > 4 { fail("invalid fixture scalar"); return "" }
+        append(text, bytes[..n])
+    }
+    str(view(text))
+}
+
+// Many different scalars can exceed the edge limit in just two states.
+pub fn test_transitions(ctx: *Context) {
+    let mem = ctx.mem
+    let d = regex.lazy_dfa(mem, prepared(mem, "(?s).+"))
+    expect(regex.dfa_full_match(d, distinct(mem, 17000)))
+    let stats = regex.dfa_stats(d)
+    expect_equal(stats.reason, "DFA transition limit reached")
+    expect_equal(stats.transitions, 16384)
+    expect_equal(stats.states, 2)
+    expect_equal(stats.fallbacks, 1)
+}
+
+// A class with many members charges its entire width on each new edge.
+pub fn test_work(ctx: *Context) {
+    let mem = ctx.mem
+    let many = repeat(mem, "a", 4096)
+    let d = regex.lazy_dfa(mem, prepared(mem, format(mem, f"[^{many}]+")))
+    expect(regex.dfa_full_match(d, distinct(mem, 4500)))
+    expect_equal(regex.dfa_stats(d).reason, "regex analysis work limit reached")
+    expect(!regex.dfa_full_match(d, "a"))
+}
+
+// A modest number of very wide subsets still has bounded total storage.
+pub fn test_subsets(ctx: *Context) {
+    let mem = ctx.mem
+    let d = regex.lazy_dfa(mem, prepared(mem, "(?:a?){500}"))
+    expect(regex.dfa_full_match(d, repeat(mem, "a", 500)))
+    expect_equal(regex.dfa_stats(d).reason, "DFA subset storage limit reached")
+    expect(!regex.dfa_full_match(d, repeat(mem, "a", 501)))
+}
