@@ -166,6 +166,29 @@ taskset -c 4 out/scan/json-before
 taskset -c 4 out/scan/json-after
 ```
 
+### JSON field names
+
+After the `hover` regression we changed the encoder to write an ordinary
+field name, both quotes and the colon in one buffer reservation. We reran
+[all eight cases](../bench/results/checked-programs/json-codec-d4b2a17e.tsv)
+with the stage 1 compiler and benchmark from `38e0de6e` on the same CPU.
+The table compares libraries within this run. The input sizes and the
+15-pair procedure above are unchanged.
+
+| Encoding | `fd473cae` (ms) | `d4b2a17e` (ms) | Faster pairs |
+| --- | ---: | ---: | ---: |
+| `hover` | 11.137 | 8.341 | 14/15 |
+| `records` | 7.480 | 4.835 | 15/15 |
+| `tiny` | 3.867 | 3.982 | 7/15 |
+| `ascii` | 5.231 | 5.582 | 7/15 |
+
+The largest gains came from objects with several fields. The one-field
+object and standalone ASCII string had higher medians. In a separate
+17-pair test of a string mixing Korean, emoji, escaped quotes and line
+breaks, encoding took about 4–5% longer with either function order.
+To repeat the table, use the JSON commands above at `38e0de6e` and
+substitute `fd473cae` and `d4b2a17e` for the two library revisions.
+
 ## Check time in the development compiler
 
 Both compilers checked the same inputs with `check --offline`. The two
