@@ -58,10 +58,14 @@ struct Input {
     mem: *Arena
     project: *Project
     sources: *Source
+    source_count: i64
+    indexed_head: *Source
+    source_paths: *name_map.Map(*u8, *Source)
+    source_files: *name_map.Map(SourceIdentity, *Source)
     root: *Module
     modules: *Module
     last: *Module
-    previous: *Module
+    previous: *Input
     output: *Module
     output_site: *Token
     failures: *Module
@@ -375,9 +379,12 @@ fn source_identity(a: *Arena, path: *u8, site: *Token) -> SourceIdentity {
     return id
 }
 
+fn same_file_id(left: SourceIdentity, right: SourceIdentity) -> bool {
+    left.inode != 0 && left.device == right.device && left.inode == right.inode
+}
+
 fn same_source(left: SourceIdentity, right: SourceIdentity) -> bool {
-    return equal(left.key, right.key) ||
-        (left.inode != 0 && left.device == right.device && left.inode == right.inode)
+    equal(left.key, right.key) || same_file_id(left, right)
 }
 
 // New drafts lack an inode. Compare their canonical overlay keys even
@@ -423,35 +430,77 @@ fn verified_source(src: *Input, owner: *Package, id: SourceIdentity) -> bool {
     required
 }
 
+// A path and a hard link can both identify an earlier source. Index
+// these tests separately so neither can mask a hit in the other table.
+fn source_file_hash(id: SourceIdentity) -> i64 { id.device ^ id.inode ^ (id.inode >> 32) }
+
+fn sources_indexed(src: *Input) -> bool {
+    src.source_paths != null && src.sources == src.indexed_head
+}
+
+fn index_source(src: *Input, s: *Source) {
+    name_map.put(src.source_paths, s.identity.key, s);
+    if s.identity.inode != 0 { name_map.put(src.source_files, s.identity, s); }
+}
+
+fn remember_source(src: *Input, s: *Source) {
+    s.next = src.sources
+    src.sources = s
+    // The C driver can prepend a separate list of headers. Keep the
+    // original list scan in that case and on small compilations.
+    if src.indexed_head != s.next { return }
+    src.indexed_head = s
+    src.source_count += 1
+    if src.source_count < INDEX_NAMES_AT { return }
+    if src.source_paths != null { index_source(src, s); return }
+    src.source_paths = name_map.new(*u8, *Source, src.mem, spelling_hash, equal)
+    src.source_files = name_map.new(SourceIdentity, *Source, src.mem, source_file_hash, same_file_id)
+    var p = src.sources
+    while p != null { index_source(src, p); p = p.next }
+}
+
+fn loaded_source(src: *Input, id: SourceIdentity) -> *Source {
+    if sources_indexed(src) {
+        let by_path = name_or(name_map.get(src.source_paths, id.key), null)
+        if id.inode == 0 { return by_path }
+        let file = name_or(name_map.get(src.source_files, id), null)
+        if file == null || file == by_path { return by_path }
+        if by_path == null { return file }
+        // If a path changed identity, retain the list's newest match.
+    }
+    var prior = src.sources
+    while prior != null {
+        if same_source(id, prior.identity) { return prior }
+        prior = prior.next
+    }
+    null
+}
+
 fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module, depth: i64) -> *Module {
     if depth > 48 { fatal("too many levels of source inclusion or import") }
     if src.project.watch != null { watch_file(src.project.watch, src.mem, path) }
     let id = project_identity(src.mem, src.project, path, site)
     let required = verified_source(src, owner, id) || (depth == 0 && src.proof_required)
-    var prior = src.sources
-    while prior != null {
-        if same_source(id, prior.identity) {
-            if prior.active { error(site, "cyclic source inclusion or import") }
-            if fragment != null && prior.scope != fragment {
-                error(site, "source belongs to a different module, use import")
-            }
-            if fragment == null && prior.scope.source != prior {
-                error(site, "cannot import a source fragment, import its module")
-            }
-            if required && !prior.scope.proof_required {
-                if prior.scope.reused != null { error(site, "inconsistent verification scope for the same source") }
-                prior.scope.proof_required = true
-            }
-            if fragment != null && prior.index != null { index_include(site, prior, fragment.source) }
-            return prior.scope
+    let prior = loaded_source(src, id)
+    if prior != null {
+        if prior.active { error(site, "cyclic source inclusion or import") }
+        if fragment != null && prior.scope != fragment {
+            error(site, "source belongs to a different module, use import")
         }
-        prior = prior.next
+        if fragment == null && prior.scope.source != prior {
+            error(site, "cannot import a source fragment, import its module")
+        }
+        if required && !prior.scope.proof_required {
+            if prior.scope.reused != null { error(site, "inconsistent verification scope for the same source") }
+            prior.scope.proof_required = true
+        }
+        if fragment != null && prior.index != null { index_include(site, prior, fragment.source) }
+        return prior.scope
     }
     let s = project_source(src.mem, src.project, path, site, id.size_hint)
     s.identity = id
     s.local_source = site == null || (site.text[0] != '@' && site.src != null && site.src.local_source)
-    s.next = src.sources
-    src.sources = s
+    remember_source(src, s)
     s.active = true
     var m = fragment
     if m == null {
@@ -561,7 +610,7 @@ fn input(a: *Arena, opt: *Options, allow_headers: bool, standalone: bool) -> *In
     src.project = opt.project
     src.allow_headers = allow_headers
     let prior = opt.prior
-    if prior != null && prior.target == opt.target { src.previous = prior.src.modules }
+    if prior != null && prior.target == opt.target { src.previous = prior.src }
     if !standalone { src.root = load(src, opt.project.root, opt.path, null, null, 0) }
     return src
 }

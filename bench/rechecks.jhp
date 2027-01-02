@@ -1,0 +1,79 @@
+// Measure one fresh check and a series of unchanged checks in a single
+// compiler process. Verify the exact module and reuse counts each time.
+import "common.jhp" *
+import "report.jhp" *
+import std.task { feed }
+import std.time { monotonic_ns }
+import std.vec
+
+const RECHECKS = 16
+
+fn measure(ctx: *Context, opts: Options, label: str, entry: str, modules: i64) -> Report {
+    let mem = ctx.mem
+    let compilers = [opts.previous, opts.compiler]
+    var samples = [sample(mem, "previous"), sample(mem, "current")]
+    let request = repeat(mem, "\n", RECHECKS)
+    let again = repeat(mem, format(mem, f"jihoop: check passed ({modules} modules, {modules} reused)\n"), RECHECKS)
+    let expected = format(mem, f"jihoop: check passed ({modules} modules, 0 reused)\n{again}")
+    for trial in -1..opts.repeats {
+        for step in 0..2 {
+            let i = if trial % 2 == 0 { step } else { 1 - step }
+            let args = [compilers[i], "check", "--offline", "--lib", "--incremental", entry]
+            let start = monotonic_ns()
+            let response = feed(ctx, args, request)
+            let elapsed = monotonic_ns() - start
+            expect(start >= 0 && elapsed > 0)
+            expect_equal(response.code, 0)
+            expect_equal(response.stdout, "")
+            expect_equal(response.stderr, expected)
+            record(samples[i], trial, elapsed)
+        }
+    }
+    let data = report(mem)
+    put(data, "modules", modules)
+    milliseconds(data, samples[..])
+    let previous = samples[0].median
+    let current = samples[1].median
+    println(f"{left(mem, label, 18)}{fixed(mem, previous, 10, 3)}{fixed(mem, current, 10, 3)}{fixed(mem, previous / current, 12, 3)}x")
+    data
+}
+
+fn compare(ctx: *Context, opts: Options, dir: str) {
+    let mem = ctx.mem
+    let data = report(mem)
+    let cpu = model(ctx)
+    put(data, "model", cpu)
+    put(data, "cpu", opts.cpu)
+    put(data, "repeats", opts.repeats)
+    put(data, "rechecks", RECHECKS)
+    put(data, "previous_sha256", sha256(ctx, opts.previous))
+    put(data, "current_sha256", sha256(ctx, opts.compiler))
+    println(f"{cpu}, CPU {opts.cpu}, {opts.repeats} trials, median milliseconds per session")
+    println("input               previous   current  previous/current")
+    let entry = format(mem, f"{dir}/entry.jhp")
+    let dep = format(mem, f"{dir}/dep.jhp")
+    write(ctx, entry, `import "dep.jhp" { value }
+pub fn answer() -> i64 = value()`)
+    for n in [0, 2097152] {
+        let padding = repeat(mem, "a", n)
+        replace_file(ctx, dep, format(mem, f"pub fn value() -> i64 = 42\n//{padding}"))
+        let label = format(mem, f"padding_{n}")
+        put(data, label, measure(ctx, opts, label, entry, 2))
+    }
+    if !opts.quick {
+        let imports = vec.new(str, mem)
+        for i in 0..300 {
+            write(ctx, format(mem, f"{dir}/item{i}.jhp"), "pub const value = 42\n")
+            vec.push(imports, format(mem, f"import \"item{i}.jhp\" as item{i}"))
+        }
+        replace_file(ctx, entry, join(mem, vec.view(imports), "\n"))
+        put(data, "imports_300", measure(ctx, opts, "imports_300", entry, 301))
+    }
+    save(ctx, opts.json, data)
+}
+
+fn main(argc: i64, argv: **u8) {
+    benchmark(argc, argv, Paired,
+        "jihoop bench/rechecks.jhp -- PREVIOUS_COMPILER [--current FILE] [--cpu N] [--repeats N] [--quick] [--json FILE]",
+        compare)
+}
