@@ -1,0 +1,74 @@
+import "../../testing/fixtures.jhp" *
+import std.text { collect, lines, split, trim, count, contains }
+import std.input { parse_int }
+import std.result { result_or }
+
+const HEADER: str = "jihoop: check timings (ms)"
+
+// Decode the fixed-point durations without relying on the clock resolution.
+fn elapsed(ctx: *Context, line: str, phase: str) -> i64 {
+    if line.len <= 18 { fail(line) }
+    expect_equal(trim(line[..18]), phase)
+    let parts = collect(ctx.mem, split(line[18..], "."))
+    if parts.len != 2 || parts[1].len != 6 { fail(line) }
+    let ms = parse_int(parts[0]) |> result_or(-1)
+    let ns = parse_int(parts[1]) |> result_or(-1)
+    expect(ms >= 0 && ns >= 0 && ns < 1000000)
+    ms * 1000000 + ns
+}
+
+// Every completed phase contributes once, including optimization and Wasm stack preparation.
+pub fn test_phases(ctx: *Context) {
+    let args = ["--offline", "--static-safety", "--target", "wasm32", ctx.opt, "examples/recovery.jhp"]
+    expect_command(ctx, arguments(ctx, [ctx.compiler, "check"], args), 0, exact(""), exact(""))
+    let run = output(ctx, arguments(ctx, [ctx.compiler, "check", "--timings", "--diagnostics-json"], args))
+    expect_equal(run.code, 0)
+    expect_equal(run.stdout, "")
+    let rows = collect(ctx.mem, lines(trim(run.stderr)))
+    let names: [10]str = ["sources", "declarations", "lowering", "contracts", "effects",
+        "lifetimes", "guard setup", "ranges", "guards", "finalize"]
+    if rows.len != names.len + 2 { fail(run.stderr) }
+    expect_equal(rows[0], HEADER)
+    var sum = 0
+    for i, name in names { sum += elapsed(ctx, rows[i + 1], name) }
+    expect_equal(elapsed(ctx, rows[rows.len - 1], "total"), sum)
+}
+
+// A cache hit should never repeat the previous phase list or time the wait for a request.
+pub fn test_reuse(ctx: *Context) {
+    let run = feed(ctx, [ctx.compiler, "check", "--incremental", "--offline", "--timings", "examples/hello.jhp"], "\n\n")
+    expect_equal(run.code, 0)
+    expect_equal(run.stdout, "")
+    expect_equal(count(run.stderr, HEADER), 3)
+    expect_equal(count(run.stderr, "  sources "), 1)
+    expect_equal(count(run.stderr, "  reuse "), 2)
+    expect_equal(count(run.stderr, "  total "), 3)
+    expect_equal(count(run.stderr, "jihoop: check passed"), 3)
+}
+
+// Snippets, unsaved libraries and C checks report only the phases they perform.
+pub fn test_inputs(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--timings", "-e", "println(42)"],
+        0, exact(""), includes("  ranges "))
+    let result = output(ctx, [ctx.compiler, "check", "--timings", "--runtime-checks", "--offline", "examples/c/hello.c"])
+    expect_equal(result.code, 0)
+    expect(contains(result.stderr, HEADER) && !contains(result.stderr, "  ranges "))
+    cd(ctx, ctx.tmp)
+    expect_input(ctx, [ctx.compiler, "check", "--lib", "--timings", "--stdin-file", "초안.jhp"],
+        "pub fn next(n: i64) -> i64 = n + 1", 0, exact(""), includes("  total "))
+}
+
+// No partial timing report can obscure a compiler error or pollute a JSON diagnostic.
+pub fn test_errors(ctx: *Context) {
+    let args = ["--diagnostics-json", "--ko", "-e", "let 수 = 0\n수 += 1"]
+    let plain = output(ctx, arguments(ctx, [ctx.compiler, "check"], args))
+    expect_equal(plain.code, 1)
+    expect_command(ctx, arguments(ctx, [ctx.compiler, "check", "--timings"], args),
+        1, exact(plain.stdout), exact(plain.stderr))
+    expect_command(ctx, [ctx.compiler, "check", "--timings", "--timings", "-e", "true"],
+        2, exact(""), includes("usage: jihoop check"))
+    expect_command(ctx, [ctx.compiler, "run", "--timings", "-e", "println(42)"],
+        2, exact(""), includes("usage: jihoop run"))
+    expect_command(ctx, [ctx.compiler, "check", "--help"], 0, includes("--timings"), exact(""))
+    expect_command(ctx, [ctx.compiler, "help", "--ko", "check"], 0, includes("밀리초"), exact(""))
+}

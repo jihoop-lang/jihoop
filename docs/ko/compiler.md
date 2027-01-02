@@ -184,6 +184,35 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 함께 이 코드가 전달됩니다. 대화형 입력과 실습에서는 선택한 언어로 도움말이
 자동으로 나옵니다. 웹에서 **오류로 이동**을 누르면 해당 줄이 선택됩니다.
 
+## 검사 시간 측정하기
+
+네이티브 컴파일러에 `--timings`를 주면 어느 단계에 시간이 걸리는지
+확인할 수 있습니다. 다른 기종을 대상으로 검사할 때도 사용할 수 있습니다.
+
+```sh
+out/jihoop check --offline --timings compiler/main.jhp
+out/jihoop check --timings --static-safety --target wasm32 examples/recovery.jhp
+```
+
+검사가 끝나면 표준 오류에 단계별 경과 시간을 밀리초로 출력합니다.
+`total`은 가져올 모듈을 준비할 때부터 마지막 컴파일 단계까지의 합입니다.
+명령줄 설정, 표준 입력이나 파일 변경을 기다리는 시간, 증명 파일을 쓰는
+시간은 제외합니다. 호스트의 단조 시계를 사용합니다. 나노초 단위까지
+표시하지만 실제 해상도는 시계마다 다릅니다.
+
+- `sources`는 입력 파일과 모듈을 읽는 시간입니다. `declarations`에는 함수
+  시그니처 처리와 C 프런트엔드가 포함됩니다. `lowering`은 Core 명령을 만듭니다.
+- `contracts`, `effects`, `lifetimes`는 각각 구현 증명, 호출 효과, 메모리
+  수명을 다룹니다. `guard setup`과 `ranges`는 정적 안전성 검사를 준비하고
+  `guards`는 남은 조건을 사용 지점에서 검사합니다. `finalize`에는 최적화나
+  Wasm 스택 분석을 수행하는 시간이 포함됩니다.
+- `--incremental`이나 `--watch`를 쓰면 검사할 때마다 새 표가 나옵니다.
+  바뀐 내용이 없으면 `reuse`와 `total`만 표시합니다.
+
+소스 오류가 있으면 평소처럼 진단만 표시합니다. `--diagnostics-json`을
+함께 쓰면 표준 출력에는 진단 레코드만 기록합니다. WASI에서 실행하는
+컴파일러에서는 `--timings`를 사용할 수 없습니다.
+
 ## CI에서 검사 결과 읽기
 
 `jihoop check --diagnostics-json`은 Jihoop 소스 오류를 표준 출력에

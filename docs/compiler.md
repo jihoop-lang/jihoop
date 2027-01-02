@@ -189,6 +189,35 @@ the code with the diagnostic. The prompt and
 lessons use their selected language automatically. In the playground,
 choose **Go to error** to select the line in your program.
 
+## Time a check
+
+To find out where a check spends time, run the native compiler with
+`--timings`. You can still target another machine.
+
+```sh
+out/jihoop check --offline --timings compiler/main.jhp
+out/jihoop check --timings --static-safety --target wasm32 examples/recovery.jhp
+```
+
+After checking, the compiler writes a table of elapsed milliseconds to
+standard error. The `total` covers the reported phases from import
+preparation through the last compiler pass. It excludes command-line
+setup, waiting for stdin or edits, and writing proof files. The host's
+monotonic clock may have coarser resolution than the nanoseconds shown.
+
+- `sources` covers loading the input and imports. `declarations` includes
+  signatures and the C front end. `lowering` constructs Core instructions.
+- `contracts`, `effects` and `lifetimes` cover implementation proofs,
+  call effects and memory ownership. `guard setup` and `ranges` prepare
+  static safety checks. `guards` checks remaining obligations at their
+  use sites. `finalize` includes any optimization and Wasm stack analysis.
+- With `--incremental` or `--watch`, each completed check gets a fresh
+  table. An unchanged program shows just `reuse` and `total`.
+
+A source error keeps its usual diagnostic without a partial table.
+`--diagnostics-json` still writes diagnostic records to standard output.
+The WASI-hosted compiler does not support `--timings`.
+
 ## Read check diagnostics in CI
 
 Use `jihoop check --diagnostics-json` to collect Jihoop source errors as
