@@ -23,11 +23,12 @@ struct RangeSummary {
     dirty: bool
     scheduled: bool
     pending_inputs: bool
-    // A one-word result can have a caller-relative upper bound.
+    // Each bit identifies an input word that bounds the single result.
+    // Intersect across returns, then publish after a complete visit.
     upper: i64
-    strict: bool
-    bound: i64
-    below: bool
+    strict: i64
+    returned_upper: i64
+    returned_strict: i64
     returned: bool
     tail: bool
     skip: bool
@@ -149,22 +150,32 @@ fn range_return(g: *RangeFlow, i: *Ins, frame: *RangeCell) {
     else { s.outputs = 0 }
     if s.outputs == 1 {
         let result = frame + i.x
-        var bound = 0
-        var strict = false
-        var j = 0
-        while j < s.inputs {
+        var upper = 0
+        var strict = 0
+        var same = 0
+        for j in 0..s.inputs {
             let arg = g.initial[j].name
-            if arg != null && arg == result.ceiling {
-                bound = j + 1
-                strict = result.strict
-                break
+            if arg == null { continue }
+            // A returned input bounds itself inclusively. A comparison
+            // may also place it below a different input on this path.
+            if arg == result.name { same = 1 << j }
+            if arg == result.ceiling || arg == result.other {
+                upper = upper | (1 << j)
+                if (arg == result.ceiling && result.strict) || (arg == result.other && result.other_strict) {
+                    strict = strict | (1 << j)
+                }
             }
-            if arg != null && arg == result.name { bound = j + 1 }
-            j += 1
         }
-        if !s.returned { s.bound = bound; s.below = strict }
-        else if bound != s.bound { s.bound = 0 }
-        else if !strict { s.below = false }
+        // A RangeCell retains two comparisons. Prefer both checked limits
+        // over the identity of an index passed after those limits.
+        if (upper & (upper - 1)) == 0 { upper = upper | same }
+        if s.returned {
+            s.returned_upper = s.returned_upper & upper
+            s.returned_strict = s.returned_strict & strict
+        } else {
+            s.returned_upper = upper
+            s.returned_strict = strict
+        }
     }
     var n = 0
     while n < s.inputs {
@@ -183,12 +194,16 @@ fn range_call_result(g: *RangeFlow, i: *Ins, frame: *RangeCell) {
     if s != null {
         var j = 0
         while j < s.outputs { frame[i.dst + j].span = s.result[j]; j += 1 }
-        if s.outputs == 1 && s.upper > 0 && i.y == s.inputs && (i.dst < i.x || i.dst >= i.x + i.y) {
-            let limit = frame + i.x + s.upper - 1
+        if s.outputs == 1 && s.upper != 0 && i.y == s.inputs && (i.dst < i.x || i.dst >= i.x + i.y) {
             let out = frame + i.dst
-            out.ceiling = range_name(g, limit)
-            out.strict = s.strict
-            range_limit(&out.span, if s.strict { OP_LT } else { OP_LE }, limit.span);
+            for n in 0..s.inputs {
+                let bit = 1 << n
+                if (s.upper & bit) == 0 { continue }
+                let limit = frame + i.x + n
+                let strict = (s.strict & bit) != 0
+                range_upper(out, range_name(g, limit), strict)
+                range_limit(&out.span, if strict { OP_LT } else { OP_LE }, limit.span);
+            }
         }
     }
     let width = stored_unsigned_width(f.result)
@@ -373,9 +388,9 @@ fn publish_ranges(s: *RangeSummary) {
     var notify = false
     var after = false
     if s.returned {
-        if !s.tail && s.bound != 0 && (s.upper == 0 || (s.upper == s.bound && !s.strict && s.below)) {
-            s.upper = s.bound
-            s.strict = s.below
+        if !s.tail && ((s.returned_upper & ~s.upper) != 0 || (s.returned_strict & ~s.strict) != 0) {
+            s.upper = s.upper | s.returned_upper
+            s.strict = s.strict | s.returned_strict
             notify = true
         }
         if range_strengthen(s.result, s.outgoing, s.outputs) { notify = true }

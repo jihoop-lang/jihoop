@@ -177,6 +177,26 @@ fn same_at(xs: []i64, ys: []i64, i: i64) -> bool {
 }
 ```
 
+To process only the shared prefix, stop at the shorter length. A helper
+can return either input. Jihoop checks that every return is at most both
+inputs and carries those bounds back to the loop. This prints `42`.
+Change `<` to `>` in `shorter` and the second slice would run out first.
+The compiler rejects the access.
+
+```jihoop run
+fn shorter(x: i64, y: i64) -> i64 = if x < y { x } else { y }
+
+fn dot(xs: []i64, ys: []i64) -> i64 {
+    var total = 0
+    for i in 0..shorter(xs.len, ys.len) {
+        total += xs[i] * ys[i]
+    }
+    total
+}
+
+println(dot([3, 4, 5], [6, 6]))
+```
+
 When both lengths must match, test equality once before the loop.
 On the remaining path, either length bounds the index into both slices.
 Replacing a slice needs a fresh check.
