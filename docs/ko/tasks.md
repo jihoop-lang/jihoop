@@ -135,10 +135,10 @@ pub fn ci(ctx: *Context) {
 }
 ```
 
-CI에서는 신뢰하는 저장소를 내려받고 Jihoop을 설치한 뒤
-[`jihoop fetch --locked`](packages.md#ci에서-잠금-파일-확인하기)와
-`jihoop ci --offline`을 차례로 실행하세요. 각 실행 환경에서 같은 커밋을
-가져오도록 `jihoop.lock`도 커밋하세요. [패키지 예제](../../examples/packages/ci.jhp)처럼
+CI에서는 신뢰하는 저장소에서 `jihoop fetch`와 `jihoop ci --offline`을
+차례로 실행하세요. 외부 Git 의존성이 있으면 `jihoop.lock`을 커밋하고 첫 단계에
+[`jihoop fetch --locked`](packages.md#ci에서-잠금-파일-확인하기)를 사용합니다.
+외부 잠금 항목을 확인하고 `jihoop-lang` 브랜치는 갱신합니다. [패키지 예제](../../examples/packages/ci.jhp)처럼
 로컬 의존성만 있으면 두 번째 명령부터 실행할 수 있습니다.
 
 `jihoop build 이름`과 `jihoop ci 이름`에는 `-O0`, `-O3`, `--target ARCH`,

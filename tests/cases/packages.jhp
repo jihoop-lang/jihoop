@@ -123,6 +123,133 @@ exec "$REAL_GIT" "$@"
     checkout_pair(ctx, remote.first, second)
 }
 
+// Follow the catalog branch on fetch, even with a legacy pin. No network.
+pub fn test_jihoop_refs(ctx: *Context) {
+    let mem = ctx.mem
+    var remote = repository(ctx, ctx.tmp, "sha1")
+    var child = remote.child
+    var offline = no_tools(ctx)
+    let url: str = "https://github.com/jihoop-lang/image.git"
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "app/tools")
+    cd(ctx, "app")
+    write(ctx, "tools/git", `#!/bin/sh
+export GIT_ALLOW_PROTOCOL=file
+exec "$REAL_GIT" -c "url.$MIRROR.insteadOf=$SOURCE" "$@"
+`)
+    run(ctx, ["chmod", "700", "tools/git"])
+    set_env(&child, "REAL_GIT", str(from_c(git_path(ctx))))
+    set_env(&child, "SOURCE", url)
+    set_env(&child, "MIRROR", remote.uri)
+    set_env(&child, "PATH", format(mem, f"{ctx.tmp}/app/tools:{getenv(ctx, "PATH")}"))
+    write(ctx, "project.jhp", manifest(ctx, ""))
+    write(ctx, "main.jhp", `import "@image/src/answer.jhp" { answer }
+fn main() -> i64 { answer() }`)
+    fetched(&child, ["add", "image"], 0, "image");
+    absent(ctx, "jihoop.lock")
+    success(&offline, ["deps"], format(mem, f"image\t{url}\tbranch main\n"))
+    success(&offline, ["deps", "--cache"], format(mem, f"cached\timage\t{remote.first}\t{url}\n"))
+    success(&offline, ["fetch", "--locked", "--offline"], "")
+    result(&offline, ["run", "--offline"], 42)
+    let second = commit(&remote, 22)
+    let legacy = format(mem, f"lock 1\npin \"image\" git \"{url}\" branch \"main\" commit \"{remote.first}\"\n")
+    write(ctx, "jihoop.lock", legacy)
+    fetched(&child, ["fetch", "--locked"], 0, "image");
+    expect_equal(read(ctx, "jihoop.lock"), legacy)
+    expect(contains(stdout(&offline, ["deps", "--json"]), second))
+    expect(contains(stdout(&offline, ["path", "image"]), second))
+    success(&offline, ["fetch", "--offline"], "")
+    absent(ctx, "jihoop.lock")
+    result(&offline, ["run", "--offline"], 44)
+    let third = commit(&remote, 23)
+    fetched(&child, ["fetch"], 0, "image");
+    expect(contains(stdout(&offline, ["deps", "--tree"]), third))
+    result(&offline, ["run", "--offline"], 46)
+    absent(ctx, "jihoop.lock")
+    rename(ctx, ".jihoop/refs", "saved")
+    failure(&offline, ["fetch", "--offline"], 1, "has no cached Git reference")
+    fetched(&child, ["fetch", "--local", "image", remote.repo], 0, "image");
+    absent(ctx, "jihoop.lock")
+}
+
+// A shared Jihoop package can have external children that require a pin per path.
+pub fn test_jihoop_mixed(ctx: *Context) {
+    let mem = ctx.mem
+    var widget = repository(ctx, ctx.tmp, "sha1")
+    var math = repository(ctx, format(mem, f"{ctx.tmp}/math"), "sha1")
+    let child = &widget.child
+    let url: str = "https://github.com/jihoop-lang-tools/math.git"
+    let nested = format(mem, f"git(\"math\", \"{url}\", rev(\"{math.first}\"))")
+    replace_file(ctx, format(mem, f"{widget.repo}/project.jhp"), manifest(ctx, nested))
+    let old = commit(&widget, 11)
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "app")
+    cd(ctx, "app")
+    let library: str = `git("widget", "https://github.com/Jihoop-Lang/widget", branch("main"))`
+    let alias = replace(mem, library, "\"widget\"", "\"other\"")
+    write(ctx, "project.jhp", manifest(ctx, format(mem, f"{library}, {alias}")))
+    let local = ["fetch", "--local", "other/math", math.repo, "--local", "widget", widget.repo]
+    fetched(child, local, 0, "widget");
+    let lock = read(ctx, "jihoop.lock")
+    expect_equal(count(lock, "pin \""), 2)
+    expect_equal(count(lock, url), 2)
+    expect_equal(count(lock, format(mem, f"commit \"{math.first}\"")), 2)
+    expect(!contains(lock, old))
+    success(child, ["fetch", "--offline", "--locked"], "")
+    let next = commit(&widget, 12)
+    fetched(child, ["update", "widget", "--local", widget.repo], 0, "widget");
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    expect_equal(count(stdout(child, ["deps", "--json"]), next), 2)
+
+    // Local mirrors of the same request must not silently disagree.
+    let conflict = fetched(child, ["fetch", "--local", "widget", widget.repo, "--local", "other", math.repo], 1, "other")
+    expect(contains(conflict, "conflicting local sources for other"))
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+
+    // A failed graph must not publish the new branch head.
+    replace_file(ctx, format(mem, f"{widget.repo}/project.jhp"), manifest(ctx, replace(mem, nested, "math.git", "new.git")))
+    commit(&widget, 13);
+    let failed = fetched(child, ["fetch", "--locked", "--local", "widget", widget.repo], 1, "widget")
+    expect(contains(failed, "no matching pin for widget/math"))
+    expect(contains(stdout(child, ["path", "widget"]), next))
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    replace_file(ctx, format(mem, f"{widget.repo}/project.jhp"), manifest(ctx, ""))
+    commit(&widget, 14);
+    fetched(child, ["fetch", "--local", "widget", widget.repo], 0, "widget");
+    absent(ctx, "jihoop.lock")
+}
+
+// Local parents and nested Git repositories share one cache, even in locked mode.
+pub fn test_jihoop_nested(ctx: *Context) {
+    let mem = ctx.mem
+    var remote = repository(ctx, ctx.tmp, "sha1")
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "app/widget")
+    cd(ctx, "app")
+    write(ctx, "project.jhp", manifest(ctx, `path("widget", "widget")`))
+    write(ctx, "widget/project.jhp", manifest(ctx, `git("math", "https://github.com/jihoop-lang/math.git", branch("main"))`))
+    let child = &remote.child
+    fetched(child, ["fetch", "--local", "widget/math", remote.repo], 0, "math");
+    let second = commit(&remote, 22)
+    fetched(child, ["fetch", "--locked", "--local", "widget/math", remote.repo], 0, "math");
+    expect(contains(stdout(child, ["path", "widget/math"]), second))
+    success(child, ["fetch", "--offline", "--locked"], "")
+    absent(ctx, "jihoop.lock")
+
+    // The same child may arrive through a locked third-party checkout.
+    var parent = repository(ctx, format(mem, f"{ctx.tmp}/parent"), "sha1")
+    replace_file(ctx, format(mem, f"{parent.repo}/project.jhp"), read(ctx, "widget/project.jhp"))
+    let head = commit(&parent, 24)
+    replace_file(ctx, "project.jhp", manifest(ctx, `git("widget", "https://example.invalid/widget", head())`))
+    let lock = format(mem, f"lock 1\npin \"widget\" git \"https://example.invalid/widget\" commit \"{head}\"\n")
+    write(ctx, "jihoop.lock", lock)
+    rename(ctx, ".jihoop", "old")
+    fetched(child, ["fetch", "--locked", "--local", "widget/math", remote.repo, "--local", "widget", parent.repo], 0, "math");
+    success(child, ["fetch", "--locked", "--offline"], "")
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    expect(contains(stdout(child, ["path", "widget/math"]), second))
+}
+
 // Check offline pins, Git selectors, concurrent edits and checkout boundaries.
 pub fn test_git(ctx: *Context) {
     let mem = ctx.mem
@@ -803,10 +930,12 @@ pub fn test_locked_source(ctx: *Context) {
     // Omitting the uncached parent must not trigger a remote fetch.
     failure(child, arguments(ctx, ["fetch"], source), 1, "dependency unavailable offline: widget needs checkout")
     failure(child, arguments(ctx, both, source), 1, "duplicate local source for widget/ui")
-    failure(child, arguments(ctx, fetch, ["--local", "widget/other", ui.repo]), 1, "no locked dependency")
     usage(ctx, arguments(ctx, fetch, ["--local", "widget//ui", ui.repo]))
     usage(ctx, ["update", "widget/ui", "--local", ui.repo])
     absent(ctx, ".jihoop")
+    // The parent must be read before deciding whether an unpinned child is a Jihoop package.
+    failure(child, arguments(ctx, fetch, ["--local", "widget/other", ui.repo]), 1, "no locked dependency")
+    expect_equal(read(ctx, "jihoop.lock"), lock)
     failure(child, fetch, 1, "dependency unavailable offline: widget/ui")
     fetched(child, both, 0, "widget/ui");
     checkout_pair(ctx, id, ui.first)

@@ -337,9 +337,11 @@ To call `io.println` use `import "@std/io.jhp" as io`. For the dependency
 `arithmetic.double(21)`. The [module example](examples/modules/) uses
 two libraries that each export a function named `bytes`.
 
-The first build fetches missing Git dependencies and pins their commits in
-`jihoop.lock`. Commit the lock with the manifest. Use `jihoop fetch` to
-prepare the cache and `jihoop run --offline` to use it without Git.
+The first build fetches missing Git dependencies. GitHub repositories
+under `jihoop-lang` follow the selector in `project.jhp`. Run `jihoop fetch`
+to refresh `main`, then `jihoop run --offline` to use the cached sources.
+Commit `jihoop.lock` with the manifest when the graph includes external
+Git dependencies. Only those dependencies get lock entries.
 Run `jihoop doc packages` for the full walkthrough. To install a command
 from a local tree or Git URL, see [jihoop install](docs/tools.md).
 

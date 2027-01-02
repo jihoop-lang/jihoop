@@ -168,16 +168,16 @@ The following example uses the public jihoop repository as a library.
 Run it in the `hello` project with Git on `PATH` and network access.
 
 ```sh
-jihoop add release git https://github.com/jihoop-lang/jihoop.git tag v0.26.0
+jihoop add release git https://github.com/jihoop-lang/jihoop.git branch main
 ```
 
 You can also add this item to the `dependencies()` array in `project.jhp`.
 
 ```text
-git("release", "https://github.com/jihoop-lang/jihoop.git", tag("v0.26.0")),
+git("release", "https://github.com/jihoop-lang/jihoop.git", branch("main")),
 ```
 
-Import the public names from the pinned checkout in `src/main.jhp`. The
+Import the public names from the cached checkout in `src/main.jhp`. The
 `@release` prefix selects the dependency declared above.
 
 ```jihoop run project=release
@@ -215,11 +215,21 @@ dependencies, relative imports and includes must stay inside its checkout.
 
 ## Reproduce a build
 
-Commit **`project.jhp` and `jihoop.lock`**. The first Git resolution
-creates the lock with the full commit ID of each Git request. A fresh
-checkout uses those commits even if a tag or branch has moved. If the
-remote no longer serves a pinned commit, fetching it fails. Local path
-dependencies use the files on disk and need to be distributed separately.
+Commit **`project.jhp`**. GitHub repositories under `jihoop-lang` follow
+their declared selectors. The catalog uses `branch("main")`. Run `jihoop fetch`
+to refresh the branch, then build from the cache with `--offline`. A normal
+build reuses a cached checkout and fetches it when missing. The disposable
+`.jihoop/refs/` directory maps each URL and selector to a checkout under
+`.jihoop/deps/`. Keep both directories out of version control.
+
+For **external Git dependencies**, commit **`jihoop.lock`** as well. It records
+the exact commit for each external dependency, including dependencies of
+`jihoop-lang` packages. A new checkout reuses those commits even after a branch
+or tag moves. Local path dependencies use the files on disk.
+
+When upgrading an older project, run `jihoop fetch` and review the changes.
+It drops old `jihoop-lang` pins and removes the populated lock file if no
+external pins remain. An explicit `rev` still requests that exact commit.
 
 ```sh
 jihoop fetch
@@ -231,16 +241,16 @@ jihoop remove release
 
 | Command | Effect |
 | --- | --- |
-| `jihoop deps [list]` | Show direct aliases, source locations and Git pins without fetching. |
-| `jihoop deps --cache` | Compare the Git pins in the lock with cached checkouts, including transitive pins. |
-| `jihoop deps --tree` | Show the dependency tree, including nested paths and pinned Git commits. |
+| `jihoop deps [list]` | Show direct aliases, source locations and Git selectors or pins without fetching. |
+| `jihoop deps --cache` | Check direct `jihoop-lang` refs and all external pins against cached checkouts. |
+| `jihoop deps --tree` | Show the dependency tree, including nested paths and resolved Git commits. |
 | `jihoop deps --json` | Print the same graph as a versioned JSON object. |
 | `jihoop path NAME` | Print the local directory for an alias or a path of aliases such as `gui/image`. |
-| `jihoop add NAME` | Expand a [catalog package](tools.md) to its Git URL and `main` branch and lock the commit. |
+| `jihoop add NAME` | Expand a [catalog package](tools.md) to its Git URL and `main` branch. |
 | `jihoop add NAME path DIR` | Add a directory of source files. |
 | `jihoop add NAME git URL [tag TAG]` | Add and fetch a Git dependency. The other selectors above work too. |
-| `jihoop fetch` | Resolve the graph without compiling. |
-| `jihoop fetch --locked` | Prepare the pinned checkouts and fail if the lock does not match the graph. |
+| `jihoop fetch` | Refresh `jihoop-lang` refs and resolve the graph without compiling. |
+| `jihoop fetch --locked` | Refresh `jihoop-lang` refs and require matching external pins without editing the lock. |
 | `jihoop update NAME` | Refresh a direct Git dependency. |
 | `jihoop update` | Refresh all Git dependencies. An exact `rev` stays fixed. |
 | `jihoop remove NAME` | Remove the declaration and its lock entries. Source files and caches remain. |
@@ -266,7 +276,7 @@ Each line starts with the alias path from the root. For example,
 `panel/math` means `panel` declares `math`. Jihoop follows declarations
 in order, expanding each directory once. A line ending in `-> panel/math`
 shares that directory and its dependencies. Git lines show the requested
-selector and the full pinned commit.
+selector and the full resolved commit.
 
 Use `jihoop deps --json` for scripts. Version 1 has a numeric `version`,
 a `root` package and a flat `dependencies` array in the same depth-first
@@ -278,9 +288,8 @@ as `root`, or `null` for a plain directory. Later visits have a `shared`
 key pointing to the first visit. Follow that key to find the children.
 
 Both views check the entire graph like `jihoop fetch --locked --offline`.
-Every Git alias, including a shared path or an exact `rev`, needs a matching
-pin and a cached checkout. A project with only path dependencies needs
-no lock. Jihoop reads declarations without running Git or project code.
+Every Git alias needs a cached checkout. External aliases also need a matching
+pin, including shared paths and exact `rev` requests. Jihoop reads declarations without running Git or project code.
 It skips entry file checks and writes no files. If resolution fails or the
 output exceeds 16 MiB, it reports the error on standard error and exits
 with status 1, leaving standard output empty.
@@ -289,9 +298,9 @@ with status 1, leaving standard output empty.
 
 Run `jihoop deps --cache` to see which recorded checkouts are missing
 before an offline build. It works without Git and leaves the project and
-cache untouched. It prints one tab-separated row per pin in lock order.
+cache untouched. It lists direct `jihoop-lang` refs first, followed by external pins in lock order.
 The columns are status, dependency path (for example `widget/math`), full
-commit ID and source location. You can see the pins below `widget` even
+commit ID (`-` for a missing ref) and source location. You can see the pins below `widget` even
 when its own checkout is missing.
 
 | Status | Meaning |
@@ -301,10 +310,10 @@ when its own checkout is missing.
 | `invalid` | The path or HEAD is unreadable, has the wrong type or does not match the pin. |
 
 The command returns status 1 for missing or invalid checkouts. It also
-fails and reports missing or stale direct Git pins and removed root aliases
+fails and reports missing or stale direct external pins and removed root aliases
 on standard error, even if all recorded commits are cached. With no
 dependencies and no pins, it prints nothing and succeeds. A missing
-`jihoop.lock` is an error for a direct Git dependency. With only direct
+`jihoop.lock` is an error for a direct external Git dependency. With only direct
 path dependencies, it prints a note and succeeds.
 
 The inventory trusts working tree contents and skips nested manifests.
@@ -321,13 +330,13 @@ jihoop ci --offline
 ```
 
 `fetch --locked` never creates or rewrites `jihoop.lock`. It checks the
-URL, selector and commit for every Git dependency, including transitive
-paths and exact `rev` requests. A project with only path dependencies
-needs no lock. If a pin is missing, obsolete or inconsistent, run
+URL, selector and commit for every external Git dependency, including
+transitive paths and exact `rev` requests. Projects using only `jihoop-lang`
+and local paths need no lock. If a pin is missing, obsolete or inconsistent, run
 `jihoop fetch` locally, review the changes and commit the updated lock.
 
-By default the first command can download missing checkouts at their
-pinned commits. Use `jihoop fetch --locked --offline` to check an existing
+Online, this command refreshes `jihoop-lang` branches and downloads
+missing external checkouts at their pinned commits. Use `jihoop fetch --locked --offline` to check an existing
 cache without downloading, or combine `--locked` with `--local` below.
 
 ### Testing changes across repositories
@@ -342,18 +351,16 @@ jihoop update math --local ../libmath
 jihoop build --offline
 ```
 
-`fetch --local NAME DIR` uses the exact matching pin or the manifest's
-`rev`. Repeat the option for multiple sources. `update NAME --local DIR`
-resolves the declared branch, tag or HEAD in that repository and refreshes
-the pin. A `rev` remains fixed. Both commands use Git commits, ignoring
-uncommitted files. Other Git dependencies must already be cached. There is
-no remote fallback. Publish new commits to the declared URL before sharing
-the updated lock with someone who will fetch from that URL.
+For `jihoop-lang`, `fetch --local NAME DIR` resolves the declared selector
+in that repository. For external dependencies it requires the exact matching
+pin or a fixed `rev`. To advance an external pin, run `jihoop update NAME --local DIR`.
+Repeat `--local NAME DIR` on `fetch` to supply multiple sources. These commands
+use Git commits, ignoring uncommitted files. Other dependencies must already
+be cached. There is no remote fallback.
 
 If an app depends on `gui` and only `gui` depends on `image`, use
-`gui/image` for the nested dependency. Suppose you committed a new
-`image` revision, pinned it with `rev` in `gui` and pinned that `gui`
-commit in the app. Run these commands from the app directory.
+`gui/image` for the nested dependency. To use the `main` branches of both
+`jihoop-lang` repositories, run these commands from the app directory.
 
 ```sh
 jihoop fetch --local gui/image ../image --local gui ../gui
@@ -362,30 +369,17 @@ jihoop fetch --locked --offline
 ```
 
 The first command reads the parent's committed manifest before fetching
-the child, in either option order. It can create or refresh the app's
-`jihoop.lock` using the declared revisions. A branch, tag or HEAD still
-needs a matching pin for the supplied key. An unknown key, a conflicting
-pin on a shared path or a missing checkout leaves the old lock intact.
-Only direct aliases can be selected for `update`.
+the child, in either option order. Both `jihoop-lang` references go into the
+cache. An unknown alias, a conflicting pin or a missing checkout leaves the
+previous lock and branch references intact. Only direct aliases can be
+selected for `update`.
 
-To restore a complete lock without writing it, use
-`jihoop fetch --locked --local gui ../gui --local gui/image ../image`.
-Find recorded keys with `jihoop deps --cache`. The command fetches the
-recorded commits even if local branches have moved.
-
-For example, suppose an editor already pins `gui` and you add `jterm`.
-If `jterm` requests the same HTTPS URL and branch for `gui`,
-`jihoop update jterm --local ../jterm` reuses the pinned commit for the
-new `jterm/gui` entry, even when `jterm` comes first in the manifest.
-With an empty cache, `jihoop fetch --local jterm ../jterm --local gui ../gui`
-can fill both `gui` entries from one checkout. A named update keeps other
-matching pins fixed. If `jterm/gui` pins a different commit, that commit
-must already be in the cache or have its own `--local jterm/gui DIR` source.
-
-Suppose a local `path("widget", "../widget")` adds a dependency on that
-same `gui` branch. If `widget/gui` has no pin yet, `jihoop update gui --local ../gui`
-can use the new commit for both paths, even when `widget` is listed first.
-The next named update leaves the existing `widget/gui` pin in place.
+When two aliases request the same `jihoop-lang` URL and branch, they share
+a checkout. For example, `jihoop update gui --local ../gui` can refresh
+both `gui` and `widget/gui`. For external Git dependencies, an existing
+matching pin on a different path stays fixed during a named update.
+Use `jihoop fetch --locked --local NAME DIR` to restore a pinned external
+checkout from disk even if its branch has moved.
 
 Use `jihoop path NAME` to get a directory in a script. For example,
 `math=$(jihoop path math)` gets a direct dependency. To follow a transitive
@@ -396,8 +390,8 @@ package. A direct `image` may point to a different commit.
 
 The command follows only the requested aliases. It works even if another
 dependency is missing. It never downloads files or changes the manifest
-or lock. Each Git step needs a cached checkout matching its full key in the
-root lock or a fixed `rev`. A native host normally prints an absolute path.
+or lock. Each Git step needs a cached checkout matching its `jihoop-lang`
+reference, external pin or fixed `rev`. A native host normally prints an absolute path.
 WASI prints a path relative to the preopened directory.
 
 The cache lives in `.jihoop/deps/COMMIT/`. Treat this directory as
@@ -452,7 +446,7 @@ different aliases.
 
 A native compiler can fetch dependencies for any target. The WASI
 compiler runs offline. Prepare the cache with `jihoop fetch` on a native host
-and preopen a directory containing the project, its lock and cache,
+and preopen a directory containing the project, its cache and any external lock,
 and `lib/` for the installed libraries. The preopen bounds the search for a project.
 With the [Node runner](targets.md#webassembly), from the checkout root,
 

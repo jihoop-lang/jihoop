@@ -34,6 +34,8 @@ an existing Wayland session. The desktop uses Vulkan.
 A bare catalog name selects its Git repository even when the current
 directory contains a folder with that name. Use `jihoop install ./jsh`
 to select the local folder. By default these names follow branch `main`.
+For project dependencies from `jihoop-lang`, `jihoop fetch` refreshes the
+branch cache. Only external Git dependencies get entries in `jihoop.lock`.
 Choose `--tag`, `--branch` or `--rev` to override it when installing.
 Check the URL and revision with `jihoop tool info jsh`. Updates use
 the source recorded at installation. A project or tool outside the
@@ -141,7 +143,7 @@ unset JIHOOP_PREFIX
 ```
 
 The same command works for a `git(...)` declaration. Set its selector
-in `project.jhp`. Jihoop uses the declaring project's lock and cache for
+in `project.jhp`. Jihoop uses the declaring project's cache and any external pins for
 the tool, its imports and its resources. To advance a branch, run
 `jihoop update fmt` in that project, then `jihoop tool update formatter`.
 The latter reopens the recorded project directory from any working
@@ -216,8 +218,9 @@ programs and data files separately and decide whether you trust the source.
 `report-dev    a12bc345 -> 6789def0`. It queries the default branch,
 branches and tags with Git without downloading the new checkout. Local
 paths and direct `--rev` installs are skipped. A Git tool installed from
-`@alias` follows the declaring project's current lock or explicit `rev`.
-Changing a remote branch alone leaves that tool pinned.
+`@alias` follows the declaring project's cached `jihoop-lang` ref, external
+pin or explicit `rev`. Run `jihoop fetch` in the project to refresh its
+`jihoop-lang` refs before checking for tool updates.
 
 The report leaves installed commands and project files unchanged. Status
 0 means the checks succeeded, including when updates are available. A

@@ -46,14 +46,14 @@ the native tests for bilingual links and installation before
 publishing on `main`. Keep asset and worker URLs relative for the `/jihoop/`
 prefix.
 
-The [builder](builder/) pins Folio 0.5.0. The site job builds the CLI
-and reads the runtime from the same checkout. To try a sibling
-checkout, run `FOLIO_DIR=../folio out/jihoop ci playground`. After publishing
-Folio, run the following commands and commit the updated
-[lock file](builder/jihoop.lock) with the site changes.
+The [builder](builder/project.jhp) follows Folio's `main` branch. The site
+job builds the CLI and reads the runtime from the same checkout. To try a
+sibling checkout, fetch its dependencies first, then run
+`FOLIO_DIR=../folio out/jihoop ci playground`. To refresh the normal checkout,
+run these commands from the Jihoop root.
 
 ```sh
-out/jihoop -C site/builder update folio
+out/jihoop -C site/builder fetch
 out/jihoop ci playground
 ```
 

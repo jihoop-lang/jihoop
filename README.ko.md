@@ -101,6 +101,11 @@ println(light, flip(light), flip(flip(light)))
 
 ## 프로젝트와 문서
 
+GitHub의 `jihoop-lang` 저장소는 `project.jhp`에서 선택한 브랜치를 따릅니다.
+`jihoop fetch`로 `main`을 갱신하고 `jihoop run --offline`으로 캐시한 소스를
+사용하세요. [의존성](docs/ko/packages.md)에 외부 Git 저장소가 있으면
+해당 저장소만 기록한 `jihoop.lock`을 `project.jhp`와 함께 커밋하세요.
+
 [스크립트](docs/ko/script.md)를 바로 실행하거나 [프로젝트](docs/ko/project.md)에
 의존성을 선언하고 [빌드와 CI](docs/ko/tasks.md), [테스트](docs/ko/testing.md),
 [명령 설치](docs/ko/tools.md)를 같은 컴파일러로 실행할 수 있습니다.

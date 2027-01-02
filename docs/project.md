@@ -79,9 +79,10 @@ pub fn dependencies() = [
 
 `jihoop deps` reads the declarations and lock without running project code,
 creating a cache or contacting a remote. Its tab-separated rows show the
-alias, location and, for Git, the matching locked commit or `unlocked`.
-Use [`jihoop deps --cache`](packages.md#inspect-the-cache-offline) to inspect
-the cached Git HEAD for each recorded pin, including transitive dependencies.
+alias and location. A `jihoop-lang` GitHub dependency shows its selector,
+such as `branch main`. External Git dependencies show the matching locked
+commit or `unlocked`. Use [`jihoop deps --cache`](packages.md#inspect-the-cache-offline)
+to check direct `jihoop-lang` refs and all external pins against cached HEADs.
 `jihoop check --lib project.jhp` also works before the dependencies are
 available. It checks the metadata against `std.package`.
 

@@ -1,0 +1,88 @@
+// Jihoop repositories share a checkout by Git request, independent of the
+// aliases used to reach them. The branch cache is disposable. Only fetch
+// and update refresh an existing entry, so nested builds see the same tree.
+import "../../lib/std/sha256.jhp" as ref_hash
+
+struct GitRef {
+    path: *u8
+    commit: *u8
+    local: *u8
+    fetched: bool
+    next: *GitRef
+}
+
+// Nested --local probes have short-lived arenas. Keep the decisions they
+// share with the final traversal in the root project's arena.
+struct GitRefs { mem: *Arena, first: *GitRef, changed: bool }
+
+fn git_ref(pr: *Project, d: *Dependency) -> *GitRef {
+    let request = buffer(pr.mem)
+    write_dependency(request, d)
+    var key = zeroed([65]u8)
+    if !ref_hash.hex(&key, request.data, request.len) { fatal("invalid Git request") }
+    let path = file_at(pr.mem, file_at(pr.mem, pr.root.dir, ".jihoop/refs"), &key[0])
+    var item = pr.refs.first
+    while item != null {
+        if equal(item.path, path) { return item }
+        item = item.next
+    }
+    let a = pr.refs.mem
+    item = alloc_one(GitRef, a)
+    item.path = substring(a, path, length(path))
+    if pr.watch != null { watch_file(pr.watch, a, item.path) }
+    if regular_file(a, path) {
+        let id = read_text_file(a, path)
+        if id != null && valid_commit(id) { item.commit = id }
+    }
+    item.next = pr.refs.first
+    pr.refs.first = item
+    item
+}
+
+fn cached_ref(pr: *Project, d: *Dependency) -> *u8 {
+    if equal(d.selector, "rev") { return d.reference }
+    git_ref(pr, d).commit
+}
+
+// A transitive edge can precede the direct alias supplied to --local.
+fn ref_source(pr: *Project, d: *Dependency) -> *Dependency {
+    if d.local != null { return d }
+    var direct = pr.root.deps
+    while direct != null {
+        if direct.git && direct.local != null && same_request(direct, d) { return direct }
+        direct = direct.next
+    }
+    d
+}
+
+fn resolve_ref(pr: *Project, owner: *Package, key: *u8, d: *Dependency) -> *u8 {
+    let source = ref_source(pr, d)
+    var commit = d.reference
+    var item: *GitRef = null
+    if !equal(d.selector, "rev") {
+        item = git_ref(pr, d)
+        commit = item.commit
+        if item.local != null && source.local != null && !equal(item.local, source.local) {
+            let other = fetch_git(pr, owner, source, null)
+            if !equal(other, commit) { report(d.site, "conflicting local sources for ", key) }
+        }
+        let update = pr.update && (pr.selected == null || same_request(dependency(pr.root, pr.selected), d))
+        if !item.fetched && (pr.refresh || update || source.local != null) { commit = null }
+    }
+    var dir: *u8 = null
+    if commit != null { dir = cached_package(pr, commit) }
+    if dir == null {
+        if pr.offline && source.local == null { unavailable_offline(pr, key, d, commit) }
+        commit = fetch_git(pr, owner, source, commit)
+        dir = cached_package(pr, commit)
+        if dir == null { error(d.site, "missing checkout after Git fetch") }
+        if item != null {
+            if item.commit == null || !equal(item.commit, commit) { pr.refs.changed = true }
+            if source.local != null { item.local = substring(pr.refs.mem, source.local, length(source.local)) }
+            item.commit = substring(pr.refs.mem, commit, length(commit))
+            item.fetched = true
+        }
+    }
+    record_pin(pr, key, d, commit)
+    dir
+}
