@@ -2,6 +2,42 @@
 
 ## Editor requests, dispatch and safety checks
 
+### Looking up public library names
+
+`jihoop doc` reads declarations and sorts the public names once.
+It can show a signature while another function body is unfinished.
+`jihoop check` still checks the code.
+
+The [benchmark](../bench/library_docs.jhp) times a new process for each
+query against the same `lib/` and `docs/`. It checks every response against
+the first, discards one warmup pair and alternates execution order.
+The [21 pairs](../bench/results/checked-programs/library-docs-c66d8866.json) below
+show median elapsed milliseconds and how often `c66d8866` was faster.
+`get` lists possible modules for an ambiguous name.
+
+| Argument to `doc` | `f9f0e04f` (ms) | `c66d8866` (ms) | Faster pairs |
+| --- | ---: | ---: | ---: |
+| `std.number.checked_div` | 162.621 | 37.733 | 21/21 |
+| `std.slice` | 249.559 | 46.168 | 21/21 |
+| `get` | 130.989 | 31.043 | 20/21 |
+| `std` | 145.714 | 33.015 | 21/21 |
+
+Both stage 1 compilers ran on CPU 2 of an AMD EPYC 9V74 on x86-64 Linux
+on January 2, 2027. Run from `c66d8866` and adjust the CPU number if needed.
+
+```sh
+for rev in f9f0e04f c66d8866; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+old=out/perf/f9f0e04f/out/jihoop
+new=out/perf/c66d8866/out/jihoop
+"$new" build --offline -O3 bench/library_docs.jhp -o out/doc-times
+out/doc-times "$old" --current "$new" --cpu 2 --repeats 21 --json out/doc-times.json
+```
+
 ### Completing names through module aliases
 
 The [completion benchmark](../bench/completion.jhp) starts an LSP server,

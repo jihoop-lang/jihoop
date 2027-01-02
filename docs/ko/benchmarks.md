@@ -2,6 +2,43 @@
 
 ## 편집기 요청, 분기 실행과 안전성 검사
 
+### 표준 라이브러리의 공개 이름 찾기
+
+`jihoop doc`은 선언을 읽고 공개 이름을 한 번에 정렬합니다. 다른 함수의
+본문을 작성하는 중에도 함수 선언을 찾아볼 수 있습니다. `jihoop check`는
+기존과 같이 코드 전체를 검사합니다.
+
+[측정 프로그램](../../bench/library_docs.jhp)은 같은 `lib/`와 `docs/`를 사용해
+요청마다 새 프로세스를 실행합니다. 첫 응답과 이후 응답이 모두 같은지
+확인하고, 첫 쌍은 버린 뒤 실행 순서를 번갈아 바꿉니다.
+[21쌍의 기록](../../bench/results/checked-programs/library-docs-c66d8866.json)에서
+실행 시간의 중앙값과 `c66d8866`이 더 빨랐던 횟수를 구했습니다.
+`get`은 같은 이름이 있는 모듈 목록을 보여 줍니다.
+
+| `doc`에 넘긴 이름 | `f9f0e04f` (ms) | `c66d8866` (ms) | 더 빨랐던 횟수 |
+| --- | ---: | ---: | ---: |
+| `std.number.checked_div` | 162.621 | 37.733 | 21/21 |
+| `std.slice` | 249.559 | 46.168 | 21/21 |
+| `get` | 130.989 | 31.043 | 20/21 |
+| `std` | 145.714 | 33.015 | 21/21 |
+
+2027년 1월 2일 x86-64 Linux에서 두 1단계 컴파일러를 AMD EPYC 9V74의
+CPU 2에 고정해 측정했습니다. `c66d8866`에서 아래 명령을 실행하세요.
+환경에 따라 CPU 번호를 바꿀 수 있습니다.
+
+```sh
+for rev in f9f0e04f c66d8866; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+old=out/perf/f9f0e04f/out/jihoop
+new=out/perf/c66d8866/out/jihoop
+"$new" build --offline -O3 bench/library_docs.jhp -o out/doc-times
+out/doc-times "$old" --current "$new" --cpu 2 --repeats 21 --json out/doc-times.json
+```
+
 ### 모듈 별칭으로 이름 자동 완성하기
 
 [자동 완성 측정 프로그램](../../bench/completion.jhp)은 LSP 서버를 시작하고
