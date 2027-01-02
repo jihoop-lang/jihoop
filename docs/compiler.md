@@ -490,6 +490,10 @@ lists the choices.
 Try a Korean alias for the standard library. Enter
 `import std as 표준`, then type `표준.input.read_line_i` on the next line.
 Press **Tab** to complete `표준.input.read_line_into`.
+Clear the line with **Ctrl+C**. Type `표준.option.So` and press **Tab**
+to complete `표준.option.Some`. Type `(` and press **Tab** again to see
+`Some(T)`. The prompt also completes loop variables inside a loop body
+or a comprehension's filter and result.
 
 **Left** and **Right** move by one grapheme cluster. **Backspace** erases
 the cluster before the cursor. **Delete** and **Ctrl+D** erase the next
