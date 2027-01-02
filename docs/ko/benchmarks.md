@@ -2,6 +2,42 @@
 
 ## 편집기 요청, 분기 실행과 안전성 검사
 
+### 모듈 별칭으로 이름 자동 완성하기
+
+[자동 완성 측정 프로그램](../../bench/completion.jhp)은 LSP 서버를 시작하고
+줄 끝이 CRLF인 파일을 연 뒤 한글 식별자 256개에 대해 자동 완성을 요청합니다.
+별칭은 공개 이름이 각각 256개인 모듈 두 개를 가리킵니다. 시간 측정이 끝나면
+응답마다 이름과 종류, UTF-16 기준 교체 범위를 확인합니다. 첫 번째 접두어와
+일치하는 비공개 이름도 하나 있습니다.
+
+| 별칭 수 | `b0059652` (ms) | `d3a3e4ef` (ms) | 시간이 줄어든 쌍 |
+| ---: | ---: | ---: | ---: |
+| 1 | 29.776 | 28.001 | 7/11 |
+| 8 | 38.273 | 26.648 | 11/11 |
+| 128 | 219.971 | 38.875 | 11/11 |
+
+별칭끼리 공개 이름 목록을 공유한 효과는 별칭이 128개일 때 가장 컸습니다.
+별칭이 하나일 때는 측정마다 걸린 시간의 편차에 비해 차이가 작았습니다.
+[개별 측정값](../../bench/results/checked-programs/completion-d3a3e4ef.json)은
+2027년 1월 2일 x86-64 Linux에서 두 1단계 컴파일러를 AMD EPYC 9V74의
+CPU 2에 고정해 얻었습니다. 한 쌍을 예열에 쓰고 11쌍을 측정해 각 버전의
+중앙값을 구했습니다. 먼저 실행하는 버전은 매번 바꿨습니다.
+
+`d3a3e4ef`에서 재현하려면 사용 가능한 CPU 번호를 고르세요.
+
+```sh
+for rev in b0059652 d3a3e4ef; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+tested=out/perf/d3a3e4ef/out/jihoop
+"$tested" build --offline bench/completion.jhp -o out/completion
+out/completion out/perf/b0059652/out/jihoop --current "$tested" \
+  --cpu 2 --repeats 11 --json out/completion-d3a3e4ef.json
+```
+
 ### `4030b9d1`에서의 컴파일러와 편집기 성능
 
 2027년 1월 2일 x86-64 Linux에서 두 1단계 컴파일러를 AMD EPYC 9V74의

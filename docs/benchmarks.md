@@ -2,6 +2,42 @@
 
 ## Editor requests, dispatch and safety checks
 
+### Completing names through module aliases
+
+The [completion benchmark](../bench/completion.jhp) starts an LSP server,
+opens a CRLF file and asks for 256 completions of Korean identifiers.
+The aliases refer to two modules with 256 exports each. The benchmark
+checks the label, kind and UTF-16 replacement range of each reply after
+timing the session. A private name shares the first prefix.
+
+| Aliases | `b0059652` (ms) | `d3a3e4ef` (ms) | Faster pairs |
+| ---: | ---: | ---: | ---: |
+| 1 | 29.776 | 28.001 | 7/11 |
+| 8 | 38.273 | 26.648 | 11/11 |
+| 128 | 219.971 | 38.875 | 11/11 |
+
+Sharing the export list across aliases made the largest difference with
+128 aliases. With one alias, the difference is small relative to the
+variation between runs. The [individual samples](../bench/results/checked-programs/completion-d3a3e4ef.json)
+come from two stage 1 compilers on 2 January 2027, pinned to CPU 2 of an
+AMD EPYC 9V74 on x86-64 Linux. Each column shows the median of 11 runs
+after one warmup. The order alternated within pairs.
+
+To repeat the measurement from `d3a3e4ef`, use an available CPU number.
+
+```sh
+for rev in b0059652 d3a3e4ef; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+tested=out/perf/d3a3e4ef/out/jihoop
+"$tested" build --offline bench/completion.jhp -o out/completion
+out/completion out/perf/b0059652/out/jihoop --current "$tested" \
+  --cpu 2 --repeats 11 --json out/completion-d3a3e4ef.json
+```
+
 ### Compiler and editor at `4030b9d1`
 
 On 2 January 2027 we compared two stage 1 compilers on x86-64 Linux,
