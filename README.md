@@ -45,6 +45,14 @@ For a single calculation, try `out/jihoop eval '6 * 7'`. You should see
 `42`. To experiment with functions and proofs, [open the prompt](docs/compiler.md#interactive-prompt)
 with `out/jihoop repl --en`.
 
+Try a [checked division](docs/safety.md#prove-integer-division-safe) with two different divisors.
+The result is `Some(14) None`. A zero divisor gives you a value you can handle.
+
+```sh
+out/jihoop -e 'import std.number { checked_div }
+println(checked_div(42, 3), checked_div(42, 0))'
+```
+
 When a file fails to compile, [preview the suggested fixes](docs/compiler.md#preview-and-apply-fixes)
 with `out/jihoop fix hello.jhp`. Review the patch, then use
 `out/jihoop fix --write hello.jhp` to save a version that passes the check.

@@ -39,6 +39,15 @@ out/jihoop learn --ko
 도전 문제는 `out/jihoop learn --ko challenge`로 시작하세요.
 자유롭게 실험하려면 `out/jihoop repl --ko`에서 `6 * 7`을 입력해 보세요.
 
+[나눗셈](docs/ko/safety.md#정수-나눗셈의-안전성-증명하기)에서 나누는 수를 바꿔 보세요. 아래 명령은
+`Some(14) None`을 출력합니다. 0으로 나누려 하면 `None`을 돌려주므로
+프로그램에서 이 경우를 따로 처리할 수 있습니다.
+
+```sh
+out/jihoop -e 'import std.number { checked_div }
+println(checked_div(42, 3), checked_div(42, 0))'
+```
+
 컴파일 오류가 나면 `out/jihoop fix --ko hello.jhp`로
 [수정 제안을 미리 보세요](docs/ko/compiler.md#수정-제안-미리-보고-적용하기).
 패치를 확인한 다음 `out/jihoop fix --write hello.jhp`를 쓰면 검사를 통과한
