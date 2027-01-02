@@ -1,5 +1,58 @@
 // Type and function instances are interned by the ordered vector of
 // arguments. Distinct formal parameters may have the same concrete type.
+// Keep the first few instances in a short list shared by every bucket.
+// Larger families index only later additions, so promotion never needs
+// to relink an existing sibling. Each lookup still compares the complete
+// signature in newest-first order, including any verification conditions.
+struct Instances(T) {
+    tail: *T
+    tail_count: i64
+    index: *name_map.Map(i64, *T)
+}
+
+fn instance_hash(key: i64) -> i64 {
+    let mixed = (key ^ (key >> 32)) * 2654435761
+    mixed ^ (mixed >> 17)
+}
+
+fn instance_candidates(comptime T: type, group: *Instances(T), key: i64) -> *T {
+    if group == null { return null }
+    if group.index == null { return group.tail }
+    name_or(name_map.get(group.index, key), group.tail)
+}
+
+fn remember_instance(comptime T: type, mem: *Arena, slot: **Instances(T), key: i64, value: *T) {
+    if *slot == null { *slot = alloc_one(Instances(T), mem) }
+    let group = *slot
+    value.sibling = instance_candidates(group, key)
+    if group.tail_count < 8 {
+        group.tail = value
+        group.tail_count += 1
+        return
+    }
+    if group.index == null {
+        group.index = name_map.new(i64, *T, mem, instance_hash, fn (a, b) => a == b)
+    }
+    name_map.put(group.index, key, value);
+}
+
+// Arena addresses distinguish canonical types and callback declarations
+// even when their names match. Use them only to narrow the search.
+fn instance_key(types: *TypeBinding, callbacks: *BoundCallback) -> i64 {
+    var h = 0
+    var a = types
+    while a != null {
+        h = h * 16777619 + (a.ty as i64)
+        a = a.next
+    }
+    var b = callbacks
+    while b != null {
+        h = h * 16777619 + (b.target as i64)
+        b = b.next
+    }
+    h
+}
+
 fn is_template(f: *Function) -> bool {
     return f.params != null || f.callbacks != null
 }
@@ -91,7 +144,8 @@ fn same_args(left: *TypeBinding, right: *TypeBinding) -> bool {
 }
 
 fn applied(c: *Compiler, family: *Ty, args: *TypeBinding) -> *Ty {
-    var it = family.instances
+    let key = instance_key(args, null)
+    var it = instance_candidates(family.instances, key)
     while it != null {
         if same_args(it.type_args, args) { return it }
         it = it.sibling
@@ -112,8 +166,7 @@ fn applied(c: *Compiler, family: *Ty, args: *TypeBinding) -> *Ty {
     ty.overlap = family.overlap
     ty.family = family
     ty.type_args = args
-    ty.sibling = family.instances
-    family.instances = ty
+    remember_instance(c.mem, &family.instances, key, ty)
     return ty
 }
 
@@ -619,7 +672,8 @@ fn call_instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *Bou
     let scan = scan_candidate(c, proto, args, bound)
     var test: *IntExpr = null
     if scan && bound != null { test = ordered_scan_candidate(c, first, bound.target) }
-    var existing = proto.instances
+    let key = instance_key(args, bound)
+    var existing = instance_candidates(proto.instances, key)
     while existing != null {
         let checked_scan = symbolic_function(existing) && existing.contract_item.contract.integer.inferred_range
         // Keep the precondition of a sorted specialization local to
@@ -657,8 +711,7 @@ fn call_instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *Bou
     if proto.contract_item != null { instantiate_contract(c, proto, f) }
     else if scan { infer_scan_contract(c, proto, f, test) }
     else if finite { check_finite_instance(c, proto, f) }
-    f.sibling = proto.instances
-    proto.instances = f
+    remember_instance(c.mem, &proto.instances, key, f)
     register_func(c, f)
     if f.result != null && c.inference_tail != null && c.active != null && c.active.result == null {
         // Slot counts and callback types are needed immediately, including
