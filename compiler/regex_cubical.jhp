@@ -1,0 +1,247 @@
+// Translate two independent full-match DFAs into ordinary cubical source.
+// No new inference rule. Each proof branch has to type check against the
+// transitions in both tables, and the goals contain the scalar classifier.
+import "../lib/std/arena.jhp" { Arena, Buffer, buffer, append_int }
+import "../lib/std/io.jhp" { fatal }
+import "../lib/std/regex.jhp" { Regex, Machine, MachineCut, Relation, Equivalent, Subset, Disjoint, full_machine }
+import "../lib/std/result.jhp" { Result, Ok, Err }
+import "../lib/std/string.jhp" { append }
+import "../lib/std/vec.jhp" as vec
+
+// These limit the size of the generated matches and inductive types.
+// The portable tree verifier has its own, larger analysis budgets.
+const MAX_PAIRS = 64
+const MAX_SYMBOLS = 64
+const MAX_INTERVALS = 4096
+const MAX_SOURCE = 262144
+
+struct Pair { left: i64, right: i64 }
+struct Alphabet { cuts: []MachineCut, symbols: []Pair }
+struct Invariant { states: []Pair, targets: []i64 }
+
+fn index_of(items: *vec.Vec(Pair), value: Pair, limit: i64, error: str) -> Result(i64, str) {
+    for i, item in vec.view(items) { if item == value { return Ok(i) } }
+    let n = items.len
+    if n >= limit { return Err(error) }
+    vec.push(items, value)
+    Ok(n)
+}
+
+// Merge two sorted interval lists. A symbol is a pair of columns. All
+// scalars in the interval induce exactly this pair of transitions.
+fn alphabet(mem: *Arena, a: []MachineCut, b: []MachineCut) -> Result(Alphabet, str) {
+    let cuts = vec.new(MachineCut, mem)
+    let symbols = vec.new(Pair, mem)
+    var i = 0
+    var j = 0
+    var cp = 0
+    while cp < 0x110000 {
+        if cuts.len >= MAX_INTERVALS { return Err("cubical regex interval limit reached") }
+        if i < 0 || i >= a.len || j < 0 || j >= b.len { return Err("missing regex interval") }
+        let pair = Pair { left: a[i].column, right: b[j].column }
+        let column = index_of(symbols, pair, MAX_SYMBOLS, "cubical regex symbol limit reached")?
+        vec.push(cuts, MachineCut { start: cp, column })
+        let x = if i + 1 < a.len { a[i + 1].start } else { 0x110000 }
+        let y = if j + 1 < b.len { b[j + 1].start } else { 0x110000 }
+        if x <= y { i += 1; cp = x }
+        if y <= x { j += 1; cp = y }
+    }
+    Ok(Alphabet { cuts: vec.view(cuts), symbols: vec.view(symbols) })
+}
+
+fn transition(machine: Machine, state: i64, symbol: i64) -> i64 {
+    let cells = machine.next
+    let i = state * machine.width + symbol
+    if i < 0 || i >= cells.len { fatal("invalid regex model transition") }
+    cells[i]
+}
+
+// In particular do not prune the remaining side of a subset or disjoint
+// goal. Both original transition functions occur in the exported theorem.
+fn build_invariant(mem: *Arena, a: Machine, b: Machine, symbols: []Pair,
+    relation: Relation) -> Result(Invariant, str) {
+    let states = vec.new(Pair, mem)
+    let targets = vec.new(i64, mem)
+    vec.push(states, Pair { left: 0, right: 0 })
+    var i = 0
+    while i < states.len {
+        let pairs = vec.view(states)
+        if i < 0 || i >= pairs.len { return Err("missing regex pair") }
+        let state = pairs[i]
+        let x = state.left
+        let y = state.right
+        let left = a.accepting
+        let right = b.accepting
+        if x < 0 || x >= left.len || y < 0 || y >= right.len { return Err("missing regex state") }
+        let valid = match relation {
+            Equivalent => left[x] == right[y]
+            Subset => !left[x] || right[y]
+            Disjoint => !left[x] || !right[y]
+        }
+        if !valid { return Err("inconsistent regex model") }
+        for symbol in symbols {
+            let next = Pair { left: transition(a, x, symbol.left), right: transition(b, y, symbol.right) }
+            vec.push(targets, index_of(states, next, MAX_PAIRS, "cubical regex pair limit reached")?)
+        }
+        i += 1
+    }
+    Ok(Invariant { states: vec.view(states), targets: vec.view(targets) })
+}
+
+fn tag(out: *Buffer, prefix: str, index: i64) {
+    append(out, prefix)
+    append_int(out, index)
+}
+
+fn constructors(out: *Buffer, family: str, prefix: str, count: i64) {
+    append(out, "hit ")
+    append(out, family)
+    append(out, " {")
+    for i in 0..count {
+        if i != 0 { append(out, ",") }
+        append(out, " ")
+        tag(out, prefix, i)
+        append(out, ": ")
+        append(out, family)
+    }
+    append(out, " }\n")
+}
+
+fn indent(out: *Buffer, depth: i64) {
+    append(out, "\n")
+    for _ in 0..depth { append(out, "    ") }
+}
+
+// The balanced classifier keeps the depth logarithmic even for Unicode
+// properties with many disconnected intervals. Inputs are scalar values.
+fn classify(out: *Buffer, cuts: []MachineCut, depth: i64) {
+    if cuts.len == 1 { tag(out, "S", cuts[0].column); return }
+    let mid = cuts.len / 2
+    if mid <= 0 || mid >= cuts.len { fatal("missing regex interval") }
+    tag(out, "if cp < ", cuts[mid].start)
+    let multiline = cuts.len > 8
+    append(out, " {")
+    if multiline { indent(out, depth + 1) } else { append(out, " ") }
+    classify(out, cuts[..mid], depth + 1)
+    if multiline { indent(out, depth) } else { append(out, " ") }
+    append(out, "} else {")
+    if multiline { indent(out, depth + 1) } else { append(out, " ") }
+    classify(out, cuts[mid..], depth + 1)
+    if multiline { indent(out, depth) } else { append(out, " ") }
+    append(out, "}")
+}
+
+fn inputs(out: *Buffer, alphabet: Alphabet) {
+    append(out, "// Generated by jihoop regex prove --cubical. State zero starts each DFA.\n")
+    append(out, "// The classifier is defined on Int64 and used on Unicode scalars.\n")
+    constructors(out, "Symbol", "S", alphabet.symbols.len)
+    append(out, "hit Word { empty: Word, next(x: Symbol, rest: Word): Word }\n")
+    append(out, "hit Input { end: Input, item(cp: Int64, rest: Input): Input }\n")
+    append(out, "\ndef classify(cp: Int64) -> Symbol {\n    ")
+    classify(out, alphabet.cuts, 1)
+    append(out, "\n}\ndef encode(w: Input) -> Word {\n")
+    append(out, "    match w { end => empty, item(cp, _) with (tail) => next(classify(cp), tail) }\n}\n\n")
+}
+
+fn machine(out: *Buffer, m: Machine, symbols: []Pair, left: bool) {
+    let side = if left { str("Left") } else { str("Right") }
+    let prefix = if left { str("L") } else { str("R") }
+    constructors(out, side, prefix, m.accepting.len)
+    append(out, format(out.arena, f"def accept{side}(s: {side}) -> Bool {{ match s {{ "))
+    for i, final in m.accepting {
+        if i > 0 { append(out, ", ") }
+        tag(out, prefix, i)
+        append(out, if final { " => true" } else { " => false" })
+    }
+    append(out, " } }\n")
+    append(out, format(out.arena, f"def step{side}(s: {side}, x: Symbol) -> {side} {{\n    match s {{\n"))
+    for i in 0..m.accepting.len {
+        append(out, "        ")
+        tag(out, prefix, i)
+        append(out, " => match x { ")
+        for j, symbol in symbols {
+            if j > 0 { append(out, ", ") }
+            tag(out, "S", j)
+            append(out, " => ")
+            let col = if left { symbol.left } else { symbol.right }
+            tag(out, prefix, transition(m, i, col))
+        }
+        append(out, " }\n")
+    }
+    append(out, "    }\n}\n")
+    append(out, format(out.arena, f"def run{side}(w: Word) -> {side} -> Bool {{\n    match w {{\n"))
+    append(out, format(out.arena, f"        empty => accept{side}\n"))
+    append(out, format(out.arena, f"        next(x, _) with (go) => fn s => go(step{side}(s, x))\n"))
+    append(out, "    }\n}\n")
+    append(out, format(out.arena, f"def accepts{side}(w: Input) -> Bool {{ run{side}(encode(w), {prefix}0) }}\n\n"))
+}
+
+fn projection(out: *Buffer, states: []Pair, left: bool) {
+    if left { append(out, "def left(p: Pair) -> Left { match p { ") }
+    else { append(out, "def right(p: Pair) -> Right { match p { ") }
+    for i, state in states {
+        if i > 0 { append(out, ", ") }
+        tag(out, "P", i)
+        if left { tag(out, " => L", state.left) }
+        else { tag(out, " => R", state.right) }
+    }
+    append(out, " } }\n")
+}
+
+fn proof(out: *Buffer, relation: Relation, inv: Invariant, width: i64) {
+    constructors(out, "Pair", "P", inv.states.len)
+    projection(out, inv.states, true)
+    projection(out, inv.states, false)
+    append(out, "\ndef Related(a: Bool, b: Bool) -> Type { ")
+    match relation {
+        Equivalent => append(out, "Path(Bool, a, b)")
+        Subset => append(out, "Path(Bool, a && !b, false)")
+        Disjoint => append(out, "Path(Bool, a && b, false)")
+    }
+    append(out, " }\n\n")
+    append(out, "theorem preserves(w: Word) -> (p: Pair) -> Related(runLeft(w, left(p)), runRight(w, right(p))) {\n")
+    append(out, "    match w {\n        empty => fn p => match p { ")
+    for i in 0..inv.states.len {
+        if i > 0 { append(out, ", ") }
+        tag(out, "P", i)
+        append(out, " => refl")
+    }
+    append(out, " }\n        next(x, _) with (ih) => fn p => match p {\n")
+    let targets = inv.targets
+    for i in 0..inv.states.len {
+        tag(out, "            P", i)
+        append(out, " => match x { ")
+        for j in 0..width {
+            let k = i * width + j
+            if k < 0 || k >= targets.len { fatal("missing regex proof branch") }
+            if j > 0 { append(out, ", ") }
+            tag(out, "S", j)
+            tag(out, " => ih(P", targets[k])
+            append(out, ")")
+        }
+        append(out, " }\n")
+    }
+    append(out, "        }\n    }\n}\n\ntheorem ")
+    match relation {
+        Equivalent => append(out, "equivalent")
+        Subset => append(out, "subset")
+        Disjoint => append(out, "disjoint")
+    }
+    append(out, "(w: Input) -> Related(acceptsLeft(w), acceptsRight(w)) {\n    preserves(encode(w), P0)\n}\n")
+}
+
+pub fn source(mem: *Arena, relation: Relation, left: *Regex, right: *Regex) -> Result(*Buffer, str) {
+    let a = full_machine(mem, left)?
+    if a.accepting.len > MAX_PAIRS { return Err("cubical regex state limit reached") }
+    let b = full_machine(mem, right)?
+    if b.accepting.len > MAX_PAIRS { return Err("cubical regex state limit reached") }
+    let classes = alphabet(mem, a.cuts, b.cuts)?
+    let inv = build_invariant(mem, a, b, classes.symbols, relation)?
+    let out = buffer(mem)
+    inputs(out, classes)
+    machine(out, a, classes.symbols, true)
+    machine(out, b, classes.symbols, false)
+    proof(out, relation, inv, classes.symbols.len)
+    if out.len > MAX_SOURCE { return Err("cubical regex source limit reached") }
+    Ok(out)
+}
