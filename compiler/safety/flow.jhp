@@ -376,7 +376,6 @@ fn life_index(s: *LifeScan) {
     while i != null { n += 1; i = i.next }
     s.positions = alloc_array(i64, s.mem, n)
     s.in_loop = alloc_array(bool, s.mem, n)
-    s.labels = alloc_array(*LifePath, s.mem, n)
     i = body.first
     j = 1
     while i != null {
@@ -580,6 +579,46 @@ fn life_previous_stores(s: *LifeScan, head: *Ins) {
     s.state.stores = result
 }
 
+// A label can have many incoming states. Index the instruction and
+// immutable parts of a state, including guards on high argument bits.
+// This hash only filters candidates. Widening never changes its inputs.
+fn life_path_hash(pos: i64, key: LifePathKey, facts: LifeFacts) -> i64 {
+    var h = (key.hash + pos) * 16777619 + facts.known
+    h = (h * 16777619 + facts.truth) * 16777619 + facts.local_null
+    let mixed = (h ^ (h >> 29)) * 0x5bd1e995
+    mixed ^ (mixed >> 27)
+}
+
+// Each bucket splits in two on doubling. Preserve newest-first order
+// in both halves so the same matching path is widened first. The work
+// list uses a separate link and is unaffected by a resize.
+fn life_grow_paths(s: *LifeScan) {
+    let cap = s.path_capacity
+    let size = if cap == 0 { 8 } else { cap * 2 }
+    let buckets = alloc_array(*LifePath, s.mem, size)
+    var i = 0
+    while i < cap {
+        var low = &buckets[i]
+        var high = &buckets[i + cap]
+        var p = s.paths[i]
+        while p != null {
+            if (life_path_hash(p.start.position, p.key, p.facts) & cap) == 0 {
+                *low = p
+                low = &p.next
+            } else {
+                *high = p
+                high = &p.next
+            }
+            p = p.next
+        }
+        *low = null
+        *high = null
+        i += 1
+    }
+    s.paths = buckets
+    s.path_capacity = size
+}
+
 fn life_follow(s: *LifeScan, start: *Ins) {
     if start == null { return }
     // On a back edge an induction variable ranges over all subsequent
@@ -595,15 +634,18 @@ fn life_follow(s: *LifeScan, start: *Ins) {
         }
         life_previous_stores(s, start)
     }
-    let slot = &s.labels[start.position / 2]
+    if s.path_count == s.path_capacity { life_grow_paths(s) }
     let key = life_key(s, start.position)
+    let hash = life_path_hash(start.position, key, s.state.facts)
+    let slot = &s.paths[hash & (s.path_capacity - 1)]
     var p = *slot
-    while p != null && (p.key != key || !life_matches(s, p)) { p = p.next }
+    while p != null && (p.start != start || p.key != key || !life_matches(s, p)) { p = p.next }
     if p == null {
         p = life_snapshot(s, start)
         p.key = key
         p.next = *slot
         *slot = p
+        s.path_count += 1
     } else if !life_widen(s, p) { return }
     if !p.queued {
         p.queued = true
