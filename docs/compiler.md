@@ -103,7 +103,9 @@ in advance. The resolver runs Git by its path in `PATH`, so a Git wrapper
 can locate its own files using `$0`. A project build can omit `-o` as well.
 
 On a native host, `jihoop hello.jhp world` runs the file with a single
-argument. Put `-C DIR` before a command to start it in another directory.
+argument. With `run`, put `--` before the program's arguments. For example,
+`jihoop run hello.jhp -- --help` passes `--help` to your program.
+Put `-C DIR` before a command to start it in another directory.
 If the project has a [build.jhp](tasks.md), `jihoop build` runs its
 `build` function. Use `jihoop build --project` to compile the entry directly.
 Use `jihoop test --list` to browse [test cases](testing.md), `jihoop ci`

@@ -104,7 +104,9 @@ out/jihoop check --stdin-file examples/packages/src/main.jhp < examples/packages
 `-o`도 생략할 수 있습니다.
 
 네이티브 환경에서 `jihoop hello.jhp world`를 실행하면 프로그램에 인자 하나를
-전달합니다. 명령 앞에 `-C 디렉터리`를 붙이면 해당 위치에서 시작합니다.
+전달합니다. `run`을 쓸 때는 프로그램 인자 앞에 `--`를 넣으세요.
+예를 들어 `jihoop run hello.jhp -- --help`는 프로그램에 `--help`를 전달합니다.
+명령 앞에 `-C 디렉터리`를 붙이면 해당 위치에서 시작합니다.
 [build.jhp](tasks.md)가 있는 프로젝트에서 `jihoop build`는 `build` 함수를
 호출합니다. 진입점을 직접 컴파일하려면 `jihoop build --project`를 사용하세요.
 `jihoop test --list`로 [테스트 목록](testing.md)을 보고 `jihoop ci`로
