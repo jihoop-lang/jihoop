@@ -55,6 +55,7 @@ struct RangeFlow {
     reads: RangeReads
     narrow: RangeReads
     observe: bool
+    slices: bool
     summary: *RangeSummary
     initial: *RangeCell
     scratch: *RangeCell
@@ -359,15 +360,16 @@ fn range_binary(g: *RangeFlow, i: *Ins, x: *RangeCell, y: *RangeCell) -> RangeCe
         return *y
     }
     var out = range_cell(range_operation(i, x.span, y.span))
-    // Retain constant byte offsets separately from numeric bounds.
-    // Addition wraps just as a machine address does. Only equality of
-    // the full offset can justify reusing an earlier read.
-    if g.observe && k == OP_ADD && y.span.low == y.span.high && x.span.low != x.span.high {
+    // Record a base and displacement modulo a machine word. Reads need
+    // exact equality. Slice bounds also need an ordering proof below.
+    if (g.observe || g.slices) && (k == OP_ADD || k == OP_SUB) &&
+        y.span.low == y.span.high && x.span.low != x.span.high {
         let base = range_name(g, x)
         let addr = range_name(g, &out)
+        let offset = if k == OP_ADD { y.span.low } else { -y.span.low }
         addr.op = OP_ADD
         addr.x = if base.op == OP_ADD { base.x } else { base }
-        addr.right = exact_range(if base.op == OP_ADD { base.right.low + y.span.low } else { y.span.low })
+        addr.right = exact_range(if base.op == OP_ADD { base.right.low + offset } else { offset })
     }
     if k == OP_XOR && y.span.low == RANGE_MIN && y.span.high == RANGE_MIN {
         let sign = range_name(g, &out)
@@ -472,6 +474,21 @@ fn range_via(g: *RangeFlow, frame: *RangeCell, index: *RangeCell, limit: *RangeN
     false
 }
 
+// In xs[..i + 1][i], the index and the length share a base snapshot.
+// Compute their difference modulo 2^64, even for chained additions.
+// Adding a nonnegative signed step to a nonnegative index either fits
+// or produces a negative word. Exclude the latter before ordering them.
+fn range_displaced(index: *RangeCell, limit: *RangeCell, strict: bool) -> bool {
+    var from = index.name
+    var to = limit.name
+    if from == null || to == null { return false }
+    var step = 0
+    if to.op == OP_ADD { step = to.right.low; to = to.x }
+    if from.op == OP_ADD { step -= from.right.low; from = from.x }
+    if from != to || step < 0 || (step == 0 && strict) { return false }
+    limit.span.low >= 0 || index.span.high <= RANGE_MAX - step
+}
+
 fn range_safe_index(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> bool {
     let index = frame + i.x
     if index.span.low < 0 { return false }
@@ -481,7 +498,8 @@ fn range_safe_index(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> bool {
     if i.kind == OP_END && (index.span.high == limit.span.low ||
         (index.name != null && index.name == limit.name)) { return true }
     let strict = i.kind != OP_END
-    range_below(index, limit.name, strict) || range_via(g, frame, index, limit.name, strict)
+    range_below(index, limit.name, strict) || range_displaced(index, limit, strict) ||
+        range_via(g, frame, index, limit.name, strict)
 }
 
 fn range_observable(i: *Ins) -> bool {
