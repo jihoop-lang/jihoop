@@ -2,7 +2,7 @@ import "../../testing/fixtures.jhp" *
 import "../../testing/cli.jhp" { absent }
 import std.json
 import std.option { value_or }
-import std.text { contains }
+import std.text { contains, count, repeat, replace }
 import std.build { mkdir }
 
 // List only public test functions and explicitly registered groups, even with missing imports
@@ -151,7 +151,7 @@ pub fn test_last(ctx: *Context) { write(ctx, "last", "unexpected") }
 pub fn test_next(ctx: *Context) { write(ctx, "next", "unexpected") }
 `)
     expect_command(ctx, [ctx.compiler, "test", "--fail-fast", ctx.opt, "--shard", "2/2",
-            "--report-json", "stop.json", "--", "--fail-fast"], 1, exact(`RUN   main/first
+            "--report-json", "stop.json", "--report-junit", "stop.xml", "--", "--fail-fast"], 1, exact(`RUN   main/first
 PASS  main/first
 RUN   main/failure
 1 passed, 1 failed, 2 not run
@@ -167,6 +167,11 @@ RUN   main/failure
     expect_equal(json.get(json.at(cases, 0), "id"), "main/first")
     expect_equal(json.get(json.at(cases, 1), "id"), "main/failure")
     expect(json.at(cases, 2) == null)
+    let xml = read(ctx, "stop.xml")
+    expect(contains(xml, `tests="4" failures="1" errors="0" skipped="2"`))
+    expect_equal(count(xml, `<skipped message="fail-fast"/>`), 2)
+    expect(contains(xml, `name="main/last"`) && contains(xml, `name="later/next"`))
+    expect(!contains(xml, "main/skip"))
     replace_file(ctx, "tests/main.jhp", "pub fn test_failure() {}\n")
     expect_command(ctx, [ctx.compiler, "test", "--fail-fast", "--failed-from", "stop.json",
             "--report-json", "retry.json"], 0, exact(`RUN   main/failure
@@ -228,6 +233,45 @@ PASS  extra/args
     expect(json.enabled(second, "optional"))
     expect_equal(json.get(second, "status"), "passed")
     expect(json.field(second, "exit_code") == null && json.at(cases, 2) == null)
+}
+
+fn seconds(ctx: *Context, ns: i64) -> str {
+    expect(ns >= 0)
+    let digits = format(ctx.mem, ns % 1000000000)
+    let zeros = repeat(ctx.mem, "0", 9 - digits.len)
+    format(ctx.mem, f"{ns / 1000000000}.{zeros}{digits}")
+}
+
+// Match JSON timings exactly and escape paths without copying test output, arguments or environment.
+pub fn test_junit(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "tests")
+    write(ctx, "tests/main.jhp", `pub import "인사&'\xef\xbf\xbf.jhp" as 한글
+import std.task { Context }
+pub fn test_first(ctx: *Context) = ctx.args.len == 1 && ctx.args[0] == "--report-junit"
+pub fn test_ignored() = false
+`)
+    // U+FFFF is valid UTF-8 but forbidden even as an XML numeric reference.
+    write(ctx, "tests/인사&'\xef\xbf\xbf.jhp", `import std.io
+import std.task { Context, getenv }
+pub fn test_실패(ctx: *Context) { println(getenv(ctx, "PRIVATE_NOTE")); io.exit(17) }
+`)
+    set_env(ctx, "PRIVATE_NOTE", "child message")
+    expect_command(ctx, [ctx.compiler, "test", "--offline", ctx.opt, "--report-junit", "결과 1.xml",
+            "한글", "main/first", "한글/실패", "--report-json", "results.json", "--", "--report-junit"],
+        1, includes("child message"), includes("exit 17"))
+    let cases = json.field(json.decode(ctx.mem, read(ctx, "results.json")), "cases")
+    let first = json.integer(json.field(json.at(cases, 0), "duration_ns"))
+    let last = json.integer(json.field(json.at(cases, 1), "duration_ns"))
+    let expected = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="jihoop" tests="2" failures="1" errors="0" skipped="0" time="TOTAL">
+  <testcase classname="main" name="main/first" file="tests/main.jhp" line="3" time="FIRST"/>
+  <testcase classname="한글" name="한글/실패" file="tests/인사&amp;&apos;&#xfffd;.jhp" line="3" time="LAST"><failure type="failed" message="exit 17">tests/인사&amp;&apos;&#xfffd;.jhp:3: exit 17</failure></testcase>
+</testsuite>
+`
+    let total = replace(ctx.mem, expected, "TOTAL", seconds(ctx, first + last))
+    let timed = replace(ctx.mem, total, "FIRST", seconds(ctx, first))
+    expect_equal(read(ctx, "결과 1.xml"), replace(ctx.mem, timed, "LAST", seconds(ctx, last)))
 }
 
 // Retry exactly the failed IDs in current source order with fresh arguments and a new report.
@@ -349,26 +393,65 @@ pub fn test_pass() {}
     expect_command(ctx, [ctx.compiler, "-C", "tests", "test", "--report-json", "local.json", "main/pass"],
         0, includes("1 passed, 0 failed"), exact(""))
     expect(!exists(ctx, "local.json") && exists(ctx, "tests/local.json"))
+    expect_command(ctx, [ctx.compiler, "-C", "tests", "test", "--report-junit", "local.xml", "main/pass"],
+        0, includes("1 passed, 0 failed"), exact(""))
+    expect(!exists(ctx, "local.xml") && contains(read(ctx, "tests/local.xml"), `name="main/pass"`))
+}
+
+// Preflight distinct paths, then protect child-created files without dropping the other report.
+pub fn test_junit_paths(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "tests")
+    write(ctx, "tests/main.jhp", `import std.task { Context, write }
+pub fn test_writer(ctx: *Context) {
+    let name: str = if ctx.args.len > 0 { ctx.args[0] } else { "taken" }
+    write(ctx, name, "child")
+}
+`)
+    write(ctx, "old.xml", "original")
+    for path in ["same", "./same", "tests/../same"] {
+        expect_command(ctx, [ctx.compiler, "test", "--report-json", "same", "--report-junit", path],
+            1, exact(""), includes("require separate files"))
+    }
+    for path in ["old.xml", "missing/new.xml"] {
+        expect_command(ctx, [ctx.compiler, "test", "--report-junit", path, "--report-json", "new.json"],
+            1, exact(""), includes("test report requires a new file"))
+    }
+    expect_equal(read(ctx, "old.xml"), "original")
+    expect(!exists(ctx, "same") && !exists(ctx, "new.json") && !exists(ctx, "taken"))
+    expect_command(ctx, [ctx.compiler, "test", "--report-json", "taken", "--report-junit", "tests/taken"],
+        1, includes("1 passed, 0 failed"), includes("cannot create test report: taken"))
+    expect_equal(read(ctx, "taken"), "child")
+    expect(contains(read(ctx, "tests/taken"), `name="main/writer"`))
+    expect_command(ctx, [ctx.compiler, "test", "--report-junit", "late.xml", "--report-json", "new.json",
+            "--", "late.xml"],
+        1, includes("1 passed, 0 failed"), includes("cannot create test report: late.xml"))
+    expect_equal(read(ctx, "late.xml"), "child")
+    expect_equal(json.integer(json.field(json.decode(ctx.mem, read(ctx, "new.json")), "passed")), 1)
 }
 
 // Reject report options before discovery and leave no output on selection or build errors
 pub fn test_report_usage(ctx: *Context) {
     cd(ctx, ctx.tmp)
-    for flag in ["--check", "--list", "--json", "--groups", "--show", "--report-json"] {
-        expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json", flag],
+    for option in ["--report-json", "--report-junit"] {
+        for flag in ["--check", "--list", "--json", "--groups", "--show"] {
+            expect_command(ctx, [ctx.compiler, "test", option, "out", flag],
+                2, exact(""), includes("usage: jihoop test"))
+        }
+        expect_command(ctx, [ctx.compiler, "test", option, "out", option, "other"],
+            2, exact(""), includes("usage: jihoop test"))
+        expect_command(ctx, [ctx.compiler, "test", option, "--all"],
+            2, exact(""), includes("usage: jihoop test"))
+        expect_command(ctx, [ctx.compiler, "test", option],
             2, exact(""), includes("usage: jihoop test"))
     }
-    expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json", "--report-json", "other.json"],
-        2, exact(""), includes("usage: jihoop test"))
-    expect_command(ctx, [ctx.compiler, "test", "--report-json", "--all"],
-        2, exact(""), includes("usage: jihoop test"))
     mkdir(ctx, "tests")
     write(ctx, "tests/main.jhp", "pub fn test_bad() = absent()\n")
-    expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json", "none"],
+    expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json", "--report-junit", "out.xml", "none"],
         2, exact(""), includes("unknown test or group"))
-    expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json"],
+    expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json", "--report-junit", "out.xml"],
         1, exact(""), includes("absent"))
-    expect(!exists(ctx, "out.json"))
+    expect(!exists(ctx, "out.json") && !exists(ctx, "out.xml"))
 }
 
 // Use a fresh scratch directory per case and clean all files even after failure
@@ -452,8 +535,12 @@ pub fn test_later() {}
     let cases = json.field(report, "cases")
     expect_equal(json.get(json.at(cases, 0), "status"), "timeout")
     expect_equal(json.get(json.at(cases, 1), "status"), "passed")
-    expect_command(ctx, [ctx.compiler, "test", "--timeout-ms", "250", "--fail-fast"],
+    expect_command(ctx, [ctx.compiler, "test", "--timeout-ms", "250", "--fail-fast", "--report-junit", "timed.xml"],
         1, exact("RUN   main/slow\n0 passed, 1 failed, 1 not run\n"), includes("timed out"))
+    let xml = read(ctx, "timed.xml")
+    expect(contains(xml, `tests="2" failures="0" errors="1" skipped="1" time="`))
+    expect(contains(xml, `<error type="timeout" message="timed out">tests/main.jhp:2: timed out</error>`))
+    expect(contains(xml, `<skipped message="fail-fast"/>`))
 }
 
 // Bound nested invocations before launching a recursive test suite
@@ -532,6 +619,8 @@ pub fn test_usage(ctx: *Context) {
     expect_command(ctx, ["mkdir", "tests"], 0, AnyOutput, AnyOutput)
     expect_command(ctx, [ctx.compiler, "init"], 0, AnyOutput, AnyOutput)
     expect_command(ctx, [ctx.compiler, "test", "--help"], 0, includes("tests/main.jhp"), exact(""))
+    expect_command(ctx, [ctx.compiler, "help", "test"], 0, includes("--report-junit FILE"), exact(""))
+    expect_command(ctx, [ctx.compiler, "help", "--ko", "test"], 0, includes("CI용 JUnit XML"), exact(""))
     expect_command(ctx, [ctx.compiler, "test", "--list", "--show"],
         2, AnyOutput, includes("usage: jihoop test"))
     expect_command(ctx, [ctx.compiler, "test", "-O0", "-O3"],

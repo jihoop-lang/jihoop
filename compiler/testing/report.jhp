@@ -1,21 +1,43 @@
-// Derive the terminal diagnostic and the optional report from one outcome.
+// Derive the terminal diagnostic and both optional reports from one outcome.
 import "../../lib/std/sha256.jhp" as test_sha
 
 type TestState = TestPassed | TestFailed | TestTimeout | TestSignal | TestProcessError |
     TestSetupError | TestCleanupError
 struct TestOutcome { state: TestState, detail: i64, duration_ns: i64, cleanup_failed: bool }
 struct TestCounts { passed: i64, failed: i64, not_run: i64 }
+struct TestReports { json: *Buffer, junit: [var]TestOutcome }
 
-// Keep the report off the test's output streams. Check the name before
-// running any cases and use exclusive creation again after the last one.
-fn start_test_report(a: *Arena, opts: *TestSelection) -> *Buffer {
-    if opts.report == null { return null }
-    let parent = os_file_info(dir_name(a, opts.report), true)
-    if parent.status != 0 || parent.kind != OS_DIRECTORY || final_component(opts.report)[0] == 0 ||
-        os_file_info(opts.report, false).status != -2 {
-        fatal(join(a, "test report requires a new file in an existing directory: ", opts.report))
+// Check both destinations before running any cases. Compare the actual
+// directories so that a second spelling of the same path cannot pass.
+fn test_report_directory(a: *Arena, path: *u8) -> FileInfo {
+    let parent = os_file_info(dir_name(a, path), true)
+    if parent.status != 0 || parent.kind != OS_DIRECTORY || final_component(path)[0] == 0 ||
+        os_file_info(path, false).status != -2 {
+        fatal(join(a, "test report requires a new file in an existing directory: ", path))
     }
-    test_report_header(a, opts.optimize, opts)
+    parent
+}
+
+fn start_test_reports(a: *Arena, opts: *TestSelection) -> *TestReports {
+    if opts.report == null && opts.junit == null { return null }
+    let reports = alloc_one(TestReports, a)
+    var parent = zeroed(FileInfo)
+    if opts.report != null {
+        parent = test_report_directory(a, opts.report)
+        reports.json = test_report_header(a, opts.optimize, opts)
+    }
+    if opts.junit != null {
+        let other = test_report_directory(a, opts.junit)
+        if opts.report != null && parent.device == other.device && parent.inode == other.inode {
+            let left = final_component(opts.report)
+            let right = final_component(opts.junit)
+            if equal(left, right) || (desktop_target(HOST_TARGET) && doc_same(left, right)) {
+                fatal("--report-json and --report-junit require separate files")
+            }
+        }
+        reports.junit = alloc_slice(TestOutcome, a, opts.total)
+    }
+    reports
 }
 
 fn test_report_header(a: *Arena, optimize: bool, opts: *TestSelection) -> *Buffer {
@@ -71,9 +93,25 @@ fn test_report_totals(b: *Buffer, counts: *TestCounts, clean: bool) {
     append_string(b, "}\n")
 }
 
-fn finish_test_report(b: *Buffer, path: *u8, counts: *TestCounts, clean: bool) {
-    test_report_totals(b, counts, clean)
-    if !binary_file.write_new(path, b.data, b.len) {
-        fatal(join(b.arena, "cannot create test report: ", path))
+fn record_test_outcome(reports: *TestReports, serial: i64, g: *TestGroup, test: *TestCase, r: *TestOutcome) {
+    if reports.json != null {
+        if serial > 1 { push(reports.json, ',') }
+        test_json_fields(reports.json, g, test)
+        test_report_outcome(reports.json, r)
     }
+    let results = reports.junit
+    if results.len != 0 {
+        let i = serial - 1
+        if i < 0 || i >= results.len { fatal("invalid test result index") }
+        results[i] = *r
+    }
+}
+
+// A test may have claimed a destination. Still try the other report.
+fn save_test_report(b: *Buffer, path: *u8) -> bool {
+    if binary_file.write_new(path, b.data, b.len) { return true }
+    put(2, "jihoop: cannot create test report: ")
+    put(2, path)
+    put(2, "\n")
+    false
 }

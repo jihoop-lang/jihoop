@@ -217,23 +217,43 @@ only, without `--check` or a catalog command.
 
 ## Save test results
 
-Use `--report-json FILE` to record a run while keeping the usual terminal
-output. Pick a new file in an existing directory. Relative paths start
-where you invoked Jihoop, after any `-C` option. For example, after
-adding the `math` group above, run
+The native runner can save JSON for retries, JUnit XML for CI, or both
+in one run. Terminal output stays the same. Give each report a separate
+new file in an existing directory. Relative paths start where you invoked
+Jihoop, after any `-C` option. For the `math` group above, try
 
 ```sh
-jihoop test --offline --report-json results.json math
+jihoop test --offline --report-junit tests.xml --report-json results.json math
 ```
 
-The runner writes the report after the last attempted test, even if a case
-fails or times out. It never replaces a file. A report write error gives
-exit status 1. Selection and build errors leave no report. For a catalog
-without execution use `--json` on its own. The report option cannot be
-combined with `--check` or a catalog command.
+The runner checks both paths before running tests and writes each report
+after the last attempt, even on failure or timeout. It never replaces a
+file. A write error gives exit status 1 and leaves any successful report
+available. Selection and build errors leave no report. Both formats omit
+test arguments, environment variables and output streams. Use report
+options only for execution, without `--check` or a catalog command.
+Use `--json` on its own for a catalog.
 
-The JSON object has `version` (1), `optimization` (`"-O0"` or `"-O3"`),
-counts `passed` and `failed`, and an array `cases` in execution order.
+### JUnit XML for CI
+
+Use `--report-junit FILE` to produce one UTF-8 `testsuite` per run.
+Each `testcase` has the stable `GROUP/CASE` ID as its `name`, the group
+as its `classname`, the project-relative `file` and the declaration `line`.
+Times are in seconds with nine fractional digits. The suite time sums
+case times. A missing measurement omits the affected case and suite
+`time` attributes.
+
+A nonzero exit produces a `failure`. Timeouts, signals and runner errors
+produce an `error`. A shared cleanup failure adds a separate error case.
+Cases left by `--fail-fast` appear as `skipped`. An empty shard produces
+a suite with zero tests. Upload each shard's XML to CI. Keep the JSON
+reports for `--merge-reports` and `--failed-from`.
+
+### JSON for analysis and retries
+
+With `--report-json FILE` the JSON object has `version` (1),
+`optimization` (`"-O0"` or `"-O3"`), counts `passed` and `failed`, and an
+array `cases` in execution order.
 With `--shard 1/2` the `shard` object has `index` 1 and `total` 2.
 Its `selected` count and `selection_sha256` describe the entire selection
 before splitting it. The digest covers the UTF-8 bytes of the IDs in
@@ -252,8 +272,7 @@ Each case includes the same fields as in the catalog, plus
   excludes suite compilation and directory cleanup.
 
 If cleanup fails, `cleanup_failed` is true on the affected case or on
-the report for shared resources. The file omits test arguments, the
-environment and both output streams.
+the report for shared resources.
 
 To find the slowest measured cases, pass the file to the
 [timing example](../examples/script/slowest.jhp). The second argument

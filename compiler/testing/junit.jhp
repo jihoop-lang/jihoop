@@ -1,0 +1,140 @@
+// XML 1.0 also forbids certain characters in numeric references. Replace
+// them and malformed UTF-8 locally so the rest of the report stays usable.
+fn junit_text(b: *Buffer, text: *u8) {
+    let size = length(text)
+    var i = 0
+    var start = 0
+    while i < size {
+        let ch = utf8.decode(text + i, size - i)
+        var escape: *u8 = null
+        if text[i] == '&' { escape = "&amp;" }
+        else if text[i] == '<' { escape = "&lt;" }
+        else if text[i] == '>' { escape = "&gt;" }
+        else if text[i] == '"' { escape = "&quot;" }
+        else if text[i] == 39 { escape = "&apos;" }
+        else if ch.code == 9 { escape = "&#9;" }
+        else if ch.code == 10 { escape = "&#10;" }
+        else if ch.code == 13 { escape = "&#13;" }
+        else if !ch.valid || ch.code < 32 || ch.code == 0xfffe || ch.code == 0xffff {
+            escape = "&#xfffd;"
+        }
+        if escape != null {
+            append(b, text + start, i - start)
+            append_string(b, escape)
+            start = i + ch.width
+        }
+        i += ch.width
+    }
+    append(b, text + start, size - start)
+}
+
+// Exact decimal seconds, without floating point rounding or exponents.
+fn junit_time(b: *Buffer, ns: i64) {
+    if ns < 0 { return }
+    append_string(b, ` time="`)
+    append_int(b, ns / 1000000000)
+    push(b, '.')
+    var place = 100000000
+    while place > 0 {
+        push(b, 48 + ns / place % 10)
+        place = place / 10
+    }
+    push(b, '"')
+}
+
+fn junit_reason(b: *Buffer, result: TestOutcome) {
+    append_string(b, test_failure_reason(result.state))
+    if test_has_detail(result.state) { append_int(b, result.detail) }
+    if result.cleanup_failed && result.state != TestCleanupError {
+        append_string(b, ", ")
+        append_string(b, test_failure_reason(TestCleanupError))
+    }
+}
+
+fn junit_case(b: *Buffer, g: *TestGroup, test: *TestCase, result: TestOutcome, skipped: bool) {
+    append_string(b, `  <testcase classname="`)
+    junit_text(b, g.name)
+    append_string(b, `" name="`)
+    junit_text(b, test.id)
+    append_string(b, `" file="`)
+    junit_text(b, g.file)
+    append_string(b, `" line="`)
+    append_int(b, test.first.line)
+    push(b, '"')
+    junit_time(b, if skipped { 0 } else { result.duration_ns })
+    if skipped {
+        append_string(b, `><skipped message="fail-fast"/></testcase>`)
+    } else if result.state == TestPassed {
+        append_string(b, "/>")
+    } else {
+        let tag = if result.state == TestFailed { "failure" } else { "error" }
+        append_string(b, "><")
+        append_string(b, tag)
+        append_string(b, ` type="`)
+        append_string(b, test_status_name(result.state))
+        append_string(b, `" message="`)
+        junit_reason(b, result)
+        append_string(b, `">`)
+        junit_text(b, g.file)
+        push(b, ':')
+        append_int(b, test.first.line)
+        append_string(b, ": ")
+        junit_reason(b, result)
+        append_string(b, "</")
+        append_string(b, tag)
+        append_string(b, "></testcase>")
+    }
+    push(b, 10)
+}
+
+// The runner attempts a prefix in catalog order. Revisit that selection
+// only for JUnit, whose header needs totals and whose skipped cases need IDs.
+fn junit_report(a: *Arena, first: *TestGroup, results: []TestOutcome, counts: *TestCounts, clean: bool) -> *Buffer {
+    let attempted = counts.passed + counts.failed
+    var failures = 0
+    var duration = 0
+    for i in 0..results.len {
+        if i >= attempted { break }
+        let r = results[i]
+        if r.state == TestFailed { failures += 1 }
+        if r.duration_ns < 0 { duration = -1 }
+        else if duration >= 0 { duration += r.duration_ns }
+    }
+    // Represent a shared cleanup error separately from any real case.
+    let extra = if clean { 0 } else { 1 }
+    let b = buffer(a)
+    append_string(b, `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="jihoop" tests="`)
+    append_int(b, results.len + extra)
+    append_string(b, `" failures="`)
+    append_int(b, failures)
+    append_string(b, `" errors="`)
+    append_int(b, counts.failed - failures + extra)
+    append_string(b, `" skipped="`)
+    append_int(b, counts.not_run)
+    push(b, '"')
+    junit_time(b, duration)
+    append_string(b, ">\n")
+    var g = first
+    var serial = 0
+    while g != null {
+        var test = g.cases
+        while test != null {
+            if test.selected {
+                if serial < 0 || serial >= results.len { fatal("invalid test result index") }
+                junit_case(b, g, test, results[serial], serial >= attempted)
+                serial += 1
+            }
+            test = test.next
+        }
+        g = g.next
+    }
+    if !clean {
+        append_string(b, `  <testcase classname="jihoop" name="shared cleanup" time="0">
+    <error type="cleanup_error" message="could not clean shared test resources"/>
+  </testcase>
+`)
+    }
+    append_string(b, "</testsuite>\n")
+    b
+}

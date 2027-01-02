@@ -103,6 +103,19 @@ fn run_test_case(a: *Arena, env: **u8, tmp: *u8, cmd: *host_process.Command,
     outcome
 }
 
+fn test_failure_reason(state: TestState) -> *u8 {
+    if state == TestTimeout { return "timed out" }
+    if state == TestSetupError { return "cannot create temporary test directory" }
+    if state == TestProcessError { return "process error " }
+    if state == TestSignal { return "signal " }
+    if state == TestFailed { return "exit " }
+    "could not clean temporary directory"
+}
+
+fn test_has_detail(state: TestState) -> bool {
+    state == TestProcessError || state == TestSignal || state == TestFailed
+}
+
 fn show_test_outcome(g: *TestGroup, test: *TestCase, result: *TestOutcome) {
     if result.state == TestPassed {
         print("PASS  ")
@@ -113,26 +126,33 @@ fn show_test_outcome(g: *TestGroup, test: *TestCase, result: *TestOutcome) {
     put(2, test.id)
     put(2, "  (")
     test_location(2, g, test)
-    if result.state == TestTimeout { put(2, ", timed out") }
-    else if result.state == TestSetupError { put(2, ", cannot create temporary test directory") }
-    else if result.state == TestProcessError {
-        put(2, ", process error "); put_int(2, result.detail)
-    } else if result.state == TestSignal {
-        put(2, ", signal "); put_int(2, result.detail)
-    } else if result.state == TestFailed {
-        put(2, ", exit "); put_int(2, result.detail)
+    put(2, ", ")
+    put(2, test_failure_reason(result.state))
+    if test_has_detail(result.state) { put_int(2, result.detail) }
+    if result.cleanup_failed && result.state != TestCleanupError {
+        put(2, ", ")
+        put(2, test_failure_reason(TestCleanupError))
     }
-    if result.cleanup_failed { put(2, ", could not clean temporary directory") }
     put(2, ")\n")
 }
 
-fn finish_test_run(path: *u8, report: *Buffer, counts: *TestCounts, clean: bool) -> i64 {
+include "junit.jhp"
+
+fn finish_test_run(a: *Arena, opts: *TestSelection, first: *TestGroup, reports: *TestReports,
+    counts: *TestCounts, clean: bool) -> i64 {
     print_int(counts.passed); print(" passed, "); print_int(counts.failed); print(" failed")
     if counts.not_run != 0 { print(", "); print_int(counts.not_run); print(" not run") }
     println("")
-    if report != null { finish_test_report(report, path, counts, clean) }
-    if counts.failed != 0 || !clean { return 1 }
-    0
+    var status = if counts.failed != 0 || !clean { 1 } else { 0 }
+    if reports != null && reports.json != null {
+        test_report_totals(reports.json, counts, clean)
+        if !save_test_report(reports.json, opts.report) { status = 1 }
+    }
+    if opts.junit != null {
+        let xml = junit_report(a, first, reports.junit, counts, clean)
+        if !save_test_report(xml, opts.junit) { status = 1 }
+    }
+    status
 }
 
 fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *TestSelection) -> i64 {
@@ -142,10 +162,10 @@ fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *T
         }
         return 0
     }
-    let report = start_test_report(a, opts)
+    let reports = start_test_reports(a, opts)
     var counts = zeroed(TestCounts)
     counts.not_run = opts.total
-    if opts.total == 0 { return finish_test_run(opts.report, report, &counts, true) }
+    if opts.total == 0 { return finish_test_run(a, opts, first, reports, &counts, true) }
     let scope = project_child_env(a, job_env(a, env), root, opts.offline, HOST_TARGET, opts.optimize)
     let image = project_image(a, env, root, test_entry(a, first), opts.offline, opts.optimize)
     let exe = prepare_run_image(a, image, env)
@@ -171,7 +191,7 @@ fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *T
                 let mem = arena()
                 let serial = counts.passed + counts.failed + 1
                 let tmp = file_at(mem, exe.dir, int_string(mem, serial))
-                var result = run_test_case(mem, vars, tmp, &cmd, test, report != null)
+                var result = run_test_case(mem, vars, tmp, &cmd, test, reports != null)
                 show_test_outcome(g, test, &result)
                 counts.not_run -= 1
                 if result.state == TestPassed { counts.passed += 1 }
@@ -180,11 +200,7 @@ fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *T
                     // Finish the failing case and shared cleanup before returning.
                     stop = opts.fail_fast
                 }
-                if report != null {
-                    if serial > 1 { push(report, ',') }
-                    test_json_fields(report, g, test)
-                    test_report_outcome(report, &result)
-                }
+                if reports != null { record_test_outcome(reports, serial, g, test, &result) }
                 release(mem)
             }
             test = test.next
@@ -193,5 +209,5 @@ fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *T
     }
     let removed = os_rmdir(work) == 0 || remove_stage(a, env, work)
     let clean = cleanup_run_image(exe) && removed
-    finish_test_run(opts.report, report, &counts, clean)
+    finish_test_run(a, opts, first, reports, &counts, clean)
 }
