@@ -1,0 +1,235 @@
+import std.arena { Arena, arena, release, reset_arena }
+import std.grapheme { clusters }
+import std.option { Option, Some, None }
+import std.regex
+import std.result { Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+import std.utf8 { decode_at }
+
+fn compiled(mem: *Arena, pattern: str) -> *regex.Lookaround {
+    match regex.compile_with_lookaround(mem, pattern) {
+        Ok(code) => code
+        Err(e) => { fail(format(mem, f"{pattern} at {e.offset}: {e.message}")); null }
+    }
+}
+
+fn scan(mem: *Arena, code: *regex.Lookaround, text: str) -> regex.Matches {
+    match regex.look_matches(mem, code, text) {
+        Ok(cursor) => cursor
+        Err(e) => { fail(e); zeroed(regex.Matches) }
+    }
+}
+
+fn first(mem: *Arena, pattern: str, text: str) -> Option(regex.Match) {
+    var cursor = scan(mem, compiled(mem, pattern), text)
+    regex.next(&cursor)
+}
+
+fn full(mem: *Arena, pattern: str, text: str) -> bool {
+    match regex.look_full_match(mem, compiled(mem, pattern), text) {
+        Ok(matched) => matched
+        Err(e) => { fail(e); false }
+    }
+}
+
+fn hit(start: i64, end: i64, text: str) -> Option(regex.Match) {
+    Some(regex.Match { start, end, text })
+}
+
+// Retain overlapping starts and all accepting ends, including empty matches.
+pub fn test_ahead(ctx: *Context) {
+    let mem = ctx.mem
+    var cursor = scan(mem, compiled(mem, "(?=aba)"), "ababa")
+    expect_equal(regex.next(&cursor), hit(0, 0, ""))
+    expect_equal(regex.next(&cursor), hit(2, 2, ""))
+    expect_equal(regex.next(&cursor), None)
+    expect_equal(first(mem, `\d+(?=원)`, "11건 200원"), hit(6, 9, "200"))
+    expect_equal(first(mem, `\d+\b(?!원)`, "500원 23건"), hit(7, 9, "23"))
+    expect_equal(first(mem, "(?!a*)", "bbb"), None)
+    expect_equal(first(mem, "(?=)", ""), hit(0, 0, ""))
+    expect_equal(first(mem, "(?!)", ""), None)
+    expect_equal(first(mem, "(?=ab)a|ab", "ab"), hit(0, 1, "a"))
+    expect(full(mem, "(?=ab)a|ab", "ab"))
+    expect(!full(mem, "(?=ab)a", "ab"))
+    expect(full(mem, "(?=a*)(?:a(?=a|$))+", "aaa"))
+}
+
+// Variable-length lookbehind can depend on any prefix of the original input.
+pub fn test_behind(ctx: *Context) {
+    let mem = ctx.mem
+    let pattern: str = `(?<=\A(?:a|aa)+|xyz)b`
+    var cursor = scan(mem, compiled(mem, pattern), "aaaab ab xyzb")
+    expect_equal(regex.next(&cursor), hit(4, 5, "b"))
+    expect_equal(regex.next(&cursor), hit(12, 13, "b"))
+    expect_equal(regex.next(&cursor), None)
+    expect_equal(first(mem, "(?<!foo|ba+)bar", "foobar baabar bar"), hit(14, 17, "bar"))
+    expect_equal(first(mem, "(?<=a+)", "aa"), hit(1, 1, ""))
+    expect_equal(first(mem, "(?<!a*)", "bbb"), None)
+    expect(full(mem, `(?<!.)abc(?<=\A\w+)`, "abc"))
+    expect(full(mem, "(?<=)(?!)|(?<!a)", ""))
+    expect(!full(mem, "(?<!)", ""))
+}
+
+// Evaluate nested assertions at their own absolute offsets in either direction.
+pub fn test_nested(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(first(mem, "a(?=(?<=a)b)", "aab"), hit(1, 2, "a"))
+    expect_equal(first(mem, "(?<=a(?=b))b", "abb"), hit(1, 2, "b"))
+    expect_equal(first(mem, "(?=(?!ab)a).", "abaa"), hit(2, 3, "a"))
+    expect_equal(first(mem, "(?<!a(?=b))b", "abb"), hit(2, 3, "b"))
+    expect_equal(first(mem, "(?<=(?<!x)a+)b", "xab aab"), hit(6, 7, "b"))
+    expect_equal(first(mem, `(?<=한(?=(?<!글)국(?=어)))국`, "한국어"), hit(3, 6, "국"))
+    expect(full(mem, "(?:a(?=a|b))*b(?<=(?=aa)a+b)", "aaab"))
+    expect(!full(mem, "(?:a(?=a|b))*b(?<=(?=aa)a+b)", "ab"))
+}
+
+// Reverse anchors and Unicode classes without leaking local flag changes.
+pub fn test_anchors(ctx: *Context) {
+    let mem = ctx.mem
+    let input = "foos\nfoo\nfoo!"
+    expect_equal(first(mem, `(?m)(?=^foo$)\w+`, input), hit(5, 8, "foo"))
+    expect_equal(first(mem, `(?m)(?=\Afoo$)\w+`, input), None)
+    expect_equal(first(mem, `(?m)(?=^foo!\z)\w+`, input), hit(9, 12, "foo"))
+    expect_equal(first(mem, `(?m)(?<=^foo$)\n`, input), hit(8, 9, "\n"))
+    expect_equal(first(mem, `(?=\Boo\b)oo`, input), hit(6, 8, "oo"))
+    expect_equal(first(mem, `(?x) (?= (?i) k \p{Hangul} ) . `, "K한"), hit(0, 3, "K"))
+    expect_equal(first(mem, "(?=(?i)a)a", "Aa"), hit(1, 2, "a"))
+    expect_equal(first(mem, "(?s)(?=a.)(?-s:a.)", "a\na!"), hit(2, 4, "a!"))
+    expect_equal(first(mem, `(?<=\A).(?=.\z)`, "한글"), hit(0, 3, "한"))
+}
+
+// Preserve forward cluster boundaries through reverse scans and malformed input.
+pub fn test_graphemes(ctx: *Context) {
+    let mem = ctx.mem
+    let text: str = "é🇰🇷👩🏾‍🚀한\r\n\xffक्‍ष"
+    var starts = scan(mem, compiled(mem, `(?=\X)`), text)
+    var ends = scan(mem, compiled(mem, `(?<=\X)`), text)
+    var units = scan(mem, compiled(mem, `(?=\X)\X(?<=\X)`), text)
+    var pos = 0
+    for unit in clusters(text) {
+        expect_equal(regex.next(&starts), hit(pos, pos, ""))
+        expect_equal(regex.next(&units), hit(pos, pos + unit.len, unit))
+        pos += unit.len
+        expect_equal(regex.next(&ends), hit(pos, pos, ""))
+    }
+    expect_equal(regex.next(&starts), None)
+    expect_equal(regex.next(&ends), None)
+    expect_equal(regex.next(&units), None)
+    expect_equal(first(mem, `(?=\X{2}\z)`, "é🇰🇷👩🏾‍🚀"), hit(3, 3, ""))
+    expect_equal(first(mem, `(?<=\A\X{2})`, "é🇰🇷👩🏾‍🚀"), hit(11, 11, ""))
+    expect_equal(first(mem, `(?=\0��한\z)`, "a\0\xf0\x9f한"), hit(1, 1, ""))
+    expect_equal(first(mem, `(?<=��)(?=한)`, "a\0\xf0\x9f한"), hit(4, 4, ""))
+}
+
+struct Ticket { id: i64 }
+
+// Keep outer captures, typed extraction and independent input tables reusable.
+pub fn test_captures(ctx: *Context) {
+    let mem = ctx.mem
+    let code = compiled(mem, `(?<=#)(?<id>\d+)(?=원)`)
+    var cursor = scan(mem, code, "#42원 #333점 #7원")
+    var other = scan(mem, code, "#11점 #52원")
+    let groups = regex.next_captures(mem, &cursor)
+    expect_equal(groups.len, 2)
+    expect_equal(regex.look_named(code, groups, "id"), hit(1, 3, "42"))
+    expect_equal(regex.look_named(code, groups, "missing"), None)
+    var copy = cursor
+    expect_equal(regex.next(&other), hit(8, 10, "52"))
+    match regex.next_extract(Ticket, mem, &cursor) {
+        Ok(row) => expect_equal(row.id, 7)
+        Err(e) => fail(e.message)
+    }
+    expect_equal(regex.next(&cursor), None)
+    expect_equal(regex.next(&copy), hit(16, 17, "7"))
+    expect_equal(regex.look_named(code, groups, "id"), hit(1, 3, "42"))
+    expect_equal(regex.look_named(null, groups, "id"), None)
+    expect_equal(first(mem, "(?<x>a)+", "baa"), hit(1, 3, "aa"))
+}
+
+fn regular(mem: *Arena, pattern: str) -> *regex.Regex {
+    match regex.compile(mem, pattern) {
+        Ok(re) => re
+        Err(e) => { fail(e.message); null }
+    }
+}
+
+// Check all four assertions against ordinary searches on the full original
+// input. An escaped suffix anchored at EOF forces the exact lookbehind end.
+pub fn test_reference(ctx: *Context) {
+    let mem = arena()
+    defer release(mem)
+    let text: str = "aabb\nabaé🇰🇷"
+    for source in ["", "a", "a|aa", "ab|b", "a*?", "a{1,2}b?", "(?:ab|a)*b", "(?:a?|b)+?",
+        `(?m)^a.*b$`, `(?s)\A.*b`, `.*\z`, `\b\w+\b`, `\B.`, `(?i)A\p{L}`, `\X+.`, `.\X{1,2}`] {
+        let body = str(source)
+        let re = regular(mem, body)
+        var ahead = scan(mem, compiled(mem, format(mem, f"(?={body})")), text)
+        var behind = scan(mem, compiled(mem, format(mem, f"(?<={body})")), text)
+        var no_ahead = scan(mem, compiled(mem, format(mem, f"(?!{body})")), text)
+        var no_behind = scan(mem, compiled(mem, format(mem, f"(?<!{body})")), text)
+        var pos = 0
+        while pos >= 0 && pos <= text.len {
+            let right = match regex.find_from(re, text, pos) {
+                Some(m) => m.start == pos
+                None => false
+            }
+            let suffix = regex.escape(mem, text[pos..])
+            let left = regex.is_match(regular(mem, format(mem, f"(?:{body}){suffix}\\z")), text)
+            if right { expect_equal(regex.next(&ahead), hit(pos, pos, "")) }
+            else { expect_equal(regex.next(&no_ahead), hit(pos, pos, "")) }
+            if left { expect_equal(regex.next(&behind), hit(pos, pos, "")) }
+            else { expect_equal(regex.next(&no_behind), hit(pos, pos, "")) }
+            if pos == text.len { break }
+            pos += decode_at(text, pos).width
+        }
+        expect_equal(regex.next(&ahead), None)
+        expect_equal(regex.next(&behind), None)
+        expect_equal(regex.next(&no_ahead), None)
+        expect_equal(regex.next(&no_behind), None)
+        reset_arena(mem)
+    }
+}
+
+// Opt in explicitly and reject captures, invalid syntax and excess expansion.
+pub fn test_limits(ctx: *Context) {
+    let mem = ctx.mem
+    for source in ["(?=a)", "(?!a)", "(?<=a)", "(?<!a)"] {
+        if let Ok(_) = regex.compile(mem, str(source)) { fail("ordinary matcher accepted lookaround") }
+    }
+    for source in ["(?=(a))", "(?<!(?<name>a))", "(?!a(?<=b(c)))", "(?<=(?:ab)(?P<x>c))"] {
+        match regex.compile_with_lookaround(mem, str(source)) {
+            Ok(_) => fail("capture inside an assertion")
+            Err(e) => expect_equal(e.message, "use (?:...) instead of a capture inside lookaround")
+        }
+    }
+    for source in ["(?=a", "(?<=a", "(?=a)*", "(?<!b)?", "(?x)(?!a) +", `(?=\1)`, "(?=\xff)"] {
+        if let Ok(_) = regex.compile_with_lookaround(mem, str(source)) { fail("invalid lookaround") }
+    }
+    let maximum = repeat(mem, "(?=a)", 32)
+    expect_equal(first(mem, maximum, "a"), hit(0, 0, ""))
+    if let Ok(_) = regex.compile_with_lookaround(mem, repeat(mem, "(?=a)", 33)) { fail("excess assertions") }
+    let large = repeat(mem, "(?=a{1000})", 8)
+    let ok = "a{175}"
+    let excess = "a{176}"
+    compiled(mem, format(mem, f"{large}{ok}"))
+    if let Ok(_) = regex.compile_with_lookaround(mem, format(mem, f"{large}{excess}")) {
+        fail("excess steps including the outer expression")
+    }
+    if let Ok(_) = regex.compile_with_lookaround(mem, repeat(mem, "(?=a{1000})", 9)) { fail("excess steps") }
+    if let Ok(_) = regex.compile_with_lookaround(null, "a") { fail("missing arena") }
+    if let Ok(_) = regex.look_matches(null, compiled(mem, "a"), "a") { fail("missing arena") }
+    if let Ok(_) = regex.look_full_match(mem, null, "") { fail("missing program") }
+}
+
+// Unbounded ambiguous repetitions take one prepass per assertion.
+pub fn test_long(ctx: *Context) {
+    let mem = ctx.mem
+    let text = repeat(mem, "a", 65536)
+    expect_equal(first(mem, "(?=(?:a|aa)*b)a", text), None)
+    let cursor = scan(mem, compiled(mem, `(?<=\Aa+)a`), text)
+    var count = 0
+    for _ in cursor { count += 1 }
+    expect_equal(count, text.len - 1)
+}

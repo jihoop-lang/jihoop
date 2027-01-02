@@ -1,0 +1,199 @@
+// Precompute zero-width conditions once per input. An ordinary Thompson
+// search can then test each condition at its current byte offset in O(1).
+// Each assertion starts as a capture-free expression. Nested assertions
+// enter the list first, so every dependency is ready when its parent runs.
+const MAX_LOOKS = 32
+
+struct LookBody { expr: *Branch, reverse: bool, negative: bool }
+struct LookBuilder { bodies: *vec.Vec(LookBody), depth: i64, cost: i64 }
+struct LookRule { code: *Program, reverse: bool, negative: bool }
+struct LookTable { bits: [var]u8, stride: i64, length: i64, rows: i64, reverse: bool }
+
+fn look_syntax(p: *Parser) -> bool {
+    let c = peek(p)
+    if c == '=' || c == '!' { return true }
+    let i = p.pos + 1
+    let source = p.source
+    c == '<' && i >= 0 && i < source.len && (source[i] == '=' || source[i] == '!')
+}
+
+fn parse_look(p: *Parser, a: *Atom, start: i64, depth: i64) {
+    let plan = p.look
+    if plan == null {
+        reject(p, start, "lookaround requires compile_with_lookaround")
+        return
+    }
+    let behind = take(p, '<')
+    let negative = take(p, '!')
+    if !negative && !take(p, '=') { reject(p, start, "expected a lookaround assertion"); return }
+    plan.depth += 1
+    let body = expression(p, depth + 1)
+    plan.depth -= 1
+    p.flags = a.flags
+    if p.error.message.len != 0 { return }
+    if !take(p, ')') { reject(p, start, "unclosed lookaround"); return }
+    if plan.bodies.len >= MAX_LOOKS { reject(p, start, "too many lookaround assertions"); return }
+    plan.cost += body.size + 1
+    if plan.cost >= MAX_STEPS { reject(p, start, "expanded lookaround too large"); return }
+    a.op = Look(plan.bodies.len)
+    vec.push(plan.bodies, LookBody { expr: body, reverse: !behind, negative })
+    a.min = 1
+    a.max = 1
+    skip_layout(p)
+    if quantifier(peek(p)) { reject(p, p.pos, "cannot repeat an assertion") }
+}
+
+// An accepting end in the reversed language is a possible starting
+// position in the original input. Reverse concatenation recursively
+// and exchange directional anchors. Word boundaries and precomputed
+// inner assertions are predicates on the same original position.
+fn reverse_look(expr: *Branch) {
+    var b = expr
+    while b != null {
+        var head: *Atom = null
+        var a = b.last
+        while a != null {
+            if a.body != null { reverse_look(a.body) }
+            else {
+                match a.op {
+                    Begin => { a.op = End }
+                    End => { a.op = Begin }
+                    StartText => { a.op = EndText }
+                    EndText => { a.op = StartText }
+                    _ => {}
+                }
+            }
+            let prior = a.prior
+            a.prior = head
+            head = a
+            a = prior
+        }
+        b.last = head
+        b = b.prior
+    }
+}
+
+fn compile_look(mem: *Arena, pattern: str) -> Result(*Lookaround, RegexError) {
+    if mem == null { return Err(RegexError { offset: 0, message: "missing arena" }) }
+    var plan = LookBuilder { bodies: vec.new(LookBody, mem), depth: 0, cost: 0 }
+    var parser = zeroed(Parser)
+    parser.look = &plan
+    let expr = parse_regex(&parser, mem, pattern)?
+    if expr.size + plan.cost >= MAX_STEPS {
+        return Err(RegexError { offset: pattern.len, message: "expanded lookaround too large" })
+    }
+    let rules = alloc_slice(LookRule, mem, plan.bodies.len)
+    var clusters = false
+    for i, body in vec.view(plan.bodies) {
+        if body.reverse { reverse_look(body.expr) }
+        let code = program(mem, body.expr, 0, zeroed([]str))
+        if body.reverse && code.clusters { clusters = true }
+        if i >= 0 && i < rules.len {
+            rules[i] = LookRule { code, reverse: body.reverse, negative: body.negative }
+        }
+    }
+    let outer = program(mem, expr, parser.groups, parser.names)
+    let result = alloc_one(Lookaround, mem)
+    *result = Lookaround { outer, rules, clusters }
+    Ok(result)
+}
+
+// One bit per byte position, including the final boundary. Positions
+// inside a valid UTF-8 scalar stay clear. Check the arena's per-allocation
+// ceiling before multiplying. A plain pattern needs zero rows.
+verified fn look_size(length: i64, rows: i64, limit: i64) -> i64
+    ensures result == -1 || (0 <= result <= limit)
+{
+    if length < 0 || rows < 0 || rows > MAX_LOOKS + 1 || limit < 0 { return -1 }
+    if rows == 0 { return 0 }
+    let stride = length / 8 + 1
+    if stride > ARENA_ALLOC_LIMIT || stride > limit / rows { return -1 }
+    let n = stride * rows
+    if n < 0 || n > limit { return -1 }
+    n
+}
+
+fn mark_look(table: *LookTable, row: i64, pos: i64) {
+    let bits = table.bits
+    let i = row * table.stride + pos / 8
+    if i < 0 || i >= bits.len { fatal("invalid lookaround position") }
+    bits[i] = bits[i] | ((1 << (pos & 7)) as u8)
+}
+
+fn look_test(table: *LookTable, row: i64, pos: i64) -> bool {
+    if table == null || row < 0 || row >= table.rows || pos < 0 || pos > table.length { return false }
+    let at = if table.reverse { table.length - pos } else { pos }
+    let bits = table.bits
+    let i = row * table.stride + at / 8
+    i >= 0 && i < bits.len && (bits[i] as i64 & (1 << (at & 7))) != 0
+}
+
+// Segmentation is directional. Reuse the original forward boundaries
+// instead of attempting to re-segment a reversed emoji or Indic sequence.
+fn mark_clusters(table: *LookTable, text: str) {
+    var segments = zeroed(Segmenter)
+    var pos = 0
+    while pos <= text.len {
+        let ch = decode_at(text, pos)
+        if starts_cluster(&segments, ch) { mark_look(table, table.rows - 1, pos) }
+        if ch.width == 0 { break }
+        pos += ch.width
+    }
+}
+
+// The previous valid UTF-8 scalar has a unique start within four bytes.
+// Otherwise the last byte is malformed and consumes exactly one byte,
+// matching the forward decoder even for truncated prefixes.
+fn previous_scalar(text: str, pos: i64) -> Scalar {
+    if pos <= 0 || pos > text.len { return zeroed(Scalar) }
+    for n in 1..=4 {
+        if n > pos { break }
+        let ch = decode_at(text, pos - n)
+        if ch.valid && ch.width == n { return ch }
+    }
+    Scalar { code: 0xfffd, width: 1, valid: false }
+}
+
+// Selection keeps lower-priority paths alive, including fresh starts
+// after an earlier acceptance. Lookbehind uses every accepting end in
+// forward order. Lookahead uses all accepting ends in reversed order.
+fn evaluate_look(mem: *Arena, table: *LookTable, rule: LookRule, index: i64, text: str) {
+    let matcher = new_matcher(mem, rule.code)
+    table.reverse = rule.reverse
+    matcher.look = table
+    var hits = Selection { hits: zeroed([var]bool), count: 0, end: -1, rule: -1 }
+    var scan = start_scan(matcher, 0, -1, false, false)
+    scan.here.selection = &hits
+    while !scan.done {
+        let pos = scan.here.pos
+        let at = if rule.reverse { text.len - pos } else { pos }
+        let ch = if rule.reverse { previous_scalar(text, at) } else { decode_at(text, at) }
+        scan_scalar(&scan, ch)
+        if (hits.end == pos) != rule.negative { mark_look(table, index, at) }
+    }
+}
+
+fn look_matcher(mem: *Arena, pattern: *Lookaround, text: str) -> Result(*Regex, str) {
+    if mem == null || pattern == null || pattern.outer == null { return Err("expected an arena and a lookaround program") }
+    let rules = pattern.rules
+    if rules.len == 0 { return Ok(new_matcher(mem, pattern.outer)) }
+    let rows = rules.len + (if pattern.clusters { 1 } else { 0 })
+    let size = look_size(text.len, rows, ARENA_ALLOC_LIMIT)
+    if size < 0 { return Err("lookaround table exceeds the arena allocation limit") }
+    let table = alloc_one(LookTable, mem)
+    table.bits = alloc_slice(u8, mem, size)
+    table.length = text.len
+    table.stride = text.len / 8 + 1
+    table.rows = rows
+    if pattern.clusters { mark_clusters(table, text) }
+    let scratch = arena()
+    defer release(scratch)
+    for i, rule in rules {
+        evaluate_look(scratch, table, rule, i, text)
+        reset_arena(scratch)
+    }
+    table.reverse = false
+    let re = new_matcher(mem, pattern.outer)
+    re.look = table
+    Ok(re)
+}

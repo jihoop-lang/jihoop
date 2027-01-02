@@ -1,6 +1,7 @@
 // Ordered Thompson matching on UTF-8 scalars. Compiled expressions own
 // reusable scratch storage. Cursors can interleave searches on one thread.
-import "arena.jhp" { Arena, alloc_one, alloc_slice, buffer, push as put_byte }
+import "arena.jhp" { Arena, alloc_one, alloc_slice, buffer, push as put_byte,
+                     arena, release, reset_arena, ARENA_ALLOC_LIMIT }
 import "bytes.jhp" { ascii_digit, ascii_space, ascii_lower }
 import "io.jhp" { fatal }
 import "internal/regex_unicode.jhp" as ucdre
@@ -18,6 +19,7 @@ pub import "internal/regex_tokens.jhp" { Token, Tokens }
 
 include "internal/regex_parse.jhp"
 include "internal/regex_nfc.jhp"
+include "internal/regex_look.jhp"
 include "internal/regex_program.jhp"
 include "internal/regex_extract.jhp"
 include "internal/regex_search.jhp"
@@ -54,6 +56,7 @@ pub struct Regex {
     private stack: Queue
     private seed: Thread
     private best: Thread
+    private look: *LookTable
 }
 
 // Compile once and reuse until mem is reset. The pattern itself can expire.
@@ -118,8 +121,13 @@ pub fn group_name(re: *Regex, index: i64) -> Option(str) {
 }
 
 pub fn group_index(re: *Regex, name: str) -> Option(i64) {
-    if re == null || re.code == null || name.len == 0 { return None }
-    let names = re.code.names
+    if re == null { return None }
+    program_group_index(re.code, name)
+}
+
+fn program_group_index(code: *Program, name: str) -> Option(i64) {
+    if code == null || name.len == 0 { return None }
+    let names = code.names
     for i in 1..names.len {
         if names[i] == name { return Some(i) }
     }
@@ -411,6 +419,41 @@ pub fn full_match_nfc(mem: *Arena, re: *Regex, text: str) -> bool {
     let out = normal.normalize_if_needed(mem, text, true)
     if out == null { return full_match(re, text) }
     full_match(re, str(view(out)))
+}
+
+// This immutable program can be shared. Each input needs its own table
+// of satisfied assertions, allocated by look_matches or look_full_match.
+pub struct Lookaround {
+    private outer: *Program
+    private rules: []LookRule
+    private clusters: bool
+}
+
+// Enable (?=...), (?!...), (?<=...) and (?<!...). Assertions can nest
+// and use variable-length repetition, but their bodies cannot capture.
+pub fn compile_with_lookaround(mem: *Arena, pattern: str) -> Result(*Lookaround, RegexError) {
+    compile_look(mem, pattern)
+}
+
+// Evaluate every assertion once per input, then iterate with next,
+// next_captures or next_extract. Keep the program, mem and input alive.
+pub fn look_matches(mem: *Arena, pattern: *Lookaround, text: str) -> Result(Matches, str) {
+    let re = look_matcher(mem, pattern, text)?
+    Ok(find_all(re, text))
+}
+
+pub fn look_full_match(mem: *Arena, pattern: *Lookaround, text: str) -> Result(bool, str) {
+    let re = look_matcher(mem, pattern, text)?
+    Ok(full_match(re, text))
+}
+
+// Resolve an outer capture in a snapshot from a look_matches cursor.
+pub fn look_named(pattern: *Lookaround, groups: []Option(Match), name: str) -> Option(Match) {
+    if pattern == null { return None }
+    if let Some(i) = program_group_index(pattern.outer, name) {
+        if i >= 0 && i < groups.len { return groups[i] }
+    }
+    None
 }
 
 // Streams retain offsets, never a reference to a chunk. The pending

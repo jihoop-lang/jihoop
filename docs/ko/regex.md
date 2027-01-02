@@ -2,7 +2,7 @@
 
 [English](../regex.md) · [패턴과 일치 결과](api.md#정규식으로-찾기)
 
-[정적 패턴](regex-static.md) · [타입이 있는 캡처](regex-extract.md) · [정규화 검색](regex-nfc.md) · [정규식 비교](regex-analysis.md)
+[전방·후방 탐색](regex-lookaround.md) · [정적 패턴](regex-static.md) · [타입이 있는 캡처](regex-extract.md) · [정규화 검색](regex-nfc.md) · [정규식 비교](regex-analysis.md)
 
 `jihoop examples/script/regex_rewrite.jhp`로 [날짜를 읽고 순서를 바꾸는 예제](../../examples/script/regex_rewrite.jhp)를
 실행하세요. 첫 번째 날짜의 일 부분인 `02`는 원본의 15번 바이트에서 시작합니다.

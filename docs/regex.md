@@ -2,7 +2,7 @@
 
 [한국어](ko/regex.md) · [Patterns and matches](api.md#match-regular-expressions)
 
-[Static patterns](regex-static.md) · [Typed captures](regex-extract.md) · [Canonical matching](regex-nfc.md) · [Language analysis](regex-analysis.md)
+[Lookaround](regex-lookaround.md) · [Static patterns](regex-static.md) · [Typed captures](regex-extract.md) · [Canonical matching](regex-nfc.md) · [Language analysis](regex-analysis.md)
 
 Run `jihoop examples/script/regex_rewrite.jhp` to [read and rearrange dates](../examples/script/regex_rewrite.jhp).
 The first day, `02`, starts at byte 15 in the original input. All matches
