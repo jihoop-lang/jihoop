@@ -430,3 +430,91 @@ pub fn test_clusters(ctx: *Context) {
     let marks = repeat(mem, "́", 32768)
     expect(regex.full_match(re, format(mem, f"a{marks}")))
 }
+
+fn span(start: i64, end: i64) -> Option(regex.Span) { Some(regex.Span { start, end }) }
+
+fn streaming(mem: *Arena, re: *regex.Regex, full: bool) -> *regex.Stream {
+    let result = if full { regex.full_stream(mem, re) } else { regex.stream(mem, re) }
+    match result {
+        Ok(s) => s
+        Err(e) => { fail(e.message); null }
+    }
+}
+
+fn positions(hit: Option(regex.Match)) -> Option(regex.Span) {
+    match hit {
+        None => None
+        Some(m) => span(m.start, m.end)
+    }
+}
+
+// Try every byte split, including incomplete and malformed UTF-8 and joined emoji.
+pub fn test_chunks(ctx: *Context) {
+    let mem = ctx.mem
+    let text: str = "x\n서울 👩🏾‍🚀 #42\n🇰🇷\xf0\x80a\xe2\x82"
+    for p in [`(?m)^서울 (\X) #(\d+)$`, `\b(\d+)`, `(\X)+?\z`, `(👩.|\X) #`,
+        `(\p{Hangul}+)\s(\X)`, "(�+)a(�+)$", `\z`, "", "^x\\n", "x.*z|서", "missing"] {
+        let re = compiled(mem, p)
+        let expected = regex.captures(mem, re, text)
+        let best = positions(regex.find(re, text))
+        for i in 0..=text.len {
+            let s = streaming(mem, re, false)
+            if let Some(found) = regex.feed(s, text[..i]) { expect_equal(Some(found), best) }
+            regex.feed(s, "")
+            regex.feed(s, text[i..])
+            expect_equal(regex.finish(s), best)
+            for j in 0..expected.len {
+                expect_equal(regex.stream_group(s, j), positions(expected[j]))
+            }
+            expect_equal(regex.finish(s), best)
+            expect_equal(regex.feed(s, "more"), best)
+        }
+    }
+}
+
+// Defer early accepts while a higher-priority path is alive. Keep independent streams.
+pub fn test_stream(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `(?<ticket>#[0-9]+)|#`)
+    let a = streaming(mem, re, false)
+    let b = streaming(mem, re, true)
+    expect_equal(regex.feed(a, "x#4"), None)
+    expect_equal(regex.feed(b, "#"), None)
+    expect_equal(regex.feed(a, "2!"), span(1, 4))
+    expect_equal(regex.stream_named(a, "ticket"), span(1, 4))
+    expect_equal(regex.stream_named(a, "other"), None)
+    expect_equal(regex.finish(a), span(1, 4))
+    expect_equal(regex.feed(b, "42"), None)
+    expect_equal(regex.finish(b), span(0, 3))
+    expect_equal(regex.stream_named(b, "ticket"), span(0, 3))
+    let full = streaming(mem, compiled(mem, "a|ab"), true)
+    regex.feed(full, "a")
+    regex.feed(full, "b")
+    expect_equal(regex.finish(full), span(0, 2))
+    let first = streaming(mem, compiled(mem, "a.*z|b"), false)
+    expect_equal(regex.feed(first, "ab"), None)
+    expect_equal(regex.feed(first, "z"), None)
+    expect_equal(regex.finish(first), span(0, 3))
+    let failed = streaming(mem, compiled(mem, "^a$"), true)
+    regex.feed(failed, "ab")
+    expect_equal(regex.finish(failed), None)
+    expect_equal(regex.finish(streaming(mem, compiled(mem, "^$"), true)), span(0, 0))
+    if let Ok(_) = regex.stream(null, re) { fail("missing arena") }
+    if let Ok(_) = regex.stream(mem, null) { fail("missing expression") }
+}
+
+// One byte per chunk, first a run of flags and then an invalid four-byte prefix.
+pub fn test_byte_chunks(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, `(?<flags>\X{2})\x00(�{2}a�)\z`)
+    let s = streaming(mem, re, true)
+    let text: str = "🇰🇷🇯🇵\0\xf0\x80a\xff"
+    for i in 0..text.len { expect_equal(regex.feed(s, text[i..i + 1]), None) }
+    expect_equal(regex.finish(s), span(0, 21))
+    expect_equal(regex.stream_named(s, "flags"), span(0, 16))
+    expect_equal(regex.stream_group(s, 2), span(17, 21))
+    let incomplete = streaming(mem, compiled(mem, "��"), true)
+    regex.feed(incomplete, "\xf0")
+    regex.feed(incomplete, "\x9f")
+    expect_equal(regex.finish(incomplete), span(0, 2))
+}

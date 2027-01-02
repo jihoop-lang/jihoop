@@ -15,6 +15,7 @@ include "internal/regex_parse.jhp"
 include "internal/regex_program.jhp"
 include "internal/regex_search.jhp"
 include "internal/regex_replace.jhp"
+include "internal/regex_stream.jhp"
 
 // The message is static. The offset counts bytes from the start of the pattern.
 pub struct RegexError { offset: i64, message: str }
@@ -251,6 +252,75 @@ pub fn captures_all(mem: *Arena, re: *Regex, text: str) -> [][]Option(Match) {
         vec.push(results, groups)
     }
     vec.view(results)
+}
+
+// Streams retain offsets, never a reference to a chunk. The pending
+// UTF-8 prefix has at most three bytes between calls.
+pub struct Span { start: i64, end: i64 }
+
+pub struct Stream {
+    private scan: Scan
+    private pending: [4]u8
+    private used: i64
+}
+
+// Track the first leftmost match across chunks, in fresh search storage.
+pub fn stream(mem: *Arena, re: *Regex) -> Result(*Stream, RegexError) {
+    new_stream(mem, re, false)
+}
+
+// Require a match of the complete stream, including the final end marker.
+pub fn full_stream(mem: *Arena, re: *Regex) -> Result(*Stream, RegexError) {
+    new_stream(mem, re, true)
+}
+
+// None can mean that a higher-priority path needs more bytes. A returned
+// span is final. Calling finish supplies the end marker exactly once.
+pub fn feed(s: *Stream, chunk: []u8) -> Option(Span) {
+    if s == null || s.scan.re == null { return None }
+    var i = 0
+    while !s.scan.done && i >= 0 && i < chunk.len {
+        if s.used == 0 {
+            let ch = decode_at(chunk, i)
+            if ch.valid || chunk.len - i >= utf8_width(chunk[i]) {
+                scan_scalar(&s.scan, ch)
+                i += ch.width
+                continue
+            }
+        }
+        let n = s.used
+        if n < 0 || n >= 4 { fatal("invalid regex stream prefix") }
+        s.pending[n] = chunk[i]
+        s.used = n + 1
+        i += 1
+        drain_prefix(s, false)
+    }
+    stream_group(s, 0)
+}
+
+pub fn finish(s: *Stream) -> Option(Span) {
+    if s == null || s.scan.re == null { return None }
+    drain_prefix(s, true)
+    if !s.scan.done { scan_scalar(&s.scan, zeroed(Scalar)) }
+    stream_group(s, 0)
+}
+
+// Read a final capture. Group zero is the entire result.
+pub fn stream_group(s: *Stream, index: i64) -> Option(Span) {
+    if s == null || !s.scan.done || s.scan.best < 0 || s.scan.re == null { return None }
+    let re = s.scan.re
+    if index == 0 { return Some(Span { start: re.best.start, end: s.scan.best }) }
+    let slots = re.best.slots
+    if index < 1 || index > slots.len / 2 { return None }
+    let j = (index - 1) * 2
+    if j < 0 || j >= slots.len || j + 1 >= slots.len || slots[j] < 0 { return None }
+    Some(Span { start: slots[j], end: slots[j + 1] })
+}
+
+pub fn stream_named(s: *Stream, name: str) -> Option(Span) {
+    if s == null { return None }
+    if let Some(i) = group_index(s.scan.re, name) { return stream_group(s, i) }
+    None
 }
 
 // Escape arbitrary text for use outside a character class, including in

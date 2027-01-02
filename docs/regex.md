@@ -100,3 +100,40 @@ Group names follow Unicode XID_Start and XID_Continue, plus underscore,
 up to 256 UTF-8 bytes. Names compare byte for byte. The pattern
 `(?<도시>\p{Hangul}+) (?<번호>\p{Nd}+)` matches `서울 ٤٢`.
 The template `$번호-${도시}` gives `٤٢-서울`.
+
+## Stream bytes
+
+Use `stream(mem, re)` for the first matching span or `full_stream(mem, re)`
+to validate an entire stream. Both return `Result(*Stream, RegexError)`.
+Each stream owns independent search storage and borrows the compiled program.
+Feed chunks in order and always call `finish` to signal EOF.
+
+```jihoop run
+import std.arena { arena, release }
+import std.option { Some }
+import std.regex
+import std.result { Ok }
+
+let mem = arena()
+defer release(mem)
+if let Ok(re) = regex.compile(mem, `#(?<id>\d+)`) {
+    if let Ok(s) = regex.stream(mem, re) {
+        regex.feed(s, "서울 #4")
+        regex.feed(s, "2")
+        regex.finish(s)
+        if let Some(id) = regex.stream_named(s, "id") { println(id.start, id.end) }
+    }
+}
+```
+
+This prints `8 10`. The input may split a UTF-8 scalar, an extended
+cluster or a capture between any two bytes. No chunk is retained. Up to
+three bytes of an incomplete scalar are copied between calls. EOF turns
+each malformed trailing byte into one replacement scalar.
+
+`feed` and `finish` return `Option(Span)` with absolute byte offsets.
+`None` before EOF can mean a higher-priority path is still possible.
+For `a.*z|b`, a first chunk of `ab` might still be followed by `z`.
+A returned span is final, and later calls give the same result.
+`stream_group(s, index)` and `stream_named(s, name)` read final captures.
+To recover the matching bytes, retain the corresponding input yourself.

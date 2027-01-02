@@ -95,3 +95,40 @@
 UTF-8로 256바이트까지 허용합니다. 이름은 바이트 그대로 비교합니다.
 `(?<도시>\p{Hangul}+) (?<번호>\p{Nd}+)`로 `서울 ٤٢`를 찾고
 `$번호-${도시}`로 치환하면 `٤٢-서울`이 됩니다.
+
+## 바이트 스트림 검색
+
+첫 번째 일치 범위는 `stream(mem, re)`로, 스트림 전체의 유효성은
+`full_stream(mem, re)`로 검사하세요. 둘 다 `Result(*Stream, RegexError)`를
+반환합니다. 스트림마다 검색용 메모리가 따로 있으며 컴파일된 프로그램은
+빌립니다. 조각을 차례로 넘기고 마지막에 `finish`로 입력 끝을 알리세요.
+
+```jihoop run
+import std.arena { arena, release }
+import std.option { Some }
+import std.regex
+import std.result { Ok }
+
+let mem = arena()
+defer release(mem)
+if let Ok(re) = regex.compile(mem, `#(?<id>\d+)`) {
+    if let Ok(s) = regex.stream(mem, re) {
+        regex.feed(s, "서울 #4")
+        regex.feed(s, "2")
+        regex.finish(s)
+        if let Some(id) = regex.stream_named(s, "id") { println(id.start, id.end) }
+    }
+}
+```
+
+결과는 `8 10`입니다. UTF-8 스칼라, 확장 문자소와 그룹의 어느 바이트 사이에서든
+입력을 나눌 수 있습니다. 입력 조각을 보관하지 않으며 잘린 스칼라의 앞부분만
+최대 3바이트까지 복사합니다. 입력이 끝나면 남은 잘못된 바이트를 하나씩
+대체 문자로 읽습니다.
+
+`feed`와 `finish`는 절대 바이트 위치를 담은 `Option(Span)`을 반환합니다.
+입력 도중의 `None`은 더 높은 우선순위의 경로가 아직 살아 있다는 뜻일 수
+있습니다. 예를 들어 `a.*z|b`로 `ab`까지 읽었다면 뒤에 `z`가 올 수 있습니다.
+범위를 한 번 반환하면 다음 호출에서도 같은 결과가 나옵니다.
+`stream_group(s, index)`와 `stream_named(s, name)`으로 확정된 그룹의 위치를
+조회하세요. 실제 문자열이 필요하면 해당 입력을 보관해 두세요.
