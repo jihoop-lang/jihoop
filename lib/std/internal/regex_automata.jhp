@@ -85,6 +85,14 @@ struct Alphabet {
     ranges: i64
 }
 
+fn new_alphabet(mem: *Arena) -> Alphabet {
+    var a = zeroed(Alphabet)
+    a.cuts = vec.new(i64, mem)
+    a.tests = vec.new(Step, mem)
+    a.expanded = automata_map.new(Predicate, bool, mem, predicate_hash, fn(x, y) => x == y)
+    a
+}
+
 // Keep one copy of each test for the small-alphabet fast path below.
 fn classify(alphabet: *Alphabet, pc: Step, cost: i64) {
     if alphabet.tests == null || alphabet.tests.len > 62 { return }
@@ -171,10 +179,15 @@ fn prepare_side(mem: *Arena, alphabet: *Alphabet, code: *Program) -> Result(Side
 // only two distinct transitions. Within a bounded prepass, merge intervals
 // whose truth vectors agree for every test, including word and line context.
 // A hash collision cannot merge symbols since the full bitset is the key.
-fn compact_alphabet(alphabet: *Alphabet, points: [var]i64) -> []i64 {
+fn compact_alphabet(alphabet: *Alphabet, points: [var]i64, cuts: *vec.Vec(MachineCut)) -> []i64 {
     let tests = vec.view(alphabet.tests)
-    if tests.len > 62 || points.len < 32 || alphabet.test_cost * points.len > 524288 { return points }
-    let seen = automata_map.new(u64, bool, alphabet.cuts.mem,
+    if tests.len > 62 || points.len < 32 || alphabet.test_cost * points.len > 524288 {
+        if cuts != null {
+            for i, cp in points { vec.push(cuts, MachineCut { start: cp, column: i }) }
+        }
+        return points
+    }
+    let seen = automata_map.new(u64, i64, alphabet.cuts.mem,
         fn k => ((k * 0x9e3779b97f4a7c15u64) >> 32) as i64, fn(a, b) => a == b)
     var count = 0
     for cp in points {
@@ -184,16 +197,20 @@ fn compact_alphabet(alphabet: *Alphabet, points: [var]i64) -> []i64 {
         for i in 0..tests.len {
             if consumes(&tests[i], cp) { bits = bits | (4u64 << i) }
         }
-        if automata_map.put(seen, bits, true) && 0 <= count < points.len {
+        var column = count
+        if let Some(found) = automata_map.get(seen, bits) { column = found }
+        else if 0 <= count < points.len {
+            automata_map.put(seen, bits, count)
             points[count] = cp
             count += 1
         }
+        if cuts != null { vec.push(cuts, MachineCut { start: cp, column }) }
     }
     if count < 1 || count > points.len { fatal("invalid regex partition") }
     points[..count]
 }
 
-fn representatives(alphabet: *Alphabet) -> []i64 {
+fn representatives(alphabet: *Alphabet, cuts: *vec.Vec(MachineCut)) -> []i64 {
     cut(alphabet, 0)
     // Surrogates never occur in the input. Start a fresh interval on
     // the far side even if a class has an endpoint inside the gap.
@@ -220,7 +237,7 @@ fn representatives(alphabet: *Alphabet) -> []i64 {
         }
     }
     if n < 1 || n > points.len { fatal("invalid regex alphabet") }
-    compact_alphabet(alphabet, points[..n])
+    compact_alphabet(alphabet, points[..n], cuts)
 }
 
 struct StepSet { marks: [var]i64, items: *vec.Vec(*Step) }
@@ -358,13 +375,10 @@ fn product(mem: *Arena, relation: Relation, a: *Regex, b: *Regex) -> Result(*Pro
     g.nodes = vec.new(Node, mem)
     g.known = automata_map.new(Residual, bool, mem, residual_hash, residual_equal)
     g.fuel = MAX_VISITS
-    var alphabet = zeroed(Alphabet)
-    alphabet.cuts = vec.new(i64, mem)
-    alphabet.tests = vec.new(Step, mem)
-    alphabet.expanded = automata_map.new(Predicate, bool, mem, predicate_hash, fn(a, b) => a == b)
+    var alphabet = new_alphabet(mem)
     g.left = prepare_side(mem, &alphabet, a.code)?
     g.right = prepare_side(mem, &alphabet, b.code)?
-    g.points = representatives(&alphabet)
+    g.points = representatives(&alphabet, null)
     if alphabet.cuts.len > MAX_CUTS { return Err("regex alphabet limit reached") }
     g.words = alphabet.words
     g.lines = alphabet.lines

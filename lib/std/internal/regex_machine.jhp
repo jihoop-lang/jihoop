@@ -1,0 +1,112 @@
+// Complete determinization of one expression. Each reachable state stores
+// exactly the pending instructions and left context used by full matching.
+// Unlike a product for subset or disjointness, no live side can be pruned.
+struct MachineBuilder {
+    keys: *vec.Vec(DfaKey)
+    known: *automata_map.Map(DfaKey, i64)
+    pointers: i64
+}
+
+fn machine_state(g: *MachineBuilder, steps: []*Step, prior: i64) -> Result(i64, str) {
+    var key = DfaKey { steps, prior: if steps.len == 0 { 0 } else { prior }, full: true }
+    if let Some(found) = automata_map.get(g.known, key) { return Ok(found) }
+    let index = g.keys.len
+    if index >= MAX_STATES { return Err("regex state limit reached") }
+    g.pointers += steps.len
+    if g.pointers > MAX_POINTERS { return Err("regex subset storage limit reached") }
+    key.steps = clone(g.keys.mem, steps)
+    automata_map.put(g.known, key, index)
+    vec.push(g.keys, key)
+    Ok(index)
+}
+
+fn column_hash(column: []i64) -> i64 {
+    var h = 0u64
+    for target in column { h = (h * 1099511628211u64) ^ (target as u64) }
+    h as i64
+}
+
+// Two intervals can use the same column exactly when every reachable
+// state has the same successor on both. Compare complete columns and keep
+// the first occurrence. This also removes irrelevant adjacent cut points.
+fn pack_machine(mem: *Arena, temp: *Arena, cuts: [var]MachineCut, width: i64,
+    accepting: []bool, cells: []i64) -> Machine {
+    let seen = automata_map.new([]i64, i64, temp, column_hash, fn(a, b) => a == b)
+    let columns = vec.new(i64, temp)
+    let remap = alloc_slice(i64, temp, width)
+    let scratch = alloc_slice(i64, temp, accepting.len)
+    for col in 0..remap.len {
+        for row in 0..scratch.len {
+            let i = row * width + col
+            if i < 0 || i >= cells.len { fatal("invalid regex transition table") }
+            scratch[row] = cells[i]
+        }
+        if let Some(found) = automata_map.get(seen, scratch) { remap[col] = found }
+        else {
+            remap[col] = columns.len
+            automata_map.put(seen, clone(temp, scratch), columns.len)
+            vec.push(columns, col)
+        }
+    }
+    var last = -1
+    var count = 0
+    for item in cuts {
+        let col = item.column
+        if col < 0 || col >= remap.len { fatal("invalid regex interval") }
+        let index = remap[col]
+        if last != index && 0 <= count < cuts.len {
+            cuts[count] = MachineCut { start: item.start, column: index }
+            count += 1
+            last = index
+        }
+    }
+    if count < 1 || count > cuts.len { fatal("invalid regex interval count") }
+    let source = vec.view(columns)
+    let next = alloc_slice(i64, mem, accepting.len * source.len)
+    for row in 0..accepting.len {
+        for col, old in source {
+            let from = row * width + old
+            let to = row * source.len + col
+            if from < 0 || from >= cells.len || to < 0 || to >= next.len {
+                fatal("invalid regex transition")
+            }
+            next[to] = cells[from]
+        }
+    }
+    Machine { cuts: clone(mem, cuts[..count]), width: source.len, accepting: clone(mem, accepting), next }
+}
+
+fn build_machine(mem: *Arena, code: *Program) -> Result(Machine, str) {
+    if mem == null { return Err("missing arena") }
+    let temp = automata_memory.arena()
+    defer automata_memory.release(temp)
+    var alphabet = new_alphabet(temp)
+    var side = prepare_side(temp, &alphabet, code)?
+    let cuts = vec.new(MachineCut, temp)
+    let points = representatives(&alphabet, cuts)
+    if alphabet.cuts.len > MAX_CUTS { return Err("regex alphabet limit reached") }
+
+    var g = zeroed(MachineBuilder)
+    g.keys = vec.new(DfaKey, temp)
+    g.known = automata_map.new(DfaKey, i64, temp, dfa_hash, fn(a, b) => a == b)
+    let start = [code.entry]
+    machine_state(&g, start[..], if alphabet.start { -1 } else { 0 })?
+    let accepting = vec.new(bool, temp)
+    let cells = vec.new(i64, temp)
+    var fuel = MAX_VISITS
+    var i = 0
+    while i < g.keys.len {
+        if points.len > MAX_TRANSITIONS - cells.len { return Err("regex transition limit reached") }
+        let keys = vec.view(g.keys)
+        if i < 0 || i >= keys.len { return Err("invalid regex queue") }
+        let key = keys[i]
+        vec.push(accepting, advance_side(&side, &fuel, key.steps, key.prior, -1, true)?)
+        for cp in points {
+            advance_side(&side, &fuel, key.steps, key.prior, cp, true)?
+            let prior = left_context(alphabet.words, alphabet.lines, cp)
+            vec.push(cells, machine_state(&g, ordered(&side), prior)?)
+        }
+        i += 1
+    }
+    Ok(pack_machine(mem, temp, vec.view(cuts), points.len, vec.view(accepting), vec.view(cells)))
+}

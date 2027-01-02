@@ -6,6 +6,7 @@ import std.result { Result, Ok, Err }
 import std.task { Context }
 import std.testing { expect, expect_equal, fail }
 import std.text { repeat }
+import std.utf8 { decode_at }
 import std.vec
 
 fn parse(mem: *Arena, pattern: str) -> *regex.Regex {
@@ -271,4 +272,98 @@ pub fn test_unsupported(ctx: *Context) {
     if let Ok(_) = regex.shortest_example(mem, composed) { fail("unjustified witness search") }
     let empty = zeroed([]ProofEdge)
     if let Ok(_) = regex.verify(Subset, single, cluster, empty) { fail("unjustified proof check") }
+}
+
+fn checked(value: Result(regex.Machine, str)) -> regex.Machine {
+    match value {
+        Err(reason) => { fail(reason); zeroed(regex.Machine) }
+        Ok(m) => {
+            expect(m.width > 0 && m.accepting.len > 0)
+            expect_equal(m.next.len, m.width * m.accepting.len)
+            var prior = -1
+            var last = -1
+            for cut in m.cuts {
+                if prior < 0 { expect_equal(cut.start, 0) }
+                expect(prior < cut.start <= 0x10ffff)
+                expect(cut.start < 0xd800 || cut.start > 0xdfff)
+                expect(0 <= cut.column < m.width && cut.column != last)
+                prior = cut.start
+                last = cut.column
+            }
+            expect(prior >= 0)
+            for target in m.next { expect(0 <= target < m.accepting.len) }
+            m
+        }
+    }
+}
+
+fn table_accepts(m: regex.Machine, text: str) -> bool {
+    var state = 0
+    var pos = 0
+    while pos < text.len {
+        let ch = decode_at(text, pos)
+        var column = -1
+        for cut in m.cuts {
+            if cut.start > ch.code { break }
+            column = cut.column
+        }
+        let i = state * m.width + column
+        let next = m.next
+        if i < 0 || i >= next.len { fail("missing transition"); return false }
+        state = next[i]
+        pos += ch.width
+    }
+    let bits = m.accepting
+    if state < 0 || state >= bits.len { fail("missing final bit"); return false }
+    bits[state]
+}
+
+// A complete transition table owns only scalar data and outlives its source.
+pub fn test_machine(ctx: *Context) {
+    let mem = ctx.mem
+    let temp = arena()
+    let re = parse(temp, "a|b")
+    let table = checked(regex.full_machine(mem, re))
+    release(temp)
+    expect_equal(table.width, 2)
+    expect_equal(table.cuts.len, 3)
+    expect(table_accepts(table, "a"))
+    expect(table_accepts(table, "b"))
+    expect(!table_accepts(table, "ab"))
+    expect(!table_accepts(table, "c"))
+    let one = checked(regex.full_machine(mem, parse(mem, "(?s:.)")))
+    expect_equal(one.width, 1)
+    expect_equal(one.cuts.len, 1)
+    for pattern in ["", "a?", "(?:|[a-c])+?", "^(a|b)*$", "(?ms:.*^a$.*)", `\b.\b`,
+        `\B\w*\B`, `(?m:a$\n^b)`, `\A(?:한|\0)*\z`, "(?i:[Σk]+)", `\p{L}+`,
+        `\P{L}*\p{Emoji}`, `(?i:\p{Lu})`, `[^\0-\ud7ff]`, "�+"] {
+        let r = parse(mem, str(pattern))
+        let m = checked(regex.full_machine(mem, r))
+        for input in ["", "a", "a\nb", "b\na\nb", "_", "\0", "한", "한\0", "한a", "😀",
+            "Kk", "Σσς", "\xc0\x80", "�", "\xed\x9f\xbf", "\xee\x80\x80", "\xf4\x8f\xbf\xbf"] {
+            let text = str(input)
+            if table_accepts(m, text) != regex.full_match(r, text) {
+                fail(format(mem, f"table differs for {pattern} on {text}"))
+            }
+        }
+    }
+}
+
+// Share nonadjacent Unicode intervals and reject incomplete tables.
+pub fn test_machine_limits(ctx: *Context) {
+    let mem = ctx.mem
+    if let Ok(code) = regex.prepare(mem, `\p{L}{1000}`) {
+        let m = checked(regex.full_machine(mem, code))
+        expect_equal(m.width, 2)
+        expect(m.cuts.len > 1000)
+        expect(table_accepts(m, repeat(mem, "A", 1000)))
+        expect(!table_accepts(m, repeat(mem, "A", 999)))
+    } else { fail("missing program") }
+    if let Ok(_) = regex.full_machine(mem, null) { fail("missing source accepted") }
+    if let Ok(_) = regex.full_machine(null, parse(mem, "a")) { fail("missing arena accepted") }
+    for pattern in [`\X`, "[ab]*a[ab]{15}"] {
+        if let Ok(_) = regex.full_machine(mem, parse(mem, str(pattern))) {
+            fail("incomplete machine")
+        }
+    }
 }
