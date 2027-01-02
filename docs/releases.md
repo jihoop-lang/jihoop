@@ -1,13 +1,17 @@
 # Release notes
 
-## Unreleased
+## 0.34.0
 
-To try these changes on x86-64 or AArch64 Linux, build the compiler
-from the repository root and use it in the current shell.
+[Install Jihoop](https://jihoop-lang.github.io/jihoop/#install) to get the
+compiler, libraries and manual together. The [GitHub release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.34.0)
+provides standalone compilers and checksums. Use the libraries from the
+same version. On x86-64 or AArch64 Linux, you can also build from a
+`v0.34.0` checkout and use it in the current shell.
 
 ```sh
 ./bootstrap/stage1
 export PATH="$PWD/out:$PATH"
+jihoop --version
 ```
 
 - **Check a draft and review fixes.** Pipe the unsaved file into
@@ -26,6 +30,9 @@ export PATH="$PWD/out:$PATH"
 - **Run project checks.** Use `jihoop fmt --check --recursive src tests`
   on native hosts. Save [JUnit XML and JSON](testing.md#save-test-results)
   in the same test run with `--report-junit tests.xml --report-json results.json`.
+- **Update the compiler.** `jihoop tool update jihoop` can rebuild the compiler
+  when the installed library and the checkout have different versions of
+  the allocator's dependencies.
 - **Use the standard library.** Build an index for repeated
   [JSON lookups](api.md#decode-json) with `json.collect`. On [WASI](targets.md#webassembly),
   `std.time` uses the host's clock and timer services. The Node runner

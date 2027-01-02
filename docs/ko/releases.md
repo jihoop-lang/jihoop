@@ -1,13 +1,18 @@
 # 릴리스 노트
 
-## 개발 버전
+## 0.34.0
 
-x86-64 또는 AArch64 Linux에서 아래 변경을 확인하려면 저장소 루트에서
-컴파일러를 빌드하고 현재 셸의 경로에 추가하세요.
+[설치 프로그램](https://jihoop-lang.github.io/jihoop/?lang=ko#install)을 사용하면
+컴파일러와 라이브러리, 설명서를 함께 받을 수 있습니다.
+[GitHub 릴리스](https://github.com/jihoop-lang/jihoop/releases/tag/v0.34.0)에는
+컴파일러 단독 파일과 체크섬이 있습니다. 같은 버전의 라이브러리를 사용하세요.
+x86-64 또는 AArch64 Linux에서는 `v0.34.0`을 체크아웃한 저장소에서
+직접 빌드하고 현재 셸의 경로에 추가할 수도 있습니다.
 
 ```sh
 ./bootstrap/stage1
 export PATH="$PWD/out:$PATH"
+jihoop --version
 ```
 
 - **저장 전 코드를 검사하세요.** `jihoop check --stdin-file src/main.jhp`의
@@ -26,6 +31,9 @@ export PATH="$PWD/out:$PATH"
   `jihoop fmt --check --recursive src tests`로 하위 디렉터리까지 검사합니다.
   테스트할 때 `--report-junit tests.xml --report-json results.json`을
   함께 쓰면 [JUnit XML과 JSON](testing.md#테스트-결과-저장하기)을 한 번에 저장합니다.
+- **컴파일러를 업데이트하세요.** 설치된 라이브러리와 저장소에서 메모리 할당기가
+  의존하는 코드의 버전이 달라도 `jihoop tool update jihoop`로 컴파일러를 다시 빌드할
+  수 있습니다.
 - **표준 라이브러리를 활용하세요.** [JSON 원소를 반복해서 조회](api.md#json-읽기)할 때는
   `json.collect`로 색인을 만들 수 있습니다. [WASI](targets.md#webassembly)에서
   `std.time`은 호스트의 시계와 타이머를 사용합니다. Node 실행기에서 사용할 수
