@@ -46,11 +46,13 @@ struct RangeBlock {
 struct RangeRead {
     base: *RangeName
     offset: i64
-    width: i64
+    value: *RangeName
+    // Frames are capped at one million slots and a word at eight bytes.
+    slot: u32
+    recent: u32
+    width: u8
     packed: bool
     indexed: bool
-    slot: i64
-    value: *RangeName
 }
 
 // A sequence of byte reads must not evict a previously checked slice
@@ -254,8 +256,9 @@ fn range_common_reads(saved: *RangeReads, incoming: *RangeReads) -> i64 {
     while n < saved.count && n < incoming.count && n < saved.entries.len {
         let a = &saved.entries[n]
         let b = &incoming.entries[n]
-        if a.value != b.value || a.slot != b.slot || a.base != b.base || a.offset != b.offset ||
-            a.width != b.width || a.indexed != b.indexed || a.packed != b.packed { break }
+        // Every miss has a fresh value. Two entries can share it only
+        // after matching the address, access mode and width in range_load.
+        if a.value != b.value || a.slot != b.slot { break }
         n += 1
     }
     n
@@ -821,7 +824,7 @@ fn range_load(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     let displaced = !packed && addr.op == OP_ADD
     let base = if displaced { addr.x } else { addr }
     let start = if indexed { i.x } else if packed { i.x % 8 } else if displaced { addr.right.low } else { 0 }
-    let width = if i.y < 8 { i.y } else { 8 }
+    let width = (if i.y < 8 { i.y } else { 8 }) as u8
     let cache = if width == 8 { &g.reads } else { &g.narrow }
     if cache.count == 0 { cache.local_end = 0 }
     if indexed {
@@ -839,17 +842,30 @@ fn range_load(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
         let offset = start + j * 8
         var n = 0
         while n < cache.count && n < cache.entries.len {
-            let prior = cache.entries[n]
+            let prior = &cache.entries[n]
             if prior.offset == offset && prior.width == width && prior.packed == packed && prior.indexed == indexed &&
-                frame[prior.slot].name == prior.value && same_read_base(prior.base, base) {
-                frame[slot] = frame[prior.slot]
+                frame[prior.slot as i64].name == prior.value && same_read_base(prior.base, base) {
+                frame[slot] = frame[prior.slot as i64]
+                prior.recent = i.position as u32
                 break
             }
             n += 1
         }
-        let value = range_name(g, frame + slot)
-        cache.entries[cache.count & 7] = RangeRead { base, offset, width, packed, indexed, slot, value }
-        cache.count += 1
+        // Reusing the same bytes should not displace unrelated reads.
+        // Prefer later instructions on forward paths. A loop trace may
+        // revisit positions, affecting eviction order only.
+        if n == cache.count {
+            var victim = &cache.entries[0]
+            if 0 <= n && n < cache.entries.len { victim = &cache.entries[n]; cache.count += 1 }
+            else {
+                for p in 1..cache.entries.len {
+                    if cache.entries[p].recent < victim.recent { victim = &cache.entries[p] }
+                }
+            }
+            let value = range_name(g, frame + slot)
+            *victim = RangeRead { base, offset, value, slot: slot as u32, recent: i.position as u32,
+                width, packed, indexed }
+        }
         j += 1
     }
 }
