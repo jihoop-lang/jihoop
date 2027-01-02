@@ -5,9 +5,9 @@ import std.regex as rx
 import std.regex { static_pattern as image }
 import std.result { Ok, Err }
 import std.slice { clone }
-import std.task { Context }
+import std.task { Context, write }
 import std.testing { expect, expect_equal, fail }
-import std.text { contains }
+import std.text { contains, join }
 
 fn read(mem: *Arena, data: str) -> *rx.Regex {
     match rx.load(mem, data) {
@@ -47,7 +47,7 @@ pub fn test_constants(ctx: *Context) {
 // Rebuild the whole graph in the destination arena, including class lists and names.
 pub fn test_roundtrip(ctx: *Context) {
     for raw in [`\A(?<name>[\p{L}a-z0-9_\S\P{Nd}]{2,5})\z`, `(a|ab)*?(b?)`,
-                `(?i:sK)(?s:.)(?-i:[^X])`, `(\X)(\X*)`, `\0|\B|^.*$`, "", "한\0글"] {
+        `(?i:sK)(?s:.)(?-i:[^X])`, `(\X)(\X*)`, `\0|\B|^.*$`, "", "한\0글"] {
         let pattern = str(raw)
         let scratch_mem = arena()
         let re = match rx.compile(scratch_mem, pattern) {
@@ -150,4 +150,77 @@ let mem = arena()
 defer release(mem)
 let pattern = static_pattern("서울(")
 if let Err(e) = regex.compile(mem, pattern) { println(pattern, e.offset) }`], "서울( 6\n")
+}
+
+// Follow a literal through typed let aliases and a captured callback.
+// Selective re-exports preserve the original intrinsic and concrete row.
+pub fn test_aliases(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "facade.jhp", `pub import std.regex { static_pattern as pack, static_compile as make, static_extract as read }
+pub import std.regex as matchers
+pub struct Row(T) { id: T, 이름: str }`)
+    write(ctx, "main.jhp", `import std.arena { arena, release }
+import std.result { Ok }
+import "facade.jhp" as f
+import "facade.jhp" { read as convert, pack, Row }
+fn apply(comptime callback: fn() -> str) -> str { callback() }
+fn show(comptime T: type, p: T) {
+    if comptime T == str { println("str") } else { println("other") }
+}
+let mem = arena()
+defer release(mem)
+let raw: str = "(?<id>[0-9]+)-(?<이름>.+)"
+let alias = raw
+let typed: str = alias
+show(typed)
+let image = apply(fn() => pack(typed))
+println(image == (alias |> pack))
+let re = mem |> f.make(typed)
+println(f.matchers.full_match(re, "42-새"))
+if let Ok(row) = convert(Row(u64), mem, alias, "42-새") { println(row.id, row.이름) }`)
+    success(ctx, ["check", "--lib", "facade.jhp"], "")
+    success(ctx, ["run", ctx.opt, "main.jhp"], "str\ntrue\ntrue\n42 새\n")
+    failure(ctx, ["check", "-e", `let p: str = "x"
+let ptr: *u8 = p`], 1, "expected *u8, found str")
+}
+
+// A shadowing binding, a computed substring or a mutable value has
+// runtime contents, even when an earlier binding had a literal initializer.
+pub fn test_dynamic(ctx: *Context) {
+    scratch(ctx)
+    let header: str = `import std.regex { static_pattern as pack }
+let p: str = "outer"`
+    for source in [
+        `fn check(p: str) -> str { pack(p) }
+println(check("x"))`,
+        `if p.len > 0 { let p: str = p[..1]; println(pack(p)) }`,
+        `var current: str = "x"
+let copy: str = current
+println(pack(copy))`,
+        `let choice: str = if p.len > 0 { "a" } else { "b" }
+println(pack(choice))`
+    ] {
+        failure(ctx, ["check", "-e", join(ctx.mem, [header, source], "\n")],
+            1, "expected a literal regex pattern or named text constant")
+    }
+}
+
+// All three forms require a direct call, including through aliases and
+// contextual, compile-time and ordinary function pointer conversions.
+pub fn test_indirect(ctx: *Context) {
+    scratch(ctx)
+    let header: str = `import std.regex { static_pattern as pack, static_compile as make, static_extract as read }`
+    for source in [
+        "let f = &pack", "let f = &make", "let f = &read", "let table = [pack]",
+        "let f: fn(str) -> str = pack",
+        `fn apply(comptime f: fn(str) -> str) { println(f("x")) }
+apply(pack)`,
+        `fn apply(f: fn(str) -> str) { println(f("x")) }
+apply(pack)`,
+        `fn get() -> fn(str) -> str { pack }
+println(get()("x"))`
+    ] {
+        failure(ctx, ["check", "-e", join(ctx.mem, [header, source], "\n")],
+            1, "call a static regex function directly")
+    }
 }
