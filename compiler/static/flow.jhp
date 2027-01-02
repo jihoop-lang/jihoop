@@ -363,6 +363,60 @@ fn range_complement(g: *RangeFlow, rest: *RangeName, width: *RangeName, span: Wo
     other
 }
 
+// narrow_word sign-extends i8, i16 and i32 with two shifts. Retain
+// the input snapshot only if the left shift discards no set bits.
+fn range_signed_shift(g: *RangeFlow, out: *RangeCell, k: i64, x: *RangeCell, s: i64) {
+    if k == OP_SHL {
+        if (s != 56 && s != 48 && s != 32) || x.span.low < 0 || x.span.high >= 1 << (64 - s) { return }
+        let saved = range_name(g, out)
+        saved.op = OP_SHL
+        saved.x = range_name(g, x)
+        saved.left = x.span
+        saved.right = exact_range(s)
+        return
+    }
+    if x.name == null || x.name.op != OP_SHL || x.name.right.low != s { return }
+    let raw = x.name.left
+    let half = 1 << (63 - s)
+    var signed = raw
+    if raw.high < half { out.name = x.name.x }
+    else {
+        let size = 2 * half
+        if raw.low >= half { signed = word_range(raw.low - size, raw.high - size) }
+        else {
+            signed = word_range(-half, half - 1)
+            signed.nonzero = raw.nonzero
+            signed.not_minus_one = raw.high < size - 1
+        }
+        let view = range_name(g, out)
+        view.op = OP_SHR
+        view.x = x.name.x
+        view.right = exact_range(s)
+    }
+    // A comparison on the shifted word may already give a tighter bound.
+    intersect_range(&out.span, signed);
+}
+
+// Project a signed comparison back onto the original, zero-extended
+// bytes. Across the sign boundary only the exclusions for 0 and -1
+// survive as interval endpoints. Here -1 corresponds to the all-ones mask.
+fn range_signed_limit(g: *RangeFlow, frame: *RangeCell, name: *RangeName,
+    span: WordRange, op: i64, bound: WordRange) -> bool {
+    var signed = span
+    if !range_limit(&signed, op, bound) { return false }
+    let size = 1 << (64 - name.right.low)
+    let raw = if signed.low >= 0 { word_range(signed.low, signed.high) }
+    else if signed.high < 0 { word_range(size + signed.low, size + signed.high) }
+    else { word_range(signed.nonzero as i64, size - 1 - (signed.not_minus_one as i64)) }
+    var j = 0
+    while j < g.count {
+        let z = frame + g.keep[j]
+        if z.name == name.x && !intersect_range(&z.span, raw) { return false }
+        j += 1
+    }
+    true
+}
+
 fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> bool {
     let cond = frame + slot
     if !range_limit(&cond.span, if truth { OP_NE } else { OP_EQ }, exact_range(0)) { return false }
@@ -378,6 +432,8 @@ fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> boo
             if test.right.low < 0 { return true }
         } else if test.left.low < 0 { return true }
     }
+    if test.x.op == OP_SHR && !range_signed_limit(g, frame, test.x, test.left, op, test.right) { return false }
+    if test.y.op == OP_SHR && !range_signed_limit(g, frame, test.y, test.right, flipped, test.left) { return false }
     var start: *RangeName = null
     var other: *RangeName = null
     if test.y.op == OP_SUB && test.left.low >= 0 && (op == OP_LE || op == OP_LT || op == OP_EQ) {
@@ -513,6 +569,9 @@ fn range_binary(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> RangeCell {
         addr.x = if base.op == OP_ADD { base.x } else { base }
         addr.left = if base.op == OP_ADD { base.left } else { x.span }
         addr.right = exact_range(if base.op == OP_ADD { base.right.low + offset } else { offset })
+    }
+    if g.observe && (k == OP_SHL || k == OP_SHR) && y.span.low == y.span.high {
+        range_signed_shift(g, &out, k, x, y.span.low)
     }
     if k == OP_XOR && y.span.low == RANGE_MIN && y.span.high == RANGE_MIN {
         let sign = range_name(g, &out)
