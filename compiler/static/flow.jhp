@@ -14,7 +14,9 @@ struct RangeCell {
     span: WordRange
     name: *RangeName
     ceiling: *RangeName
+    other: *RangeName
     strict: bool
+    other_strict: bool
 }
 
 struct RangeBlock {
@@ -98,6 +100,35 @@ fn range_name(g: *RangeFlow, x: *RangeCell) -> *RangeName {
     x.name
 }
 
+// Retain two independent comparisons, as in i < xs.len && i < ys.len.
+// The first slot is the most recent bound. Repeating a weaker comparison
+// with the same snapshot must not weaken a strict inequality.
+fn range_upper(x: *RangeCell, limit: *RangeName, strict: bool) {
+    if limit == null || limit == x.name { return }
+    if limit == x.ceiling { x.strict = x.strict || strict; return }
+    let stronger = x.other == limit && x.other_strict
+    x.other = x.ceiling
+    x.other_strict = x.strict
+    x.ceiling = limit
+    x.strict = strict || stronger
+}
+
+fn range_below(x: *RangeCell, limit: *RangeName, strict: bool) -> bool {
+    limit != null && ((x.ceiling == limit && (!strict || x.strict)) ||
+        (x.other == limit && (!strict || x.other_strict)))
+}
+
+// A join keeps only bounds supplied by every predecessor, regardless
+// of comparison order. Equality on either edge allows only an endpoint.
+fn merge_upper(limit: **RangeName, strict: *bool, incoming: *RangeCell) -> bool {
+    if incoming.name == *limit {
+        if !*strict { return false }
+    } else if range_below(incoming, *limit, *strict) { return false }
+    else if !range_below(incoming, *limit, false) { *limit = null }
+    *strict = false
+    true
+}
+
 // On each join the interval contains all incoming words. A saved
 // comparison or upper bound survives only if both edges agree on it.
 fn merge_ranges(g: *RangeFlow, target: *RangeBlock, frame: *RangeCell, widen: bool) -> bool {
@@ -129,14 +160,17 @@ fn merge_ranges(g: *RangeFlow, target: *RangeBlock, frame: *RangeCell, widen: bo
         let grows = widen && g.round < 5 && b.span.high > a.span.high
         if range_union(&a.span, b.span, widen) { changed = true }
         if grows { a.span.high = range_threshold(g, b.span.high) }
-        // A loop variable initialized from the bound itself and then
-        // decreased remains at most the original bound.
         if a.ceiling != null {
-            if a.ceiling == b.name {
-                if a.strict { a.strict = false; changed = true }
-            } else if a.ceiling != b.ceiling { a.ceiling = null; changed = true }
-            else if a.strict && !b.strict { a.strict = false; changed = true }
-        } else if a.name != null && a.name != b.name && a.name == b.ceiling {
+            if merge_upper(&a.ceiling, &a.strict, b) { changed = true }
+            if a.other != null && merge_upper(&a.other, &a.other_strict, b) { changed = true }
+            if a.ceiling == null {
+                a.ceiling = a.other
+                a.strict = a.other_strict
+                a.other = null
+                a.other_strict = false
+            }
+        } else if a.name != null && a.name != b.name && range_below(b, a.name, false) {
+            // A loop variable can start at the bound and then decrease.
             a.ceiling = a.name
             a.strict = false
         }
@@ -299,12 +333,12 @@ fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> boo
         if z.name == test.x {
             if test.unsigned && !range_limit(&z.span, OP_GE, exact_range(0)) { return false }
             if !range_limit(&z.span, op, test.right) { return false }
-            if op == OP_LT || op == OP_LE { z.ceiling = test.y; z.strict = op == OP_LT }
+            if op == OP_LT || op == OP_LE { range_upper(z, test.y, op == OP_LT) }
         }
         if z.name == test.y {
             if test.unsigned && !range_limit(&z.span, OP_GE, exact_range(0)) { return false }
             if !range_limit(&z.span, flipped, test.left) { return false }
-            if flipped == OP_LT || flipped == OP_LE { z.ceiling = test.x; z.strict = flipped == OP_LT }
+            if flipped == OP_LT || flipped == OP_LE { range_upper(z, test.x, flipped == OP_LT) }
         }
         j += 1
     }
@@ -357,8 +391,9 @@ fn range_binary(g: *RangeFlow, i: *Ins, x: *RangeCell, y: *RangeCell) -> RangeCe
     }
     // A successful mathematical increment preserves a strict upper
     // bound as an inclusive one. A decrement strengthens it.
-    if k == OP_ADD && y.span.low == 1 && y.span.high == 1 && x.span.high < RANGE_MAX && x.strict {
-        out.ceiling = x.ceiling
+    if k == OP_ADD && y.span.low == 1 && y.span.high == 1 && x.span.high < RANGE_MAX {
+        if x.other_strict { range_upper(&out, x.other, false) }
+        if x.strict { range_upper(&out, x.ceiling, false) }
     }
     // A nonnegative word divided by a positive word cannot increase.
     // A positive word strictly decreases for divisors above one.
@@ -366,16 +401,18 @@ fn range_binary(g: *RangeFlow, i: *Ins, x: *RangeCell, y: *RangeCell) -> RangeCe
     let shift = (k == OP_SHR || k == OP_USHR) && y.span.low == y.span.high
     let quotient = (k == OP_DIV || k == OP_UDIV) && y.span.low >= 1
     if (shift || quotient) && x.span.low >= 0 {
-        out.ceiling = x.ceiling
         let smaller = if shift { (y.span.low & 63) != 0 } else { y.span.low > 1 }
-        out.strict = x.strict || (x.span.low > 0 && smaller)
+        let shrinks = x.span.low > 0 && smaller
+        range_upper(&out, x.other, x.other_strict || shrinks)
+        range_upper(&out, x.ceiling, x.strict || shrinks)
     }
     if k == OP_SUB && y.span.low >= 0 && x.span.low >= RANGE_MIN + y.span.high {
         // The snapshot x - y cannot exceed x. If y was bounded by x
         // on this path, subtraction also cannot produce a negative value.
-        if y.ceiling != null && y.ceiling == x.name {
-            range_limit(&out.span, if y.strict { OP_GT } else { OP_GE }, exact_range(0));
-            if y.strict && x.span.low > 0 && y.name != null {
+        if range_below(y, x.name, false) {
+            let below = range_below(y, x.name, true)
+            range_limit(&out.span, if below { OP_GT } else { OP_GE }, exact_range(0));
+            if below && x.span.low > 0 && y.name != null {
                 let delta = range_name(g, &out)
                 delta.op = OP_SUB
                 delta.x = if x.ceiling != null { x.ceiling } else { x.name }
@@ -385,6 +422,8 @@ fn range_binary(g: *RangeFlow, i: *Ins, x: *RangeCell, y: *RangeCell) -> RangeCe
         }
         out.ceiling = if x.ceiling != null { x.ceiling } else { range_name(g, x) }
         out.strict = y.span.low > 0 || (x.ceiling != null && x.strict)
+        out.other = x.other
+        out.other_strict = x.other != null && (y.span.low > 0 || x.other_strict)
     }
     // For 0 <= lo < hi, dividing hi - lo by at least two
     // gives a nonnegative word strictly smaller than the difference.
@@ -411,7 +450,7 @@ fn range_safe_index(i: *Ins, frame: *RangeCell) -> bool {
     if index.span.high < limit.span.low { return true }
     if i.kind == OP_END && (index.span.high == limit.span.low ||
         (index.name != null && index.name == limit.name)) { return true }
-    index.ceiling != null && index.ceiling == limit.name && (i.kind == OP_END || index.strict)
+    range_below(index, limit.name, i.kind != OP_END)
 }
 
 fn range_observable(i: *Ins) -> bool {

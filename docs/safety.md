@@ -162,6 +162,17 @@ fn parent(xs: []i64, i: i64) -> i64 {
 You can also write `(i - 1) / 2`. With `0 < i <= xs.len`, even `i / 2` is
 strictly below the length. The lower bound matters for an empty slice.
 
+To use one index in two slices that can have different lengths, check
+both lengths. The compiler tracks both upper bounds. An index equal to
+either length is valid as a slice endpoint but would read past that slice.
+
+```jihoop check
+fn same_at(xs: []i64, ys: []i64, i: i64) -> bool {
+    if i < 0 || i >= xs.len || i >= ys.len { return false }
+    xs[i] == ys[i]
+}
+```
+
 Successful builds leave no `bounds`, `index` or `endpoint` instructions
 in emitted Core. These also cover text and SIMD indexing, length and null
 checks when constructing views, and checks for empty closures. An export
