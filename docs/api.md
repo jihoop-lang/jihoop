@@ -223,6 +223,145 @@ A loop asks for one piece at a time and stops immediately on `break`.
   The [word counter](../examples/script/top.jhp) uses these keys. Original
   strings, identifiers and ordinary byte comparisons stay unchanged.
 
+## Match regular expressions
+
+The [ticket example](../examples/script/regex.jhp) finds and redacts two
+numbers. The first match starts at byte 7 because each Hangul syllable
+takes three UTF-8 bytes. This loop prints `7 10 #42` and `18 22 #107`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok, Err }
+
+let mem = arena()
+defer release(mem)
+match regex.compile(mem, `#\d+`) {
+    Ok(re) => {
+        for hit in regex.find_all(re, "서울 #42, Busan #107") {
+            println(hit.start, hit.end, hit.text)
+        }
+    }
+    Err(e) => println(e.offset, e.message)
+}
+```
+
+[`std.regex`](../lib/std/regex.jhp) compiles a pattern once in an arena.
+A syntax error reports a zero-based byte `offset` and a `message`.
+The expression owns reusable work space. Keep its arena alive and use a
+separate expression on each concurrent thread.
+
+- `is_match(re, text)` searches anywhere. Use `^` and `$` for the start
+  and end of the entire input. `find(re, text)` returns `Option(Match)`.
+  The earliest start wins, then alternatives in pattern order.
+- `find_all(re, text)` visits non-overlapping matches. Each `hit.text`
+  borrows `text[hit.start..hit.end]`. An empty match advances by one
+  Unicode scalar. The final boundary can match once. A malformed input
+  byte counts as one U+FFFD and retains its original byte in the view.
+- `captures(mem, re, text)` gives an empty slice if nothing matched.
+  Otherwise slot 0 contains the whole match. Groups are numbered by
+  opening parenthesis. A group that never participated gives `None`,
+  and an empty capture gives `Some` with equal offsets. A repeated group
+  retains its last capture.
+- `replace(mem, re, text, replacement)` copies the result into `mem`
+  and inserts the replacement literally for every match.
+  `split(mem, re, text)` stores the list in `mem`, borrowing the fields
+  from the input and keeping empty fields.
+
+Use `.` for one scalar except LF, `[a-z]` or `[^a-z]` for a class, `|` for
+alternatives, `(…)` to capture and `(?:…)` to group without capturing.
+The classes `\d`, `\s` and `\w` use ASCII digits, whitespace and word
+characters (letters, digits and underscore). Uppercase escapes negate
+them. `\b` and `\B` test ASCII word boundaries and their complement.
+Use `*`, `+`, `?`, `{n}`, `{n,}` or `{n,m}` for greedy repetition. Append
+`?` for a lazy match. Backreferences and lookaround are unsupported.
+
+For a fixed pattern, a single search takes time linear in the input
+length. Iterating starts a new search after each match. Compilation
+limits patterns to 16,384 bytes, 64 nested groups, 32 captures, repetition
+counts up to 1,000 and an expansion budget of 8,192 steps.
+
+## Dates and times
+
+[`std.date`](../lib/std/date.jhp) uses Gregorian dates from `0001-01-01`
+through `9999-12-31`. This program prints `2024-02-29` and the instant
+one nanosecond before the Unix epoch, `1969-12-31T23:59:59.999999999Z`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.date
+import std.result { Ok }
+
+let mem = arena()
+defer release(mem)
+if let Ok(today) = date.parse_date("2024-02-28") {
+    if let Ok(tomorrow) = date.add_days(today, 1) {
+        println(date.format_date(mem, tomorrow))
+    }
+}
+println(date.format_datetime(mem, date.from_unix_ns(-1)))
+```
+
+- `parse_date` accepts `YYYY-MM-DD`. Invalid dates return
+  `Err(InvalidDate)`. `weekday` counts Monday as 1 and Sunday as 7.
+  `to_days` and `from_days` count from 1970-01-01. `days_between(a, b)`
+  gives the signed number of days from `a` to `b`.
+- `parse_datetime` accepts `YYYY-MM-DDThh:mm:ss`, optionally followed by
+  a decimal point and 1 to 9 digits, then `Z` or a fixed offset such as
+  `+09:00`. `format_datetime` trims fractional zeros and writes UTC as `Z`.
+  Both formatters return an empty string for invalid fields.
+- `with_offset(t, minutes)` preserves the instant. Offsets count minutes
+  east of UTC from −1439 through 1439. Try the
+  [appointment example](../examples/script/date.jhp) to see a date change.
+  Each day has 86,400 seconds. Named time zones and leap seconds are unsupported.
+- `from_unix` and `to_unix` use seconds, rounding down on output.
+  `from_unix_ns` takes a signed nanosecond count such as a successful
+  [`std.time.unix_ns()`](../lib/std/time.jhp) reading. `to_unix_ns`
+  returns `Err(OutOfRange)` if the result cannot fit in `i64`.
+- `duration_between(a, b)` accounts for both offsets. A `Duration`
+  stores whole seconds rounded down and 0 to 999,999,999 nanoseconds.
+  `add_duration` preserves the original offset.
+
+## Arbitrary-precision integers
+
+Use [`std.bigint`](../lib/std/bigint.jhp) to calculate with values beyond
+the range of machine integers. Here `json.as_bigint` reads the original
+decimal digits. Adding one produces `18446744073709551616` exactly.
+
+```jihoop run
+import std.arena { arena, release }
+import std.bigint
+import std.json
+import std.option { Some }
+
+let mem = arena()
+defer release(mem)
+let value = json.decode(mem, "18446744073709551615")
+if let Some(n) = json.as_bigint(mem, value) {
+    let next = bigint.add(mem, n, bigint.from_i64(mem, 1))
+    println(bigint.to_string(mem, next))
+}
+```
+
+- Make a signed `BigInt` with `from_i64` or `parse` and an unsigned
+  `BigUint` with `from_u64` or `parse_uint`. Both parsers accept surrounding
+  ASCII whitespace and an optional plus sign. Unsigned parsing rejects
+  even `-0`. Use `parse_radix`, `parse_uint_radix` and `to_radix` for
+  bases 2 through 36, without prefixes or separators.
+- `compare(a, b)` returns −1, 0 or 1. Use `to_string(mem, n)` to print a
+  decimal and `to_i64(n)` or `to_u64(n)` to narrow, with `None` on overflow.
+- Use `add` and `mul` with two operands of the same type. For subtraction
+  use `sub` on signed values or `sub_uint` on unsigned values. The latter
+  reports `Err(NegativeUnsigned)` for a negative result.
+- `div`, `rem` and `div_rem` reject zero divisors. The quotient truncates
+  toward zero and a nonzero remainder has the dividend's sign.
+  `div_rem` returns both fields, `quotient` and `remainder`, in one pass.
+  `pow` takes a nonnegative `i64` exponent. The
+  [subset example](../examples/script/bigint.jhp) computes 2 to the power of 100.
+- Arithmetic stores results in the arena you pass. The views returned by
+  `abs`, `negate` and `from_uint` share the input's storage. Keep that
+  arena alive while using them.
+
 ## Decode JSON
 
 Use [`std.json`](../lib/std/json.jhp) to decode strings and inspect
@@ -231,8 +370,10 @@ null on invalid input. Pass a field such as `json.field(root, "amount")`
 to `json.as_int` for an `Option(i64)`, `json.as_string` for an `Option(str)`
 or `json.as_bool` for an `Option(bool)`. A boolean `false` gives
 `Some(false)`. Missing fields, JSON null and mismatched types give
-`None`. Integers must fit in a signed 64-bit word and have no decimal
-point or exponent. A string borrows the decoded bytes, including zero
+`None`. For integer tokens outside the signed 64-bit range, use
+[`json.as_bigint(mem, value)`](#arbitrary-precision-integers) to get
+`Option(bigint.BigInt)`. Both integer readers reject a decimal point
+or exponent. A string borrows the decoded bytes, including zero
 bytes. `json.encode_string(mem, s)` quotes and escapes them for output.
 To write directly to an arena buffer, use `json.quote_slice(b, bytes)`.
 It returns the number of bytes appended, including the two quotes.
@@ -279,7 +420,7 @@ release(mem)
 Use `json.as_f64(value)` for measurements written as integers, fractions
 or numbers with exponents. It returns `Some` with the nearest `f64`,
 including signed zero, or `None` on overflow or a type mismatch. Use
-`as_int` for exact integer identifiers that may exceed 53 bits.
+`as_int` or `as_bigint` for exact integer identifiers that may exceed 53 bits.
 
 `json.at(items, 0)` returns the first array element. A negative index,
 an absent element or a non-array gives a null pointer. A JSON `null`

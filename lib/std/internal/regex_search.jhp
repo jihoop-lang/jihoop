@@ -1,0 +1,170 @@
+// The two ordered queues and one depth-first stack are reused across
+// searches. Capture storage never grows with the length of the input.
+struct Thread { pc: *Step, start: i64, slots: [var]i64 }
+struct Queue { items: [var]Thread, len: i64 }
+
+fn queue(mem: *Arena, n: i64, groups: i64) -> Queue {
+    let items = alloc_slice(Thread, mem, n)
+    if groups > 0 {
+        for i in 0..items.len { items[i].slots = alloc_slice(i64, mem, groups * 2) }
+    }
+    Queue { items, len: 0 }
+}
+
+fn assign(dst: *Thread, src: *Thread, pc: *Step, capture: bool) {
+    dst.pc = pc
+    dst.start = src.start
+    if !capture { return }
+    let to = dst.slots
+    let from = src.slots
+    if to.len != from.len { fatal("inconsistent regex slots") }
+    for i in 0..to.len { to[i] = from[i] }
+}
+
+fn push(q: *Queue, src: *Thread, pc: *Step, capture: bool) {
+    let i = q.len
+    let items = q.items
+    if i < 0 || i >= items.len { fatal("regex queue overflow") }
+    assign(&items[i], src, pc, capture)
+    q.len = i + 1
+}
+
+fn pop(q: *Queue, dst: *Thread, capture: bool) -> bool {
+    let i = q.len - 1
+    let items = q.items
+    if i < 0 || i >= items.len { return false }
+    assign(dst, &items[i], items[i].pc, capture)
+    q.len = i
+    true
+}
+
+fn word(c: u8) -> bool {
+    let lower = ascii_lower(c)
+    ascii_digit(c) || c == '_' || (lower >= 'a' && lower <= 'z')
+}
+
+fn shortcut(kind: u8, cp: i64) -> bool {
+    let k = ascii_lower(kind)
+    let c = cp as u8
+    let yes = cp < 128 && ((k == 'w' && word(c)) || (k == 'd' && ascii_digit(c)) ||
+        (k == 's' && ascii_space(c)))
+    yes == (k == kind)
+}
+
+fn member(head: *Range, cp: i64) -> bool {
+    var r = head
+    while r != null {
+        if r.shortcut == 0 {
+            if r.low <= cp && cp <= r.high { return true }
+        } else if shortcut(r.shortcut, cp) { return true }
+        r = r.next
+    }
+    false
+}
+
+fn consumes(op: Op, cp: i64) -> bool {
+    match op {
+        Literal(code) => cp == code
+        Dot => cp != 10
+        Class(head, negative) => member(head, cp) != negative
+        _ => false
+    }
+}
+
+fn boundary(text: str, pos: i64) -> bool {
+    let left = pos > 0 && pos <= text.len && word(text[pos - 1])
+    let right = pos >= 0 && pos < text.len && word(text[pos])
+    left != right
+}
+
+struct Position {
+    text: str
+    pos: i64
+    code: i64
+    capture: bool
+    marked: *Step
+}
+
+// Follow zero-width edges in priority order. After reaching an instruction
+// at this position, every later visit has exactly the same possible suffixes
+// and lower priority. This also terminates cycles through empty expressions.
+fn advance(re: *Regex, t: *Thread, out: *Queue, here: *Position) -> bool {
+    let stack = &re.stack
+    stack.len = 0
+    let capture = here.capture
+    let pos = here.pos
+    while true {
+        let pc = t.pc
+        if !pc.seen {
+            pc.seen = true
+            pc.marked = here.marked
+            here.marked = pc
+            var proceed = false
+            match pc.op {
+                Fork => {
+                    push(stack, t, pc.alternate, capture)
+                    proceed = true
+                }
+                Save(k) => {
+                    let slots = t.slots
+                    if capture && k >= 0 && k < slots.len { slots[k] = pos }
+                    proceed = true
+                }
+                Begin => { proceed = pos == 0 }
+                End => { proceed = pos == here.text.len }
+                Boundary(positive) => { proceed = boundary(here.text, pos) == positive }
+                Accept => {
+                    assign(&re.best, t, pc, capture)
+                    return true
+                }
+                _ => {
+                    if pos < here.text.len && consumes(pc.op, here.code) {
+                        push(out, t, pc.first, capture)
+                    }
+                }
+            }
+            if proceed { t.pc = pc.first; continue }
+        }
+        if !pop(stack, t, capture) { return false }
+    }
+    false
+}
+
+// Inject a new start after all earlier starts at each scalar boundary.
+// Once a path accepts, only its higher-priority successors can displace it.
+// A single unanchored search therefore takes linear time for a fixed pattern.
+fn search(re: *Regex, text: str, start: i64, capture: bool) -> i64 {
+    if re == null || re.entry == null || start < 0 || start > text.len { return -1 }
+    var current = &re.current
+    var following = &re.following
+    current.len = 0
+    var best = -1
+    var pos = start
+    while pos <= text.len {
+        let ch = decode_at(text, pos)
+        var here = Position { text, pos, code: ch.code, capture, marked: null }
+        if best < 0 {
+            re.seed.start = pos
+            push(current, &re.seed, re.entry, capture)
+        }
+        following.len = 0
+        let items = current.items
+        for i in 0..current.len {
+            if i < items.len && advance(re, &items[i], following, &here) {
+                best = pos
+                break
+            }
+        }
+        var marked = here.marked
+        while marked != null {
+            marked.seen = false
+            marked = marked.marked
+        }
+        if ch.width == 0 || (best >= 0 && following.len == 0) { break }
+        pos += ch.width
+        let old = current
+        current = following
+        following = old
+    }
+    best
+}

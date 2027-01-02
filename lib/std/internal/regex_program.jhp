@@ -1,0 +1,99 @@
+// Each instruction either tests a scalar or advances without consuming
+// input. A fork's first edge has priority over its alternate edge.
+type Op = Literal(i64) | Dot | Class(*Range, bool)
+| Begin | End | Boundary(bool) | Save(i64) | Fork | Accept
+
+struct Step {
+    op: Op
+    first: *Step
+    alternate: *Step
+    seen: bool
+    marked: *Step
+}
+
+// Count the two kinds of instructions that need queue storage. Long
+// repeated empty groups can otherwise reserve large, unused capture arrays.
+struct Builder { mem: *Arena, tests: i64, forks: i64 }
+
+fn step(code: *Builder, op: Op, after: *Step) -> *Step {
+    match op {
+        Fork => { code.forks += 1 }
+        Dot => { code.tests += 1 }
+        Literal(_) => { code.tests += 1 }
+        Class(_, _) => { code.tests += 1 }
+        _ => {}
+    }
+    let s = alloc_one(Step, code.mem)
+    s.op = op
+    s.first = after
+    s
+}
+
+fn choice(s: *Step, more: *Step, after: *Step, lazy: bool) -> *Step {
+    s.first = if lazy { after } else { more }
+    s.alternate = if lazy { more } else { after }
+    s
+}
+
+// Only parentheses recurse. Nested repeats expand to copies with the
+// same numbered capture slots, so the last participating copy wins.
+fn single(code: *Builder, a: *Atom, after: *Step) -> *Step {
+    if a.body == null { return step(code, a.op, after) }
+    if a.group == 0 { return emit(code, a.body, after) }
+    let slot = 2 * (a.group - 1)
+    let body = emit(code, a.body, step(code, Save(slot + 1), after))
+    step(code, Save(slot), body)
+}
+
+fn repeated(code: *Builder, a: *Atom, after: *Step) -> *Step {
+    var head = after
+    if a.max < 0 {
+        let back = step(code, Fork, null)
+        head = single(code, a, back)
+        choice(back, head, after, a.lazy)
+        // A separate entry fork for * lets a nullable body complete
+        // once before the cycle is cut by the visited-state check.
+        if a.min == 0 { return choice(step(code, Fork, null), head, after, a.lazy) }
+        for _ in 1..a.min { head = single(code, a, head) }
+    } else {
+        for _ in a.min..a.max {
+            let more = single(code, a, head)
+            head = choice(step(code, Fork, null), more, after, a.lazy)
+        }
+        for _ in 0..a.min { head = single(code, a, head) }
+    }
+    head
+}
+
+fn emit(code: *Builder, expr: *Branch, after: *Step) -> *Step {
+    var b = expr
+    var head: *Step = null
+    while b != null {
+        var path = after
+        var a = b.last
+        while a != null {
+            path = repeated(code, a, path)
+            a = a.prior
+        }
+        if head == null { head = path }
+        else { head = choice(step(code, Fork, null), path, head, false) }
+        b = b.prior
+    }
+    head
+}
+
+fn program(mem: *Arena, expr: *Branch, groups: i64) -> *Regex {
+    let re = alloc_one(Regex, mem)
+    var code = Builder { mem, tests: 0, forks: 0 }
+    re.entry = emit(&code, expr, step(&code, Accept, null))
+    // At most one transition per consuming instruction, plus a fresh
+    // start. The pending stack holds at most one alternate per fork.
+    re.current = queue(mem, code.tests + 1, groups)
+    re.following = queue(mem, code.tests + 1, groups)
+    re.stack = queue(mem, code.forks, groups)
+    re.seed.slots = alloc_slice(i64, mem, 2 * groups)
+    re.best.slots = alloc_slice(i64, mem, 2 * groups)
+    let slots = re.seed.slots
+    for i in 0..slots.len { slots[i] = -1 }
+    re
+}

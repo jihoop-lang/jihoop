@@ -1,0 +1,194 @@
+import std.arena { Arena }
+import std.option { Option, Some, None }
+import std.regex
+import std.result { Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+
+fn compiled(mem: *Arena, pattern: str) -> *regex.Regex {
+    match regex.compile(mem, pattern) {
+        Ok(re) => re
+        Err(e) => {
+            fail(format(mem, f"{pattern} at {e.offset}: {e.message}"))
+            null
+        }
+    }
+}
+
+fn hit(start: i64, end: i64, text: str) -> Option(regex.Match) {
+    Some(regex.Match { start, end, text })
+}
+
+// Prefer the earliest start, then the first alternative, with greedy or lazy repeats.
+pub fn test_priority(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(regex.find(compiled(mem, "ab|a"), "zab"), hit(1, 3, "ab"))
+    expect_equal(regex.find(compiled(mem, "a|ab"), "zab"), hit(1, 2, "a"))
+    expect_equal(regex.find(compiled(mem, "a.*z|b"), "abz"), hit(0, 3, "abz"))
+    expect_equal(regex.find(compiled(mem, "a.*z|b"), "abx"), hit(1, 2, "b"))
+    expect_equal(regex.find(compiled(mem, "a.+?c"), "zabcc"), hit(1, 4, "abc"))
+    expect_equal(regex.find(compiled(mem, "a.+c"), "zabcc"), hit(1, 5, "abcc"))
+    expect_equal(regex.find(compiled(mem, "(x|)y"), "yy"), hit(0, 1, "y"))
+    expect_equal(regex.find(compiled(mem, "x"), "y"), None)
+}
+
+// Match UTF-8 scalars at byte boundaries, including embedded NUL and malformed input.
+pub fn test_scalars(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, "[가-힣]+.")
+    expect_equal(regex.find(re, "😀서울!"), hit(4, 11, "서울!"))
+    expect(!regex.is_match(re, "가\n"))
+    expect(regex.is_match(re, "가\0"))
+    expect_equal(regex.find(compiled(mem, "x\0y"), "éx\0yz"), hit(2, 5, "x\0y"))
+    expect_equal(regex.find(compiled(mem, "^..$"), "\xffé"), hit(0, 3, "\xffé"))
+    expect_equal(regex.find(compiled(mem, "�"), "\xff"), hit(0, 1, "\xff"))
+    var pattern = [97u8, 43u8]
+    let owned = compiled(mem, str(pattern))
+    pattern[0] = 98
+    expect_equal(regex.find(owned, "aa"), hit(0, 2, "aa"))
+}
+
+// Keep ASCII shortcuts and boundary assertions distinct from scalar character ranges.
+pub fn test_classes(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, "\\b\\w+\\s+\\d+\\b")
+    expect_equal(regex.find(re, "서울ID_1\t42!"), hit(6, 13, "ID_1\t42"))
+    expect_equal(regex.find(compiled(mem, "\\B.\\B"), "abc"), hit(1, 2, "b"))
+    expect(regex.is_match(compiled(mem, "^[^\\dA-F-]+$"), "가_!"))
+    expect(!regex.is_match(compiled(mem, "^[^\\dA-F-]+$"), "가4"))
+    expect(regex.is_match(compiled(mem, "^[\\D][\\S][\\W]$"), "가a!"))
+    expect(regex.is_match(compiled(mem, "^[-a-z_\\]]+$"), "-x]_"))
+    expect(regex.is_match(compiled(mem, "^\\x41\\u2605\\t\\n\\0$"), "A★\t\n\0"))
+    expect(regex.is_match(compiled(mem, "^\\[\\.\\*\\+\\?\\]$"), "[.*+?]"))
+    expect(!regex.is_match(compiled(mem, "^x$"), "x\n"))
+}
+
+// Distinguish missing and empty groups, retaining saved results after another search.
+pub fn test_captures(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, "(?:x)((ab)+)(c)?()")
+    let groups = regex.captures(mem, re, "가xabab!")
+    expect(regex.is_match(re, "xabc"))
+    expect_equal(regex.captures(mem, re, "y").len, 0)
+    expect_equal(groups.len, 5)
+    if groups.len != 5 { return }
+    expect_equal(groups[0], hit(3, 8, "xabab"))
+    expect_equal(groups[1], hit(4, 8, "abab"))
+    expect_equal(groups[2], hit(6, 8, "ab"))
+    expect_equal(groups[3], None)
+    expect_equal(groups[4], hit(8, 8, ""))
+    let chosen = regex.captures(mem, compiled(mem, "(a|ab)(b?)$"), "ab")
+    if chosen.len != 3 { fail("missing captures"); return }
+    expect_equal(chosen[1], hit(0, 1, "a"))
+    expect_equal(chosen[2], hit(1, 2, "b"))
+    let repeated = regex.captures(mem, compiled(mem, "(?:(a)|(b))+"), "aba")
+    if repeated.len != 3 { fail("missing repeated captures"); return }
+    expect_equal(repeated[1], hit(2, 3, "a"))
+    expect_equal(repeated[2], hit(1, 2, "b"))
+}
+
+// Bound counted repetitions and let lazy choices expand only as needed.
+pub fn test_counts(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, "^(?:ab){2,3}c{2}$")
+    expect(regex.is_match(re, "ababcc"))
+    expect(regex.is_match(re, "abababcc"))
+    expect(!regex.is_match(re, "abcc"))
+    expect(!regex.is_match(re, "ababababcc"))
+    expect_equal(regex.find(compiled(mem, "a{2,}"), "aaab"), hit(0, 3, "aaa"))
+    expect_equal(regex.find(compiled(mem, "a{1,3}?"), "aaa"), hit(0, 1, "a"))
+    expect_equal(regex.find(compiled(mem, "a{0}b??"), "b"), hit(0, 0, ""))
+    expect(regex.is_match(compiled(mem, "^(?:a{2,3}){2}$"), "aaaaa"))
+    expect(regex.is_match(compiled(mem, "^(?:a?)*$"), "aaa"))
+    expect(regex.is_match(compiled(mem, "^(?:|x)+$"), "xxx"))
+}
+
+// Walk two copies of a cursor independently while reusing its expression.
+pub fn test_cursor(ctx: *Context) {
+    let re = compiled(ctx.mem, "[0-9]+")
+    var left = regex.find_all(re, "10-2-33")
+    expect_equal(regex.next(&left), hit(0, 2, "10"))
+    var right = left
+    var n = 0
+    for m in left {
+        expect_equal(regex.find(re, m.text), hit(0, m.text.len, m.text))
+        n += 1
+    }
+    expect_equal(n, 2)
+    expect_equal(regex.next(&left), hit(3, 4, "2"))
+    expect_equal(regex.next(&left), hit(5, 7, "33"))
+    expect_equal(regex.next(&left), None)
+    expect_equal(regex.next(&left), None)
+    expect_equal(regex.next(&right), hit(3, 4, "2"))
+}
+
+fn fields(actual: []str, expected: []str) { expect_equal(actual, expected) }
+
+// Preserve empty fields and use the replacement literally, even around zero-width matches.
+pub fn test_replace_split(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, "[,;]")
+    fields(regex.split(mem, re, ",가;;"), ["", "가", "", ""])
+    fields(regex.split(mem, re, "a\0b"), ["a\0b"])
+    expect_equal(regex.replace(mem, re, "a,b;c", "$1"), "a$1b$1c")
+    let empty = compiled(mem, "")
+    expect_equal(regex.replace(mem, empty, "é가", "|"), "|é|가|")
+    expect_equal(regex.replace(mem, empty, "", "!"), "!")
+    fields(regex.split(mem, empty, "é가"), ["", "é", "가", ""])
+    expect_equal(regex.replace(mem, compiled(mem, "^|$"), "hi", "-"), "-hi-")
+    expect_equal(regex.replace(mem, compiled(mem, "a*"), "aaa", "!"), "!!")
+    expect_equal(regex.replace(mem, compiled(mem, "(()?)*"), "\xffa", "|"), "|\xff|a|")
+}
+
+// Reject ambiguous syntax, nonregular features, invalid UTF-8 and runaway expansion.
+pub fn test_errors(ctx: *Context) {
+    let mem = ctx.mem
+    for raw in ["(", ")", "[", "[]", "[z-a]", "[\\s-a]", "a**", "^?", "a{2,1}", "{2}",
+        "a{", "a{1001}", "a{2,b}", "\\", "\\xzz", "\\ud800", "(x)\\1", "(?=a)", "(?!x)",
+        "\\p", "é\xff", "(?:a{1000}){1000}", "(?:(?:){1000}){1000}"] {
+        let pattern = str(raw)
+        match regex.compile(mem, pattern) {
+            Ok(_) => fail(format(mem, f"accepted invalid pattern {pattern}"))
+            Err(e) => {
+                expect(0 <= e.offset <= pattern.len)
+                expect(e.message.len > 0)
+            }
+        }
+    }
+    match regex.compile(mem, "서울(") {
+        Ok(_) => fail("unclosed group")
+        Err(e) => expect_equal(e.offset, 6)
+    }
+    if let Ok(_) = regex.compile(null, "a") { fail("missing arena") }
+    expect_equal(regex.find(null, "x"), None)
+}
+
+// Accept the inclusive limits and reject the next complete pattern.
+pub fn test_limits(ctx: *Context) {
+    let mem = ctx.mem
+    let groups = repeat(mem, "()", 32)
+    expect_equal(regex.captures(mem, compiled(mem, groups), "").len, 33)
+    let opens = repeat(mem, "(?:", 64)
+    let closes = repeat(mem, ")", 64)
+    let nested = format(mem, f"{opens}a{closes}")
+    expect(regex.is_match(compiled(mem, nested), "a"))
+    let full = repeat(mem, "a", 16382)
+    expect(regex.is_match(compiled(mem, format(mem, f"[{full}]")), "a"))
+    expect(!regex.is_match(compiled(mem, repeat(mem, "a", 8191)), "b"))
+    expect(regex.is_match(compiled(mem, "^(?:x{1000}){2}$"), repeat(mem, "x", 2000)))
+    for pattern in [format(mem, f"{groups}()"), format(mem, f"(?:{nested})"),
+        format(mem, f"[{full}a]"), repeat(mem, "a", 8192)] {
+        if let Ok(_) = regex.compile(mem, pattern) { fail("accepted excessive pattern") }
+    }
+}
+
+// Ambiguous repetitions and unsuccessful unanchored starts must share work.
+pub fn test_nested(ctx: *Context) {
+    let mem = ctx.mem
+    let re = compiled(mem, "(?:(a|aa)*)*b")
+    let text = repeat(mem, "a", 32768)
+    expect(!regex.is_match(re, text))
+    expect_equal(regex.captures(mem, re, text).len, 0)
+    expect_equal(regex.find(re, "aaab"), hit(0, 4, "aaab"))
+}

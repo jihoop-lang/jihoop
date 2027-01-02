@@ -1,0 +1,513 @@
+// Immutable integers in the arena supplied to each operation. Arithmetic
+// copies its result there, even if the value equals one of the inputs.
+// The sign and magnitude views (negate, abs, from_uint) borrow their input.
+import "arena.jhp" { Arena, ARENA_ALLOC_LIMIT, alloc_array, alloc_slice, copy_array }
+import "internal/binary.jhp" {
+    LIMB_BITS, LIMB_MASK, Mantissa, init_magnitude, digit_step, limb_bits,
+    magnitude_order, magnitude_sum, scale_power
+}
+import "io.jhp" { fatal }
+import "option.jhp" { Option, Some, None }
+import "result.jhp" { Result, Ok, Err }
+import "string.jhp" { trim_ascii }
+
+// An unsigned integer. Construct one with from_u64 or parse_uint.
+// Keep the arena alive while using the integer or a borrowed view.
+pub struct BigUint { private words: Mantissa }
+
+// A signed integer. Construct one with from_i64 or parse and use compare
+// for numeric equality. The magnitude borrows its arena's storage.
+pub struct BigInt { private negative: bool, private magnitude: BigUint }
+
+// The two outputs of div_rem, both in the destination arena.
+pub struct Division(T) { quotient: T, remainder: T }
+
+// TooLarge means an operation would exceed the arena's allocation limit.
+pub type BigError = InvalidRadix | InvalidInteger | NegativeUnsigned
+| DivisionByZero | NegativeExponent | TooLarge
+
+// Use the same little-endian base 2^30 limbs as the decimal converter.
+// A zero magnitude has no limbs. No other value has a high zero limb.
+const BASE = LIMB_MASK + 1
+const MAX_WORDS = ARENA_ALLOC_LIMIT / size_of(i64)
+
+fn storage(mem: *Arena, capacity: i64) -> Mantissa {
+    init_magnitude(alloc_array(i64, mem, capacity), capacity, 0)
+}
+
+fn duplicate(mem: *Arena, x: Mantissa, extra: i64) -> Mantissa {
+    var out = storage(mem, x.len + extra)
+    copy_array(i64, out.data, x.data, x.len)
+    out.len = x.len
+    out
+}
+
+fn trim(x: *Mantissa) {
+    while x.len > 0 && x.data[x.len - 1] == 0 { x.len -= 1 }
+}
+
+fn signed(x: Mantissa, negative: bool) -> BigInt {
+    if x.len == 0 { return zeroed(BigInt) }
+    BigInt { negative: negative, magnitude: BigUint { words: x } }
+}
+
+// Borrow a nonnegative integer as a signed value without copying its limbs.
+pub fn from_uint(x: BigUint) -> BigInt { signed(x.words, false) }
+
+// Borrow the unsigned magnitude, regardless of sign.
+pub fn abs(x: BigInt) -> BigUint { x.magnitude }
+
+// Reverse the sign without allocating. Both signs of zero give the same zero.
+pub fn negate(x: BigInt) -> BigInt { signed(x.magnitude.words, !x.negative) }
+
+fn as_int(comptime T: type, x: T) -> BigInt {
+    if comptime T == BigInt { x } else { from_uint(x) }
+}
+
+fn as_type(comptime T: type, x: BigInt) -> T {
+    if comptime T == BigInt { x } else { x.magnitude }
+}
+
+// All 64 bits are significant, including the top bit of a u64.
+pub fn from_u64(mem: *Arena, n: u64) -> BigUint {
+    if n == 0 { return zeroed(BigUint) }
+    BigUint { words: init_magnitude(alloc_array(i64, mem, 3), 3, n as i64) }
+}
+
+// Unsigned subtraction also handles the magnitude of the smallest i64.
+pub fn from_i64(mem: *Arena, n: i64) -> BigInt {
+    let magnitude = if n < 0 { 0u64 - (n as u64) } else { n as u64 }
+    signed(from_u64(mem, magnitude).words, n < 0)
+}
+
+fn to_word(words: Mantissa) -> Option(u64) {
+    var x = words
+    if limb_bits(&x) > 64 { return None }
+    var n = 0u64
+    var i = x.len
+    while i > 0 {
+        i -= 1
+        n = (n << LIMB_BITS) | (x.data[i] as u64)
+    }
+    Some(n)
+}
+
+// Narrow either integer type without losing high bits or changing sign.
+pub fn to_u64(comptime T: type, x: T) -> Option(u64) {
+    let n = as_int(x)
+    if n.negative { return None }
+    to_word(n.magnitude.words)
+}
+
+// Return None outside the inclusive range from -2^63 to 2^63 - 1.
+pub fn to_i64(comptime T: type, x: T) -> Option(i64) {
+    let n = as_int(x)
+    let word = to_word(n.magnitude.words)?
+    if n.negative {
+        if word == 0x8000000000000000u64 { return Some(-9223372036854775808) }
+        if word > 0x8000000000000000u64 { return None }
+        return Some(-(word as i64))
+    }
+    if word > 0x7fffffffffffffffu64 { return None }
+    Some(word as i64)
+}
+
+// Return -1, 0 or 1, comparing the values independently of their storage.
+pub fn compare(comptime T: type, left: T, right: T) -> i64 {
+    var x = as_int(left)
+    var y = as_int(right)
+    if x.negative != y.negative { return if x.negative { -1 } else { 1 } }
+    let order = magnitude_order(&x.magnitude.words, &y.magnitude.words)
+    if order == 0 { return 0 }
+    if (order < 0) != x.negative { -1 } else { 1 }
+}
+
+// Copy the larger magnitude first so subtraction never borrows past zero.
+fn sum(mem: *Arena, x: BigInt, y: BigInt) -> BigInt {
+    var a = x.magnitude.words
+    var b = y.magnitude.words
+    let plus = x.negative == y.negative
+    let extra = if plus { 1 } else { 0 }
+    let factor = if plus { 1 } else { -1 }
+    if magnitude_order(&a, &b) < 0 {
+        var out = duplicate(mem, b, extra)
+        magnitude_sum(&out, &a, factor)
+        return signed(out, y.negative)
+    }
+    var out = duplicate(mem, a, extra)
+    magnitude_sum(&out, &b, factor)
+    signed(out, x.negative)
+}
+
+// Add two BigInt values or two BigUint values.
+pub fn add(comptime T: type, mem: *Arena, x: T, y: T) -> T {
+    as_type(T, sum(mem, as_int(x), as_int(y)))
+}
+
+// Subtract two signed integers, allowing negative results.
+pub fn sub(mem: *Arena, x: BigInt, y: BigInt) -> BigInt { sum(mem, x, negate(y)) }
+
+// Report a negative difference instead of wrapping at a word boundary.
+pub fn sub_uint(mem: *Arena, x: BigUint, y: BigUint) -> Result(BigUint, BigError) {
+    if compare(x, y) < 0 { return Err(NegativeUnsigned) }
+    Ok(sub(mem, from_uint(x), from_uint(y)).magnitude)
+}
+
+// The carry and low limb recover the original word. For a product plus
+// two limbs, (B - 1)^2 + 2*(B - 1) = B^2 - 1, so the carry is a limb.
+verified fn carry(n: u64) -> u64
+    ensures (result << 30) + (n & 0x3fffffffu64) == n
+    ensures n >= 0x1000000000000000u64 || result <= 0x3fffffffu64
+{
+    n >> LIMB_BITS
+}
+
+fn product(mem: *Arena, a: Mantissa, b: Mantissa) -> Mantissa {
+    if a.len <= 0 || b.len <= 0 { return zeroed(Mantissa) }
+    if a.len > MAX_WORDS || b.len > MAX_WORDS - a.len { fatal("integer product too large") }
+    var out = storage(mem, a.len + b.len)
+    for i in 0..a.len {
+        var hi = 0
+        for j in 0..b.len {
+            let n = a.data[i] * b.data[j] + out.data[i + j] + hi
+            out.data[i + j] = n & LIMB_MASK
+            hi = carry(n as u64) as i64
+        }
+        out.data[i + b.len] = hi
+    }
+    out.len = out.capacity
+    trim(&out)
+    out
+}
+
+// Multiply two BigInt values or two BigUint values.
+pub fn mul(comptime T: type, mem: *Arena, left: T, right: T) -> T {
+    let x = as_int(left)
+    let y = as_int(right)
+    let out = product(mem, x.magnitude.words, y.magnitude.words)
+    as_type(T, signed(out, x.negative != y.negative))
+}
+
+// Square and multiply for a nonnegative exponent. The zeroth power is 1,
+// including 0^0. Reject a result known to exceed a single arena allocation.
+// > import std.arena { arena, release }
+// > import std.bigint { from_i64, to_string }
+// > import std.result { Ok }
+// > let mem = arena()
+// > defer release(mem)
+// > if let Ok(n) = pow(mem, from_i64(mem, 2), 100) { println(to_string(mem, n)) }
+pub fn pow(comptime T: type, mem: *Arena, x: T, exponent: i64) -> Result(T, BigError) {
+    if exponent < 0 { return Err(NegativeExponent) }
+    let n = as_int(x)
+    var base = n.magnitude.words
+    let bits = limb_bits(&base)
+    if bits > 1 && exponent > (MAX_WORDS * LIMB_BITS - 1) / (bits - 1) { return Err(TooLarge) }
+    var out = from_u64(mem, 1).words
+    var e = exponent
+    while e > 0 {
+        if (e & 1) != 0 {
+            if out.len + base.len > MAX_WORDS { return Err(TooLarge) }
+            out = product(mem, out, base)
+        }
+        e = e >> 1
+        if e > 0 {
+            if base.len * 2 > MAX_WORDS { return Err(TooLarge) }
+            base = product(mem, base, base)
+        }
+    }
+    Ok(as_type(T, signed(out, n.negative && (exponent & 1) != 0)))
+}
+
+// Use the largest power of the radix that fits a single digit_step.
+// Decimal input and output process nine digits per pass over the limbs.
+struct Chunk { factor: i64, digits: i64 }
+
+fn chunk(radix: i64) -> Chunk {
+    var factor = radix
+    var digits = 1
+    while factor * radix <= BASE { factor *= radix; digits += 1 }
+    Chunk { factor: factor, digits: digits }
+}
+
+fn digit(c: u8) -> i64 {
+    if '0' <= c && c <= '9' { return (c as i64) - 48 }
+    if 'a' <= c && c <= 'z' { return (c as i64) - 97 + 10 }
+    if 'A' <= c && c <= 'Z' { return (c as i64) - 65 + 10 }
+    36
+}
+
+fn digit_char(n: i64) -> u8 {
+    if n < 10 { '0' + (n as u8) } else { 'a' + ((n - 10) as u8) }
+}
+
+fn digit_bits(radix: i64) -> i64 {
+    var bits = 1
+    while (1 << (bits + 1)) <= radix { bits += 1 }
+    bits
+}
+
+// Pack bases 2, 4, 8, 16 and 32 in a single pass, including digits that
+// straddle two limbs. Each group of 30 low bits is final once written.
+fn pack(words: *Mantissa, text: []u8, width: i64) {
+    var pending = 0
+    var used = 0
+    for i in 0..text.len {
+        pending = pending | (digit(text[text.len - 1 - i]) << used)
+        used += width
+        if used >= LIMB_BITS {
+            words.data[words.len] = pending & LIMB_MASK
+            words.len += 1
+            pending = pending >> LIMB_BITS
+            used -= LIMB_BITS
+        }
+    }
+    if pending != 0 { words.data[words.len] = pending; words.len += 1 }
+}
+
+fn read_integer(mem: *Arena, text: str, radix: i64, unsigned: bool) -> Result(BigInt, BigError) {
+    if radix < 2 || radix > 36 { return Err(InvalidRadix) }
+    let s = trim_ascii(text)
+    if s.len == 0 { return Err(InvalidInteger) }
+    let negative = s[0] == '-'
+    if negative && unsigned { return Err(NegativeUnsigned) }
+    let start = if negative || s[0] == '+' { 1 } else { 0 }
+    if start == s.len { return Err(InvalidInteger) }
+    // Validate the entire input before reserving storage or doing arithmetic.
+    var body = s[s.len..]
+    for i in start..s.len {
+        if digit(s[i]) >= radix { return Err(InvalidInteger) }
+        if body.len == 0 && s[i] != '0' { body = s[i..] }
+    }
+    if body.len == 0 { return Ok(zeroed(BigInt)) }
+    let group = chunk(radix)
+    let size = group.digits
+    if size <= 0 || body.len > MAX_WORDS * size { return Err(TooLarge) }
+    var words = storage(mem, (body.len + size - 1) / size)
+    if (radix & (radix - 1)) == 0 {
+        pack(&words, body, digit_bits(radix))
+    } else {
+        var value = 0
+        var factor = 1
+        for c in body {
+            value = value * radix + digit(c)
+            factor *= radix
+            if factor == group.factor {
+                digit_step(&words, factor, value)
+                factor = 1
+                value = 0
+            }
+        }
+        if factor > 1 { digit_step(&words, factor, value) }
+    }
+    Ok(signed(words, negative))
+}
+
+// Read a decimal with optional + or - and surrounding ASCII whitespace.
+// Fractions, exponents, separators, embedded NULs and prefixes are errors.
+// > import std.arena { arena, release }
+// > import std.bigint { add, from_i64, to_string }
+// > import std.result { Ok }
+// > let mem = arena()
+// > defer release(mem)
+// > if let Ok(n) = parse(mem, "18446744073709551615") {
+// >     println(to_string(mem, add(mem, n, from_i64(mem, 1))))
+// > }
+pub fn parse(mem: *Arena, text: str) -> Result(BigInt, BigError) {
+    read_integer(mem, text, 10, false)
+}
+
+// Read digits in radix 2 through 36. ASCII letters may have either case.
+pub fn parse_radix(mem: *Arena, text: str, radix: i64) -> Result(BigInt, BigError) {
+    read_integer(mem, text, radix, false)
+}
+
+// Unsigned parsing rejects a minus sign even on zero.
+pub fn parse_uint(mem: *Arena, text: str) -> Result(BigUint, BigError) {
+    parse_uint_radix(mem, text, 10)
+}
+
+// Read an unsigned integer in radix 2 through 36, without a prefix.
+pub fn parse_uint_radix(mem: *Arena, text: str, radix: i64) -> Result(BigUint, BigError) {
+    let n = read_integer(mem, text, radix, true)?
+    Ok(n.magnitude)
+}
+
+// Divide a writable copy by one limb, returning the remainder. The
+// remainder followed by the next input limb fits in a 60-bit word.
+fn divide_word(x: *Mantissa, d: i64) -> i64 {
+    if d <= 0 { fatal("invalid integer divisor") }
+    var left = 0
+    var i = x.len
+    while i > 0 {
+        i -= 1
+        let pair = (left << LIMB_BITS) | x.data[i]
+        let q = pair / d
+        x.data[i] = q
+        left = pair - q * d
+    }
+    trim(x)
+    left
+}
+
+fn unpack(dst: [var]u8, x: Mantissa, radix: i64, width: i64) {
+    for i in 0..dst.len {
+        let bit = i * width
+        let at = bit / LIMB_BITS
+        let shift = bit % LIMB_BITS
+        var n = x.data[at] >> shift
+        if shift + width > LIMB_BITS && at + 1 < x.len {
+            n = n | (x.data[at + 1] << (LIMB_BITS - shift))
+        }
+        dst[dst.len - 1 - i] = digit_char(n & (radix - 1))
+    }
+}
+
+fn render(mem: *Arena, x: BigInt, radix: i64) -> Result(str, BigError) {
+    if radix < 2 || radix > 36 { return Err(InvalidRadix) }
+    var words = x.magnitude.words
+    if words.len == 0 { return Ok("0") }
+    let width = digit_bits(radix)
+    if width <= 0 { return Err(InvalidRadix) }
+    let digits = (limb_bits(&words) + width - 1) / width
+    let start = if x.negative { 1 } else { 0 }
+    if digits + start > ARENA_ALLOC_LIMIT { return Err(TooLarge) }
+    let data = alloc_slice(u8, mem, digits + start)
+    if data.len <= start { return Err(TooLarge) }
+    var pos = data.len
+    if (radix & (radix - 1)) == 0 {
+        unpack(data[start..], words, radix, width)
+        pos = start
+    } else {
+        let group = chunk(radix)
+        var tmp = duplicate(mem, words, 0)
+        while tmp.len != 0 {
+            var part = divide_word(&tmp, group.factor)
+            for i in 0..group.digits {
+                if pos <= 0 || pos > data.len { return Err(TooLarge) }
+                pos -= 1
+                data[pos] = digit_char(part % radix)
+                part = part / radix
+                if tmp.len == 0 && part == 0 { break }
+            }
+        }
+    }
+    if x.negative {
+        if pos <= 0 || pos > data.len { return Err(TooLarge) }
+        pos -= 1
+        data[pos] = '-'
+    }
+    if pos < 0 || pos > data.len { return Err(TooLarge) }
+    Ok(str(data[pos..]))
+}
+
+// Format in radix 2 through 36 with lowercase letters and no prefix.
+pub fn to_radix(comptime T: type, mem: *Arena, x: T, radix: i64) -> Result(str, BigError) {
+    render(mem, as_int(x), radix)
+}
+
+// Return canonical decimal text with no leading zeroes or plus sign.
+pub fn to_string(comptime T: type, mem: *Arena, x: T) -> str {
+    match render(mem, as_int(x), 10) {
+        Ok(text) => text
+        Err(_) => { fatal("integer text too large") }
+    }
+}
+
+// Estimate one quotient limb from the leading two dividend limbs. The
+// normalized divisor starts with at least B/2, so this trial value can
+// only be too high, by at most two. Add the divisor back for each excess.
+fn quotient_digit(u: [var]i64, v: []i64) -> i64 {
+    let n = v.len
+    if n <= 0 || u.len <= n { fatal("invalid division window") }
+    let top = v[n - 1]
+    if top <= 0 { fatal("invalid integer divisor") }
+    var q = ((u[n] << LIMB_BITS) + u[n - 1]) / top
+    if q > LIMB_MASK { q = LIMB_MASK }
+    var borrow = 0
+    for i in 0..n {
+        let diff = u[i] + borrow - q * v[i]
+        u[i] = diff & LIMB_MASK
+        borrow = diff >> LIMB_BITS
+    }
+    var high = u[n] + borrow
+    while high < 0 {
+        q -= 1
+        var hi = 0
+        for i in 0..n {
+            let sum = u[i] + v[i] + hi
+            u[i] = sum & LIMB_MASK
+            hi = sum >> LIMB_BITS
+        }
+        high += hi
+    }
+    u[n] = 0
+    q
+}
+
+fn divide(mem: *Arena, a: Mantissa, b: Mantissa) -> Division(Mantissa) {
+    if a.len < b.len {
+        return Division(Mantissa) { quotient: zeroed(Mantissa), remainder: duplicate(mem, a, 0) }
+    }
+    if b.len == 1 {
+        var q = duplicate(mem, a, 0)
+        let r = divide_word(&q, b.data[0])
+        return Division(Mantissa) { quotient: q, remainder: from_u64(mem, r as u64).words }
+    }
+    // Shift both inputs equally. The dividend reserves one more limb for
+    // the carry or a zero sentinel. Each step replaces a window of n + 1
+    // limbs with the n-limb remainder used by the next step.
+    let n = b.len
+    let dividend = alloc_slice(i64, mem, a.len + 1)
+    let divisor = alloc_slice(i64, mem, n)
+    copy_array(i64, dividend.data, a.data, a.len)
+    copy_array(i64, divisor.data, b.data, n)
+    var u = Mantissa { data: dividend.data, len: a.len, capacity: dividend.len }
+    var v = Mantissa { data: divisor.data, len: n, capacity: divisor.len }
+    let shift = n * LIMB_BITS - limb_bits(&v)
+    scale_power(&u, shift)
+    scale_power(&v, shift)
+    let quotient = alloc_slice(i64, mem, a.len - n + 1)
+    if quotient.len > dividend.len || n >= dividend.len { fatal("invalid division lengths") }
+    for i in 0..quotient.len {
+        let offset = quotient.len - 1 - i
+        quotient[offset] = quotient_digit(dividend[offset..], divisor)
+    }
+    var q = Mantissa { data: quotient.data, len: quotient.len, capacity: quotient.len }
+    trim(&q)
+    u.len = n
+    if shift != 0 {
+        for i in 0..n {
+            let high = dividend[i + 1] << (LIMB_BITS - shift)
+            dividend[i] = (dividend[i] >> shift) | (high & LIMB_MASK)
+        }
+    }
+    trim(&u)
+    Division(Mantissa) { quotient: q, remainder: u }
+}
+
+// Truncate toward zero, as for i64. The remainder has the dividend's
+// sign unless zero, and its magnitude is strictly below the divisor's.
+pub fn div_rem(comptime T: type, mem: *Arena, left: T, right: T) -> Result(Division(T), BigError) {
+    let x = as_int(left)
+    let y = as_int(right)
+    if y.magnitude.words.len == 0 { return Err(DivisionByZero) }
+    if x.magnitude.words.len == MAX_WORDS && y.magnitude.words.len > 1 { return Err(TooLarge) }
+    let pair = divide(mem, x.magnitude.words, y.magnitude.words)
+    let result = Division(T) {
+        quotient: as_type(T, signed(pair.quotient, x.negative != y.negative)),
+        remainder: as_type(T, signed(pair.remainder, x.negative))
+    }
+    Ok(result)
+}
+
+// Divide, truncating toward zero. A zero divisor gives Err(DivisionByZero).
+pub fn div(comptime T: type, mem: *Arena, x: T, y: T) -> Result(T, BigError) {
+    let pair = div_rem(mem, x, y)?
+    Ok(pair.quotient)
+}
+
+// Return the remainder of truncating division. A zero divisor is an error.
+pub fn rem(comptime T: type, mem: *Arena, x: T, y: T) -> Result(T, BigError) {
+    let pair = div_rem(mem, x, y)?
+    Ok(pair.remainder)
+}

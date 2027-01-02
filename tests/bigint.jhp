@@ -1,0 +1,178 @@
+import std.arena { Arena, arena, release }
+import std.bigint as big
+import std.option { Some, None }
+import std.result { Result, Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+
+fn value(comptime T: type, result: Result(T, big.BigError)) -> T {
+    match result {
+        Ok(x) => x
+        Err(_) => { fail("unexpected integer error"); zeroed(T) }
+    }
+}
+
+fn rejected(comptime T: type, result: Result(T, big.BigError), reason: big.BigError) {
+    match result {
+        Ok(_) => fail("expected an integer error")
+        Err(e) => expect_equal(e, reason)
+    }
+}
+
+fn read(mem: *Arena, text: str) -> big.BigInt { value(big.parse(mem, text)) }
+
+// Preserve both signed endpoints and the full unsigned range when narrowing.
+pub fn test_words(ctx: *Context) {
+    let mem = ctx.mem
+    let min = big.from_i64(mem, -9223372036854775808)
+    let max = big.from_u64(mem, 0xffffffffffffffff)
+    expect_equal(big.to_string(mem, min), "-9223372036854775808")
+    expect_equal(big.to_string(mem, max), "18446744073709551615")
+    expect_equal(big.to_i64(min), Some(-9223372036854775808))
+    expect_equal(big.to_i64(read(mem, "9223372036854775807")), Some(9223372036854775807))
+    expect_equal(big.to_i64(big.negate(min)), None)
+    expect_equal(big.to_i64(read(mem, "-9223372036854775809")), None)
+    expect_equal(big.to_i64(max), None)
+    expect_equal(big.to_u64(max), Some(0xffffffffffffffffu64))
+    expect_equal(big.to_u64(big.abs(min)), Some(0x8000000000000000u64))
+    expect_equal(big.to_u64(min), None)
+    expect_equal(big.to_u64(read(mem, "18446744073709551616")), None)
+    expect_equal(big.to_u64(read(mem, "123456789123456789123456789123456789")), None)
+}
+
+// Accept signs and ASCII whitespace, canonicalize zero, and reject every invalid byte.
+pub fn test_parse(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(big.to_string(mem, read(mem, "\t+000123\r\n")), "123")
+    let zero = read(mem, " -000 ")
+    expect_equal(big.compare(zero, zeroed(big.BigInt)), 0)
+    expect_equal(big.to_string(mem, big.negate(zero)), "0")
+    expect_equal(big.to_string(mem, value(big.parse_uint(mem, "+000"))), "0")
+    rejected(big.parse_uint(mem, "-0"), big.NegativeUnsigned)
+    let bad: [11]str = ["", " ", "-", "+", "--2", "0x10", "12_3", "1.0", "2e3", "4\0x", "１２"]
+    for text in bad { rejected(big.parse(mem, text), big.InvalidInteger) }
+    rejected(big.parse_radix(mem, "2", 2), big.InvalidInteger)
+    rejected(big.parse_radix(mem, "Z", 35), big.InvalidInteger)
+    rejected(big.parse_radix(mem, "0", 1), big.InvalidRadix)
+    rejected(big.parse_uint_radix(mem, "0", 37), big.InvalidRadix)
+    rejected(big.to_radix(mem, zero, -1), big.InvalidRadix)
+}
+
+// Cross limb boundaries in every supported radix, including split hex digits.
+pub fn test_radix(ctx: *Context) {
+    let mem = ctx.mem
+    let x = read(mem, "340282366920938463463374607431768211455")
+    expect_equal(value(big.to_radix(mem, x, 16)), "ffffffffffffffffffffffffffffffff")
+    let y = value(big.parse_uint_radix(mem, "F5LXX1ZZ5PNORYNQGLHZMSP33", 36))
+    expect_equal(big.compare(x, big.from_uint(y)), 0)
+    let large = read(mem, repeat(mem, "100000000000000000009", 24))
+    for radix in 2..37 {
+        let text = value(big.to_radix(mem, big.negate(large), radix))
+        let back = value(big.parse_radix(mem, text, radix))
+        expect_equal(big.compare(back, big.negate(large)), 0)
+        let unsigned = value(big.to_radix(mem, y, radix))
+        expect_equal(big.compare(value(big.parse_uint_radix(mem, unsigned, radix)), y), 0)
+    }
+}
+
+// Adding then subtracting any of these positive and negative values recovers the input.
+pub fn test_inverse(ctx: *Context) {
+    let mem = ctx.mem
+    let values: [9]str = [
+        "-340282366920938463463374607431768211455", "-1073741824", "-1", "0",
+        "1", "1073741823", "1073741824", "1152921504606846976", "1329227995784915872903807060280344575"
+    ]
+    for i, left in values {
+        let x = read(mem, left)
+        for j, right in values {
+            let y = read(mem, right)
+            let sum = big.add(mem, x, y)
+            expect_equal(big.compare(x, y), if i < j { -1 } else if i == j { 0 } else { 1 })
+            expect_equal(big.compare(big.sub(mem, sum, y), x), 0)
+            expect_equal(big.compare(sum, big.add(mem, y, x)), 0)
+        }
+        expect_equal(big.to_string(mem, x), left)
+    }
+}
+
+// Carry across four full limbs and reject an unsigned subtraction below zero.
+pub fn test_unsigned(ctx: *Context) {
+    let mem = ctx.mem
+    let x = value(big.parse_uint(mem, "1329227995784915872903807060280344575"))
+    let one = big.from_u64(mem, 1)
+    let next = big.add(mem, x, one)
+    expect_equal(big.to_string(mem, next), "1329227995784915872903807060280344576")
+    expect_equal(big.compare(value(big.sub_uint(mem, next, one)), x), 0)
+    expect_equal(big.to_u64(value(big.sub_uint(mem, x, x))), Some(0u64))
+    rejected(big.sub_uint(mem, one, x), big.NegativeUnsigned)
+    let square = big.mul(mem, x, x)
+    expect_equal(big.to_string(mem, square), "1766847064778384329583297500742918513169027905305787212313992080731930625")
+    expect_equal(big.compare(value(big.pow(mem, x, 2)), square), 0)
+    let pair = value(big.div_rem(mem, square, x))
+    expect_equal(big.compare(pair.quotient, x), 0)
+    expect_equal(big.to_u64(pair.remainder), Some(0u64))
+}
+
+// Keep exponent parity, define the zeroth power, and report impossible powers early.
+pub fn test_powers(ctx: *Context) {
+    let mem = ctx.mem
+    let base = big.from_i64(mem, -2)
+    let zero = big.from_i64(mem, 0)
+    expect_equal(big.to_string(mem, value(big.pow(mem, base, 100))), "1267650600228229401496703205376")
+    expect_equal(big.to_string(mem, value(big.pow(mem, base, 101))), "-2535301200456458802993406410752")
+    expect_equal(big.to_i64(value(big.pow(mem, zero, 0))), Some(1))
+    expect_equal(big.to_i64(value(big.pow(mem, zero, 99))), Some(0))
+    expect_equal(big.to_i64(value(big.pow(mem, big.from_i64(mem, -1), 9223372036854775807))), Some(-1))
+    rejected(big.pow(mem, base, -1), big.NegativeExponent)
+    rejected(big.pow(mem, base, 9223372036854775807), big.TooLarge)
+}
+
+fn division(mem: *Arena, a: str, b: str, q: str, r: str) {
+    let x = read(mem, a)
+    let y = read(mem, b)
+    let pair = value(big.div_rem(mem, x, y))
+    expect_equal(big.to_string(mem, pair.quotient), q)
+    expect_equal(big.to_string(mem, pair.remainder), r)
+    expect_equal(big.compare(big.add(mem, big.mul(mem, pair.quotient, y), pair.remainder), x), 0)
+    expect(big.compare(big.abs(pair.remainder), big.abs(y)) < 0)
+}
+
+// Truncate toward zero for either divisor sign, even beyond the machine quotient range.
+pub fn test_division(ctx: *Context) {
+    let mem = ctx.mem
+    division(mem, "0", "-12", "0", "0")
+    division(mem, "-1", "9223372036854775808", "0", "-1")
+    division(mem, "-9223372036854775808", "-1", "9223372036854775808", "0")
+    division(mem, "340282366920938463463374607431768211455", "18446744073709551615", "18446744073709551617", "0")
+    division(mem, "-123456789123456789123456789123456789", "-9223372036854775808", "13385211897573664", "-5020797143238336277")
+    // The first trial quotient needs one correction, the second needs two.
+    division(mem, "618970020219150887605501952", "576460753377165311", "1073741822", "576460753377165310")
+    division(mem, "618970019642690134228336641", "576460753377165311", "1073741821", "576460753377165310")
+    for a in -16..17 {
+        let x = big.from_i64(mem, a)
+        for b in -8..9 {
+            let y = big.from_i64(mem, b)
+            if b == 0 { rejected(big.div_rem(mem, x, y), big.DivisionByZero); continue }
+            expect_equal(big.to_i64(value(big.div(mem, x, y))), Some(a / b))
+            expect_equal(big.to_i64(value(big.rem(mem, x, y))), Some(a % b))
+        }
+    }
+}
+
+// A result in the destination arena survives releasing the source even for identities.
+pub fn test_lifetime(ctx: *Context) {
+    let mem = ctx.mem
+    let src = arena()
+    let x = read(src, "-18446744073709551616")
+    let y = read(src, "100000000000000000000000000000000000000")
+    let same = big.add(mem, x, big.from_i64(src, 0))
+    let rest = value(big.rem(mem, x, y))
+    let first = value(big.pow(mem, x, 1))
+    let text = big.to_string(mem, x)
+    release(src)
+    expect_equal(text, "-18446744073709551616")
+    expect_equal(big.to_string(mem, same), text)
+    expect_equal(big.to_string(mem, rest), text)
+    expect_equal(big.to_string(mem, first), text)
+}

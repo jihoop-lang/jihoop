@@ -27,6 +27,13 @@ For the available declarations, run `jihoop translate-c stdlib.h`.
 through `import std`. Import [std.sort](std/sort.jhp) separately for generic
 heapsort and verified integer algorithms. See the [collection example](../docs/api.md#slices-and-collections).
 
+Use [std.regex](std/regex.jhp) to match UTF-8 text and return byte ranges,
+[std.date](std/date.jhp) to work with Gregorian dates and fixed UTC offsets,
+and [std.bigint](std/bigint.jhp) for signed and unsigned integers beyond
+64 bits. All three work on Linux, macOS, Windows, Jihoox and WASI. Try the
+[ticket](../examples/script/regex.jhp), [appointment](../examples/script/date.jhp)
+and [subset count](../examples/script/bigint.jhp) examples.
+
 Use [std.package](std/package.jhp) in [project.jhp](../docs/project.md) and
 [std.testing](std/testing.jhp) for [test cases](../docs/testing.md).
 On a native host, import [std.task](std/task.jhp), [std.build](std/build.jhp)

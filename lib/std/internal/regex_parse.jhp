@@ -1,0 +1,225 @@
+// Limit syntax and expansion separately. A short nested repetition can
+// generate many more instructions than the byte length of its pattern.
+const MAX_PATTERN = 16384
+const MAX_STEPS = 8192
+const MAX_DEPTH = 64
+const MAX_GROUPS = 32
+const MAX_REPEAT = 1000
+
+struct Parser { mem: *Arena, source: str, pos: i64, groups: i64, error: RegexError }
+
+// A range is inclusive. A nonzero shortcut selects one ASCII class.
+struct Range { low: i64, high: i64, shortcut: u8, next: *Range }
+
+// Alternatives and concatenations are stored in reverse order. The compiler
+// can walk both iteratively, building each path from its continuation.
+struct Branch { prior: *Branch, last: *Atom, size: i64 }
+struct Atom {
+    prior: *Atom
+    op: Op
+    body: *Branch
+    group: i64
+    min: i64
+    max: i64
+    lazy: bool
+}
+
+fn reject(p: *Parser, offset: i64, message: str) {
+    if p.error.message.len == 0 { p.error = RegexError { offset, message } }
+}
+
+fn peek(p: *Parser) -> u8 {
+    let text = p.source
+    let i = p.pos
+    if i < 0 || i >= text.len { return 0 }
+    text[i]
+}
+
+fn take(p: *Parser, c: u8) -> bool {
+    if p.pos >= p.source.len || peek(p) != c { return false }
+    p.pos += 1
+    true
+}
+
+fn hex_escape(p: *Parser, n: i64) -> i64 {
+    var cp = 0
+    for _ in 0..n {
+        let c = ascii_lower(peek(p))
+        if ascii_digit(c) { cp = cp * 16 + (c as i64 - 48) }
+        else if c >= 'a' && c <= 'f' { cp = cp * 16 + (c as i64 - 87) }
+        else { reject(p, p.pos, "expected hexadecimal digit"); return 0 }
+        p.pos += 1
+    }
+    if 0xd800 <= cp <= 0xdfff { reject(p, p.pos - n, "invalid Unicode scalar") }
+    cp
+}
+
+// Inside a class \b is backspace. Outside, the parser recognizes it
+// as a boundary before reading a character. Reject unknown escapes.
+fn character(p: *Parser) -> Range {
+    var r = zeroed(Range)
+    let start = p.pos
+    if !take(p, 92) {
+        let ch = decode_at(p.source, start)
+        if !ch.valid { reject(p, start, "invalid UTF-8 in pattern") }
+        r.low = ch.code
+        p.pos += ch.width
+    } else {
+        if p.pos == p.source.len { reject(p, start, "trailing backslash"); return r }
+        let c = peek(p)
+        p.pos += 1
+        let k = ascii_lower(c)
+        if k == 'd' || k == 'w' || k == 's' { r.shortcut = c }
+        else if c == 'n' { r.low = 10 }
+        else if c == 'r' { r.low = 13 }
+        else if c == 't' { r.low = 9 }
+        else if c == 'f' { r.low = 12 }
+        else if c == 'v' { r.low = 11 }
+        else if c == 'b' { r.low = 8 }
+        else if c == '0' { r.low = 0 }
+        else if c == 'x' { r.low = hex_escape(p, 2) }
+        else if c == 'u' { r.low = hex_escape(p, 4) }
+        else if c >= 32 && c < 127 && !ascii_digit(c) && !(k >= 'a' && k <= 'z') {
+            r.low = c
+        } else { reject(p, start, "unsupported escape") }
+    }
+    r.high = r.low
+    r
+}
+
+fn character_class(p: *Parser, start: i64) -> Op {
+    let negative = take(p, '^')
+    var head: *Range = null
+    while p.error.message.len == 0 && p.pos < p.source.len && peek(p) != ']' {
+        let r = alloc_one(Range, p.mem)
+        *r = character(p)
+        let dash = p.pos
+        let text = p.source
+        let right_pos = dash + 1
+        if right_pos >= 0 && right_pos < text.len && text[right_pos] != ']' && take(p, '-') {
+            let right = character(p)
+            if r.shortcut != 0 || right.shortcut != 0 || right.low < r.low {
+                reject(p, dash, "invalid character range")
+            }
+            r.high = right.low
+        }
+        r.next = head
+        head = r
+    }
+    if !take(p, ']') { reject(p, start, "unclosed character class") }
+    else if head == null { reject(p, start, "empty character class") }
+    Class(head, negative)
+}
+
+fn repetition_count(p: *Parser) -> i64 {
+    let start = p.pos
+    var count = 0
+    while ascii_digit(peek(p)) {
+        count = count * 10 + (peek(p) as i64 - 48)
+        p.pos += 1
+        if count > MAX_REPEAT { reject(p, start, "repeat count too large"); return 0 }
+    }
+    if p.pos == start { reject(p, start, "expected repeat count") }
+    count
+}
+
+fn quantifier(c: u8) -> bool { c == '*' || c == '+' || c == '?' || c == '{' }
+
+fn repetition(p: *Parser, a: *Atom) {
+    let start = p.pos
+    a.min = 1
+    a.max = 1
+    if take(p, '*') { a.min = 0; a.max = -1 }
+    else if take(p, '+') { a.max = -1 }
+    else if take(p, '?') { a.min = 0 }
+    else if take(p, '{') {
+        a.min = repetition_count(p)
+        a.max = a.min
+        if take(p, ',') {
+            a.max = if peek(p) == '}' { -1 } else { repetition_count(p) }
+        }
+        if !take(p, '}') { reject(p, start, "unclosed repetition") }
+        if a.max >= 0 && a.max < a.min { reject(p, start, "reversed repeat bounds") }
+    } else { return }
+    a.lazy = take(p, '?')
+    if quantifier(peek(p)) { reject(p, p.pos, "multiple repetition operators") }
+}
+
+// Charge at least one step per expanded atom, even for (?:) or x{0}.
+// This bounds compilation work for nested repetitions of empty groups.
+fn weight(a: *Atom) -> i64 {
+    var unit = 1
+    if a.body != null {
+        unit = a.body.size
+        if a.group != 0 { unit += 2 }
+        if unit < 1 { unit = 1 }
+    }
+    if a.max == 0 { return 1 }
+    if a.max > 0 { return a.max * unit + (a.max - a.min) }
+    if a.min == 0 { return unit + 2 }
+    a.min * unit + 1
+}
+
+fn atom(p: *Parser, a: *Atom, depth: i64) {
+    let start = p.pos
+    var assertion = false
+    if take(p, '(') {
+        if depth >= MAX_DEPTH { reject(p, start, "groups nested too deeply"); return }
+        if take(p, '?') {
+            if !take(p, ':') { reject(p, start, "unsupported group syntax"); return }
+        } else {
+            p.groups += 1
+            if p.groups > MAX_GROUPS { reject(p, start, "too many capture groups"); return }
+            a.group = p.groups
+        }
+        a.body = expression(p, depth + 1)
+        if !take(p, ')') { reject(p, start, "unclosed group"); return }
+    } else if take(p, '[') { a.op = character_class(p, start) }
+    else if take(p, '.') { a.op = Dot }
+    else if take(p, '^') { a.op = Begin; assertion = true }
+    else if take(p, '$') { a.op = End; assertion = true }
+    else if quantifier(peek(p)) { reject(p, start, "missing expression before repetition"); return }
+    else if peek(p) == ']' || peek(p) == '}' { reject(p, start, "unexpected closing delimiter"); return }
+    else {
+        let text = p.source
+        let escape = start + 1
+        if peek(p) == 92 && escape >= 0 && escape < text.len &&
+            (text[escape] == 'b' || text[escape] == 'B') {
+            a.op = Boundary(text[escape] == 'b')
+            p.pos += 2
+            assertion = true
+        } else {
+            let r = character(p)
+            if r.shortcut == 0 { a.op = Literal(r.low) }
+            else {
+                let head = alloc_one(Range, p.mem)
+                *head = r
+                a.op = Class(head, false)
+            }
+        }
+    }
+    if assertion && quantifier(peek(p)) { reject(p, p.pos, "cannot repeat an assertion"); return }
+    repetition(p, a)
+}
+
+fn expression(p: *Parser, depth: i64) -> *Branch {
+    var branch = alloc_one(Branch, p.mem)
+    while p.error.message.len == 0 && p.pos < p.source.len && peek(p) != ')' {
+        let start = p.pos
+        if take(p, '|') {
+            let next_branch = alloc_one(Branch, p.mem)
+            next_branch.prior = branch
+            next_branch.size = branch.size + 1
+            branch = next_branch
+        } else {
+            let a = alloc_one(Atom, p.mem)
+            atom(p, a, depth)
+            if p.error.message.len != 0 { break }
+            a.prior = branch.last
+            branch.last = a
+            branch.size += weight(a)
+        }
+        if branch.size >= MAX_STEPS { reject(p, start, "expanded pattern too large") }
+    }
+    branch
+}

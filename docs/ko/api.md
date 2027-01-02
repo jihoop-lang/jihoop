@@ -228,6 +228,145 @@ for row in lines(results) {
   됩니다. [단어 빈도 예제](../../examples/script/top.jhp)는 이 키로 횟수를 셉니다.
   원본 문자열과 식별자, 일반 바이트 비교 규칙은 바뀌지 않습니다.
 
+## 정규식으로 찾기
+
+[티켓 예제](../../examples/script/regex.jhp)는 번호 두 개를 찾아 가립니다.
+아래 프로그램은 `7 10 #42`와 `18 22 #107`을 출력합니다. 한글 한 음절이
+UTF-8에서 3바이트를 차지하므로 `서울 ` 다음의 첫 번호는 7번 바이트에서 시작합니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok, Err }
+
+let mem = arena()
+defer release(mem)
+match regex.compile(mem, `#\d+`) {
+    Ok(re) => {
+        for hit in regex.find_all(re, "서울 #42, Busan #107") {
+            println(hit.start, hit.end, hit.text)
+        }
+    }
+    Err(e) => println(e.offset, e.message)
+}
+```
+
+[`std.regex`](../../lib/std/regex.jhp)는 패턴을 아레나에 한 번 컴파일합니다.
+문법 오류가 있으면 0부터 센 바이트 위치 `offset`과 설명 `message`를 돌려줍니다.
+컴파일한 정규식은 검색에 필요한 메모리를 재사용합니다. 정규식을 쓰는 동안
+아레나를 유지하고 여러 스레드에서 동시에 검색할 때는 스레드마다 따로 컴파일하세요.
+
+- `is_match(re, text)`는 입력 어디든 일치하는 부분이 있는지 확인합니다.
+  `^`와 `$`는 전체 입력의 처음과 끝을 뜻합니다. `find(re, text)`의 반환 타입은
+  `Option(Match)`입니다. 가장 왼쪽에서 시작하는 결과를 고르고 시작 위치가
+  같으면 패턴에 적힌 순서를 따릅니다.
+- `find_all(re, text)`는 서로 겹치지 않는 결과를 차례로 돌려줍니다.
+  `hit.text`는 원본의 `text[hit.start..hit.end]`를 빌립니다. 빈 문자열이
+  일치하면 유니코드 스칼라 하나만큼 전진합니다. 입력의 끝에서도 한 번 일치할 수
+  있습니다. 잘못된 UTF-8 바이트는 하나씩 U+FFFD로 읽고 결과에는 원본을 보존합니다.
+- `captures(mem, re, text)`는 일치하는 부분이 없으면 빈 슬라이스를 반환합니다.
+  일치하면 0번에 전체 결과를 담고 여는 괄호 순서대로 그룹 번호를 붙입니다.
+  한 번도 일치하지 않은 그룹은 `None`이고 빈 문자열을 캡처하면 시작 위치와
+  끝 위치가 같은 `Some`입니다. 반복한 그룹에는 마지막 캡처가 남습니다.
+- `replace(mem, re, text, replacement)`는 일치하는 부분을 모두 `replacement`
+  그대로 바꿔 `mem`에 복사합니다. `split(mem, re, text)`는 빈 필드까지
+  포함한 목록을 `mem`에 저장하고 각 필드의 바이트는 원본에서 빌립니다.
+
+`.`은 LF를 제외한 스칼라 하나, `[a-z]`와 `[^a-z]`는 문자 범위와 그 여집합,
+`|`는 여러 선택지를 뜻합니다. `(…)`는 캡처하고 `(?:…)`는 묶기만 합니다.
+`\d`, `\s`, `\w`는 각각 ASCII 숫자, 공백 문자, 단어 문자(영문자, 숫자,
+밑줄)를 뜻합니다. 대문자로 쓰면 각각의 여집합입니다. `\b`와 `\B`는 ASCII
+단어 경계인지, 경계가 아닌지를 검사합니다. `*`, `+`, `?`, `{n}`, `{n,}`,
+`{n,m}`은 가능한 한 많이 반복합니다. 뒤에 `?`를 붙이면 가능한 한 적게
+반복합니다. 역참조와 전후방 탐색은 지원하지 않습니다.
+
+패턴이 고정되어 있으면 검색 한 번에 걸리는 시간은 입력 길이에 비례합니다.
+여러 결과를 순회할 때는 일치한 부분 다음부터 새로 검색합니다. 패턴은
+16,384바이트, 그룹 중첩은 64단계, 캡처는 32개, 반복 횟수에 쓰는 수는
+1,000까지 허용합니다. 반복을 펼친 뒤의 크기는 8,192단계로 제한합니다.
+
+## 날짜와 시각
+
+[`std.date`](../../lib/std/date.jhp)는 그레고리력으로 `0001-01-01`부터
+`9999-12-31`까지 다룹니다. 이 프로그램은 `2024-02-29`와 유닉스 기준 시각
+1나노초 전인 `1969-12-31T23:59:59.999999999Z`를 출력합니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.date
+import std.result { Ok }
+
+let mem = arena()
+defer release(mem)
+if let Ok(today) = date.parse_date("2024-02-28") {
+    if let Ok(tomorrow) = date.add_days(today, 1) {
+        println(date.format_date(mem, tomorrow))
+    }
+}
+println(date.format_datetime(mem, date.from_unix_ns(-1)))
+```
+
+- `parse_date`는 `YYYY-MM-DD` 형식을 읽습니다. 달력에 없는 날짜는
+  `Err(InvalidDate)`입니다. `weekday`는 월요일을 1, 일요일을 7로 셉니다.
+  `to_days`와 `from_days`는 1970년 1월 1일을 0일로 잡습니다.
+  `days_between(a, b)`는 `a`에서 `b`까지의 날짜 차이를 부호와 함께 돌려줍니다.
+- `parse_datetime`에는 `YYYY-MM-DDThh:mm:ss` 다음에 필요하면 소수점과
+  1~9자리 숫자를 쓰고 끝에 `Z`나 `+09:00` 같은 고정 오프셋을 붙입니다.
+  `format_datetime`은 소수부 끝의 0을 버리고 UTC를 `Z`로 씁니다.
+  두 출력 함수 모두 필드 값이 잘못되면 빈 문자열을 돌려줍니다.
+- `with_offset(t, minutes)`는 같은 순간을 다른 오프셋으로 표시합니다.
+  UTC보다 동쪽을 양수로 두고 −1439분부터 1439분까지 지정할 수 있습니다.
+  [약속 시각 예제](../../examples/script/date.jhp)에서 날짜가 바뀌는 모습을
+  확인하세요. 하루는 86,400초입니다. 지역명 기반 시간대와 윤초는 지원하지 않습니다.
+- `from_unix`와 `to_unix`는 초 단위를 쓰며, 초로 바꿀 때는 내림합니다.
+  `from_unix_ns`에는 [`std.time.unix_ns()`](../../lib/std/time.jhp)로
+  읽은 시각처럼 부호 있는 나노초 값을 넘깁니다. `to_unix_ns`의 결과가
+  `i64` 범위를 벗어나면 `Err(OutOfRange)`를 돌려줍니다.
+- `duration_between(a, b)`는 양쪽 오프셋을 반영해 경과 시간을 구합니다.
+  `Duration`에는 내림한 정수 초와 0~999,999,999 범위의 나노초를 담습니다.
+  `add_duration`은 원래 오프셋을 유지합니다.
+
+## 임의 정밀도 정수
+
+기본 정수 범위를 넘는 값은 [`std.bigint`](../../lib/std/bigint.jhp)로
+계산하세요. 아래에서는 `json.as_bigint`가 원래 적힌 십진수를 그대로 읽습니다.
+여기에 1을 더하면 정확히 `18446744073709551616`이 나옵니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.bigint
+import std.json
+import std.option { Some }
+
+let mem = arena()
+defer release(mem)
+let value = json.decode(mem, "18446744073709551615")
+if let Some(n) = json.as_bigint(mem, value) {
+    let next = bigint.add(mem, n, bigint.from_i64(mem, 1))
+    println(bigint.to_string(mem, next))
+}
+```
+
+- 부호 있는 `BigInt`는 `from_i64`나 `parse`로, 부호 없는 `BigUint`는
+  `from_u64`나 `parse_uint`로 만듭니다. 두 파서 모두 앞뒤의 ASCII 공백과
+  양수 부호를 허용합니다. 부호 없는 정수는 `-0`도 거부합니다.
+  2~36진수에는 `parse_radix`, `parse_uint_radix`, `to_radix`를 쓰세요.
+  진법 접두사와 자릿수 구분자는 생략합니다.
+- `compare(a, b)`는 −1, 0, 1 중 하나를 반환합니다. 십진수로 출력하려면
+  `to_string(mem, n)`을 쓰세요. `to_i64(n)`과 `to_u64(n)`은 대상 타입의
+  범위를 벗어나면 `None`을 돌려줍니다.
+- `add`와 `mul`에는 같은 타입의 피연산자 두 개를 넘깁니다. 뺄셈은 부호가
+  있으면 `sub`, 없으면 `sub_uint`를 씁니다. `sub_uint`는 결과가 음수이면
+  `Err(NegativeUnsigned)`를 돌려줍니다.
+- `div`, `rem`, `div_rem`은 0으로 나누기를 거부합니다. 몫은 0 방향으로
+  잘라 내며 0이 아닌 나머지는 피제수와 부호가 같습니다. `div_rem`은
+  `quotient`와 `remainder` 두 필드에 몫과 나머지를 한 번에 담습니다.
+  `pow`의 지수는 음수가 아닌 `i64`입니다.
+  [부분집합 예제](../../examples/script/bigint.jhp)는 2의 100제곱을 구합니다.
+- 산술 연산은 전달한 아레나에 결과를 저장합니다. `abs`, `negate`,
+  `from_uint`는 원본의 저장 공간을 공유하므로 결과를 쓰는 동안 원본이
+  들어 있는 아레나를 유지하세요.
+
 ## JSON 읽기
 
 [`std.json`](../../lib/std/json.jhp)으로 문자열을 읽고 필드 값을 확인하세요.
@@ -236,7 +375,9 @@ for row in lines(results) {
 전달하면 `Option(i64)`를, `json.as_string`에 전달하면 `Option(str)`을
 얻습니다. `json.as_bool`은 `Option(bool)`을 반환하며 `false`는 `Some(false)`가
 됩니다. 필드가 없거나 값이 JSON null이거나 타입이 맞지 않으면 `None`입니다.
-정수에는 소수점과 지수가 없어야 하며 부호 있는 64비트 범위에 들어야 합니다.
+부호 있는 64비트 범위를 넘는 정수는 [`json.as_bigint(mem, value)`](#임의-정밀도-정수)로
+읽어 `Option(bigint.BigInt)`를 얻습니다. 두 정수 함수 모두 소수점이나 지수가
+있는 숫자는 거부합니다.
 문자열은 중간의 0 바이트를 포함해 디코딩한 바이트를 빌립니다.
 `json.encode_string(mem, s)`로 특수 문자를 이스케이프하고 따옴표를 붙이세요.
 아레나 버퍼에 바로 쓰려면 `json.quote_slice(b, bytes)`를 사용하세요.
@@ -284,7 +425,7 @@ release(mem)
 정수, 소수나 지수 표기로 적은 측정값은 `json.as_f64(value)`로 읽습니다.
 가장 가까운 `f64`를 `Some`에 담아 반환하며 0의 부호도 보존합니다.
 범위를 넘거나 타입이 맞지 않으면 `None`입니다. 53비트를 넘는 정수
-식별자를 정확히 읽어야 할 때는 `as_int`를 쓰세요.
+식별자를 정확히 읽어야 할 때는 `as_int`나 `as_bigint`를 쓰세요.
 
 `json.at(items, 0)`은 배열의 첫 원소를 반환합니다. 인덱스가 음수이거나
 원소가 없거나 배열이 아니면 널 포인터를 돌려줍니다. JSON `null` 원소는

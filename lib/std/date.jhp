@@ -1,0 +1,325 @@
+// Proleptic Gregorian calendar, years 0001 through 9999. Offsets are
+// fixed minutes east of UTC. Each day contains exactly 86,400 seconds.
+import "arena.jhp" { Arena, Buffer, alloc, push }
+import "bytes.jhp" { ascii_digit }
+import "number.jhp" { checked_add, checked_mul }
+import "option.jhp" { Some }
+import "result.jhp" { Result, Ok, Err, is_ok }
+import "string.jhp" { view }
+
+pub struct Date { year: i64, month: i64, day: i64 }
+
+pub struct DateTime {
+    date: Date
+    hour: i64
+    minute: i64
+    second: i64
+    nanosecond: i64
+    offset_minutes: i64
+}
+
+// Floor seconds plus a nonnegative fraction. For example, -0.25 seconds
+// is Duration { seconds: -1, nanoseconds: 750000000 }.
+pub struct Duration { seconds: i64, nanoseconds: i64 }
+
+pub type DateError = InvalidFormat | InvalidDate | InvalidTime | InvalidOffset
+| InvalidDuration | OutOfRange
+
+// Offsets in days relative to 1970-01-01, with a March-based origin
+// for the calendar arithmetic below.
+const FIRST_DAY = -719162
+const LAST_DAY = 2932896
+const MARCH_ORIGIN = -719468
+const SECONDS_PER_DAY = 86400
+const NS_PER_SECOND = 1000000000
+
+// Apply the Gregorian leap rule even before the calendar's adoption.
+// > println(is_leap_year(1900), is_leap_year(2000))
+pub fn is_leap_year(year: i64) -> bool {
+    1 <= year <= 9999 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+// Return zero for an unsupported year or month.
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+    if year < 1 || year > 9999 || month < 1 || month > 12 { return 0 }
+    if month == 2 { return if is_leap_year(year) { 29 } else { 28 } }
+    if month == 4 || month == 6 || month == 9 || month == 11 { return 30 }
+    31
+}
+
+// Check the day against the specific year and month.
+pub fn is_valid(d: Date) -> bool { 1 <= d.day <= days_in_month(d.year, d.month) }
+
+fn valid_offset(minutes: i64) -> bool { -1440 < minutes < 1440 }
+
+fn validate(t: DateTime) -> Result(DateTime, DateError) {
+    if !is_valid(t.date) { return Err(InvalidDate) }
+    if t.hour < 0 || t.hour > 23 || t.minute < 0 || t.minute > 59 ||
+        t.second < 0 || t.second > 59 || t.nanosecond < 0 || t.nanosecond >= NS_PER_SECOND {
+        return Err(InvalidTime)
+    }
+    if !valid_offset(t.offset_minutes) { return Err(InvalidOffset) }
+    Ok(t)
+}
+
+// Validate the local date, time and offset, including manually built values.
+pub fn is_valid_datetime(t: DateTime) -> bool { is_ok(validate(t)) }
+
+// Count from March 1 of year zero. Moving January and February to the
+// end makes the month formula independent of leap years. Each five-month
+// block starting in March or August contains 153 days.
+fn day_number(d: Date) -> i64 {
+    let y = if d.month <= 2 { d.year - 1 } else { d.year }
+    let m = if d.month <= 2 { d.month + 9 } else { d.month - 3 }
+    let years = 365 * y + y / 4 - y / 100 + y / 400
+    years + (153 * m + 2) / 5 + d.day - 1 + MARCH_ORIGIN
+}
+
+// Count days since 1970-01-01. Dates before the epoch give negative values.
+pub fn to_days(d: Date) -> Result(i64, DateError) {
+    if !is_valid(d) { return Err(InvalidDate) }
+    Ok(day_number(d))
+}
+
+// A March-based 400-year cycle ends in a leap day. It belongs to
+// century 3 and year 3 of their respective blocks, never a fifth block.
+fn calendar_date(days: i64) -> Date {
+    let n = days - MARCH_ORIGIN
+    let era = n / 146097
+    let within = n % 146097
+    let century = if within == 146096 { 3 } else { within / 36524 }
+    let rest = within - century * 36524
+    let quad = rest / 1461
+    let tail = rest % 1461
+    let single = if tail == 1460 { 3 } else { tail / 365 }
+    let y = era * 400 + century * 100 + quad * 4 + single
+    let ordinal = tail - single * 365
+    let m = (5 * ordinal + 2) / 153
+    let day = ordinal - (153 * m + 2) / 5 + 1
+    if m < 10 { return Date { year: y, month: m + 3, day } }
+    Date { year: y + 1, month: m - 9, day }
+}
+
+// Inverse of to_days on the inclusive range -719162 through 2932896.
+pub fn from_days(days: i64) -> Result(Date, DateError) {
+    if days < FIRST_DAY || days > LAST_DAY { return Err(OutOfRange) }
+    Ok(calendar_date(days))
+}
+
+// Split into whole units and a nonnegative remainder, including at MIN.
+verified fn split_units(value: i64, unit: i64) -> [2]i64
+    requires unit > 0
+    ensures result[0] * unit + result[1] == value
+    ensures 0 <= result[1] && result[1] < unit
+{
+    let q = value / unit
+    let r = value % unit
+    if r < 0 { [q - 1, r + unit] } else { [q, r] }
+}
+
+// ISO weekday number, Monday 1 through Sunday 7. The epoch was a Thursday.
+pub fn weekday(d: Date) -> Result(i64, DateError) {
+    let days = to_days(d)?
+    Ok(split_units(days + 3, 7)[1] + 1)
+}
+
+// Shift by a signed number of calendar days within years 0001 through 9999.
+pub fn add_days(d: Date, count: i64) -> Result(Date, DateError) {
+    let days = to_days(d)?
+    if count < FIRST_DAY - days || count > LAST_DAY - days { return Err(OutOfRange) }
+    Ok(calendar_date(days + count))
+}
+
+// Signed difference, end minus start.
+pub fn days_between(start: Date, end: Date) -> Result(i64, DateError) {
+    let a = to_days(start)?
+    let b = to_days(end)?
+    Ok(b - a)
+}
+
+// Unix seconds rounded down, removing the eastward offset.
+pub fn to_unix(t: DateTime) -> Result(i64, DateError) {
+    validate(t)?
+    let minutes = t.hour * 60 + t.minute - t.offset_minutes
+    Ok(day_number(t.date) * SECONDS_PER_DAY + minutes * 60 + t.second)
+}
+
+// Reject a timestamp outside the i64 nanosecond range. At the lower
+// limit the floor second alone would underflow when multiplied, so move
+// one second from the whole part to the fraction before scaling.
+pub fn to_unix_ns(t: DateTime) -> Result(i64, DateError) {
+    let seconds = to_unix(t)?
+    let adjust = if seconds < 0 { 1 } else { 0 }
+    if let Some(base) = checked_mul(seconds + adjust, NS_PER_SECOND) {
+        if let Some(ns) = checked_add(base, t.nanosecond - adjust * NS_PER_SECOND) {
+            return Ok(ns)
+        }
+    }
+    Err(OutOfRange)
+}
+
+fn at_local_time(local: i64, nanosecond: i64, offset_minutes: i64) -> DateTime {
+    let pair = split_units(local, SECONDS_PER_DAY)
+    let clock = pair[1]
+    DateTime {
+        date: calendar_date(pair[0]), hour: clock / 3600, minute: clock / 60 % 60,
+        second: clock % 60, nanosecond, offset_minutes
+    }
+}
+
+fn local_time(local: i64, ns: i64, offset: i64) -> Result(DateTime, DateError) {
+    if local < FIRST_DAY * SECONDS_PER_DAY || local >= (LAST_DAY + 1) * SECONDS_PER_DAY {
+        return Err(OutOfRange)
+    }
+    Ok(at_local_time(local, ns, offset))
+}
+
+// Interpret whole Unix seconds at UTC.
+pub fn from_unix(seconds: i64) -> Result(DateTime, DateError) { local_time(seconds, 0, 0) }
+
+// Interpret a signed nanosecond timestamp such as std.time.unix_ns() at UTC.
+// All i64 nanosecond timestamps fit within the supported calendar.
+pub fn from_unix_ns(ns: i64) -> DateTime {
+    let pair = split_units(ns, NS_PER_SECOND)
+    at_local_time(pair[0], pair[1], 0)
+}
+
+// Keep the instant and display it at a different fixed offset.
+pub fn with_offset(t: DateTime, minutes: i64) -> Result(DateTime, DateError) {
+    let seconds = to_unix(t)?
+    if !valid_offset(minutes) { return Err(InvalidOffset) }
+    local_time(seconds + minutes * 60, t.nanosecond, minutes)
+}
+
+// Elapsed time from start to end, accounting for both offsets.
+pub fn duration_between(start: DateTime, end: DateTime) -> Result(Duration, DateError) {
+    let a = to_unix(start)?
+    let b = to_unix(end)?
+    let fraction = split_units(end.nanosecond - start.nanosecond, NS_PER_SECOND)
+    Ok(Duration { seconds: b - a + fraction[0], nanoseconds: fraction[1] })
+}
+
+// Keep the offset and add a normalized duration.
+pub fn add_duration(t: DateTime, span: Duration) -> Result(DateTime, DateError) {
+    let seconds = to_unix(t)?
+    if span.nanoseconds < 0 || span.nanoseconds >= NS_PER_SECOND { return Err(InvalidDuration) }
+    let fraction = t.nanosecond + span.nanoseconds
+    let local = seconds + t.offset_minutes * 60 + fraction / NS_PER_SECOND
+    if let Some(sum) = checked_add(local, span.seconds) {
+        return local_time(sum, fraction % NS_PER_SECOND, t.offset_minutes)
+    }
+    Err(OutOfRange)
+}
+
+// The caller supplies between one and nine digits.
+fn digits(text: []u8) -> Result(i64, DateError) {
+    var n = 0
+    for c in text {
+        if !ascii_digit(c) { return Err(InvalidFormat) }
+        n = n * 10 + (c as i64 - 48)
+    }
+    Ok(n)
+}
+
+// Read exactly YYYY-MM-DD. Invalid calendar dates are not normalized.
+// > println(parse_date("2024-02-29"), parse_date("2023-02-29"))
+pub fn parse_date(text: str) -> Result(Date, DateError) {
+    if text.len != 10 || text[4] != '-' || text[7] != '-' { return Err(InvalidFormat) }
+    let year = digits(text[..4])?
+    let month = digits(text[5..7])?
+    let day = digits(text[8..])?
+    let d = Date { year, month, day }
+    if !is_valid(d) { return Err(InvalidDate) }
+    Ok(d)
+}
+
+fn parse_offset(zone: str) -> Result(i64, DateError) {
+    if zone == "Z" { return Ok(0) }
+    if zone.len != 6 || (zone[0] != '+' && zone[0] != '-') || zone[3] != ':' {
+        return Err(InvalidFormat)
+    }
+    let hours = digits(zone[1..3])?
+    let minutes = digits(zone[4..])?
+    if hours > 23 || minutes > 59 { return Err(InvalidOffset) }
+    let amount = hours * 60 + minutes
+    Ok(if zone[0] == '-' { -amount } else { amount })
+}
+
+// Read YYYY-MM-DDThh:mm:ss with an optional decimal point and 1 to 9
+// fractional digits, followed by Z or a numeric offset ±hh:mm.
+pub fn parse_datetime(text: str) -> Result(DateTime, DateError) {
+    if text.len < 20 || text.len > 35 || text[10] != 'T' || text[13] != ':' ||
+        text[16] != ':' { return Err(InvalidFormat) }
+    let date = parse_date(text[..10])?
+    let hour = digits(text[11..13])?
+    let minute = digits(text[14..16])?
+    let second = digits(text[17..19])?
+    let zone = if text[text.len - 1] == 'Z' { text.len - 1 } else { text.len - 6 }
+    if zone < 19 || zone > 29 { return Err(InvalidFormat) }
+    let offset_minutes = parse_offset(text[zone..])?
+    var nanosecond = 0
+    if zone > 19 {
+        if zone == 20 || text[19] != '.' { return Err(InvalidFormat) }
+        nanosecond = digits(text[20..zone])?
+        for _ in zone..29 { nanosecond *= 10 }
+    }
+    validate(DateTime { date, hour, minute, second, nanosecond, offset_minutes })
+}
+
+fn two(out: *Buffer, n: i64) {
+    push(out, 48 + n / 10)
+    push(out, 48 + n % 10)
+}
+
+fn write_date(out: *Buffer, d: Date) {
+    two(out, d.year / 100)
+    two(out, d.year % 100)
+    push(out, '-')
+    two(out, d.month)
+    push(out, '-')
+    two(out, d.day)
+}
+
+// Write a four-digit year and two-digit month and day into mem.
+// An invalid date or missing arena gives an empty string.
+pub fn format_date(mem: *Arena, d: Date) -> str {
+    if mem == null || !is_valid(d) { return "" }
+    var out = Buffer { arena: mem, data: alloc(mem, 10), len: 0, cap: 10 }
+    write_date(&out, d)
+    str(view(&out))
+}
+
+// Preserve the offset, using Z for UTC. Omit trailing fractional zeros.
+// An invalid date-time or missing arena gives an empty string.
+// > import std.arena { arena, release }
+// > import std.date { from_unix_ns }
+// > let mem = arena()
+// > println(format_datetime(mem, from_unix_ns(-1)))
+// > release(mem)
+pub fn format_datetime(mem: *Arena, t: DateTime) -> str {
+    if mem == null || !is_valid_datetime(t) { return "" }
+    var out = Buffer { arena: mem, data: alloc(mem, 35), len: 0, cap: 35 }
+    write_date(&out, t.date)
+    push(&out, 'T')
+    two(&out, t.hour)
+    push(&out, ':')
+    two(&out, t.minute)
+    push(&out, ':')
+    two(&out, t.second)
+    var fraction = t.nanosecond
+    if fraction > 0 { push(&out, '.') }
+    while fraction > 0 {
+        push(&out, 48 + fraction / 100000000)
+        fraction = fraction % 100000000 * 10
+    }
+    var zone = t.offset_minutes
+    if zone == 0 { push(&out, 'Z') }
+    else {
+        if zone < 0 { push(&out, '-'); zone = -zone }
+        else { push(&out, '+') }
+        two(&out, zone / 60)
+        push(&out, ':')
+        two(&out, zone % 60)
+    }
+    str(view(&out))
+}
