@@ -3,6 +3,7 @@
 // and programs always run with the user's original terminal settings.
 import "../../lib/std/terminal.jhp" as tty
 import "../../lib/std/utf8.jhp" as utf8
+import "../../lib/std/grapheme.jhp" { clusters }
 import "../../lib/std/directory.jhp" as directory
 import "../../lib/std/string.jhp" { to_c, append as append_text }
 import "../../lib/libjihoop/target.jhp" { target_info }
@@ -41,6 +42,47 @@ fn draft(l: *InputLine) -> str {
     str(l.data[..n])
 }
 
+struct Cluster { start: i64, end: i64 }
+
+// The cluster containing the byte just before the caret. A backward step
+// needs the prefix to pair regional indicators and recognize joined emoji.
+fn previous(text: str, cursor: i64) -> Cluster {
+    if cursor <= 0 { return zeroed(Cluster) }
+    var at = 0
+    for unit in clusters(text) {
+        let end = at + unit.len
+        if cursor <= end { return Cluster { start: at, end } }
+        at = end
+    }
+    Cluster { start: at, end: at }
+}
+
+fn following(text: str, cursor: i64) -> i64 {
+    if cursor < 0 || cursor >= text.len { return cursor }
+    for unit in clusters(text[cursor..]) { return cursor + unit.len }
+    cursor
+}
+
+// An edit can join text on either side of the caret. Keep it after the
+// joined cluster. Ordinary typing at the end needs no scan.
+fn align_cursor(l: *InputLine) {
+    let pos = l.cursor
+    if pos > 0 && pos < l.size { l.cursor = previous(draft(l), pos).end }
+}
+
+fn word_start(text: str, cursor: i64) -> i64 {
+    var at = 0
+    var start = 0
+    var space = true
+    for unit in clusters(text) {
+        if at >= cursor { break }
+        if unit.len > 0 && unit[0] == ' ' { space = true }
+        else if space { start = at; space = false }
+        at += unit.len
+    }
+    start
+}
+
 fn add_text(l: *InputLine, text: str) -> bool {
     let pos = l.cursor
     let size = l.size
@@ -57,13 +99,7 @@ fn delete_text(l: *InputLine, start: i64, end: i64) {
     if !move_within(l.data[..], start, end, l.size - end) { return }
     l.size -= end - start
     l.cursor = start
-}
-
-fn previous(text: str, cursor: i64) -> i64 {
-    if cursor <= 0 { return 0 }
-    var at = cursor - 1
-    while at > 0 && at < text.len && (text[at] & 0xc0) == 0x80 { at -= 1 }
-    at
+    align_cursor(l)
 }
 
 const DELETE = 256
@@ -144,31 +180,42 @@ fn type_scalar(e: *LineEditor, l: *InputLine, first: i64) -> bool {
     add_text(l, text)
 }
 
+// Insert a buffered run together before reconciling its right edge.
+fn type_text(e: *LineEditor, l: *InputLine, first: i64) -> bool {
+    var ch = first
+    while true {
+        if !type_scalar(e, l, ch) { return false }
+        let at = e.pos
+        if at < 0 || at >= e.end || at >= e.keys.len { break }
+        ch = e.keys[at] as i64
+        if ch < 32 || ch == 127 { break }
+        e.pos += 1
+    }
+    align_cursor(l)
+    true
+}
+
 fn edit_key(e: *LineEditor, l: *InputLine, key: i64) -> bool {
     let text = draft(l)
     let pos = l.cursor
     if key == 1 { l.cursor = 0 }
     else if key == 5 { l.cursor = l.size }
-    else if key == 2 { l.cursor = previous(text, pos) }
+    else if key == 2 { l.cursor = previous(text, pos).start }
     else if key == 6 {
         if pos == text.len { return add_text(l, prompt.suggestion(&e.recent, text)) }
-        l.cursor += utf8.decode_at(text, pos).width
-    } else if key == DELETE || key == 4 { delete_text(l, pos, pos + utf8.decode_at(text, pos).width) }
-    else if key == 127 || key == 8 { delete_text(l, previous(text, pos), pos) }
+        l.cursor = following(text, pos)
+    } else if key == DELETE || key == 4 { delete_text(l, pos, following(text, pos)) }
+    else if key == 127 || key == 8 { delete_text(l, previous(text, pos).start, pos) }
     else if key == 21 { delete_text(l, 0, pos) }
     else if key == 11 { delete_text(l, pos, l.size) }
-    else if key == 23 {
-        var at = pos
-        while at > 0 && at <= text.len && text[at - 1] == ' ' { at -= 1 }
-        while at > 0 && at <= text.len && text[at - 1] != ' ' { at -= 1 }
-        delete_text(l, at, pos)
-    } else if key == 16 || key == 14 || key == 18 {
+    else if key == 23 { delete_text(l, word_start(text, pos), pos) }
+    else if key == 16 || key == 14 || key == 18 {
         let how = if key == 18 { prompt.Find } else if key == 16 { prompt.Older } else { prompt.Newer }
         let line = prompt.recall(&e.recent, text, pos, how)
         if !copy_into(l.data[..], line.text) { return false }
         l.size = line.text.len
         l.cursor = line.cursor
-    } else if key >= 32 && key < 256 { return type_scalar(e, l, key) }
+    } else if key >= 32 && key < 256 { return type_text(e, l, key) }
     true
 }
 
@@ -201,7 +248,7 @@ fn raw_line(a: *Arena, session: *Session, pending: *Buffer, l: *InputLine, valid
         if !*valid { continue } // drain a rejected paste through the next newline
         if key == 0 { *valid = false; continue }
         reset_arena(scratch)
-        if key == 9 { complete_line(scratch, session, pending, l) }
+        if key == 9 { complete_line(scratch, session, pending, l); align_cursor(l) }
         else if key == 12 { print("\x1b[2J\x1b[H") }
         else if !edit_key(e, l, key) { *valid = false; print("\x07") }
         if e.pos == e.end || key == 9 { draw_line(scratch, e, l, false) }

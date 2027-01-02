@@ -458,6 +458,11 @@ in the source. It also completes commands and paths for `:load` and
 `:save`. If several names match, it extends their common prefix or
 lists the choices.
 
+**Left** and **Right** move by one grapheme cluster. **Backspace** erases
+the cluster before the cursor. **Delete** and **Ctrl+D** erase the next
+one. For example, a Hangul syllable typed as separate jamo and an emoji
+like 👩‍💻 each take one keystroke to erase.
+
 **Up** and **Down** browse the last 32 input lines and restore your
 draft. To search, type any part of a line and press **Ctrl+R**. Repeat
 for older matches. At the end of a line, **Right** or **Ctrl+F** accepts
