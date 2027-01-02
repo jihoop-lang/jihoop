@@ -446,6 +446,69 @@ fn resolve(c: *Compiler, f: *Function, g: *Global) {
     c.instance_depth = c.instance_depth - 1
 }
 
+// A plain forwarding body has a single result dependency. Look ahead
+// without recording any references. The ordinary lowering pass still
+// resolves and checks the entire call, including every argument.
+fn forwarded_callee(f: *Function) -> *Function {
+    if f.start == null || !f.infer_result || f.instantiation != null || f.captures != null { return null }
+    let block = spelled(f.start, "{")
+    if !block && !spelled(f.start, "=") { return null }
+    let end = if block { f.start.close } else { f.finish }
+    let name = f.start.next
+    if name == end || name.kind != TK_NAME || name.resolved != null || !spelled(name.next, "(") { return null }
+    let close = name.next.close
+    if close == null || close.next != end || find_field(f.args, name.text) != null { return null }
+    let b = visible_name(name)
+    if b == null || b.global == null || b.global.func == null { return null }
+    let target = b.global.func
+    if target == f || target.result != null || target.lowering || is_template(target) { return null }
+    // Do not move the target ahead of another computation or type
+    // inference. Accept only the original parameters, in order.
+    var from = f.args
+    var to = target.args
+    var arg = name.next.next
+    while from != null {
+        if to == null || from.ty != to.ty || arg == close || arg.kind != TK_NAME || arg.resolved != null ||
+            !equal(arg.text, from.name.text) { return null }
+        arg = arg.next
+        if arg != close {
+            if !spelled(arg, ",") { return null }
+            arg = arg.next
+        }
+        from = from.next
+        to = to.next
+    }
+    if to != null || arg != close { return null }
+    target
+}
+
+// Resolve the leaf first, then check each waiting caller with its
+// callee's real result. Keep every suspended declaration active for
+// cycle detection. Generic instances keep their usual depth budget.
+struct ForwardResult { caller: *Function, next: *ForwardResult }
+
+fn resolve_result(c: *Compiler, f: *Function) {
+    var current = f
+    var chain: *ForwardResult = null
+    while current.result == null && !current.lowering && current.code == null {
+        let callee = forwarded_callee(current)
+        if callee == null { break }
+        let link = alloc_one(ForwardResult, c.mem)
+        link.caller = current
+        link.next = chain
+        chain = link
+        current.lowering = true
+        current = callee
+    }
+    resolve(c, current, null)
+    while chain != null {
+        let caller = chain.caller
+        caller.lowering = false
+        resolve(c, caller, null)
+        chain = chain.next
+    }
+}
+
 // An annotated generic callee can close a cycle of inferred results.
 // Its signature suffices for the call. Check its body as soon as the
 // outermost result is known, even if the caller will be optimized away.
@@ -456,13 +519,11 @@ struct PendingInstance {
 }
 
 fn resolve_function(c: *Compiler, f: *Function) {
-    if f.result != null || c.inference_tail != null {
-        resolve(c, f, null)
-        return
-    }
+    if f.result != null { resolve(c, f, null); return }
+    if c.inference_tail != null { resolve_result(c, f); return }
     var pending: *PendingInstance = null
     c.inference_tail = &pending
-    resolve(c, f, null)
+    resolve_result(c, f)
     c.inference_tail = null
     let depth = c.instance_depth
     while pending != null {

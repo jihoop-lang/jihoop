@@ -510,11 +510,12 @@ supply that type. All other results must fit it. If the recursive call
 comes first, write the type as in `fn triangle(n) -> i64 = ...`. For
 two functions that call each other, giving one a result type can be enough.
 
-In a long chain of calls to functions defined later in the file, omitting
-every result type can produce `definition nesting too deep`. The compiler
-may need to check all those bodies to learn the first result type.
-For ordinary functions, write a result type such as `-> i64` on an
-intermediate function or move the called functions above their callers.
+When an ordinary function just passes its typed parameters on in order,
+as in `fn read(x: i64) = fetch(x)`, Jihoop can follow a long chain of
+such calls and infer the result from the last function. Each call still
+has to type check. More complex calls, such as `fetch(x + 1)`, can reach
+the definition nesting limit. Give an intermediate function a return
+type such as `-> i64` or define the called functions above their callers.
 
 ### Return early from a block
 
