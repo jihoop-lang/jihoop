@@ -102,7 +102,7 @@ or the provenance of the starting executable.
 Run `./bootstrap/verify` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 project declaration, compiler, library, proof sources and bootstrap files at
-[ba58b6b](https://github.com/jihoop-lang/jihoop/commit/ba58b6b429c4461655389ea700f02af8a175e76c).
+[3c5d1be](https://github.com/jihoop-lang/jihoop/commit/3c5d1be5b66904205461963561d672771f597ab7).
 That commit contains the 0.35.0 compiler source and both 0.34.0 Linux
 seeds. The [comparison script](../bootstrap/compare) builds stage 1 in
 that tree using the previous release's seed for the host. It compares
