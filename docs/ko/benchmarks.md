@@ -83,6 +83,68 @@ for prev in b0059652 4aa74e7f; do
 done
 ```
 
+### 바뀌지 않은 모듈 다시 검사하기
+
+[반복 검사 측정 프로그램](../../bench/rechecks.jhp)은 세션마다 새 프로세스를
+실행합니다. 처음 한 번 검사하고 표준 입력으로 16번 더 검사를 요청합니다.
+프로세스 시작부터 종료까지 걸린 시간을 재고, 응답마다 검사한 모듈 수와
+재사용한 모듈 수를 확인합니다.
+
+표에는 시간의 중앙값과 새 버전이 더 빨랐던 횟수를 적었습니다. 두 번 모두
+`47fefc52`와 `eede8361`을 비교했습니다. 새 버전은 소스를 여러 바이트씩
+비교하고, 가져오는 모듈이 많으면 경로와 파일 식별 정보로 색인을 만듭니다.
+
+| 세션 | [첫 측정](../../bench/results/checked-programs/rechecks-eede8361-21.json) (ms) | 단축된 쌍 | [재측정](../../bench/results/checked-programs/rechecks-eede8361-51.json) (ms) | 단축된 쌍 |
+| --- | ---: | ---: | ---: | ---: |
+| 작은 모듈 두 개 | 1.338 → 1.528 | 6/21 | 1.422 → 1.424 | 24/51 |
+| 같은 코드에 주석 2MiB 추가 | 132.087 → 51.477 | 20/21 | 143.431 → 53.275 | 50/51 |
+| 파일 300개를 가져오는 진입점 | 196.820 → 64.974 | 20/21 | 224.506 → 63.813 | 51/51 |
+
+작은 모듈 두 개는 첫 측정에서 느려졌고 재측정에서는 차이가 거의 없었습니다.
+큰 입력 두 종류는 두 번 모두 빨라졌습니다. 파일을 수정하면 재사용할 수 있는
+모듈 수가 달라지므로 이 표는 파일이 그대로일 때만 적용됩니다.
+
+### 컴파일러 소스 검사하기
+
+[단일 검사 측정 프로그램](../../bench/names.jhp)은 매번 새 프로세스로
+`check --offline`을 실행합니다. 두 컴파일러에 같은 `b0059652` 버전의
+`compiler/main.jhp`와 표준 라이브러리를 사용했습니다.
+
+| `b0059652`와 비교한 버전 | 시간 중앙값 (ms) | 단축된 쌍 |
+| --- | ---: | ---: |
+| [`c66d8866`](../../bench/results/checked-programs/compiler-c66d8866.json) | 3418.469 → 3056.670 | 13/21 |
+| [`a121b127`](../../bench/results/checked-programs/compiler-a121b127.json) | 3584.823 → 3629.561 | 13/31 |
+
+`a121b127`의 중앙값은 기준 버전보다 1.2% 높았습니다.
+기준 버전의 시간도 측정마다 달라지므로 같은 행 안에서 비교하세요.
+두 측정 프로그램 모두 2027년 1월 2일 x86-64 Linux에서 1단계 컴파일러를
+AMD EPYC 9V74의 CPU 2에 고정했습니다. 한 쌍으로 예열하고 실행 순서를
+번갈아 바꿨습니다. `a121b127`에서 실행할 때 환경에 맞게 CPU 번호를 바꾸세요.
+
+```sh
+for rev in b0059652 47fefc52 eede8361 c66d8866 a121b127; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+current=out/perf/eede8361/out/jihoop
+"$current" build --offline -O3 bench/rechecks.jhp -o out/recheck-bench
+for n in 21 51; do
+  out/recheck-bench out/perf/47fefc52/out/jihoop --current "$current" \
+    --cpu 2 --repeats "$n" --json "out/rechecks-$n.json"
+done
+base=out/perf/b0059652
+for rev in c66d8866 a121b127; do
+  n=21
+  if [ "$rev" = a121b127 ]; then n=31; fi
+  out/perf/$rev/out/jihoop build --offline -O3 bench/names.jhp -o out/checks
+  JIHOOP_LIB="$PWD/$base/lib" out/checks "$base/out/jihoop" \
+    --current "out/perf/$rev/out/jihoop" --cpu 2 --repeats "$n" \
+    --source "$base/compiler/main.jhp" --json "out/checks-$rev.json"
+done
+```
+
 ### `4030b9d1`에서의 컴파일러와 편집기 성능
 
 2027년 1월 2일 x86-64 Linux에서 두 1단계 컴파일러를 AMD EPYC 9V74의

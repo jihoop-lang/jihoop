@@ -82,6 +82,69 @@ for prev in b0059652 4aa74e7f; do
 done
 ```
 
+### Rechecking unchanged modules
+
+The [recheck benchmark](../bench/rechecks.jhp) starts a new process for
+each session. It times one initial check and 16 unchanged rechecks over
+standard input, including startup and exit. It verifies the number of
+modules checked and reused in every response.
+
+The tables show median elapsed milliseconds and the number of pairs in
+which the newer compiler finished sooner. Both runs compare `47fefc52`
+with `eede8361`, which compares source bytes in groups and indexes large
+sets of imports by path and file identity.
+
+| Session | [First run](../bench/results/checked-programs/rechecks-eede8361-21.json) | Faster pairs | [Second run](../bench/results/checked-programs/rechecks-eede8361-51.json) | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Two small modules | 1.338 → 1.528 | 6/21 | 1.422 → 1.424 | 24/51 |
+| Same, with 2 MiB of comment text | 132.087 → 51.477 | 20/21 | 143.431 → 53.275 | 50/51 |
+| Entry importing 300 files | 196.820 → 64.974 | 20/21 | 224.506 → 63.813 | 51/51 |
+
+Small sessions were slower in the first run and nearly tied in the second.
+Both larger inputs improved in both runs. An edit can change how many
+modules are reusable, so these timings only apply to unchanged files.
+
+### Checking the compiler source
+
+The [single-check benchmark](../bench/names.jhp) starts a fresh
+`check --offline` process for each sample. Both compilers read the same
+`compiler/main.jhp` and standard library from `b0059652`.
+
+| Compared with `b0059652` | Median time (ms) | Faster pairs |
+| --- | ---: | ---: |
+| [`c66d8866`](../bench/results/checked-programs/compiler-c66d8866.json) | 3418.469 → 3056.670 | 13/21 |
+| [`a121b127`](../bench/results/checked-programs/compiler-a121b127.json) | 3584.823 → 3629.561 | 13/31 |
+
+The median for `a121b127` was 1.2% higher than its baseline.
+The baseline varied between runs. Compare timings within each row.
+Both benchmarks used stage 1 binaries on CPU 2 of an AMD EPYC 9V74 on
+x86-64 Linux on January 2, 2027. They discarded one warmup pair and
+alternated execution order. Run from `a121b127` with an available CPU.
+
+```sh
+for rev in b0059652 47fefc52 eede8361 c66d8866 a121b127; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+current=out/perf/eede8361/out/jihoop
+"$current" build --offline -O3 bench/rechecks.jhp -o out/recheck-bench
+for n in 21 51; do
+  out/recheck-bench out/perf/47fefc52/out/jihoop --current "$current" \
+    --cpu 2 --repeats "$n" --json "out/rechecks-$n.json"
+done
+base=out/perf/b0059652
+for rev in c66d8866 a121b127; do
+  n=21
+  if [ "$rev" = a121b127 ]; then n=31; fi
+  out/perf/$rev/out/jihoop build --offline -O3 bench/names.jhp -o out/checks
+  JIHOOP_LIB="$PWD/$base/lib" out/checks "$base/out/jihoop" \
+    --current "out/perf/$rev/out/jihoop" --cpu 2 --repeats "$n" \
+    --source "$base/compiler/main.jhp" --json "out/checks-$rev.json"
+done
+```
+
 ### Compiler and editor at `4030b9d1`
 
 On 2 January 2027 we compared two stage 1 compilers on x86-64 Linux,
