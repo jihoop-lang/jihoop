@@ -654,9 +654,12 @@ fn main() {
 }
 ```
 
-- [`std.slice`](../../lib/std/slice.jhp)의 `get`은 인덱스가 범위 밖이면
-  `None`을 반환합니다. `swap`, `reverse`와 아레나에 원소를 얕게 복사하는
-  `clone`도 제공합니다.
+- [`std.slice`](../../lib/std/slice.jhp)의 `get(xs, i)`는 원소 하나를 복사하고
+  `get_range(xs, start, end)`는 `xs[start..end]`를 읽기 전용으로 빌립니다.
+  두 함수 모두 위치가 잘못되면 `None`을 반환합니다. `xs.len..xs.len`처럼
+  올바른 빈 범위는 `Some([])`가 됩니다. 빌린 슬라이스를 쓰는 동안 원본을
+  유지하세요. `swap`, `reverse`와 아레나에 원소를 얕게 복사하는 `clone`도
+  제공합니다.
 - [`std.vec`](../../lib/std/vec.jhp)의 `push`와 `append`는 필요에 따라
   벡터를 늘립니다. `reserve`에는 필요한 전체 용량을 넘깁니다. `pop`은
   옵션을 반환하며 `clear`는 저장 공간을 유지합니다. 길이나 용량을 바꾼 뒤에는

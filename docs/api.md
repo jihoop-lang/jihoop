@@ -653,8 +653,11 @@ fn main() {
 }
 ```
 
-- [`std.slice`](../lib/std/slice.jhp) provides `get`, returning `None` for
-  either invalid end, plus `swap`, `reverse` and a shallow `clone` into an arena.
+- [`std.slice`](../lib/std/slice.jhp) provides `get(xs, i)` for one element
+  and `get_range(xs, start, end)` for a read-only view of `xs[start..end]`.
+  Both return `None` for invalid positions. A valid empty range, including
+  `xs.len..xs.len`, gives `Some([])`. The view borrows the original storage.
+  The module also provides `swap`, `reverse` and a shallow `clone` into an arena.
 - [`std.vec`](../lib/std/vec.jhp) grows with `push` and `append`. `reserve`
   takes the total desired capacity. `pop` returns an option. `clear` keeps
   the storage. Reacquire `view` after changing the length or capacity.
