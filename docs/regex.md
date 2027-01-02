@@ -4,6 +4,33 @@
 
 [Lookaround](regex-lookaround.md) · [Static patterns](regex-static.md) · [Typed captures](regex-extract.md) · [Canonical matching](regex-nfc.md) · [Language analysis](regex-analysis.md)
 
+## Read an order into a record
+
+This example reads a product name (`상품`) and quantity (`수량`), adds one to
+the quantity and prints `사과 13`. The compiler checks the pattern and
+matches group names to fields. Conversion checks the input against the
+range of `u32` at runtime.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok, Err }
+
+struct Order { 상품: str, 수량: u32 }
+const ORDER = `\A(?<상품>\p{L}+)\s*[×x]\s*(?<수량>\d+)\z`
+
+let mem = arena()
+defer release(mem)
+match regex.static_extract(Order, mem, ORDER, "사과 × 12") {
+    Ok(order) => println(order.상품, (order.수량 as u64) + 1)
+    Err(e) => println(e.field, e.message)
+}
+```
+
+The anchors `\A` and `\z` require a match of the entire input. For many
+orders, build one matcher with [`static_compile`](regex-static.md) and
+call [`extract_full`](regex-extract.md) for each line.
+
 Run `jihoop examples/script/regex_rewrite.jhp` to [read and rearrange dates](../examples/script/regex_rewrite.jhp).
 The first day, `02`, starts at byte 15 in the original input. Ordinary
 search results and captures borrow the input. Keep it alive while using
@@ -21,6 +48,10 @@ destination arena.
 | `find_all(re, text)` | Cursor over non-overlapping matches |
 | `find_overlapping(re, text)` | Cursor over preferred results at successive matching starts |
 | `count(re, text)` | Number of results from `find_all` |
+
+`is_match` stops as soon as any path accepts. For example, when searching
+`abz!` for `a.*z|b`, the `b` alone establishes a match. `find` follows the
+earlier start to its conclusion and returns `abz`.
 
 For `ana` in `banana`, the two cursors give starts `[1]` and `[1, 3]`.
 Overlapping search advances one scalar from the start of the previous match.

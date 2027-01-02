@@ -4,6 +4,32 @@
 
 [전방·후방 탐색](regex-lookaround.md) · [정적 패턴](regex-static.md) · [타입이 있는 캡처](regex-extract.md) · [정규화 검색](regex-nfc.md) · [정규식 비교](regex-analysis.md)
 
+## 주문 한 줄을 구조체로 읽기
+
+`사과 × 12`에서 상품명과 수량을 읽고 수량에 1을 더해 `사과 13`을 출력합니다.
+그룹 이름을 필드와 맞추면 컴파일러가 패턴과 이름을 검사합니다.
+실제로 입력된 수량이 `u32` 범위를 넘는지는 실행할 때 확인합니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok, Err }
+
+struct Order { 상품: str, 수량: u32 }
+const ORDER = `\A(?<상품>\p{L}+)\s*[×x]\s*(?<수량>\d+)\z`
+
+let mem = arena()
+defer release(mem)
+match regex.static_extract(Order, mem, ORDER, "사과 × 12") {
+    Ok(order) => println(order.상품, (order.수량 as u64) + 1)
+    Err(e) => println(e.field, e.message)
+}
+```
+
+`\A`와 `\z`는 입력 전체를 검사합니다. 여러 주문을 처리할 때는
+[`static_compile`](regex-static.md)로 검색기를 한 번 만들고 각 줄에
+[`extract_full`](regex-extract.md)을 호출하세요.
+
 `jihoop examples/script/regex_rewrite.jhp`로 [날짜를 읽고 순서를 바꾸는 예제](../../examples/script/regex_rewrite.jhp)를
 실행하세요. 첫 번째 날짜의 일 부분인 `02`는 원본의 15번 바이트에서 시작합니다.
 일반 검색과 캡처는 원본을 빌리므로 결과를 쓰는 동안 입력을 유지하세요.
@@ -20,6 +46,10 @@
 | `find_all(re, text)` | 겹치지 않는 결과의 커서 |
 | `find_overlapping(re, text)` | 각 시작 위치에서 우선순위가 가장 높은 결과의 커서 |
 | `count(re, text)` | `find_all`이 반환하는 결과 수 |
+
+`is_match`는 일치가 하나라도 확인되면 즉시 끝납니다. 예를 들어
+`a.*z|b`로 `abz!`를 검색하면 `b`에서 이미 참임을 알 수 있습니다.
+`find`는 더 앞에서 시작한 경로를 계속 확인해 `abz`를 반환합니다.
 
 `banana`에서 `ana`를 찾으면 두 커서가 반환하는 시작 위치는 각각 `[1]`과
 `[1, 3]`입니다. 겹치는 검색은 직전 결과의 시작 위치에서 스칼라 하나만큼
