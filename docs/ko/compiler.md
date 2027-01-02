@@ -1252,20 +1252,31 @@ ASCII는 스캐너가 바로 처리합니다. 이름에 그 밖의 문자가 나
 터미널에서 두 칸을 차지하는 글자도 진단의 열 번호는 바이트 단위로 셉니다.
 C 토큰과 어셈블리 레지스터, 패키지 별칭에는 기존 ASCII 규칙을 적용합니다.
 
-표를 검증하려면 [생성기](../../scripts/unicode.jhp)에 유니코드 18.0.0 UCD
-디렉터리와 유니코드 라이선스 v3 파일을 전달하세요. 디렉터리에
-`DerivedCoreProperties.txt`, `UnicodeData.txt`, `SpecialCasing.txt`,
-`CaseFolding.txt`, `DerivedNormalizationProps.txt`,
-`auxiliary/GraphemeBreakProperty.txt`, `emoji/emoji-data.txt`가 있어야 합니다.
-`--check`를 주면 `NormalizationTest.txt`의 다섯 열 모두에 대해 NFC와 NFD
-결과를 검사하고, 자소 군집 경계를 `auxiliary/GraphemeBreakTest.txt`와
-대조합니다. `--check`를 빼면 식별자 표와 [표준 라이브러리](api.md)의
-대소문자 변환, 폴딩, 정규화, 자소 군집 경계 표를 다시 생성합니다.
-각 표 묶음에 유니코드 라이선스가 포함됩니다.
+표를 검증하려면 공식
+[유니코드 18.0.0 UCD.zip](https://www.unicode.org/Public/18.0.0/ucd/UCD.zip)을
+하위 디렉터리 구조 그대로 `out/ucd`에 푸세요. 압축 파일의 SHA-256은
+`7b3e555514060b92290d154f53655c5eb0fa62b16eb04c03434ff72d1a66a0d8`입니다.
+생성된 바이트에 저작권 연도도 포함되므로 이 버전과 함께 제공되는
+[유니코드 라이선스 v3 고지문](../../scripts/unicode-license.txt)을 사용하세요.
 
 ```sh
-jihoop scripts/unicode.jhp /usr/share/unicode/ucd /usr/share/licenses/unicode-ucd/license.txt --check
+jihoop scripts/unicode.jhp out/ucd scripts/unicode-license.txt --check
 ```
+
+[생성기](../../scripts/unicode.jhp)는 `UnicodeData.txt`, `DerivedCoreProperties.txt`,
+`SpecialCasing.txt`, `CaseFolding.txt`, `DerivedNormalizationProps.txt`,
+`auxiliary/GraphemeBreakProperty.txt`, `emoji/emoji-data.txt`를 읽습니다.
+[정규식 표](../../scripts/regex_unicode.jhp)에는 `PropertyAliases.txt`,
+`PropertyValueAliases.txt`, `PropList.txt`, `Scripts.txt`, `ScriptExtensions.txt`,
+`CompositionExclusions.txt`, `Unikemet.txt`, `extracted/DerivedGeneralCategory.txt`,
+`extracted/DerivedBinaryProperties.txt`도 필요합니다.
+
+`--check`는 모든 표를 바이트 단위로 대조하고 정규식 속성과 단순 폴딩을
+검사합니다. `NormalizationTest.txt`의 다섯 열 모두에 대해 NFC, NFD와
+원본 자소 군집 구간을 확인합니다. `auxiliary/GraphemeBreakTest.txt`로는
+일반 검색과 스트리밍, 전후방 탐색에서 `\X`의 자소 군집 경계를 검사합니다.
+`--check`를 빼면 식별자 표와 [표준 라이브러리 표](api.md)를 다시 생성합니다.
+각 표 묶음에는 유니코드 고지문이 포함됩니다.
 
 [modules.jhp](../../compiler/modules.jhp)가 가져오기 의존 그래프를 만듭니다.
 모듈마다 토큰열과 이름 표가 있습니다. `include`는 현재 토큰열에 비공개
