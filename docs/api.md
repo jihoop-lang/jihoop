@@ -567,9 +567,12 @@ row width before using field indices. Use `--csv` to export its results.
 
 - [`std.number`](../lib/std/number.jhp) formats `f32`, `f64` and `u64`.
   Reuse a `NumberBuffer` after consuming its previous string.
-  For signed 64-bit amounts, use `number.checked_mul(quantity, price)`
-  and `number.checked_add(total, amount)`. Each returns `Some(result)`
-  if the exact result fits and `None` on overflow.
+  For `i64`, `checked_add`, `checked_sub` and `checked_mul` return
+  `Some(result)` if the exact result fits and `None` on overflow.
+  [`checked_div` and `checked_rem`](safety.md#prove-integer-division-safe)
+  both return `None` for a zero divisor or the minimum `i64` paired with
+  `-1`. For example, dividing `-7` by `3` gives `Some(-2)` for the quotient
+  and `Some(-1)` for the remainder.
 - [`std.file.read`](../lib/std/file.jhp) reads a regular file into an
   arena up to a byte limit. It returns null on error. Use the buffer's
   `len` for binary data. The extra zero byte is outside that length.

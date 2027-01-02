@@ -240,6 +240,22 @@ fn main(argc: i64) -> i64 = quotient(-9223372036854775808, argc)
 `42`를 넘긴다면 0만 제외해도 됩니다. 백엔드는 AArch64의 나눗셈 검사와
 Wasm의 부호 있는 나머지 연산에 붙던 추가 검사를 생략합니다.
 
+나누는 수를 실행할 때 입력받는다면 `checked_div`와 `match`로 두 예외를
+한 번에 처리할 수 있습니다. 아래 코드는 `14`, `skip`, `-21`을 한 줄씩
+출력합니다. 나머지가 필요하면 같은 모듈의 `checked_rem`을 쓰세요.
+
+```jihoop run
+import std.number { checked_div }
+import std.option { Some, None }
+
+for divisor in [3, 0, -2] {
+    match checked_div(42, divisor) {
+        Some(q) => println(q)
+        None => println("skip")
+    }
+}
+```
+
 배열이나 슬라이스에서 같은 원소를 다시 읽는다면 그 원소를 직접 검사해도 됩니다.
 
 ```jihoop check

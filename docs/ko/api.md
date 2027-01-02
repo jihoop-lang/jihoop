@@ -571,9 +571,11 @@ UTF-8 BOM도 유지됩니다. 목록이 비어 있으면 레코드를 만들지 
 
 - [`std.number`](../../lib/std/number.jhp)는 `f32`, `f64`와 `u64`를
   문자열로 만듭니다. 문자열을 다 쓴 뒤 `NumberBuffer`를 다시 사용하세요.
-  부호 있는 64비트 정수로 금액을 계산할 때는 `number.checked_mul(quantity, price)`와
-  `number.checked_add(total, amount)`를 쓰세요. 정확한 결과가 범위 안에
+  `checked_add`, `checked_sub`, `checked_mul`은 계산 결과가 `i64` 범위 안에
   들어오면 `Some(result)`를, 범위를 벗어나면 `None`을 반환합니다.
+  [`checked_div`와 `checked_rem`](safety.md#정수-나눗셈의-안전성-증명하기)은
+  0으로 나누거나 `i64` 최솟값을 `-1`로 나눌 때 모두 `None`을 반환합니다.
+  예를 들어 `-7`을 `3`으로 나누면 몫은 `Some(-2)`, 나머지는 `Some(-1)`입니다.
 - [`std.file.read`](../../lib/std/file.jhp)는 일반 파일을 지정한 바이트
   한도 안에서 아레나에 읽고 오류가 나면 널을 반환합니다. 이진 데이터에는
   버퍼의 `len`을 쓰세요. 끝에 덧붙인 0 바이트는 길이에 포함되지 않습니다.

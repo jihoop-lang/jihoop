@@ -244,6 +244,22 @@ the minimum signed dividend, so the compiler rejects it. If all callers
 pass `42` as the dividend, excluding zero is enough. The backends omit
 the extra AArch64 division guards and the Wasm signed remainder guard.
 
+For an `i64` divisor supplied at runtime, you can handle both exceptions
+with one match. This prints `14`, `skip` and `-21` on separate lines.
+Use `checked_rem` from the same module for the remainder.
+
+```jihoop run
+import std.number { checked_div }
+import std.option { Some, None }
+
+for divisor in [3, 0, -2] {
+    match checked_div(42, divisor) {
+        Some(q) => println(q)
+        None => println("skip")
+    }
+}
+```
+
 The check can refer directly to the same array or slice element.
 
 ```jihoop check
