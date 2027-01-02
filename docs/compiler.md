@@ -127,10 +127,12 @@ specialized. Plain `check` continues to accept proof libraries without
 `main`. The flag is exclusive to `check`.
 
 Source errors start with the file, line and one-based byte column.
-The compiler prints a bounded excerpt of the original source line and
-marks the offending token with a caret. It preserves tabs and estimates
-the terminal width of wide characters and combining marks. Complex
-emoji sequences can display differently across terminals. For example, running
+The compiler marks the offending token with a caret. It preserves tabs
+and clips long lines at grapheme boundaries, keeping accents with their
+letters and skin tones with their emoji. An invalid UTF-8 byte, a
+bidirectional override or a zero-width joiner appears as `?`. The caret
+uses the estimated display width of the text you see. Emoji widths can
+vary across terminals. For example, running
 `out/jihoop check tests/missing.jhp` reports
 
 ```text
