@@ -48,6 +48,50 @@ masks. Empty matches, malformed UTF-8 and grapheme boundaries keep
 the usual semantics. Successive searches can still revisit long
 suffixes, for example with `a.*z|a` on a long run of `a`.
 
+## Avoid repeated suffix searches
+
+For `a.*z|a` on `aaaa`, the first alternative fails only after looking
+for a `z` through the remaining input. `indexed` reads from right to left
+once and records the preferred endpoint at each possible start. This
+example prints four single-byte spans, starting with `0 1`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok, Err }
+
+let mem = arena()
+defer release(mem)
+let re = regex.static_compile(mem, "a.*z|a")
+let original = regex.find_all(re, "aaaa")
+let matches = match regex.indexed(mem, original) {
+    Ok(cursor) => cursor
+    Err(_) => original
+}
+for hit in matches { println(hit.start, hit.end) }
+```
+
+Pass a new or partly consumed cursor from `find_all`, `find_overlapping`,
+`scan_nfc` or `look_matches`. The original remains usable. Keep the arena,
+program, matcher and input alive. Calling `indexed` on an indexed cursor
+returns it unchanged. Prefer the ordinary cursor if the first result
+usually suffices.
+
+For a fixed pattern the index takes linear time to build. Reading all
+spans also takes linear time, even when they overlap. The reverse pass
+uses two rows of endpoints and independent ordered searches through
+zero-width instructions. This keeps the same priority for a nullable loop
+such as `(a?)*`. `next_captures` and `next_extract` replay the selected span
+with the actual boundary context. Their extra work scales with the sum of
+span lengths, which can be quadratic for overlapping captures.
+
+Each index retains four bytes per input byte plus four for the final
+boundary, measured on the searched text after any normalization. The
+64 MiB index cap and a conservative 134,217,728 step and range check
+budget are enforced before allocating the table. On `Err` the caller can
+continue with the original cursor. Measure both options with
+`jihoop run --offline -O3 bench/regex_index.jhp`.
+
 ## Reuse a cache for repeated yes or no questions
 
 When you only need to know whether an input matches, `lazy_dfa` can save

@@ -1,0 +1,160 @@
+// Evaluate from right to left, keeping two rows of preferred endpoints.
+// The only starting instructions needed are the program entry and the
+// successors of consuming instructions. Each starts its own ordered
+// epsilon closure, including cycle suppression for nullable repetitions.
+const INDEX_BYTES = 67108864
+const INDEX_WORK = 134217728
+
+fn index_roots(mem: *Arena, code: *Program) -> []*Step {
+    var roots = step_set(mem, code.steps.len)
+    enqueue(&roots, 1, code.entry)
+    for pc in code.steps {
+        match pc.op {
+            Literal(_) => { enqueue(&roots, 1, pc.first) }
+            Class(_, _) => { enqueue(&roots, 1, pc.first) }
+            Dot => { enqueue(&roots, 1, pc.first) }
+            Cluster => { enqueue(&roots, 1, pc.first) }
+            _ => {}
+        }
+        // A cluster tail can consume a non-boundary and return to
+        // itself. Include every target, even in graphs loaded from bytes.
+        if pc.first != null && pc.first.op == ClusterTail { enqueue(&roots, 1, pc.first) }
+        if pc.alternate != null && pc.alternate.op == ClusterTail { enqueue(&roots, 1, pc.alternate) }
+    }
+    vec.view(roots.items)
+}
+
+// Before allocating the index, bound the maximum work per input byte.
+// Explore through every assertion, even mutually exclusive ones. Stop at
+// scalar tests and charge each range once per possible consuming visit.
+fn index_affordable(mem: *Arena, roots: []*Step, count: i64, length: i64) -> bool {
+    if length < 0 || length >= INDEX_BYTES / 4 { return false }
+    var budget = INDEX_WORK / (length + 1)
+    var pending = step_set(mem, count)
+    for i, root in roots {
+        let epoch = i + 1
+        vec.clear(pending.items)
+        enqueue(&pending, epoch, root)
+        while let Some(pc) = vec.pop(pending.items) {
+            budget -= 1
+            if budget < 0 { return false }
+            match pc.op {
+                Fork => {
+                    enqueue(&pending, epoch, pc.first)
+                    enqueue(&pending, epoch, pc.alternate)
+                }
+                Class(head, _) => {
+                    var r = head
+                    while r != null {
+                        budget -= 1
+                        if budget < 0 { return false }
+                        r = r.next
+                    }
+                }
+                Dot => {}
+                Literal(_) => {}
+                Cluster => {}
+                Accept => {}
+                _ => { enqueue(&pending, epoch, pc.first) }
+            }
+        }
+    }
+    true
+}
+
+// An immediate acceptance ranks below every consuming path already
+// enqueued by advance. Later paths cannot displace that acceptance.
+// Captures never affect recognition, so we need only a scalar endpoint.
+fn preferred_end(re: *Regex, root: *Step, here: *Position, next_row: []i64) -> i64 {
+    begin_position(re)
+    var thread = zeroed(Thread)
+    thread.pc = root
+    let out = &re.following
+    out.len = 0
+    let accepted = advance(re, &thread, out, here)
+    let items = out.items
+    for i in 0..out.len {
+        if i < items.len {
+            let next = items[i].pc.id
+            if next >= 0 && next < next_row.len && next_row[next] >= 0 { return next_row[next] }
+        }
+    }
+    if accepted { here.pos } else { -1 }
+}
+
+fn build_index(mem: *Arena, source: Matches) -> Result(Matches, str) {
+    let re = source.re
+    if mem == null || re == null || re.code == null || re.entry == null {
+        return Err("expected an arena and a regex cursor")
+    }
+    if source.pos < 0 || source.ends.len != 0 { return Ok(source) }
+    let text = source.text
+    if text.len >= INDEX_BYTES / 4 { return Err("regex index size limit reached") }
+    let scratch = arena()
+    defer release(scratch)
+    let n = re.code.steps.len
+    let roots = index_roots(scratch, re.code)
+    if !index_affordable(scratch, roots, n, text.len) { return Err("regex index work limit reached") }
+    var clusters = zeroed(LookTable)
+    if re.code.clusters {
+        clusters.stride = text.len / 8 + 1
+        clusters.length = text.len
+        clusters.rows = 1
+        clusters.bits = alloc_slice(u8, scratch, clusters.stride)
+        mark_clusters(&clusters, text)
+    }
+    var current = alloc_slice(i64, scratch, n)
+    var following = alloc_slice(i64, scratch, n)
+    let ends = alloc_slice(u32, mem, text.len + 1)
+    var here = zeroed(Position)
+    var pos = text.len
+    var ch = zeroed(Scalar)
+    while pos >= source.pos && pos >= 0 && pos < ends.len {
+        here.pos = pos
+        here.previous = if pos > 0 && pos <= text.len { text[pos - 1] as i64 } else { -1 }
+        here.code = if ch.width == 0 { -1 } else { ch.code }
+        here.cluster = re.code.clusters && look_test(&clusters, 0, pos)
+        for pc in roots {
+            let end = preferred_end(re, pc, &here, following)
+            let id = pc.id
+            if id >= 0 && id < current.len { current[id] = end }
+            // Zero also covers interior bytes of multi-byte scalars.
+            if pc == re.entry { ends[pos] = (end + 1) as u32 }
+        }
+        if pos == source.pos { break }
+        ch = previous_scalar(text, pos)
+        if ch.width < 1 { break }
+        pos -= ch.width
+        let swap = current
+        current = following
+        following = swap
+    }
+    var cursor = source
+    cursor.ends = ends
+    Ok(cursor)
+}
+
+// Recover captures only for the chosen span. Stop at its endpoint while
+// keeping the real following scalar for anchors and cluster boundaries.
+fn indexed_end(cursor: *Matches, capture: bool) -> i64 {
+    let text = cursor.text
+    let ends = cursor.ends
+    let re = cursor.re
+    var at = cursor.pos
+    while at >= 0 && at < ends.len && ends[at] == 0 { at += 1 }
+    if at < 0 || at >= ends.len { return -1 }
+    let end = ends[at] as i64 - 1
+    if !capture || re.code.groups == 0 {
+        re.best.start = at
+        return end
+    }
+    let prev = if at > 0 && at <= text.len { text[at - 1] as i64 } else { -1 }
+    var scan = start_scan(re, at, prev, true, false)
+    scan.anchored = true
+    scan.segments = cursor.segments
+    if re.code.clusters { move_segments(&scan.segments, text, cursor.pos, at) }
+    while !scan.done && scan.here.pos <= end {
+        scan_scalar(&scan, decode_at(text, scan.here.pos))
+    }
+    scan.best
+}

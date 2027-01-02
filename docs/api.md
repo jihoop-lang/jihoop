@@ -291,7 +291,8 @@ The classes `\d`, `\s` and `\w` use ASCII digits, whitespace and word
 characters (letters, digits and underscore). Uppercase escapes negate
 them. `\b` and `\B` test ASCII word boundaries and their complement.
 Use `*`, `+`, `?`, `{n}`, `{n,}` or `{n,m}` for greedy repetition. Append
-`?` for a lazy match. Backreferences and lookaround are unsupported.
+`?` for a lazy match. For lookahead or lookbehind use
+[`compile_with_lookaround`](regex-lookaround.md). Backreferences are unsupported.
 
 Use Unicode 18 properties such as `\p{Hangul}` and `\p{L}` or their
 complements, such as `\P{Nd}`. See [flags and Unicode](regex.md#flags-and-unicode)

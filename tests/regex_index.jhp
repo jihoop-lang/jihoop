@@ -1,0 +1,130 @@
+import std.arena { Arena, arena, release, reset_arena }
+import std.option { Some, None }
+import std.regex
+import std.result { Ok, Err }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { repeat }
+
+fn compile(mem: *Arena, pattern: str) -> *regex.Regex {
+    match regex.compile(mem, pattern) {
+        Ok(re) => re
+        Err(e) => { fail(e.message); null }
+    }
+}
+
+fn index(mem: *Arena, src: regex.Matches) -> regex.Matches {
+    match regex.indexed(mem, src) {
+        Ok(cursor) => cursor
+        Err(e) => { fail(e); src }
+    }
+}
+
+fn compare(mem: *Arena, source: regex.Matches) {
+    var a = source
+    var b = index(mem, source)
+    var c = source
+    var d = b
+    while true {
+        let expected = regex.next(&a)
+        expect_equal(regex.next(&b), expected)
+        let captures = regex.next_captures(mem, &c)
+        expect_equal(regex.next_captures(mem, &d), captures)
+        if let None = expected { break }
+    }
+    expect_equal(regex.next(&b), None)
+    expect_equal(regex.next_captures(mem, &d).len, 0)
+}
+
+// Compare ordinary, overlapping, grouped and partly consumed cursors.
+// Nullable repetitions can revisit a fork at the same input position.
+pub fn test_differential(ctx: *Context) {
+    let tmp = arena()
+    defer release(tmp)
+    for pattern in ["(a.*z|a)", "a+?", "(?:a|ab)*", "(ab|a)(b?)", "(a)?(b*)", "a+",
+                    "(?:a?)*", "(a*)*?", "((a?)*)*(b?)", "(a{0,3}?b)?", "((?:|a)+)(b+|)",
+                    "(a|b){0,3}?", `\b(a*)\B`, `(\A.*)|(\w+)$`, `(?m)^(.+?)$`, `\z`,
+                    `(?i:ſ|K)`, `(?<g>\X+?)`, `(\X)(.*)|()`, `(\p{L}+)`, "�", "()", "", "a\0"] {
+        let re = compile(ctx.mem, pattern)
+        for raw in ["", "a", "aab", "ba", "aabaaz", "aab\nabb\nz\n", "é", "a\0a", "Ks",
+                    "한글", "éé", "😀\r\n", "👩‍💻a", "🇦🇧🇨", "\xffa\x80b\xc2", "a\xf0\x9f"] {
+            let text = str(raw)
+            compare(tmp, regex.find_all(re, text))
+            compare(tmp, regex.find_overlapping(re, text))
+            var part = regex.find_all(re, text)
+            regex.next(&part)
+            compare(tmp, part)
+            reset_arena(tmp)
+        }
+    }
+}
+
+// Replay must see the actual following code instead of an artificial EOF.
+pub fn test_context(ctx: *Context) {
+    for pattern in [`(?:(a)$|(a)\B)`, `(?:(a)\b|(a)\B)`, `(?m)(a)$|(a)`] {
+        compare(ctx.mem, regex.find_all(compile(ctx.mem, pattern), "aa\naa"))
+    }
+    if let Ok(look) = regex.compile_with_lookaround(ctx.mem, `(?<=#\s*)(?<id>\d+)(?=원)`) {
+        match regex.look_matches(ctx.mem, look, "# 20원 #42원 #9") {
+            Ok(cursor) => { compare(ctx.mem, cursor) }
+            Err(e) => { fail(e) }
+        }
+    } else { fail("invalid price pattern") }
+    let graphemes = compile(ctx.mem, `(\X)(.)?`)
+    compare(ctx.mem, regex.find_all_nfc(ctx.mem, graphemes, "éx각👩‍💻a"))
+    let split = compile(ctx.mem, "(.)")
+    compare(ctx.mem, regex.find_all_nfc(ctx.mem, split, "̈́ẍ́y"))
+}
+
+struct Ticket { id: u64 }
+
+// Typed extraction uses the chosen path even when a longer branch fails.
+pub fn test_records(ctx: *Context) {
+    let re = compile(ctx.mem, `(?<id>\d+)(?:.*z|)`)
+    var cursor = index(ctx.mem, regex.find_all(re, "a42 x107"))
+    for number in [42u64, 107u64] {
+        match regex.next_extract(Ticket, ctx.mem, &cursor) {
+            Ok(ticket) => { expect_equal(ticket.id, number) }
+            Err(e) => { fail(e.message) }
+        }
+    }
+}
+
+// A failed greedy branch or a long overlapping result must not force
+// another full scan for every start. Check progress including the last byte.
+pub fn test_long(ctx: *Context) {
+    let text = repeat(ctx.mem, "a", 65536)
+    let miss = compile(ctx.mem, "a.*z|a")
+    let greedy = compile(ctx.mem, "a+")
+    var single = index(ctx.mem, regex.find_all(miss, text))
+    var suffix = index(ctx.mem, regex.find_overlapping(greedy, text))
+    for i in 0..text.len {
+        if let Some(hit) = regex.next(&single) {
+            expect(hit.start == i && hit.end == i + 1)
+        } else { fail("missed a single byte"); return }
+        if let Some(hit) = regex.next(&suffix) {
+            expect(hit.start == i && hit.end == text.len)
+        } else { fail("missed a suffix"); return }
+    }
+    expect_equal(regex.next(&single), None)
+    expect_equal(regex.next(&suffix), None)
+}
+
+// Refuse excessive work before allocating and keep the original search usable.
+pub fn test_limits(ctx: *Context) {
+    let re = compile(ctx.mem, "a{1000}")
+    var cursor = regex.find_all(re, repeat(ctx.mem, "a", 150000))
+    match regex.indexed(ctx.mem, cursor) {
+        Err(e) => { expect_equal(e, "regex index work limit reached") }
+        Ok(_) => { fail("index should exceed the budget") }
+    }
+    if let Some(hit) = regex.next(&cursor) { expect_equal(hit.end, 1000) }
+    else { fail("lost original cursor") }
+    if let Ok(_) = regex.indexed(null, cursor) { fail("missing arena") }
+    if let Ok(_) = regex.indexed(ctx.mem, zeroed(regex.Matches)) { fail("missing matcher") }
+    let large = regex.find_all(re, repeat(ctx.mem, "a", 16777216))
+    match regex.indexed(ctx.mem, large) {
+        Err(e) => { expect_equal(e, "regex index size limit reached") }
+        Ok(_) => { fail("index should exceed its byte limit") }
+    }
+}

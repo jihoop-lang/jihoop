@@ -46,6 +46,49 @@
 긴 `a` 문자열에서 `a.*z|a`를 반복해서 찾으면 검색할 때마다 긴 뒷부분을
 다시 읽을 수 있습니다.
 
+## 반복해서 같은 뒷부분을 읽지 않기
+
+`aaaa`에서 `a.*z|a`를 찾을 때 첫 번째 선택지는 나머지 입력 끝까지
+`z`를 찾아야 실패를 알 수 있습니다. `indexed`는 입력을 뒤에서 앞으로
+한 번만 읽어 시작 위치마다 선택될 끝 위치를 기록합니다. 다음 예제는
+`0 1`부터 시작해 한 바이트짜리 구간 네 개를 출력합니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.regex
+import std.result { Ok, Err }
+
+let mem = arena()
+defer release(mem)
+let re = regex.static_compile(mem, "a.*z|a")
+let original = regex.find_all(re, "aaaa")
+let matches = match regex.indexed(mem, original) {
+    Ok(cursor) => cursor
+    Err(_) => original
+}
+for hit in matches { println(hit.start, hit.end) }
+```
+
+`find_all`, `find_overlapping`, `scan_nfc`, `look_matches`가 돌려준 커서를
+넘기세요. 일부를 읽은 커서도 쓸 수 있고 원래 커서는 그대로 남습니다.
+아레나와 프로그램, 검색기, 입력의 수명을 유지하세요. 이미 인덱스가
+있는 커서는 그대로 돌려줍니다. 첫 결과만 필요하다면 일반 커서가 좋습니다.
+
+고정된 패턴에서 인덱스를 만들고 모든 일치 구간을 읽는 시간은 결과가
+겹쳐도 입력 길이에 선형으로 비례합니다. 역방향 계산은 끝 위치 두 행을
+유지합니다. 문자를 소비하지 않는 명령을 각 시작점에서 우선순위대로
+따라가므로 `(a?)*`처럼 빈 입력을 받아들이는 반복도 같은 결과를 냅니다.
+`next_captures`와 `next_extract`는 실제 경계 문맥을 유지하며 선택된 구간을
+다시 읽습니다. 추가 작업량은 구간 길이의 합에 비례하므로 캡처가 겹치면
+입력 길이의 제곱에 비례할 수 있습니다.
+
+인덱스는 검색 대상 한 바이트당 4바이트와 마지막 경계용 4바이트를
+유지합니다. 정규화 검색은 정규화된 입력을 기준으로 계산합니다.
+표를 할당하기 전에 크기 한도 64 MiB와 명령 및 문자 범위 검사 횟수의
+보수적 상한 134,217,728회를 확인합니다. `Err`이면 원래 커서로 계속
+검색할 수 있습니다. `jihoop run --offline -O3 bench/regex_index.jhp`로
+두 방식의 시간을 비교해 보세요.
+
 ## 일치 여부를 반복해서 확인할 때 캐시 쓰기
 
 일치 여부만 필요할 때는 `lazy_dfa`로 한 번 계산한 상태 전이를 재사용할
