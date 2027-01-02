@@ -96,12 +96,18 @@ fn follows_import(code: str, first: i64) -> bool {
     start >= 0 && start < end && end < first && end <= code.len && code[start..end] == "import"
 }
 
+// A range such as 0..std.math.n ends the path at std.
+fn previous_dot(code: str, at: i64) -> i64 {
+    let dot = prev_space(code, at) - 1
+    if dot < 0 || dot >= code.len || code[dot] != '.' || (dot > 0 && code[dot - 1] == '.') { return -1 }
+    dot
+}
+
 // Record plain names from right to left. Module imports consume them
 // in source order. Do not guess the type of an arbitrary expression.
 fn receiver(q: *Query, code: str, first: i64) -> bool {
-    var dot = prev_space(code, first) - 1
-    if dot < 0 || dot >= code.len || code[dot] != '.' || (dot > 0 && code[dot - 1] == '.') { return true }
-    while true {
+    var dot = previous_dot(code, first)
+    while dot >= 0 {
         let stop = prev_space(code, dot)
         let start = prev_word(code, stop)
         if start < 0 || start >= stop || stop > code.len { return false }
@@ -114,13 +120,13 @@ fn receiver(q: *Query, code: str, first: i64) -> bool {
         q.receiver = code[start..stop]
         q.qualifiers[n] = q.receiver
         q.remaining += 1
-        dot = prev_space(code, start) - 1
-        if dot < 0 || dot >= code.len || code[dot] != '.' {
+        dot = previous_dot(code, start)
+        if dot < 0 {
             q.importing = follows_import(code, start)
             return !q.importing || q.remaining == 1
         }
     }
-    false
+    true
 }
 
 fn active(q: *Query, code: str) -> bool {
@@ -325,6 +331,57 @@ fn parameters(q: *Query, s: *Stream, finding: bool) {
     }
 }
 
+fn group_start(q: *Query, code: str, depth: i64, kind: u8) -> i64 {
+    if depth < 0 || depth >= q.depth || depth >= q.opens.len { return -1 }
+    let at = q.opens[depth]
+    if at < 0 || at >= code.len || code[at] != kind { return -1 }
+    at
+}
+
+// A for header belongs to the enclosing block. Match its own open body
+// before hiding the receiver, including a comprehension's filter and value.
+fn loop_shadows(q: *Query, s: *Stream, depth: i64) -> bool {
+    var look = *s
+    let first = read(&look)
+    if first.kind != Word || first.start >= s.end || first.text == "as" { return false }
+    var matches = first.text == q.receiver
+    var next = read(&look)
+    if next.text == "," {
+        let second = read(&look)
+        if second.kind != Word { return false }
+        matches = matches || second.text == q.receiver
+        next = read(&look)
+    }
+    if !matches || next.text != "in" { return false }
+    let code = s.code
+    let array = group_start(q, code, depth - 1, '[') >= 0
+    let body = group_start(q, code, depth, '{')
+    if !array && body < 0 { return false }
+    // The iterable or a range bound can itself be a block or a conditional.
+    var needs_value = true
+    var branch = false
+    while look.pos < q.at {
+        let t = read(&look)
+        if t.text.len == 0 || t.start >= q.at || t.depth < depth { break }
+        if t.depth != depth { continue }
+        if t.text == ";" || t.text == "for" { break }
+        if array && !needs_value {
+            if t.text == "if" { return true }
+            if t.text == "=" {
+                let arrow = peek(&look)
+                if arrow.start == look.pos && arrow.text == ">" { return true }
+            }
+        }
+        if needs_value && (t.text == "if" || t.text == "match") { branch = true }
+        if t.text == "{" {
+            if !array && !needs_value && !branch { return t.start == body }
+            branch = false
+        }
+        needs_value = t.text == "." || t.text == "=" || t.text == "else"
+    }
+    false
+}
+
 fn find_owner(q: *Query, code: str) {
     var stream = tokens(code)
     while stream.pos < q.at {
@@ -334,6 +391,8 @@ fn find_owner(q: *Query, code: str) {
         if t.text == "fn" && t.depth == 0 {
             read(&stream);
             parameters(q, &stream, true)
+        } else if t.text == "for" && loop_shadows(q, &stream, t.depth) {
+            q.owner = Owner { module: "", name: "-" }
         } else if t.text == "var" || t.text == "let" || t.text == "const" {
             let name = read(&stream)
             if name.text == q.receiver && name.start < q.at {
