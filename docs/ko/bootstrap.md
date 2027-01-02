@@ -141,10 +141,29 @@ Jihoop 소스를 x86-64와 AArch64용으로 각각 `-O3` 빌드한 뒤 압축을
 빌드 옵션 차이, 변환 오류로도 불일치가 생길 수 있습니다. 입력 소스에서
 만든 코드를 실행하므로 출처가 불확실할 때는 격리된 환경을 사용하세요.
 
-개발 중에는 `out/jihoop build verify_ddc` 또는 선택 테스트인
-`out/jihoop test ddc/seeds`로도 검사할 수 있습니다. 비교 대상 컴파일러에 의존하지 않고
-검증하려면 셸 명령을 직접 실행하세요. 일반 빌드와 릴리스 CI는
-기존대로 이웃 저장소 없이 동작합니다.
+`out/jihoop build verify_ddc`와 `out/jihoop test ddc/seeds`는 저장소에
+포함된 시드를 검사합니다. 컴파일러를 수정하면 새 실행 파일과 기존 시드가
+달라질 수 있습니다.
+
+## 개발 중인 컴파일러 비교하기
+
+[`verify --all`을 지원하는 jihoop-boot 버전](https://github.com/jihoop-lang/jihoop-boot/tree/274ae5f4f50479d2019db4919208b10aa451ed16)을
+검토한 뒤 이 저장소 옆에 두고 실행하세요.
+
+```sh
+./bootstrap/stage1
+out/jihoop test --offline --timeout-ms 300000 ddc/current
+```
+
+이 선택 테스트는 현재 소스로 리눅스 x86-64, 리눅스 AArch64, 윈도우 x86-64,
+macOS AArch64, 웹어셈블리용 컴파일러를 각각 `-O3`로 빌드해 테스트 전용
+디렉터리에 둡니다. C 부트스트랩으로도 다섯 실행 파일을 독립적으로 빌드해
+모든 바이트를 비교합니다. 기존 시드는 그대로 유지합니다.
+
+테스트 실행기는 로컬 Jihoop 컴파일러를 사용합니다. 이 컴파일러에 의존하지 않고
+검증하려면 압축을 푼 실행 파일 다섯 개를 한 디렉터리에 두고
+`../jihoop-boot/verify --all . /path/to/candidates`를 직접 실행하세요.
+일반 빌드와 릴리스 CI는 이웃 저장소 없이 동작합니다.
 
 ## 릴리스 재현하기
 

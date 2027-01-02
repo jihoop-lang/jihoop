@@ -142,10 +142,29 @@ different options or a translation bug can also cause a mismatch.
 The check runs code built from the supplied sources. Use an isolated
 environment when reviewing unfamiliar inputs.
 
-`out/jihoop build verify_ddc` and the optional `out/jihoop test ddc/seeds` run the
-same comparison for development. Use the direct shell command to keep
-the compiler being verified outside the trust chain. Ordinary builds and release CI
-do not require the sibling checkout.
+`out/jihoop build verify_ddc` and `out/jihoop test ddc/seeds` check the
+bundled seeds. After a compiler change the new images may legitimately
+differ from those seeds.
+
+## Comparing a development build
+
+With a reviewed [jihoop-boot checkout that supports `verify --all`](https://github.com/jihoop-lang/jihoop-boot/tree/274ae5f4f50479d2019db4919208b10aa451ed16)
+beside this repository, run
+
+```sh
+./bootstrap/stage1
+out/jihoop test --offline --timeout-ms 300000 ddc/current
+```
+
+This optional test builds the current compiler at `-O3` in a private test
+directory for Linux x86-64, Linux AArch64, Windows x86-64, macOS AArch64
+and WebAssembly. The C bootstrap independently rebuilds all five images
+and compares every byte. The test leaves the seeds unchanged.
+
+The test runner uses the local Jihoop compiler. To keep it outside the
+trust chain, run `../jihoop-boot/verify --all . /path/to/candidates`
+directly with the five uncompressed images. Ordinary builds and release
+CI do not require the sibling checkout.
 
 ## Reproducing the release
 
