@@ -67,6 +67,8 @@ struct Query {
     right: str
     receiver: str
     receiver_start: i64
+    last_comment: i64
+    before_comment: i64
     qualifiers: [MODULE_DEPTH]str
     remaining: i64
     call: str
@@ -94,25 +96,31 @@ fn prev_space(code: str, at: i64) -> i64 {
     i
 }
 
-fn follows_import(code: str, first: i64) -> bool {
-    let end = prev_space(code, first)
-    let start = prev_word(code, end)
-    start >= 0 && start < end && end < first && end <= code.len && code[start..end] == "import"
-}
-
-// A range such as 0..std.math.n ends the path at std.
-fn previous_dot(code: str, at: i64) -> i64 {
-    let dot = prev_space(code, at) - 1
-    if dot < 0 || dot >= code.len || code[dot] != '.' || (dot > 0 && code[dot - 1] == '.') { return -1 }
-    dot
+// The forward scan already knows the last gap containing comments. Use
+// the same lexer for earlier gaps, since a backwards search for delimiters
+// cannot distinguish nested comments from the contents of a string.
+fn before(q: *Query, code: str, at: i64) -> i64 {
+    let stop = prev_space(code, at)
+    if stop <= 0 || stop > q.last_comment || at > code.len { return stop }
+    if at >= q.last_comment { return q.before_comment }
+    if stop == at && code[stop - 1] != '/' { return stop }
+    var look = tokens(code[..at])
+    var end = 0
+    while look.pos < at {
+        let t = read(&look)
+        if t.text.len == 0 { break }
+        end = look.pos
+    }
+    end
 }
 
 // Record plain names from right to left. Module imports consume them
-// in source order. Do not guess the type of an arbitrary expression.
+// in source order. A range such as 0..std.math.n ends the path at std.
 fn receiver(q: *Query, code: str, first: i64) -> bool {
-    var dot = previous_dot(code, first)
-    while dot >= 0 {
-        let stop = prev_space(code, dot)
+    var end = before(q, code, first)
+    while end > 0 && end <= code.len && code[end - 1] == '.' {
+        if end > 1 && code[end - 2] == '.' { break }
+        let stop = before(q, code, end - 1)
         let start = prev_word(code, stop)
         if start < 0 || start >= stop || stop > code.len { return false }
         let n = q.remaining
@@ -125,21 +133,26 @@ fn receiver(q: *Query, code: str, first: i64) -> bool {
         q.receiver_start = start
         q.qualifiers[n] = q.receiver
         q.remaining += 1
-        dot = previous_dot(code, start)
-        if dot < 0 {
-            q.importing = follows_import(code, start)
-            return !q.importing || q.remaining == 1
-        }
+        end = before(q, code, start)
     }
-    true
+    let start = prev_word(code, end)
+    q.importing = start >= 0 && start < end && end < first && first <= code.len && code[start..end] == "import"
+    !q.importing || q.remaining <= 1
 }
 
 fn active(q: *Query, code: str) -> bool {
     var stream = tokens(code)
+    var previous = 0
     while true {
         let t = token(&stream)
         if t.text.len == 0 { break }
         if (t.kind == Literal || t.kind == Comment) && stream.pos == code.len { return false }
+        if t.kind == Comment {
+            q.last_comment = stream.pos
+            q.before_comment = previous
+            continue
+        }
+        previous = stream.pos
         if t.kind != Symbol { continue }
         let i = t.depth
         if t.text == "(" || t.text == "[" || t.text == "{" {
@@ -157,7 +170,7 @@ fn call_site(q: *Query, code: str) -> bool {
         if j < 0 || j >= q.opens.len { return false }
         let open = q.opens[j]
         if open < 0 || open >= code.len || code[open] != '(' { continue }
-        let stop = prev_space(code, open)
+        let stop = before(q, code, open)
         let first = prev_word(code, stop)
         if first < 0 || first >= stop || stop > code.len { continue }
         q.call = code[first..stop]
@@ -186,7 +199,6 @@ fn locate(q: *Query, code: str) -> bool {
     let first = prev_word(code, at)
     if first < 0 || first > at { return false }
     if !receiver(q, code, first) { return false }
-    if q.receiver.len == 0 { q.importing = follows_import(code, first) }
     if first == at && q.receiver.len == 0 && !q.importing {
         if !call_site(q, code) { return false }
     } else if !split_word(q, code, first) { return false }
