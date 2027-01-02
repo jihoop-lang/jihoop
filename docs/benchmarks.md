@@ -409,37 +409,39 @@ taskset -c 4 out/json-fields
 [This benchmark](../bench/move.jhp) shifts a byte range one place to
 the right with `std.bytes.move_within`, as when inserting a character.
 After timing each batch it checks every byte. The table compares
-`36250a0a` with `8d60f683`. Each cell gives the elapsed time for all
+`36250a0a` with `4579dcce`. Each cell gives the elapsed time for all
 calls in one batch, in milliseconds.
 
 | Bytes per move | Calls | `-O0` (ms) | `-O3` (ms) |
 | ---: | ---: | ---: | ---: |
-| 1 | 127,101 | 1.833 → 1.444 | 0.544 → 0.571 |
-| 7 | 107,547 | 3.275 → 3.245 | 0.818 → 1.060 |
-| 8 | 104,858 | 2.799 → 1.695 | 0.739 → 0.887 |
-| 9 | 102,301 | 2.963 → 2.255 | 0.878 → 0.830 |
-| 32 | 65,537 | 4.920 → 1.833 | 1.377 → 0.643 |
-| 63 | 44,151 | 6.598 → 2.237 | 1.658 → 0.591 |
-| 256 | 14,564 | 8.432 → 1.313 | 2.027 → 0.329 |
-| 1,024 | 3,972 | 8.056 → 1.372 | 2.091 → 0.282 |
-| 65,536 | 64 | 8.321 → 1.409 | 2.130 → 0.271 |
-| 1,048,576 | 4 | 9.280 → 1.194 | 2.080 → 0.274 |
+| 1 | 127,101 | 1.726 → 1.055 | 0.830 → 0.578 |
+| 7 | 107,547 | 2.959 → 2.873 | 1.112 → 1.070 |
+| 8 | 104,858 | 2.937 → 1.697 | 1.176 → 0.827 |
+| 9 | 102,301 | 3.277 → 1.803 | 1.185 → 0.787 |
+| 32 | 65,537 | 5.221 → 1.381 | 1.679 → 0.629 |
+| 63 | 44,151 | 5.995 → 1.784 | 2.025 → 0.628 |
+| 256 | 14,564 | 7.755 → 1.150 | 2.506 → 0.355 |
+| 1,024 | 3,972 | 8.503 → 0.949 | 2.571 → 0.302 |
+| 65,536 | 64 | 8.057 → 1.070 | 2.594 → 0.288 |
+| 1,048,576 | 4 | 7.927 → 1.043 | 2.619 → 0.286 |
 
-Reading eight bytes at a time helped most on long overlaps. At `-O3`
-the extra setup cost more for seven and eight bytes. For 32 bytes and
-above, the new version finished sooner in all [11 pairs](../bench/results/checked-programs/move-8d60f683.tsv)
+The [first implementation](../bench/results/checked-programs/move-8d60f683.tsv)
+added overhead for short moves. The revised code checks both offsets against
+the same limit and copies one byte directly. The difference was small for
+seven bytes, with 17 of 21 faster pairs at `-O3`. At the tested sizes of
+32 bytes and above, the new code finished sooner in [all 21 pairs](../bench/results/checked-programs/move-4579dcce.tsv)
 at both optimization levels. These results cover right shifts by one byte.
 
 On 2 January 2027 we used CPU 2 of an AMD EPYC 9V74 on x86-64 Linux.
-To repeat the comparison, build both programs from `8d60f683` as below.
+To repeat the comparison, build both programs from `4579dcce` as below.
 Use the first run for warmup, then alternate the order of the two binaries
-for 11 pairs per level. Each program reports a median of seven timed
-batches after a warmup batch. The table shows the median of the 11 reports.
+for 21 pairs per level. Each program reports a median of seven timed
+batches after a warmup batch. The table shows the median of the 21 reports.
 
 ```sh
 ./bootstrap/stage1
 dir=$(mktemp -d out/move.XXXXXXXX)
-for rev in 36250a0a 8d60f683; do
+for rev in 36250a0a 4579dcce; do
   mkdir "$dir/$rev"
   git archive "$rev" lib | tar -xf - -C "$dir/$rev"
   for opt in -O0 -O3; do
