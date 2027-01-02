@@ -1,0 +1,153 @@
+import "../testing/cli.jhp" { failure, scratch, stdout, success }
+import std.arena { Arena, arena, release }
+import std.option { Some }
+import std.regex as rx
+import std.regex { static_pattern as image }
+import std.result { Ok, Err }
+import std.slice { clone }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { contains }
+
+fn read(mem: *Arena, data: str) -> *rx.Regex {
+    match rx.load(mem, data) {
+        Ok(re) => re
+        Err(e) => { fail(e.message); null }
+    }
+}
+
+fn encode(mem: *Arena, re: *rx.Regex) -> str {
+    match rx.encode(mem, re) {
+        Ok(bytes) => bytes
+        Err(e) => { fail(e.message); "" }
+    }
+}
+
+const PATTERN = `(?m)^(?<팀>[\p{Letter}_-]+):(?<count>\d{1,4})\b$`
+const COMPILED = image(PATTERN)
+struct Row { 팀: str, count: u16 }
+
+// Resolve aliases, named constants and pipeline calls to the real intrinsic.
+pub fn test_constants(ctx: *Context) {
+    let mem = ctx.mem
+    let text = "x\n서울:042\nY"
+    let re = rx.static_compile(mem, PATTERN)
+    expect(rx.is_match(re, text))
+    expect(!rx.full_match(re, text))
+    expect_equal(rx.group_index(re, "팀"), Some(1))
+    expect_equal(encode(mem, re), COMPILED)
+    expect_equal((PATTERN |> rx.static_pattern), COMPILED)
+    expect_equal(rx.find(read(mem, COMPILED), text), rx.find(re, text))
+    match rx.static_extract(Row, mem, PATTERN, text) {
+        Ok(row) => { expect_equal(row.팀, "서울"); expect_equal(row.count, 42u16) }
+        Err(e) => { fail(e.message) }
+    }
+}
+
+// Rebuild the whole graph in the destination arena, including class lists and names.
+pub fn test_roundtrip(ctx: *Context) {
+    for raw in [`\A(?<name>[\p{L}a-z0-9_\S\P{Nd}]{2,5})\z`, `(a|ab)*?(b?)`,
+                `(?i:sK)(?s:.)(?-i:[^X])`, `(\X)(\X*)`, `\0|\B|^.*$`, "", "한\0글"] {
+        let pattern = str(raw)
+        let scratch_mem = arena()
+        let re = match rx.compile(scratch_mem, pattern) {
+            Ok(re) => re
+            Err(e) => { fail(e.message); return }
+        }
+        let image1 = encode(scratch_mem, re)
+        let copy = read(ctx.mem, image1)
+        let image2 = encode(ctx.mem, copy)
+        expect_equal(image1, image2)
+        release(scratch_mem)
+        if let Ok(reference) = rx.compile(ctx.mem, pattern) {
+            expect_equal(rx.group_count(copy), rx.group_count(reference))
+            expect_equal(rx.group_name(copy, 1), rx.group_name(reference, 1))
+            for input in ["aabb", "한\0글", "👩‍💻👍🏽", "서울", "ſK\nx", "AB_9", "\xff", "á", ""] {
+                expect_equal(rx.captures(ctx.mem, copy, input), rx.captures(ctx.mem, reference, input))
+                expect_equal(rx.full_captures(ctx.mem, copy, input), rx.full_captures(ctx.mem, reference, input))
+            }
+        }
+    }
+}
+
+fn reject(mem: *Arena, bytes: str) {
+    match rx.load(mem, bytes) {
+        Ok(_) => { fail("accepted an invalid image") }
+        Err(e) => { expect(0 <= e.offset <= bytes.len) }
+    }
+}
+
+fn corrupt(mem: *Arena, image: str, i: i64) {
+    let copy = clone(u8, mem, image)
+    if i < 0 || i >= copy.len { fail("offset outside image"); return }
+    copy[i] = 255u8
+    reject(mem, str(copy))
+}
+
+// Truncated records, unknown instructions, invalid class and capture indices.
+pub fn test_reject(ctx: *Context) {
+    let mem = ctx.mem
+    for i in 0..COMPILED.len { reject(mem, str(COMPILED[..i])) }
+    reject(mem, format(mem, f"{COMPILED}!"))
+    reject(null, COMPILED)
+    let plain = image("z")
+    for i in [0, 3, 5, 6, 8, 10, 12, 15, 17, 19, 22] { corrupt(mem, plain, i) }
+    let capture = image("(?<a>.)")
+    corrupt(mem, capture, 14)
+    corrupt(mem, capture, capture.len - 1)
+    let property = image(`\p{L}`)
+    corrupt(mem, property, 16)
+    corrupt(mem, property, property.len - 1)
+    let branch = image("a|b")
+    corrupt(mem, branch, branch.len - 1)
+    if let Ok(_) = rx.encode(mem, null) { fail("expected a compiled pattern") }
+}
+
+// Inspect the unoptimized program, including the WASI backend's 32-bit layout.
+pub fn test_core(ctx: *Context) {
+    scratch(ctx)
+    let src = `import std.arena { arena, release }
+import std.regex
+let mem = arena()
+defer release(mem)
+println(regex.full_match(regex.static_compile(mem, "[0-9]+"), "42"))`
+    for arch in ["x86_64", "wasm32"] {
+        let core = stdout(ctx, ["emit-core", "-O0", "--target", str(arch), "-e", src])
+        expect(contains(core, "fn read_image ("))
+        expect(!contains(core, "fn parse_regex ("))
+        expect(!contains(core, "fn expression ("))
+    }
+    success(ctx, ["run", "-O3", "-e", src], "true\n")
+}
+
+// Report original literal locations through UTF-8, escapes, aliases and named constants.
+pub fn test_diagnostics(ctx: *Context) {
+    scratch(ctx)
+    failure(ctx, ["check", "-e", "import std.regex\nlet p = regex.static_pattern(\"한\\\\d(\")"],
+        1, "<eval>:2:37: error: invalid regex at pattern byte 5: unclosed group")
+    failure(ctx, ["check", "-e", `import std.regex { static_pattern as checked }
+const BAD = "서울("
+const BLOB = checked(BAD)`], 1, "<eval>:2:20: error: invalid regex at pattern byte 6")
+    failure(ctx, ["check", "-e", `import std.regex
+import std.arena { arena }
+struct Row { id: u64, age: u8 }
+let row = regex.static_extract(Row, arena(), "(?<id>.)", "4")`], 1, "regex has no capture for field age")
+    failure(ctx, ["check", "-e", `import std.regex
+fn checked(p: str) -> str { regex.static_pattern(p) }
+println(checked("x"))`], 1, "expected a literal regex pattern or named text constant")
+    failure(ctx, ["check", "-e", "import std.regex\nlet f = regex.static_pattern"], 1,
+        "call a static regex function directly")
+}
+
+// Ordinary dynamic compilation and unrelated functions keep their runtime semantics.
+pub fn test_identity(ctx: *Context) {
+    scratch(ctx)
+    success(ctx, ["run", "-e", `import std.regex
+import std.arena { arena, release }
+import std.result { Err }
+fn static_pattern(pattern: str) -> str { pattern }
+let mem = arena()
+defer release(mem)
+let pattern = static_pattern("서울(")
+if let Err(e) = regex.compile(mem, pattern) { println(pattern, e.offset) }`], "서울( 6\n")
+}

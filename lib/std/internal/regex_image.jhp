@@ -1,0 +1,236 @@
+// JRX1 stores instruction numbers and scalar predicates, never pointers
+// or mutable queues. The same image runs on native and 32-bit WASI targets.
+// This private encoding may change with the Unicode tables and the VM.
+import "../arena.jhp" { Buffer, arena, release }
+import "../hashmap.jhp" as image_map
+
+fn image_word(out: *Buffer, n: i64) {
+    put_byte(out, n)
+    put_byte(out, n >> 8)
+}
+
+fn image_scalar(out: *Buffer, cp: i64) {
+    image_word(out, cp)
+    put_byte(out, cp >> 16)
+}
+
+fn image_class(out: *Buffer, head: *Range) {
+    var count = 0
+    var r = head
+    while r != null { count += 1; r = r.next }
+    image_word(out, count)
+    r = head
+    while r != null {
+        if r.shortcut != 0 { put_byte(out, r.shortcut as i64) }
+        else if r.property != 0 {
+            put_byte(out, if r.property > 0 { 'p' } else { 'P' })
+            image_word(out, if r.property > 0 { r.property } else { -r.property })
+        } else {
+            put_byte(out, '-')
+            image_scalar(out, r.low)
+            image_scalar(out, r.high)
+        }
+        r = r.next
+    }
+}
+
+// Repeated classes reuse their ranges. The table keeps an expression
+// such as [a very long list]{1000} proportional to the compiled graph.
+fn write_image(mem: *Arena, re: *Regex) -> Result(str, RegexError) {
+    if mem == null || re == null || re.code == null {
+        return Err(RegexError { offset: 0, message: "expected an arena and a compiled pattern" })
+    }
+    let scratch = arena()
+    defer release(scratch)
+    let ids = image_map.new(*Range, i64, scratch, fn p => (p as i64) >> 3, fn(a, b) => a == b)
+    let classes = vec.new(*Range, scratch)
+    let code = re.code
+    for pc in code.steps {
+        match pc.op {
+            Class(head, _) => {
+                if let None = image_map.get(ids, head) {
+                    image_map.put(ids, head, classes.len)
+                    vec.push(classes, head)
+                }
+            }
+            _ => {}
+        }
+    }
+    let out = buffer(mem)
+    append(out, "JRX1")
+    image_word(out, code.steps.len)
+    image_word(out, code.entry.id)
+    image_word(out, code.groups)
+    image_word(out, classes.len)
+    for i in 1..=code.groups {
+        match group_name(re, i) {
+            None => { image_word(out, 0) }
+            Some(name) => { image_word(out, name.len); append(out, name) }
+        }
+    }
+    for head in vec.view(classes) { image_class(out, head) }
+    for pc in code.steps {
+        put_byte(out, pc.flags)
+        image_word(out, if pc.first == null { 0 } else { pc.first.id })
+        match pc.op {
+            Accept => { put_byte(out, '!') }
+            Fork => { put_byte(out, '|'); image_word(out, pc.alternate.id) }
+            Save(i) => { put_byte(out, '('); put_byte(out, i) }
+            StartText => { put_byte(out, 'A') }
+            EndText => { put_byte(out, 'z') }
+            Begin => { put_byte(out, '^') }
+            End => { put_byte(out, '$') }
+            Boundary(yes) => { put_byte(out, if yes { 'b' } else { 'B' }) }
+            Cluster => { put_byte(out, 'X') }
+            ClusterTail => { put_byte(out, 'x') }
+            Dot => { put_byte(out, '.') }
+            Literal(cp) => { put_byte(out, '='); image_scalar(out, cp) }
+            Class(head, negative) => {
+                put_byte(out, if negative { ']' } else { '[' })
+                if let Some(index) = image_map.get(ids, head) { image_word(out, index) }
+            }
+        }
+    }
+    Ok(str(view(out)))
+}
+
+struct ImageReader { data: str, pos: i64, failed: bool }
+
+fn image_byte(r: *ImageReader) -> i64 {
+    let data = r.data
+    let i = r.pos
+    if i < 0 || i >= data.len { r.failed = true; return 0 }
+    r.pos = i + 1
+    data[i] as i64
+}
+
+fn read_word(r: *ImageReader) -> i64 {
+    let low = image_byte(r)
+    low | (image_byte(r) << 8)
+}
+
+fn read_scalar(r: *ImageReader) -> i64 {
+    let low = read_word(r)
+    let cp = low | (image_byte(r) << 16)
+    if cp > 0x10ffff || 0xd800 <= cp <= 0xdfff { r.failed = true }
+    cp
+}
+
+fn bad_image(r: *ImageReader) -> RegexError {
+    RegexError { offset: r.pos, message: "invalid compiled regex image" }
+}
+
+fn read_names(mem: *Arena, r: *ImageReader, groups: i64) -> Result([]str, RegexError) {
+    let names = alloc_slice(str, mem, groups + 1)
+    let data = r.data
+    for i in 1..names.len {
+        let n = read_word(r)
+        if r.failed || n > 256 { return Err(bad_image(r)) }
+        if n == 0 { continue }
+        let start = r.pos
+        let end = start + n
+        if start < 0 || end < start || end > data.len { return Err(bad_image(r)) }
+        let name = str(data[start..end])
+        if name_end(name, 0) != n { return Err(bad_image(r)) }
+        for other in names { if name == other { return Err(bad_image(r)) } }
+        names[i] = str(clone(u8, mem, name))
+        r.pos = end
+    }
+    Ok(names)
+}
+
+fn read_class(mem: *Arena, r: *ImageReader, budget: *i64) -> Result(*Range, RegexError) {
+    let n = read_word(r)
+    if n < 1 || n > *budget { return Err(bad_image(r)) }
+    *budget -= n
+    var head: *Range = null
+    var tail: *Range = null
+    for _ in 0..n {
+        let tag = image_byte(r) as u8
+        let item = alloc_one(Range, mem)
+        if tag == '-' {
+            item.low = read_scalar(r)
+            item.high = read_scalar(r)
+            if item.low > item.high { return Err(bad_image(r)) }
+        } else if tag == 'p' || tag == 'P' {
+            let id = read_word(r)
+            if !ucdre.valid_property(id) { return Err(bad_image(r)) }
+            item.property = if tag == 'p' { id } else { -id }
+        } else {
+            let k = ascii_lower(tag)
+            if k != 'w' && k != 'd' && k != 's' { return Err(bad_image(r)) }
+            item.shortcut = tag
+        }
+        if r.failed { return Err(bad_image(r)) }
+        if tail == null { head = item } else { tail.next = item }
+        tail = item
+    }
+    Ok(head)
+}
+
+fn read_op(r: *ImageReader, tag: u8, groups: i64, classes: []*Range) -> Result(Op, RegexError) {
+    if tag == '!' { return Ok(Accept) }
+    if tag == '|' { return Ok(Fork) }
+    if tag == '(' {
+        let index = image_byte(r)
+        if index >= 2 * groups { return Err(bad_image(r)) }
+        return Ok(Save(index))
+    }
+    if tag == 'A' { return Ok(StartText) }
+    if tag == 'z' { return Ok(EndText) }
+    if tag == '^' { return Ok(Begin) }
+    if tag == '$' { return Ok(End) }
+    if tag == 'b' || tag == 'B' { return Ok(Boundary(tag == 'b')) }
+    if tag == 'X' { return Ok(Cluster) }
+    if tag == 'x' { return Ok(ClusterTail) }
+    if tag == '.' { return Ok(Dot) }
+    if tag == '=' { return Ok(Literal(read_scalar(r))) }
+    if tag == '[' || tag == ']' {
+        let index = read_word(r)
+        if index >= 0 && index < classes.len { return Ok(Class(classes[index], tag == ']')) }
+    }
+    Err(bad_image(r))
+}
+
+// Validate every target before linking it. Queue capacities are recomputed
+// from decoded instructions, never read from the image.
+fn read_image(mem: *Arena, data: str) -> Result(*Program, RegexError) {
+    var r = ImageReader { data, pos: 0, failed: false }
+    if mem == null || data.len < 12 || data[..4] != "JRX1" { return Err(bad_image(&r)) }
+    r.pos = 4
+    let count = read_word(&r)
+    let entry = read_word(&r)
+    let groups = read_word(&r)
+    let sets = read_word(&r)
+    if count < 1 || count > MAX_STEPS || entry < 0 || entry >= count ||
+        groups > MAX_GROUPS || sets > count || data.len - r.pos < 4 * count {
+        return Err(bad_image(&r))
+    }
+    let names = read_names(mem, &r, groups)?
+    var budget = MAX_PATTERN
+    let classes = alloc_slice(*Range, mem, sets)
+    for i in 0..classes.len { classes[i] = read_class(mem, &r, &budget)? }
+    var code = zeroed(Builder)
+    let steps = alloc_slice(Step, mem, count)
+    code.steps = steps
+    for i in 0..steps.len {
+        let flags = image_byte(&r)
+        let first = read_word(&r)
+        let tag = image_byte(&r) as u8
+        if flags > 15 || first < 0 || first >= steps.len || (i == 0) != (tag == '!') {
+            return Err(bad_image(&r))
+        }
+        let op = read_op(&r, tag, groups, classes)?
+        let pc = step(&code, op, &steps[first])
+        pc.flags = flags
+        if tag == '!' { pc.first = null }
+        if tag == '|' {
+            let alternate = read_word(&r)
+            if alternate < 0 || alternate >= steps.len { return Err(bad_image(&r)) }
+            pc.alternate = &steps[alternate]
+        }
+        if r.failed { return Err(bad_image(&r)) }
+    }
+    if r.pos != data.len || entry < 0 || entry >= steps.len { return Err(bad_image(&r)) }
+    Ok(finish_program(mem, &code, &steps[entry], groups, names))
+}
