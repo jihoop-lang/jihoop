@@ -49,6 +49,9 @@ also exports [`Result`, `Ok` and `Err`](../lib/std/result.jhp).
   one or more decimal digits `0` through `9`. Blank text gives `EmptyLine`.
   Malformed text or a null pointer gives `InvalidInteger`. Values outside
   −9223372036854775808 through 9223372036854775807 give `IntegerOutOfRange`.
+- `parse_uint(text)` reads a `u64` from 0 through 18446744073709551615.
+  It follows the same whitespace and digit rules and accepts `+`.
+  A minus sign, even in `"-0"`, gives `InvalidInteger`.
 - `read_line(mem)` keeps a NUL-terminated string in the arena until you
   reset or release it. A blank line yields `Ok("")`. Reaching EOF before
   any bytes yields `Err(EndOfInput)`.
