@@ -172,6 +172,14 @@ symbolic checker tries to prove the remaining obligation. A safe program
 can still be rejected. The [final audit](../compiler/static_bounds.jhp)
 checks the emitted functions again after optimization.
 
+For a chain of helpers, the compiler first visits callees before callers.
+It can use a proven return value immediately. Once every call site has
+been considered, it can also pass tighter input bounds down the chain.
+For example, a caller can pass `n & 1` through several private helpers
+to index a two-element array. Another caller passing an unrestricted
+index would prevent that proof. The analysis alternates directions for
+up to 12 passes, using only established facts on recursive calls.
+
 An inner loop can preserve a check from the current outer iteration.
 For instance, after checking `0 <= i <= rest.len - sep.len`, you can
 compare `rest[..i]` with a string and then take `rest[i + sep.len..]`.

@@ -510,6 +510,12 @@ supply that type. All other results must fit it. If the recursive call
 comes first, write the type as in `fn triangle(n) -> i64 = ...`. For
 two functions that call each other, giving one a result type can be enough.
 
+In a long chain of calls to functions defined later in the file, omitting
+every result type can produce `definition nesting too deep`. The compiler
+may need to check all those bodies to learn the first result type.
+For ordinary functions, write a result type such as `-> i64` on an
+intermediate function or move the called functions above their callers.
+
 ### Return early from a block
 
 Use braces when a calculation needs several steps. What does the

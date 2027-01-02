@@ -503,3 +503,77 @@ fn main(argc: i64) -> i64 {
     rejected(ctx, replace(ctx.mem, source, "i < xs.len", "i <= xs.len"))
     rejected(ctx, replace(ctx.mem, source, "gate(ok, why)", "gate(true, why)"))
 }
+
+fn chain(ctx: *Context, leaf: str, root: str, reverse: bool) -> str {
+    var src = leaf
+    for i in 1..=20 {
+        let step = format(ctx.mem, f"fn step{i}(x: i64) -> i64 = step{i - 1}(x)")
+        src = if reverse { format(ctx.mem, f"{step}\n{src}") } else { format(ctx.mem, f"{src}\n{step}") }
+    }
+    if reverse { format(ctx.mem, f"{root}\n{src}") } else { format(ctx.mem, f"{src}\n{root}") }
+}
+
+// The argument bound goes down to the leaf and its result comes back.
+// Neither direction should depend on the order of declarations.
+pub fn test_both_directions(ctx: *Context) {
+    for reverse in [false, true] {
+        let source = chain(ctx, "fn step0(x: i64) -> i64 { let checked = [7, 9][x]; x }",
+            "fn main(n: i64) -> i64 = [0, 42][step20(n & 1)]", reverse)
+        accepted(ctx, source)
+        jihoop(ctx, ["check", ctx.opt, "--static-safety", "--target", "wasm32", "-e", source])
+        rejected(ctx, replace(ctx.mem, source, "n & 1", "n & 3"))
+        rejected(ctx, replace(ctx.mem, source, "; x }", "; x + 2 }"))
+    }
+}
+
+// A second public entry can supply a different input at the middle of
+// the chain. It must contribute before the first caller narrows the leaf.
+pub fn test_all_entries(ctx: *Context) {
+    let root = `pub fn first(n: i64) -> i64 = step20((n & 3) + 1)
+pub fn second(n: i64) -> i64 = step9((n & 1) + 1)`
+    for reverse in [false, true] {
+        let source = chain(ctx, "fn step0(x: i64) -> i64 = 84 / x", root, reverse)
+        let unsafe = replace(ctx.mem, source, "(n & 1) + 1", "n & 1")
+        for arch in ["x86_64", "wasm32"] {
+            jihoop(ctx, ["check", ctx.opt, "--lib", "--static-safety", "--target", str(arch), "-e", source])
+            expect_command(ctx, [ctx.compiler, "check", ctx.opt, "--lib", "--static-safety", "--target", str(arch),
+                    "-e", unsafe], 1, exact(""), includes("divisor is nonzero"))
+        }
+    }
+}
+
+// A guarded return can reach a remote short-circuit call without
+// spending a full analysis pass at every forwarding wrapper.
+pub fn test_guard_chain(ctx: *Context) {
+    var code: str = `import std.io { fatal }
+fn must0(ok: bool) { if !ok { fatal("invalid") } }`
+    for i in 1..=20 {
+        code = format(ctx.mem, f"{code}\nfn must{i}(ok: bool) {{ must{i - 1}(ok) }}")
+    }
+    let source = format(ctx.mem, f"{code}\nfn main(n: i64) -> i64 {{ must20(n > 0 && n < 2); [0, 42][n] / n }}")
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "n > 0", "n >= 0"))
+    rejected(ctx, replace(ctx.mem, source, "n < 2", "n <= 2"))
+}
+
+// An initially possible call disappears after the caller's flag or
+// callback becomes known. Keep the samples from the other callers.
+pub fn test_disappearing_calls(ctx: *Context) {
+    let direct: str = `fn at(i: i64) -> i64 = [0, 42][i]
+fn optional(take: bool, i: i64) -> i64 {
+    if take { return at(i) }
+    0
+}
+fn main(n: i64) -> i64 = at(n & 1) + optional(false, n)`
+    accepted(ctx, direct)
+    rejected(ctx, replace(ctx.mem, direct, "false", "n > 1"))
+    let indirect: str = `fn at(i: i64) -> i64 = [0, 42][i]
+fn skip(i: i64) -> i64 = 0
+fn invoke(f: fn(i64) -> i64, i: i64) -> i64 = f(i)
+fn main(n: i64) -> i64 {
+    let read: fn(i64) -> i64 = at
+    read(n & 1) + invoke(skip, n)
+}`
+    accepted(ctx, indirect)
+    rejected(ctx, replace(ctx.mem, indirect, "invoke(skip", "invoke(at"))
+}

@@ -1,8 +1,9 @@
 // Closed, direct calls may share inferred word bounds. Begin with every
-// word unrestricted. Each round proves stronger bounds using only the
-// previously established inputs and returns, including through recursion.
+// word unrestricted. Every proof uses only previously established
+// inputs and returns, including through recursion.
 // A cutoff loses precision but cannot introduce an unproved hypothesis.
 struct RangeSummary {
+    body: *Body
     layout: *RangeLayout
     indirect: *Function
     next_target: *RangeSummary
@@ -20,7 +21,8 @@ struct RangeSummary {
     observed: *WordRange
     refines: bool
     dirty: bool
-    sampled: bool
+    scheduled: bool
+    pending_inputs: bool
     // A one-word result can have a caller-relative upper bound.
     upper: i64
     strict: bool
@@ -44,6 +46,7 @@ struct RangeUse {
 
 fn range_signature(a: *Arena, f: *Function) -> *RangeSummary {
     let s = alloc_one(RangeSummary, a)
+    s.body = f.code
     s.dirty = true
     s.inputs = f.code.inputs
     s.outputs = words(f.result)
@@ -335,53 +338,52 @@ fn range_tighter_at(s: *RangeSummary, use: *RangeUse) -> bool {
     false
 }
 
-// Revisit a caller only when its callee proves a stronger result or
-// postcondition. Keep all unchanged call sites when combining inputs.
-fn update_ranges(s: *RangeSummary) -> bool {
-    if s.skip { return false }
-    if !s.open {
-        var seen = 0
-        var use = s.uses
-        while use != null {
-            if use.seen {
-                var j = 0
-                while j < s.inputs {
-                    let bit = 1 << j
-                    if (use.forwarded & bit) == 0 {
-                        if (seen & bit) != 0 { range_union(s.incoming + j, use.args[j], false); }
-                        else { s.incoming[j] = use.args[j]; seen = seen | bit }
-                    }
-                    j += 1
+// Each call contributes the latest complete sample from its caller.
+fn update_range_inputs(s: *RangeSummary) {
+    if s.open || s.inputs == 0 { return }
+    var seen = 0
+    var use = s.uses
+    while use != null {
+        if use.seen {
+            var j = 0
+            while j < s.inputs {
+                let bit = 1 << j
+                if (use.forwarded & bit) == 0 {
+                    if (seen & bit) != 0 { range_union(s.incoming + j, use.args[j], false); }
+                    else { s.incoming[j] = use.args[j]; seen = seen | bit }
                 }
+                j += 1
             }
-            use = use.next
         }
-        if seen != 0 {
-            var k = 0
-            while k < s.inputs {
-                if (seen & (1 << k)) == 0 { s.incoming[k] = full_range() }
-                k += 1
-            }
-            if range_strengthen(s.args, s.incoming, s.inputs) { s.dirty = true }
-        }
+        use = use.next
     }
+    if seen != 0 {
+        var k = 0
+        while k < s.inputs {
+            if (seen & (1 << k)) == 0 { s.incoming[k] = full_range() }
+            k += 1
+        }
+        if range_strengthen(s.args, s.incoming, s.inputs) { s.dirty = true }
+    }
+}
+
+// Publish only after a complete proof, using the already established
+// inputs. A later caller can consume this result in the same sweep.
+fn publish_ranges(s: *RangeSummary) {
     var notify = false
     var after = false
-    if s.sampled {
-        if s.returned {
-            if !s.tail && s.bound != 0 && (s.upper == 0 || (s.upper == s.bound && !s.strict && s.below)) {
-                s.upper = s.bound
-                s.strict = s.below
-                notify = true
-            }
-            if range_strengthen(s.result, s.outgoing, s.outputs) { notify = true }
-            if !s.tail && s.inputs > 0 {
-                after = range_strengthen(s.after, s.observed, s.inputs)
-                if after { s.refines = true }
-            }
-        } else if !s.tail && !s.stops { s.stops = true; notify = true }
-        s.sampled = false
-    }
+    if s.returned {
+        if !s.tail && s.bound != 0 && (s.upper == 0 || (s.upper == s.bound && !s.strict && s.below)) {
+            s.upper = s.bound
+            s.strict = s.below
+            notify = true
+        }
+        if range_strengthen(s.result, s.outgoing, s.outputs) { notify = true }
+        if !s.tail && s.inputs > 0 {
+            after = range_strengthen(s.after, s.observed, s.inputs)
+            if after { s.refines = true }
+        }
+    } else if !s.tail && !s.stops { s.stops = true; notify = true }
     if notify || after {
         var use = s.uses
         while use != null {
@@ -389,7 +391,6 @@ fn update_ranges(s: *RangeSummary) -> bool {
             use = use.next
         }
     }
-    notify || after || s.dirty
 }
 
 fn range_private(f: *Function) -> bool {
@@ -402,13 +403,53 @@ fn range_private(f: *Function) -> bool {
     b != null && !b.public && b.global != null && !b.global.public && b.global.func == f
 }
 
+// Visit dependencies in postorder without recursing on the host stack.
+// Back edges stay in the graph and use the last established summary.
+// The schedule never removes a call site, including indirect targets.
+struct RangeWalk { node: *RangeSummary, edge: *RangeUse }
+
+fn range_postorder(a: *Arena, first: *Function, count: i64) -> **RangeSummary {
+    let order = alloc_array(*RangeSummary, a, count)
+    let stack = alloc_array(RangeWalk, a, count)
+    var length = 0
+    var f = first
+    while f != null {
+        let root = f
+        f = f.next
+        if !root.live || root.code.ranges.scheduled { continue }
+        let s = root.code.ranges
+        s.scheduled = true
+        stack[0] = RangeWalk { node: s, edge: s.calls }
+        var top = 0
+        while top >= 0 {
+            let step = stack + top
+            let edge = step.edge
+            if edge == null {
+                order[length] = step.node
+                length += 1
+                top -= 1
+            } else {
+                step.edge = edge.other
+                let child = edge.callee
+                if child.scheduled { continue }
+                child.scheduled = true
+                top += 1
+                stack[top] = RangeWalk { node: child, edge: child.calls }
+            }
+        }
+    }
+    order
+}
+
 fn infer_ranges(c: *Compiler) {
     let a = arena()
     let work = arena()
+    var count = 0
     var layouts = RangeLayouts { mem: a, left: 8388608 }
     var f = c.funcs
     while f != null {
         if f.live {
+            count += 1
             let s = range_signature(a, f)
             f.code.ranges = s
             s.skip = f.c_declaration
@@ -430,33 +471,38 @@ fn infer_ranges(c: *Compiler) {
         if f.live { range_open_edges(a, f.code, targets, f.c_declaration) }
         f = f.next
     }
-    var pass = 0
-    while pass < 12 {
-        f = c.funcs
-        while f != null {
-            if f.live && f.code.ranges.dirty && !f.code.ranges.skip {
-                let s = f.code.ranges
-                s.dirty = false
-                s.sampled = true
-                s.returned = false
-                s.tail = false
-                var use = s.calls
-                while use != null { use.seen = false; use = use.other }
-                if !prove_ranges(c, f.code, work, &layouts) {
-                    f.code.ranges.skip = true
-                    range_open_edges(a, f.code, targets, true)
-                }
-            }
-            f = f.next
-        }
+    // First establish a conservative sample at every call site before
+    // narrowing any inputs. Later sweeps alternate caller-first for
+    // arguments and callee-first for results and postconditions.
+    let order = range_postorder(a, c.funcs, count)
+    for pass in 0..12 {
         var changed = false
-        f = c.funcs
-        while f != null {
-            if f.live && update_ranges(f.code.ranges) { changed = true }
-            f = f.next
+        for j in 0..count {
+            let s = order[if (pass & 1) == 0 { j } else { count - j - 1 }]
+            if s.skip { continue }
+            if pass > 0 && s.pending_inputs {
+                s.pending_inputs = false
+                update_range_inputs(s)
+            }
+            if !s.dirty { continue }
+            changed = true
+            s.dirty = false
+            s.returned = false
+            s.tail = false
+            var use = s.calls
+            // A previously reached site may disappear on this visit.
+            // Recombine the affected inputs even if no new sample arrives.
+            while use != null {
+                use.seen = false
+                use.callee.pending_inputs = true
+                use = use.other
+            }
+            if !prove_ranges(c, s.body, work, &layouts) {
+                s.skip = true
+                range_open_edges(a, s.body, targets, true)
+            } else { publish_ranges(s) }
         }
         if !changed { break }
-        pass += 1
     }
     f = c.funcs
     while f != null {
