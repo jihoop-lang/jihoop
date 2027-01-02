@@ -149,6 +149,12 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 아직 쓰지 않은 이름을 찾습니다. 철자가 비슷한 후보가 여럿이면 특정 이름을
 추천하지 않습니다.
 
+자주 쓰는 함수를 가져오지 않았다면 `import` 구문도 제안합니다.
+예를 들어 `for part in clusters("한🇰🇷") { println(part) }`에는
+`import std.grapheme { clusters }`를 제안합니다. 이미 이 모듈을 `g`로
+가져왔다면 `g.clusters`를 제안합니다.
+[`jihoop fix`](#수정-제안-미리-보고-적용하기)로 검사에 통과한 수정 내용을 미리 볼 수 있습니다.
+
 `let`으로 선언한 값을 바꾸려 하면 어느 줄의 `let`을 `var`로 고치면 되는지
 알려 줍니다. 함수의 매개변수나 `match` 패턴에서 받은 값을 바꾸고 싶다면
 `var total = count`처럼 복사해서 쓰세요. `if`나 `while`의 조건에서

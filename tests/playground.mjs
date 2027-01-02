@@ -51,15 +51,16 @@ for (const [source, code, en, ko] of [
   const topic = guidance[code]
   assert(topic && topic[0].includes(en) && topic[1].includes(ko), code)
 }
-{
-  const source = 'println(Some(21) |> map(fn n => n * 2) |> value_or(0))'
+for (const [source, suggested, output] of [
+  ['println(Some(21) |> map(fn n => n * 2) |> value_or(0))', 'import std.option { Some, map, value_or }', '42\n'],
+  ['for part in clusters("é한🇰🇷👩🏾‍🚀") { println(part.len) }', 'import std.grapheme { clusters }', '3\n9\n8\n15\n']
+]) {
   const missing = await compile({source, mode: 'check'})
-  const suggested = 'import std.option { Some, map, value_or }'
   assert.equal(missing.error, 1)
   assert(missing.output.includes(suggested), missing.output)
   const fixed = await compile({source: suggested + '\n' + source, mode: 'run'})
   assert.equal(fixed.error, 0, fixed.output)
-  assert.equal(fixed.output, '42\n')
+  assert.equal(fixed.output, output)
 }
 for (const [source, id] of [
   ['print("first")\nlet i = 3\nprintln([42][i])', 'JH1013'],

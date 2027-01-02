@@ -149,6 +149,12 @@ module prefix. In a `match`, the compiler looks for an unused constructor
 of the matched type. If several spellings are equally close, it leaves the
 choice to you.
 
+When an import is missing, Jihoop can suggest one for common helpers.
+For example, `for part in clusters("한🇰🇷") { println(part) }` gets the
+suggestion `import std.grapheme { clusters }`. If you already imported
+that module as `g`, the suggestion is `g.clusters`. Use
+[`jihoop fix`](#preview-and-apply-fixes) to preview a checked patch.
+
 If you update a value declared with `let`, the diagnostic tells you which
 line to change to `var`. For a parameter or a value bound in a `match`
 arm, make a writable copy with `var total = count`. In an `if` or `while`
