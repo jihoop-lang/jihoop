@@ -424,11 +424,15 @@ used for an unannotated function. Use a contract, a verified module,
 `--verified` or a project declaration wherever the proof must remain mandatory.
 
 The ordinary memory analysis follows known pointers through copies,
-branches, fields and direct calls. It can reject a leak on an early
-return, a stale alias, a known null dereference or a buffer too small
-for a verified call. Its summaries have limits. Arbitrary pointer
-arithmetic, external storage, recursive helpers, dynamic tables and
-foreign calls can hide aliases or effects. The programmer must maintain
+branches, fields and direct calls. It keeps pending calls on an explicit
+stack. In a [chain of helpers](../tests/cases/lifetime_paths.jhp),
+the caller can see a release hundreds of functions away even when
+the last helper is defined at the end of the file. The analysis can
+reject a leak on an early return, a stale alias, a known null dereference
+or a buffer too small for a verified call. Its summaries have limits.
+Arbitrary pointer arithmetic, external storage, recursive helpers,
+dynamic tables and foreign calls can hide aliases or effects.
+The programmer must maintain
 the validity and alignment of raw memory, including the storage behind
 `slice_from` and the invariants of mutable containers.
 

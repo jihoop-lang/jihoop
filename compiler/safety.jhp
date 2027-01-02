@@ -425,79 +425,120 @@ fn life_body(c: *Compiler, graph: *Arena, mem: *Arena, body: *Body, releases: bo
     reset_arena(mem)
 }
 
-fn life_summary(c: *Compiler, graph: *Arena, mem: *Arena, f: *Function, depth: i64) {
-    let body = f.code
-    if body == null || body.lifetimes == null { return }
-    let summary = body.lifetimes
-    if summary.complete || summary.visiting { return }
-    if depth > 512 { error(f.name, "memory proof call graph too deep") }
-    summary.visiting = true
-    var relevant = f.result.has_address
-    var releases = false
+// Keep suspended callers in graph storage. The body scan resets its own
+// scratch arena, and a long chain of helpers need not fit on the host stack.
+struct LifeVisit {
+    func: *Function
+    cursor: *Ins
+    relevant: bool
+    releases: bool
+    precise: bool
+    allocated: bool
+}
+
+fn life_pending(f: *Function) -> bool {
+    if f.code == null { return false }
+    let summary = f.code.lifetimes
+    summary != null && !summary.complete && !summary.visiting
+}
+
+fn life_begin(c: *Compiler, f: *Function) -> LifeVisit {
+    f.code.lifetimes.visiting = true
+    var visit = zeroed(LifeVisit)
+    visit.func = f
+    visit.cursor = f.code.first
+    visit.relevant = f.result.has_address
     var param = f.args
     while param != null {
-        if life_node_result(c, param.ty) { relevant = true; releases = true }
+        if life_node_result(c, param.ty) { visit.relevant = true; visit.releases = true }
         param = param.next
     }
     // A take operation can move a guarded handle out of a slot without
     // allocating or releasing anything itself.
-    var precise = life_owner_type(c, f.result)
-    if f.captures != null && f.captures.closure != null { relevant = true; precise = true }
-    var allocated = false
-    var i = body.first
-    while i != null {
-        if i.kind == OP_LOAD || i.kind == OP_STORE || never_returns(i) { relevant = true }
-        if (i.kind == OP_COPY || i.kind == OP_ADDR) && i.signature != null { relevant = true; precise = true }
-        if (i.kind == OP_CALL || i.kind == OP_FUNCTION) && i.func != null && i.func.code != null {
-            let callee = i.func
-            life_summary(c, graph, mem, callee, depth + 1)
-            let child = callee.code.lifetimes
-            if child != null {
-                if child.updates && i.kind == OP_CALL { summary.updates = true }
-                if child.operation != 0 || child.writes || child.spans != null { relevant = true }
-                if child.operation >= NEW_LIST && child.operation <= DROP_TREE { releases = true }
-                if child.operation == HEAP_NEW || child.operation == ARENA_NEW { precise = true; allocated = true }
-                if child.operation == ARENA_RELEASE || child.operation == ARENA_RESET ||
-                    child.operation == ARENA_ABSORB || child.operation == HEAP_FREE {
-                    releases = true
-                }
-                var exit = child.exits
-                while exit != null {
-                    if exit.effects != null { relevant = true; releases = true }
-                    var result = exit.outputs
-                    while result != null {
-                        if result.fresh { relevant = true; precise = true }
-                        result = result.next
-                    }
-                    exit = exit.next
-                }
-            }
-            if symbolic_function(callee) {
-                let law = callee.contract_item.contract.integer
-                if law.resources != null || law.shape != 0 || law.transform != 0 {
-                    relevant = true
-                    precise = true
-                }
-                if law.shape != 0 || law.transform != 0 { releases = true }
-            }
+    visit.precise = life_owner_type(c, f.result)
+    if f.captures != null && f.captures.closure != null { visit.relevant = true; visit.precise = true }
+    visit
+}
+
+fn life_include(visit: *LifeVisit, i: *Ins) {
+    let callee = i.func
+    let child = callee.code.lifetimes
+    if child != null {
+        if child.updates && i.kind == OP_CALL { visit.func.code.lifetimes.updates = true }
+        if child.operation != 0 || child.writes || child.spans != null { visit.relevant = true }
+        if child.operation >= NEW_LIST && child.operation <= DROP_TREE { visit.releases = true }
+        if child.operation == HEAP_NEW || child.operation == ARENA_NEW { visit.precise = true; visit.allocated = true }
+        if child.operation == ARENA_RELEASE || child.operation == ARENA_RESET ||
+            child.operation == ARENA_ABSORB || child.operation == HEAP_FREE {
+            visit.releases = true
         }
-        i = i.next
+        var exit = child.exits
+        while exit != null {
+            if exit.effects != null { visit.relevant = true; visit.releases = true }
+            var result = exit.outputs
+            while result != null {
+                if result.fresh { visit.relevant = true; visit.precise = true }
+                result = result.next
+            }
+            exit = exit.next
+        }
     }
-    if allocated && closed_memory(c, f) {
-        prove_closed_memory(c, f)
-    } else if relevant {
-        life_body(c, graph, mem, body, releases, precise || releases)
+    if symbolic_function(callee) {
+        let law = callee.contract_item.contract.integer
+        if law.resources != null || law.shape != 0 || law.transform != 0 {
+            visit.relevant = true
+            visit.precise = true
+        }
+        if law.shape != 0 || law.transform != 0 { visit.releases = true }
     }
-    summary.complete = true
-    summary.visiting = false
+}
+
+fn life_summary(c: *Compiler, graph: *Arena, mem: *Arena, root: *Function, stack: *LifeVisit) {
+    if !life_pending(root) { return }
+    stack[0] = life_begin(c, root)
+    var top = 0
+    while top >= 0 {
+        let visit = stack + top
+        let i = visit.cursor
+        if i == null {
+            let f = visit.func
+            if visit.allocated && closed_memory(c, f) {
+                prove_closed_memory(c, f)
+            } else if visit.relevant {
+                life_body(c, graph, mem, f.code, visit.releases, visit.precise || visit.releases)
+            }
+            f.code.lifetimes.complete = true
+            f.code.lifetimes.visiting = false
+            top -= 1
+            continue
+        }
+        if (i.kind == OP_CALL || i.kind == OP_FUNCTION) && i.func != null && i.func.code != null {
+            // Resume at the same instruction after checking its callee.
+            // Back edges keep the facts visible at this point in the walk.
+            if life_pending(i.func) {
+                top += 1
+                stack[top] = life_begin(c, i.func)
+                continue
+            }
+            life_include(visit, i)
+        }
+        if i.kind == OP_LOAD || i.kind == OP_STORE || never_returns(i) { visit.relevant = true }
+        if (i.kind == OP_COPY || i.kind == OP_ADDR) && i.signature != null {
+            visit.relevant = true
+            visit.precise = true
+        }
+        visit.cursor = i.next
+    }
 }
 
 fn check_lifetimes(c: *Compiler) {
     let graph = arena()
     let mem = arena()
+    var count = 0
     var f = c.funcs
     while f != null {
         if f.code != null && f.contract_item == null && !f.code.c_adapter {
+            count += 1
             let summary = alloc_one(LifeSummary, graph)
             f.code.lifetimes = summary
             summary.operation = arena_operation(c, f)
@@ -506,9 +547,11 @@ fn check_lifetimes(c: *Compiler) {
         }
         f = f.next
     }
+    // A function is marked visiting before its dependencies can push it again.
+    let stack = alloc_array(LifeVisit, graph, count)
     f = c.funcs
     while f != null {
-        life_summary(c, graph, mem, f, 0)
+        life_summary(c, graph, mem, f, stack)
         f = f.next
     }
     var address = c.static_functions
