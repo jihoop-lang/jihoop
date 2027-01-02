@@ -944,6 +944,13 @@ println(square(6), square(1.5))
 바꿀 파일마다 검사한 버전을 함께 보냅니다. 편집기는 그사이에 내용이 바뀌었는지
 확인할 수 있습니다. 공개 API는 다른 프로젝트의 사용처도 따로 확인하세요.
 
+서버는 이름을 바꾼 뒤 각 참조가 가리키는 선언도 확인합니다. 예를 들어
+`import "log.jhp" *`로 가져온 `emit`의 이름을 `println`으로 바꿀 때
+기존 `println(42)`가 내장 함수 대신 이름을 바꾼 함수를 호출하게 되면
+서버는 변경을 거절합니다.
+`import "log.jhp" as log`로 가져오면 `log.emit(1)`을 `log.println(1)`로
+바꿔도 `println(42)`는 계속 내장 함수를 호출합니다.
+
 참조나 강조할 위치가 많을 때는 편집기가 `textDocument/references`나
 `textDocument/documentHighlight`에 문자열 또는 정수 `partialResultToken`을
 보낼 수 있습니다. 서버는 `$/progress`로 최대 1,024개씩 순서대로 배열을 보내고

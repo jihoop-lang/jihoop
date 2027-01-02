@@ -933,6 +933,85 @@ pub fn test_versioned_rename(ctx: *Context) {
     expect_equal(l.count(l.field(l.result(c, 3), "documentChanges")), 0)
 }
 
+// Reject a rename that silently changes a builtin in an untouched wildcard importer.
+pub fn test_rename_capture(ctx: *Context) {
+    let lib = l.uri(ctx, "log.jhp")
+    let entry = l.uri(ctx, "main.jhp")
+    let caller: str = "import \"log.jhp\" *\nprintln(42)"
+    let bridge = format(ctx.mem, f"{ctx.tmp}/bridge.jhp")
+    let indirect: str = "import \"log.jhp\" *\npub fn send(n: i64) { println(n) }"
+    write(ctx, bridge, indirect)
+    let c = l.start(ctx, "utf-16", true)
+    l.open_at(c, lib, "pub fn emit(n: i64) {}", 5)
+    l.open_at(c, entry, caller, 3)
+    l.rename(c, 1, lib, 0, 7, "println")
+    l.query(c, 2, "definition", entry, 1, 0)
+    l.rename(c, 3, lib, 0, 7, "log_value")
+    // An unchanged caller can itself be a closed dependency.
+    l.replace(c, entry, 4, "import \"bridge.jhp\" { send }\nsend(42)")
+    l.rename(c, 4, lib, 0, 7, "println")
+    // Applying the unsafe change by hand compiles but redirects the call.
+    l.replace(c, entry, 5, caller)
+    l.replace(c, lib, 6, "pub fn println(n: i64) {}")
+    l.query(c, 5, "definition", entry, 1, 0)
+    l.run(c)
+    l.counts(c, lib, [0, 0])
+    l.counts(c, entry, [0, 0, 0, 0])
+    for id in [1, 4] { expect_equal(l.error(c, id), -32803) }
+    expect_equal(l.result(c, 2).kind, json.NIL)
+    let safe = l.result(c, 3)
+    expect_equal(l.count(l.field(safe, "documentChanges")), 1)
+    l.replacement(l.item(l.versioned_edits(safe, lib, 5), 0), l.span(0, 7, 11), "log_value")
+    l.location(l.result(c, 5), lib, l.span(0, 7, 14))
+    expect_equal(read(ctx, bridge), indirect)
+}
+
+// Qualified and aliased calls can keep the builtin of the same name.
+pub fn test_rename_qualified(ctx: *Context) {
+    let lib = l.uri(ctx, "log.jhp")
+    let entry = l.uri(ctx, "main.jhp")
+    let library: str = "fn relay(n: i64) { emit(n) }\r\npub fn emit(n: i64) {}"
+    let source: str = `import "log.jhp" as m
+import "log.jhp" { emit as display }
+println(42)
+m.emit(1)
+display(2)`
+    let c = l.session(ctx)
+    l.open(c, lib, library)
+    l.open(c, entry, source)
+    l.rename(c, 1, entry, 3, 2, "println")
+    l.run(c)
+    l.counts(c, lib, [0])
+    l.counts(c, entry, [0])
+    let internal = l.changes(c, 1, lib)
+    expect_equal(l.apply_text_edits(c, internal, library), replace(ctx.mem, library, "emit", "println"))
+    let edits = l.changes(c, 1, entry)
+    expect_equal(l.count(edits), 2)
+    expect_equal(l.apply_text_edits(c, edits, source), replace(ctx.mem, source, "emit", "println"))
+}
+
+// A function parameter would capture a renamed direct call but leaves a qualified one alone.
+pub fn test_rename_shadowed_import(ctx: *Context) {
+    let lib = l.uri(ctx, "draw.jhp")
+    let file = l.uri(ctx, "main.jhp")
+    let body: str = "fn relay(score: fn(i64) -> i64) -> i64 { draw(7) }"
+    let direct = join(ctx.mem, [`import "draw.jhp" { draw }`, body], "\n")
+    let qualified = join(ctx.mem, [`import "draw.jhp" as m`, replace(ctx.mem, body, "draw", "m.draw")], "\n")
+    let c = l.start(ctx, "utf-16", true)
+    l.open_at(c, lib, "pub fn draw(n: i64) -> i64 { n + n }", 2)
+    l.open_at(c, file, direct, 3)
+    l.rename(c, 1, lib, 0, 7, "score")
+    l.replace(c, file, 4, qualified)
+    l.rename(c, 2, lib, 0, 7, "score")
+    l.run(c)
+    l.counts(c, file, [0, 0])
+    expect_equal(l.error(c, 1), -32803)
+    let result = l.result(c, 2)
+    l.replacement(l.item(l.versioned_edits(result, lib, 2), 0), l.span(0, 7, 11), "score")
+    let edits = l.versioned_edits(result, file, 4)
+    expect_equal(l.apply_text_edits(c, edits, qualified), replace(ctx.mem, qualified, "m.draw", "m.score"))
+}
+
 // Reuse source columns within a line and reset across CRLF for all reference operations.
 pub fn test_repeated_ranges(ctx: *Context) {
     let file = l.uri(ctx, "점수.jhp")
@@ -2673,6 +2752,32 @@ pub fn test_shorthand_module(ctx: *Context) {
     l.location(l.result(c, 3), lib, l.span(0, start, start + 2))
     absent(ctx, format(ctx.mem, f"{ctx.tmp}/pixel.jhp"))
     absent(ctx, format(ctx.mem, f"{ctx.tmp}/image.jhp"))
+}
+
+// Rename a field to a local's name without capturing that local or a shorthand value.
+pub fn test_rename_field_local(ctx: *Context) {
+    let lib = l.uri(ctx, "point.jhp")
+    let file = l.uri(ctx, "main.jhp")
+    let lines: [5]str = [
+        `import "point.jhp" { Point }`, "let 점수 = 7", "let x = 3",
+        "let p = Point { x, y: 4 }", `println("🌱", p.x, 점수)`
+    ]
+    let source = join(ctx.mem, lines[..], "\r\n")
+    let c = l.start(ctx, "utf-16", true)
+    l.open_at(c, lib, "pub struct Point { x: i64, y: i64 }", 2)
+    l.open_at(c, file, source, 9)
+    l.rename(c, 1, lib, 0, 19, "점수")
+    l.rename(c, 2, lib, 0, 19, "y")
+    l.rename(c, 3, file, 2, 4, "점수")
+    l.run(c)
+    l.counts(c, file, [0])
+    let result = l.result(c, 1)
+    let fields = l.versioned_edits(result, lib, 2)
+    l.replacement(l.item(fields, 0), l.span(0, 19, 20), "점수")
+    let uses = l.versioned_edits(result, file, 9)
+    let expected = replace(ctx.mem, replace(ctx.mem, source, "{ x,", "{ 점수: x,"), "p.x", "p.점수")
+    expect_equal(l.apply_text_edits(c, uses, source), expected)
+    for id in [2, 3] { expect_equal(l.error(c, id), -32803) }
 }
 
 // Deduplicate repeated specializations and decline conflicting field targets.

@@ -958,6 +958,12 @@ If your editor supports `documentChanges`, the rename includes the checked
 version of each file so the editor can detect intervening changes.
 Review public API changes in other consumers separately.
 
+The server checks which declaration each renamed use refers to. For
+example, it rejects renaming `emit` to `println` if `import "log.jhp" *`
+would redirect an existing `println(42)` call to that function. With
+`import "log.jhp" as log`, `log.emit(1)` can become `log.println(1)`
+while `println(42)` still calls the built-in.
+
 For large result sets, an editor can send a string or integer
 `partialResultToken` with `textDocument/references` or
 `textDocument/documentHighlight`. The server can then send ordered arrays

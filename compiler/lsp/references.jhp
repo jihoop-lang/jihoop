@@ -9,6 +9,8 @@ struct Uses {
     rename: *u8, highlight: bool, include_decl: bool, count: i64
     parts: *vec.Vec(ResultBreak)
     invalid: bool, edited: *Server
+    planned: *map.Map(*u8, *map.Map(i64, bool))
+    destination: i64, width: i64, confirmed: i64
 }
 
 fn earlier(left: facts.Span, right: facts.Span) -> bool { left.start < right.start }
@@ -77,12 +79,15 @@ fn use_ranges(u: *Uses, first: *CheckedSource) -> *vec.Vec(facts.Span) {
 }
 
 fn collision(f: *File, u: *Uses) -> bool {
+    // A field belongs to its record. A caller may use only a qualified
+    // or aliased import. Check their actual bindings after the edit.
+    if u.decl.kind == facts.FIELD || !equal(f.path, u.file.path) { return false }
     var e = f.first
     while e != null {
         let r = &e.record
         e = e.next
         if !equal(r.name, u.rename) || r.kind == facts.FIELD { continue }
-        if !equal(f.path, u.file.path) || r.scope == 0 || u.decl.scope == 0 ||
+        if r.scope == 0 || u.decl.scope == 0 ||
             (r.site.start < u.decl.scope && u.decl.site.start < r.scope &&
             declaration_start(f, r.site.start) == declaration_start(f, u.decl.site.start)) { return true }
     }
@@ -90,15 +95,6 @@ fn collision(f: *File, u: *Uses) -> bool {
     while e != null {
         if e.record.detail[0] == 0 && equal(e.record.name, u.rename) { return true }
         if equal(e.record.detail, u.rename) { return true }
-        e = e.next
-    }
-    // A rename must not silently turn a builtin call into an ordinary
-    // call, even when the new program still type-checks.
-    e = f.builtins
-    while e != null {
-        let r = &e.record
-        if equal(r.name, u.rename) &&
-            (!equal(f.path, u.file.path) || visible(u.decl, r.site.start, declaration_start(f, r.site.start))) { return true }
         e = e.next
     }
     false
@@ -181,12 +177,13 @@ fn use_file(u: *Uses, sources: *CheckedSource) {
     var d: *Document = null
     var copy: *Buffer = null
     var shared: *map.Map(i64, *u8) = null
+    var planned: *map.Map(i64, bool) = null
     var prev = 0
     if rename {
         d = find_doc(u.edited, f.path)
         if d == null || d.graph != f.graph || f.graph.root != f || !f.graph.complete { u.invalid = true; return }
-        // A different specialization can use a builtin at the same site
-        // or introduce a local name absent from the library's own index.
+        // A caller can check different specializations or gain a name via
+        // a wildcard import. Recheck it even when its own text is unchanged.
         var source = sources
         while source != null {
             if collision(source.file, u) { u.invalid = true; return }
@@ -196,6 +193,8 @@ fn use_file(u: *Uses, sources: *CheckedSource) {
         shared = shared_sites(u, sources, ranges)
         if u.invalid { return }
         copy = buffer(b.arena)
+        planned = map.new(i64, bool, b.arena, hash_offset, same_offset)
+        map.put(u.planned, f.path, planned)
         if u.count != 0 { push(b, 44) }
         begin_document_edits(b, w, d)
     }
@@ -222,7 +221,13 @@ fn use_file(u: *Uses, sources: *CheckedSource) {
             append_string(b, ",\"newText\":")
             json.quote(b, text)
             append(copy, f.text.data + prev, at - prev)
+            var next = copy.len
             append_string(copy, text)
+            // In an expanded initializer the field comes first and the
+            // renamed local comes last. Record the new identifier byte.
+            if u.decl.kind == facts.VARIABLE { next = copy.len - u.width }
+            map.put(planned, next, false)
+            if at == u.decl.site.start && equal(f.path, u.file.path) { u.destination = next }
             prev = at + site.size
         }
         push(b, 125)
@@ -298,9 +303,55 @@ fn all_uses(u: *Uses, focus: *File) {
 
 fn identifier(name: *u8) -> bool { identifier_chars.valid(name) }
 
+// An importing graph can check a generic body that its own file did not.
+// Confirm an edited token once, but reject disagreement in any graph.
+fn confirm_site(u: *Uses, planned: *map.Map(i64, bool), at: i64, resolves: bool) -> bool {
+    if planned == null { return !resolves }
+    match map.get(planned, at) {
+        None => !resolves
+        Some(seen) => {
+            if !resolves { return false }
+            if !seen {
+                map.put(planned, at, true)
+                u.confirmed += 1
+            }
+            true
+        }
+    }
+}
+
+// A wildcard import can redirect a builtin call in a file that needs no
+// textual edits. Compare the checked references with the actual edit sites,
+// keeping uses of an explicitly different alias out of the comparison.
+fn checked_bindings(u: *Uses, g: *Graph) -> bool {
+    let target = find_file(g, u.file.path)
+    if target == null { return true }
+    let decl = declaration(target, u.destination)
+    var i = 1
+    while i <= g.count {
+        let f = g.files[i]
+        i += 1
+        let planned = value_or(map.get(u.planned, f.path), null)
+        if f == target && decl != null {
+            if !equal(decl.name, u.rename) || !confirm_site(u, planned, u.destination, true) { return false }
+        }
+        var l = f.refs
+        while l != null {
+            let s = l.site
+            if s.size == u.width {
+                let direct = refers(l, target, u.destination) && equal_bytes(f.text.data + s.start, u.rename, u.width)
+                if !confirm_site(u, planned, s.start, direct) { return false }
+            }
+            l = l.next
+        }
+    }
+    true
+}
+
 // Validate a prospective workspace edit using copies of the open text.
 // No disk writes, no mutation of client versions or live analysis.
-fn checked_edit(w: *Server) -> bool {
+fn checked_edit(u: *Uses) -> bool {
+    let w = u.edited
     var i = 0
     var size = 0
     let docs = open_documents(w)
@@ -314,14 +365,14 @@ fn checked_edit(w: *Server) -> bool {
         let d = &docs[i]
         if d.dirty {
             check_document(w, d)
-            let ok = d.graph.complete
+            let ok = d.graph.complete && checked_bindings(u, d.graph)
             release(d.graph.mem)
             d.graph = null
             if !ok { return false }
         }
         i += 1
     }
-    true
+    u.confirmed == u.count
 }
 
 // Each cut points at a comma in the complete, validated result array.
@@ -406,6 +457,9 @@ fn references(b: *Buffer, w: *Server, d: *Document, hit: *Selection, method: *u8
         if !identifier(u.rename) { return -32602 }
         begin_workspace_edit(b, w)
         if equal(u.rename, u.decl.name) { end_workspace_edit(b, w); return 0 }
+        u.destination = -1
+        u.width = length(u.rename)
+        u.planned = map.new(*u8, *map.Map(i64, bool), b.arena, hash_name, equal)
         u.edited = alloc_one(Server, b.arena)
         *u.edited = *w
     } else {
@@ -415,7 +469,7 @@ fn references(b: *Buffer, w: *Server, d: *Document, hit: *Selection, method: *u8
     all_uses(&u, if u.highlight { d.graph.root } else { null })
     if u.invalid { return -32803 }
     if rename {
-        if u.count == 0 || !checked_edit(u.edited) { return -32803 }
+        if u.destination < 0 || !checked_edit(&u) { return -32803 }
         end_workspace_edit(b, w)
     } else {
         push(b, 93)
