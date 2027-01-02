@@ -1,0 +1,76 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import std.text { join }
+
+const HEADER = `import std.arena { arena, release }
+import std.regex as rx
+import std.regex { prepare as build }
+let mem = arena(); defer release(mem)
+`
+
+// A literal retains its source location through aliases and repeated
+// calls. A runtime error is only a hint and disappears after an edit.
+pub fn test_diagnostics(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let c = l.session(ctx)
+    let first: str = "const bad = `🙂\\p{NoSuchProperty}`"
+    let code = join(ctx.mem, [HEADER, first, `
+rx.compile(mem, bad)
+build(mem, bad)
+rx.prepare_nfc(mem, bad)`], "")
+    let column = l.index(first, "NoSuchProperty") + 1
+    l.open(c, uri, code)
+    l.change(c, uri, 2, [l.edit(c, l.span(4, column, column + 14), "Hangul")])
+    l.run(c)
+    l.counts(c, uri, [1, 0])
+    let d = l.diagnostic(c, uri, 0)
+    expect_equal(l.text(d, "source"), "std.regex")
+    expect_equal(l.text(d, "message"), "unknown Unicode property")
+    expect_equal(l.integer(d, "severity"), 4)
+    expect_equal(l.range(d), l.span(4, column, column + 1))
+}
+
+// Decode the language string before validation and translate the error
+// position back to the original escape. Keep bytes after embedded NULs.
+pub fn test_quoted(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let c = l.session(ctx)
+    let line: str = `build(mem, "x\\d\x00\x5cq")`
+    l.open(c, uri, join(ctx.mem, [HEADER, line], ""))
+    l.run(c)
+    l.counts(c, uri, [1])
+    let d = l.diagnostic(c, uri, 0)
+    expect_equal(l.text(d, "message"), "unsupported escape")
+    let column = l.index(line, `\x5c`)
+    expect_equal(l.range(d), l.span(4, column, column + 4))
+}
+
+// Report the correct line and column in each negotiated encoding.
+pub fn test_multiline(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let code = join(ctx.mem, [HEADER, "mem |> rx.compile_nfc(`abc\n가🙂\\q`)"], "")
+    let columns = [7, 3, 2]
+    for i, encoding in ["utf-8", "utf-16", "utf-32"] {
+        let c = l.start(ctx, encoding, false)
+        l.open(c, uri, code)
+        l.run(c)
+        l.counts(c, uri, [1])
+        let d = l.diagnostic(c, uri, 0)
+        expect_equal(l.text(d, "message"), "unsupported escape")
+        expect_equal(l.range(d), l.span(5, columns[i], columns[i] + 1))
+    }
+}
+
+// Preserve ordinary calls and literals, even in a file that imports regex.
+pub fn test_unrelated(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let c = l.session(ctx)
+    let code = join(ctx.mem, [HEADER, `fn compile(mem: i64, pattern: str) -> i64 { mem }
+fn static_compile(mem: i64, pattern: str) -> i64 { mem }
+`, "compile(2, `\\q`)\nstatic_compile(1, `(`)\nrx.compile(mem, `\\d`)"], "")
+    l.open(c, uri, code)
+    l.query(c, 1, "completion", uri, 6, 13)
+    l.run(c)
+    l.counts(c, uri, [0])
+    expect_equal(l.count(l.result(c, 1)), 0)
+}
