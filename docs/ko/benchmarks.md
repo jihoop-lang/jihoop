@@ -105,6 +105,57 @@ out/bench-check-column "$old" --current "$late" --cpu 2 --repeats 9 \
 "$late" bench/editor.jhp -- "$old" --current "$late" --cpu 2 --repeats 7 --json out/editor-late.json
 ```
 
+### 함수 호출을 거쳐 범위 전달하기
+
+2027년 1월 2일 같은 CPU에서 `f7860135`의 컴파일러와 라이브러리를
+검사했습니다. 호출되는 함수부터 분석하면 그 반환값에 대해 증명한 사실을
+호출한 쪽에서 바로 사용할 수 있습니다. [다음에는 역순으로](optimization.md#범위-검사)
+분석해 여러 함수를 거쳐 전달되는 인자의 범위도 좁힐 수 있습니다.
+
+분석 순서를 바꾸기 직전과 직후의 1단계 컴파일러로
+[15쌍을 측정](../../bench/results/checked-programs/calls-992074ef.tsv)했습니다.
+0번 쌍은 예열에만 쓰고 실행 순서를 번갈아 바꿨습니다. 두 행 모두
+`check --offline --timings`로 잰 중앙값입니다. 검사 단계 전체에는
+범위 분석이 포함되며 프로세스 시작과 종료 시간은 제외했습니다.
+
+| 단계 | `f405eb61` (ms) | `992074ef` (ms) | 시간이 줄어든 쌍 |
+| --- | ---: | ---: | ---: |
+| 범위 분석 | 1,677.789 | 1,129.013 | 15/15 |
+| 검사 단계 전체 | 3,127.550 | 2,642.984 | 14/15 |
+
+별도로 [11쌍의 측정](../../bench/results/checked-programs/compiler-992074ef.json)에서
+`f7860135`부터 `992074ef`까지의 모든 변경을 함께 비교했습니다.
+같은 입력에 대해 `check --offline` 프로세스 전체 실행 시간의 중앙값은
+5,849.924ms에서 2,607.332ms로 줄었습니다.
+
+Linux에서 두 측정을 재현하려면 `992074ef`에서 아래 명령을 실행하세요.
+필요하면 CPU 번호를 바꾸세요.
+
+```sh
+for rev in f7860135 f405eb61 992074ef; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+checked=out/perf/f7860135/compiler/main.jhp
+final=out/perf/992074ef/out/jihoop
+"$final" build --offline bench/names.jhp -o out/bench-check-final
+(
+  export JIHOOP_LIB="$PWD/out/perf/f7860135/lib"
+  for pair in $(seq 0 15); do
+    order="f405eb61 992074ef"
+    if [ $((pair % 2)) -eq 1 ]; then order="992074ef f405eb61"; fi
+    for rev in $order; do
+      taskset -c 2 "out/perf/$rev/out/jihoop" check --timings --offline "$checked" \
+        2>"out/$rev-$pair.log" || exit 1
+    done
+  done
+  out/bench-check-final out/perf/f7860135/out/jihoop --current "$final" \
+    --cpu 2 --repeats 11 --source "$checked" --json out/compiler-992074ef.json
+)
+```
+
 ## 텍스트 검색과 JSON 처리
 
 `fd473cae`의 1단계 컴파일러와 벤치마크 소스를 그대로 두고 라이브러리만

@@ -105,6 +105,57 @@ out/bench-check-column "$old" --current "$late" --cpu 2 --repeats 9 \
 "$late" bench/editor.jhp -- "$old" --current "$late" --cpu 2 --repeats 7 --json out/editor-late.json
 ```
 
+### Propagating bounds through calls
+
+On 2 January 2027 we checked the compiler and library from `f7860135`
+on the same CPU. Visiting callees first lets callers use a proven result
+in the same pass. A [second pass in reverse order](optimization.md#bounds-checks)
+can carry a narrower argument through many helpers.
+
+In [15 pairs](../bench/results/checked-programs/calls-992074ef.tsv)
+we compared stage 1 builds immediately before and after the scheduling
+change. We discarded pair zero and alternated the execution order.
+Both rows show medians from `check --offline --timings`. The total
+includes range analysis and excludes process startup and shutdown.
+
+| Phase | `f405eb61` (ms) | `992074ef` (ms) | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Range analysis | 1,677.789 | 1,129.013 | 15/15 |
+| All check phases | 3,127.550 | 2,642.984 | 14/15 |
+
+A separate [11-pair comparison](../bench/results/checked-programs/compiler-992074ef.json)
+timed the entire `check --offline` process. It includes all changes from
+`f7860135` to `992074ef`. Median time went from 5,849.924 ms to
+2,607.332 ms for this input.
+
+To reproduce both measurements, run these commands from `992074ef` on
+Linux, changing CPU 2 if needed.
+
+```sh
+for rev in f7860135 f405eb61 992074ef; do
+  dir=out/perf/$rev
+  mkdir -p "$dir"
+  git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
+  (cd "$dir" && ./bootstrap/stage1)
+done
+checked=out/perf/f7860135/compiler/main.jhp
+final=out/perf/992074ef/out/jihoop
+"$final" build --offline bench/names.jhp -o out/bench-check-final
+(
+  export JIHOOP_LIB="$PWD/out/perf/f7860135/lib"
+  for pair in $(seq 0 15); do
+    order="f405eb61 992074ef"
+    if [ $((pair % 2)) -eq 1 ]; then order="992074ef f405eb61"; fi
+    for rev in $order; do
+      taskset -c 2 "out/perf/$rev/out/jihoop" check --timings --offline "$checked" \
+        2>"out/$rev-$pair.log" || exit 1
+    done
+  done
+  out/bench-check-final out/perf/f7860135/out/jihoop --current "$final" \
+    --cpu 2 --repeats 11 --source "$checked" --json out/compiler-992074ef.json
+)
+```
+
 ## Text search and JSON processing
 
 We built both versions of each benchmark with the same stage 1 compiler
