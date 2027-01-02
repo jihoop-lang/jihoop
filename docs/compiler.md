@@ -487,6 +487,10 @@ in the source. It also completes commands and paths for `:load` and
 `:save`. If several names match, it extends their common prefix or
 lists the choices.
 
+Tab also works inside an import list. Try `import std { inp` to
+complete `input`. Press **Ctrl+C** to clear the line, then try
+`import std.input { read_line_i` to complete `read_line_into`.
+
 Try a Korean alias for the standard library. Enter
 `import std as 표준`, then type `표준.input.read_line_i` on the next line.
 Press **Tab** to complete `표준.input.read_line_into`.
@@ -934,6 +938,10 @@ nested records. If `rows[0].point` is a `Point`, type `rows[0].point.` to
 see the fields of `Point` that are visible here. The same works after
 `make_point().`. Choosing a completion in the middle of a field name
 replaces the whole name.
+
+In a `.jhp` file, complete `import st` to `import std`. Both `import std.inp`
+and `import std { inp` offer `input` from the project's toolchain.
+Inside `import std.input { `, choose a public name such as `read_line_into`.
 
 After `import std`, type `std.io.pr` to complete `println` or `print_int`.
 Comments between names and dots are allowed, as in `std. /* output */ io.pr`.

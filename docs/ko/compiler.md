@@ -481,6 +481,10 @@ Tab을 눌러 보세요. 현재 블록, 저장한 선언, 가져온 모듈의 �
 필드도 제안합니다. 명령과 `:load`, `:save`의 경로도 완성합니다. 후보가 여럿이면
 공통 부분까지 채우거나 목록을 표시합니다.
 
+가져올 이름을 고를 때도 **Tab**을 쓸 수 있습니다. `import std { inp`에서
+`input`을 완성해 보세요. **Ctrl+C**로 줄을 비우고 `import std.input { read_line_i`
+뒤에서 **Tab**을 누르면 `read_line_into`가 완성됩니다.
+
 표준 라이브러리에 한글 이름을 붙여 보세요. `import std as 표준`을 입력하고
 다음 줄에 `표준.input.read_line_i`를 쓴 뒤 **Tab**을 누르면
 `표준.input.read_line_into`가 완성됩니다. **Ctrl+C**로 줄을 비우고
@@ -922,6 +926,11 @@ println(total // answer
 현재 위치에서 접근 가능한 `Point`의 필드를 확인하세요. `make_point().` 뒤에서도
 같은 방법을 쓸 수 있습니다. 필드 이름 중간에서 자동 완성을 선택하면 이름 전체를
 바꿉니다.
+
+`.jhp` 파일에서 `import st`를 `import std`로 완성해 보세요. `import std.inp`와
+`import std { inp` 두 곳 모두 프로젝트가 사용하는 표준 라이브러리의 `input`을
+제안합니다. `import std.input { ` 뒤에서는 `read_line_into` 같은 공개 이름을
+고를 수 있습니다.
 
 `import std`를 쓴 뒤 `std.io.pr`까지 입력하면 `println`과 `print_int` 등을
 제안합니다. `std. /* 출력 */ io.pr`처럼 이름과 점 사이에 주석이 있어도 됩니다.

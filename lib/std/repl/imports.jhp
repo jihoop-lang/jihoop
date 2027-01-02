@@ -1,3 +1,50 @@
+// Only the active import can supply a group of modules or a list of
+// exported names. Reject an alias position before consulting the loader.
+fn import_group(q: *Query, code: str, first: i64) -> bool {
+    let start = q.after_import
+    if start <= 0 || q.depth < 1 || q.depth > 2 { return true }
+    let outer = group_start(q, code, 0, '{')
+    let inner = group_start(q, code, q.depth - 1, '{')
+    if outer <= start || inner < outer || inner >= first || first > code.len { return true }
+    var head = tokens(code[start..inner])
+    let t = read(&head)
+    var root = t.text
+    var path: str = ""
+    if t.kind == Literal {
+        if q.depth != 1 || root.len < 3 || root[0] != 34 || root[root.len - 1] != 34 { return true }
+        path = root[1..root.len - 1]
+        root = quoted_root(path)
+        if root.len != 0 { path = "mod" }
+    } else if t.kind != Word || root.len == 0 { return true }
+    else if q.depth == 2 || peek(&head).text == "." {
+        let sep = read(&head)
+        if q.depth == 2 && (sep.text != "{" || start + sep.start != outer) { return true }
+        // A previous item can have its own selection. Keep just the
+        // dotted name immediately before the current opening brace.
+        var name: str = ""
+        while true {
+            let next = peek(&head)
+            if next.text.len == 0 { break }
+            if next.kind == Word && next.depth == q.depth - 1 { path = dotted_path(&head, &name) }
+            else { read(&head); path = "" }
+            if q.depth == 1 { break }
+        }
+        if path.len == 0 { return true }
+    }
+    if read(&head).text.len != 0 { return true }
+    let left = before(q, code, first)
+    if left <= inner || left > first || first > code.len { return false }
+    if left != inner + 1 && code[left - 1] != ',' {
+        var i = left
+        while i < first && code[i] != 10 { i += 1 }
+        if path.len != 0 || i == first { q.result.indent = false; return false }
+    }
+    q.importing = true
+    q.receiver = root
+    q.selection = path
+    true
+}
+
 fn modules(q: *Query, comptime list: fn(str, [var]str) -> i64) {
     var files = zeroed([128]str)
     let n = list(q.receiver, files[..])
@@ -41,11 +88,14 @@ fn module_path(parent: str, root: str, name: str, path: [var]u8) -> str {
     path[start - 1] = '/'
     let part = if name.len == 0 { "mod" } else { name }
     var i = start
-    for ch in part {
-        if ascii_space(ch) { continue }
+    var stream = tokens(part)
+    while true {
+        let t = read(&stream)
+        if t.text.len == 0 { break }
         if i < 0 || i >= path.len { return "" }
-        path[i] = if ch == '.' { 47u8 } else { ch }
-        i += 1
+        if t.text == "." { path[i] = '/'; i += 1; continue }
+        if t.kind != Word || !copy_into(path[i..], t.text) { return "" }
+        i += t.text.len
     }
     if i < 0 || i > path.len - 4 { return "" }
     copy_into(path[i..], ".jhp");
@@ -117,8 +167,24 @@ fn quoted_root(path: str) -> str {
     path[1..]
 }
 
-fn imported(q: *Query, s: *Stream, library: str, dotted: bool, comptime load: fn(str) -> str) {
+fn dotted_path(s: *Stream, name: *str) -> str {
     let code = s.code
+    let first = read(s)
+    if first.kind != Word || first.text.len == 0 { return "" }
+    *name = first.text
+    while peek(s).text == "." {
+        read(s);
+        let segment = read(s)
+        if segment.kind != Word || segment.text.len == 0 { return "" }
+        *name = segment.text
+    }
+    let start = first.start
+    let end = s.pos
+    if start < 0 || start > end || end > code.len { return "" }
+    code[start..end]
+}
+
+fn imported(q: *Query, s: *Stream, library: str, dotted: bool, comptime load: fn(str) -> str) {
     var root = library
     var name = root
     var path: str = ""
@@ -129,19 +195,8 @@ fn imported(q: *Query, s: *Stream, library: str, dotted: bool, comptime load: fn
         root = quoted_root(path)
         if root.len != 0 { path = "" }
     } else if dotted {
-        let first = read(s)
-        if first.kind != Word || first.text.len == 0 { return }
-        name = first.text
-        while peek(s).text == "." {
-            read(s);
-            let segment = read(s)
-            if segment.kind != Word || segment.text.len == 0 { return }
-            name = segment.text
-        }
-        let start = first.start
-        let end = s.pos
-        if start < 0 || start > end || end > code.len { return }
-        path = code[start..end]
+        path = dotted_path(s, &name)
+        if path.len == 0 { return }
     }
     let form = peek(s).text
     if form == "{" {
