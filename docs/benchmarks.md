@@ -46,12 +46,32 @@ eight records, repeated lookup won, 0.212 ms to 0.264 ms. These
 [seven-trial medians](../bench/results/checked-programs/json-cpu2.txt)
 include index allocation and exclude decoding.
 
-To reproduce, use the benchmark sources at `fba3dee2` and select a CPU
+### Follow-up with generic type and editor changes
+
+We repeated the comparison against `f7860135` on the same CPU.
+The [schema generator](../bench/specializations.jhp) creates 4,096
+distinct column types and requests each specialization twice. Both
+compiled programs printed `16781312`. Only checking was timed.
+
+| Input | Trials | `f7860135` (ms) | `5ea31054` (ms) |
+| --- | ---: | ---: | ---: |
+| [Compiler source at `f7860135`](../bench/results/checked-programs/compiler-5ea31054.json) | 9 | 6,124.948 | 3,952.850 |
+| [4,096 column types](../bench/results/checked-programs/schema-5ea31054.json) | 9 | 1,433.335 | 354.051 |
+| [One batch of 12,001 edits](../bench/results/checked-programs/editor-5ea31054.json) | 7 | 36,280.087 | 175.947 |
+| [Go to definition, 64 uses](../bench/results/checked-programs/editor-5ea31054.json) | 7 | 29.758 | 32.116 |
+| [Go to definition, 65,536 uses](../bench/results/checked-programs/editor-5ea31054.json) | 7 | 671.787 | 328.575 |
+| [Go to definition, 8,192 uses on one line](../bench/results/checked-programs/editor-5ea31054.json) | 7 | 902.664 | 92.984 |
+
+Each navigation row sends 1,024 requests. The smallest file still took
+longer in this run. Compare values within a row since the baseline
+moved between runs.
+
+To reproduce, use the benchmark sources at `5ea31054` and select a CPU
 available to your process. Add `--quick` to the editor command to skip
 the largest files.
 
 ```sh
-for rev in f7860135 627c50a0 fba3dee2 2f5000ba; do
+for rev in f7860135 627c50a0 fba3dee2 2f5000ba 5ea31054; do
   dir=out/perf/$rev
   mkdir -p "$dir"
   git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
@@ -74,6 +94,15 @@ JIHOOP_LIB="$PWD/out/perf/f7860135/lib" out/bench-check "$old" --current "$index
   --source out/reads-300.jhp --json out/reads.json
 "$mid" build --offline -O3 bench/json.jhp -o out/bench-json
 taskset -c 2 out/bench-json
+
+late=out/perf/5ea31054/out/jihoop
+"$late" build --offline bench/names.jhp -o out/bench-check-column
+"$late" run --offline bench/specializations.jhp >out/perf/specializations4096.jhp
+JIHOOP_LIB="$PWD/out/perf/f7860135/lib" out/bench-check-column "$old" --current "$late" \
+  --cpu 2 --repeats 9 --source out/perf/f7860135/compiler/main.jhp --json out/compiler-late.json
+out/bench-check-column "$old" --current "$late" --cpu 2 --repeats 9 \
+  --source out/perf/specializations4096.jhp --json out/schema-late.json
+"$late" bench/editor.jhp -- "$old" --current "$late" --cpu 2 --repeats 7 --json out/editor-late.json
 ```
 
 ## Check time in the development compiler

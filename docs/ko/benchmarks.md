@@ -47,11 +47,31 @@
 [7회 측정한 중앙값](../../bench/results/checked-programs/json-cpu2.txt)에는
 색인 할당이 포함되며 디코딩은 제외했습니다.
 
-재현하려면 `fba3dee2`의 벤치마크 소스를 사용하고 프로세스가 쓸 수 있는
+### 제네릭 타입과 편집기 변경 후 재측정
+
+같은 CPU에서 `f7860135`를 기준으로 다시 측정했습니다.
+[스키마 생성기](../../bench/specializations.jhp)는 서로 다른 열 타입
+4,096개를 만들고 타입마다 특수화를 두 번 요청합니다. 양쪽 컴파일러로
+빌드한 프로그램 모두 `16781312`를 출력했습니다. 시간은 검사 단계만 쟀습니다.
+
+| 입력 | 횟수 | `f7860135` (ms) | `5ea31054` (ms) |
+| --- | ---: | ---: | ---: |
+| [`f7860135`의 컴파일러 소스](../../bench/results/checked-programs/compiler-5ea31054.json) | 9 | 6,124.948 | 3,952.850 |
+| [열 타입 4,096개](../../bench/results/checked-programs/schema-5ea31054.json) | 9 | 1,433.335 | 354.051 |
+| [편집 12,001건 일괄 적용](../../bench/results/checked-programs/editor-5ea31054.json) | 7 | 36,280.087 | 175.947 |
+| [정의로 이동, 사용처 64곳](../../bench/results/checked-programs/editor-5ea31054.json) | 7 | 29.758 | 32.116 |
+| [정의로 이동, 사용처 65,536곳](../../bench/results/checked-programs/editor-5ea31054.json) | 7 | 671.787 | 328.575 |
+| [정의로 이동, 한 줄에 사용처 8,192곳](../../bench/results/checked-programs/editor-5ea31054.json) | 7 | 902.664 | 92.984 |
+
+정의로 이동하는 각 항목은 요청을 1,024번 보냅니다. 이번에도 가장 작은
+파일에서는 시간이 더 걸렸습니다. 실행 시점에 따라 기준값도 달라지므로
+같은 행의 두 값을 비교하세요.
+
+재현하려면 `5ea31054`의 벤치마크 소스를 사용하고 프로세스가 쓸 수 있는
 CPU 번호를 지정하세요. 편집기 명령에 `--quick`을 넣으면 큰 파일을 건너뜁니다.
 
 ```sh
-for rev in f7860135 627c50a0 fba3dee2 2f5000ba; do
+for rev in f7860135 627c50a0 fba3dee2 2f5000ba 5ea31054; do
   dir=out/perf/$rev
   mkdir -p "$dir"
   git archive "$rev" bootstrap compiler lib proof | tar -xf - -C "$dir"
@@ -74,6 +94,15 @@ JIHOOP_LIB="$PWD/out/perf/f7860135/lib" out/bench-check "$old" --current "$index
   --source out/reads-300.jhp --json out/reads.json
 "$mid" build --offline -O3 bench/json.jhp -o out/bench-json
 taskset -c 2 out/bench-json
+
+late=out/perf/5ea31054/out/jihoop
+"$late" build --offline bench/names.jhp -o out/bench-check-column
+"$late" run --offline bench/specializations.jhp >out/perf/specializations4096.jhp
+JIHOOP_LIB="$PWD/out/perf/f7860135/lib" out/bench-check-column "$old" --current "$late" \
+  --cpu 2 --repeats 9 --source out/perf/f7860135/compiler/main.jhp --json out/compiler-late.json
+out/bench-check-column "$old" --current "$late" --cpu 2 --repeats 9 \
+  --source out/perf/specializations4096.jhp --json out/schema-late.json
+"$late" bench/editor.jhp -- "$old" --current "$late" --cpu 2 --repeats 7 --json out/editor-late.json
 ```
 
 ## 개발 버전의 검사 시간
